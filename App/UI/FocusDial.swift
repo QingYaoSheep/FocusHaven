@@ -111,3 +111,58 @@ struct PolishedTimerButtonLabel: View {
         .accessibilityLabel(running ? "暂停" : "开始")
     }
 }
+
+
+/// One-shot native transform/opacity animation, reserved for a real completion.
+struct CompletionHalo: View {
+    let token: UUID?
+    let accent: Color
+    let enabled: Bool
+    @State private var visible=false
+    @State private var expanded=false
+    @State private var cleanup: Task<Void,Never>?
+    var body: some View {
+        GeometryReader { geometry in
+            let radius = min(geometry.size.width,geometry.size.height) * 0.5
+            ZStack {
+            if visible {
+                Circle().stroke(accent.opacity(0.70),lineWidth:1.5)
+                    .scaleEffect(expanded ? 1.45:0.92)
+                    .opacity(expanded ? 0:0.85)
+                Circle().stroke(.white.opacity(0.32),lineWidth:0.9)
+                    .scaleEffect(expanded ? 1.22:0.88)
+                    .opacity(expanded ? 0:0.55)
+                // Small glints expand together, no heavy shader or infinite loop.
+                ForEach(0..<8,id:\.self) { index in
+                    let angle = Double(index)*Double.pi/4
+                    Circle().fill(accent).frame(width:index % 2 == 0 ? 4:2,height:index % 2 == 0 ? 4:2)
+                        .offset(x:CGFloat(cos(angle))*radius*(expanded ? 1.28:0.82),
+                                y:CGFloat(sin(angle))*radius*(expanded ? 1.28:0.82))
+                        .opacity(expanded ? 0:0.82)
+                }
+            }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.allowsHitTesting(false).accessibilityHidden(true)
+            .onChange(of:token) { _, value in
+                if value != nil && enabled { play() } else { cancel() }
+            }
+            .onChange(of:enabled) { _, value in if !value { cancel() } }
+            .onDisappear { cancel() }
+    }
+    private func play() {
+        cancel()
+        var immediate=Transaction(animation:nil);immediate.disablesAnimations=true
+        withTransaction(immediate) {visible=true;expanded=false}
+        cleanup=Task { @MainActor in
+            try? await Task.sleep(for:.milliseconds(24))
+            guard !Task.isCancelled else {return}
+            withAnimation(.easeOut(duration:0.72)) {expanded=true}
+            try? await Task.sleep(for:.milliseconds(770))
+            guard !Task.isCancelled else {return}
+            visible=false
+        }
+    }
+    private func cancel() {
+        cleanup?.cancel();cleanup=nil;visible=false;expanded=false
+    }
+}

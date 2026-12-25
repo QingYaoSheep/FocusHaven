@@ -442,3 +442,13 @@ struct SubjectFocus: Identifiable, Equatable {
     let seconds: TimeInterval
     var id: StudyFocusBucket { bucket }
 }
+
+/// A completion delight belongs to an actual fresh focus/countdown completion,
+/// never to a skipped break or an old deadline reconciled after suspension.
+enum CompletionFeedbackPolicy {
+    static func shouldCelebrate(mode:TimerMode, previousPhase:FocusPhase,
+                                deadline:Date?, now:Date, foreground:Bool) -> Bool {
+        guard foreground, let deadline, (0...3).contains(now.timeIntervalSince(deadline)) else { return false }
+        return mode == .countdown || (mode == .pomodoro && previousPhase == .focus)
+    }
+}

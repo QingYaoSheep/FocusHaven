@@ -21,6 +21,7 @@ import UIKit
     }
     var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
     var completionMessage: String?
+    private(set) var completionPulseID: UUID?
     private(set) var notificationStatus: UNAuthorizationStatus?
     private(set) var notificationDetail = "正在检查系统通知权限"
     private(set) var notificationError: String?
@@ -105,6 +106,7 @@ import UIKit
         defaults.set(backup.dailyGoalMinutes, forKey: "focus.dailyGoalMinutes")
         if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
         completionMessage = nil
+        completionPulseID = nil
     }
     func visibleTasks(_ filter: TaskFilter, now: Date = .now) -> [StudyTask] {
         tasks.filter { filter.includes($0, on: now) }
@@ -115,6 +117,10 @@ import UIKit
         let previousDeadline = next.deadline
         if next.advanceIfDue(at: now, inForeground: allowAutoAdvance) {
             session = next
+            if CompletionFeedbackPolicy.shouldCelebrate(mode:next.mode,previousPhase:previousPhase,
+                                                       deadline:previousDeadline,now:now,foreground:allowAutoAdvance) {
+                completionPulseID=UUID()
+            }
             completionMessage = next.mode == .countdown ? "倒计时结束" :
                 (previousPhase == .focus ? (next.phase == .longRest ? "完成一组番茄钟，准备长休息" : "专注完成，休息一下吧") : "休息结束，准备下一轮")
             cancelTimerNotification()
@@ -132,6 +138,7 @@ import UIKit
             cancelTimerNotification()
         } else {
             completionMessage = nil
+            completionPulseID = nil
             session.start(at: now)
             scheduleCurrentTimer(at: now)
         }
@@ -140,6 +147,7 @@ import UIKit
         tick()
         session.reset()
         completionMessage = nil
+        completionPulseID = nil
         cancelTimerNotification()
     }
     func setMode(_ mode: TimerMode) {

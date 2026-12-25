@@ -298,6 +298,9 @@ struct ImmersiveView: View {
                         .allowsHitTesting(false)
                 }
                 .accessibilityElement(children:.combine)
+        }.overlay {
+            CompletionHalo(token:store.completionPulseID,accent:scene.accent,enabled:elaborateMotion)
+                .frame(width:min(260,maxFont*2.3),height:min(260,maxFont*2.3))
         }
     }
 

@@ -35,6 +35,7 @@ struct Dashboard: View {
     @State private var customDurationPanel = false
     #if DEBUG
     @State private var didPrepareTimerPreview = false
+    @State private var didPrepareCompletionPreview = false
     #endif
     @State private var pendingCustomMinutes: Int?
     @State private var pendingTimerConfiguration: PendingTimerConfiguration?
@@ -123,6 +124,20 @@ struct Dashboard: View {
             }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-immersive") { immersive = true }
+            if ProcessInfo.processInfo.arguments.contains("--preview-completion"), !didPrepareCompletionPreview {
+                didPrepareCompletionPreview=true
+                Task { @MainActor in
+                    try? await Task.sleep(for:.seconds(2))
+                    guard !Task.isCancelled else {return}
+                    // Debug-only countdown with a real deadline seven seconds away.
+                    let now=Date.now
+                    var demo=FocusSession()
+                    demo.changeMode(.countdown,at:now)
+                    demo.configure(focus:25,rest:5,countdown:1,at:now)
+                    demo.start(at:now.addingTimeInterval(-53))
+                    store.session=demo
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-running"), !store.session.isRunning {
                 store.toggleTimer()
             }
@@ -361,6 +376,9 @@ struct Dashboard: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("计时器")
                     .accessibilityValue(timeString(seconds))
+            }.overlay {
+                CompletionHalo(token:store.completionPulseID,accent:scene.accent,enabled:elaborateMotion)
+                    .frame(width:compact ? 163:208,height:compact ? 163:208)
             }
             if let completion = store.completionMessage {
                 Text(completion).font(.subheadline).foregroundStyle(scene.accent)
