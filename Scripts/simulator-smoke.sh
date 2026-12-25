@@ -72,6 +72,20 @@ while IFS=$'\t' read -r family device state model; do
     fi
   fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
+  # Capture real immersive views in both simulator families when the layout changes.
+  if [[ "${FOCUSHAVEN_IMMERSIVE_SMOKE:-false}" == true ]]; then
+    target="$OUT/FocusHaven-$family-immersive.png"
+    if launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-immersive)"; then
+      sleep 4
+      if ! xcrun simctl io "$device" screenshot "$target"; then
+        if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+      fi
+      scene_pid="${launch##*: }"
+      if [[ ! -s "$target" ]] || ! ps -p "$scene_pid" -o comm= | grep -F FocusHaven; then failures=$((failures+1)); fi
+      xcrun simctl terminate "$device" "$BUNDLE" || true
+    else failures=$((failures+1))
+    fi
+  fi
   # Optional scene-specific shots use the process argument defaults domain.
   if [[ "$family" == iPhone && "${FOCUSHAVEN_SCENE_SMOKE:-false}" == true ]]; then
     for scene in window creek fireplace; do

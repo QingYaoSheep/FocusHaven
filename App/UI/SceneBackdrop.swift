@@ -7,6 +7,9 @@ struct SceneBackdrop: View {
     var animate = true
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
+    @AppStorage("appearance.sceneDim") private var sceneDim = 0.08
+    @AppStorage("appearance.economyRendering") private var economy = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -26,7 +29,12 @@ struct SceneBackdrop: View {
             } else {
                 simpleBackdrop
             }
-        }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
+        }
+        .overlay { Color.black.opacity(min(max(sceneDim,0),0.4)).ignoresSafeArea().allowsHitTesting(false) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
     private var simpleBackdrop: some View {
         ZStack {
@@ -61,7 +69,7 @@ struct SceneBackdrop: View {
                     context.fill(Path(CGRect(x: 0, y: h * 0.81, width: w, height: 13)), with: .color(frame.opacity(0.62)))
                 }
             }
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !animate || scenePhase != .active)) { timeline in
+            TimelineView(.animation(minimumInterval: (lowPower || economy) ? 1.0 / 15.0 : 1.0 / 30.0, paused: reduceMotion || !animate || scenePhase != .active)) { timeline in
                 Canvas { ctx, size in
                     let time = (reduceMotion || !animate) ? 0 : timeline.date.timeIntervalSinceReferenceDate
                     let w = size.width, h = size.height
@@ -69,7 +77,7 @@ struct SceneBackdrop: View {
                         oceanRipples(ctx, size: size, time: time)
                         return
                     }
-                    let count = scene == .rain ? 123 : 94
+                    let count = (lowPower || economy) ? 56 : (scene == .rain ? 123 : 94)
                     for i in 0..<count {
                         let speed = scene == .rain ? 0.45 + unit(i * 7 + 5) * 0.63 : 0.04 + unit(i * 7 + 5) * 0.14
                         let v = (unit(i * 19 + 7) + time * speed).truncatingRemainder(dividingBy: 1)

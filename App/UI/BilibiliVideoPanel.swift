@@ -1,0 +1,221 @@
+import SwiftUI
+import WebKit
+import UIKit
+
+/// The user chooses a public, non-musical rain video; Bilibili supplies the official player.
+/// No downloading, removing controls, scraping stream addresses, or persistent login.
+struct BilibiliVideoPanel: View {
+    let reference: BilibiliVideoReference
+    var active: Bool
+    @State private var status: PlayerStatus = .loading
+    @State private var reload = UUID()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
+    enum PlayerStatus: Equatable { case loading, ready, failed }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14).fill(.black.opacity(0.64))
+                if active {
+                    BilibiliWebPlayer(reference: reference, autoplay: !reduceMotion, status: $status, reload: reload)
+                        .id(reduceMotion)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    if status == .loading {
+                        VStack(spacing: 7) {
+                            ProgressView()
+                            Text("正在连接 B 站播放器").font(.caption)
+                        }.padding(12).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .allowsHitTesting(false)
+                    }
+                    if status == .failed {
+                        VStack(spacing: 8) {
+                            Image(systemName: "wifi.slash").font(.title3)
+                            Text("播放器无法连接").font(.subheadline.weight(.medium))
+                            Button("重新加载") { status = .loading; reload = UUID() }.buttonStyle(.glass)
+                        }.padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
+                    }
+                } else {
+                    VStack(spacing: 5) {
+                        Image(systemName: "play.rectangle").font(.title2)
+                        Text("离开页面时停止加载视频").font(.caption)
+                    }.foregroundStyle(.secondary)
+                }
+            }.aspectRatio(16/9, contentMode: .fit)
+            HStack(spacing: 9) {
+                Label("B 站官方播放器 · 默认静音", systemImage: "play.rectangle")
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                Spacer()
+                Button { openURL(reference.webURL) } label: {
+                    Label("原视频", systemImage: "arrow.up.right")
+                        .font(.caption.weight(.medium))
+                }.buttonStyle(.plain)
+            }
+        }
+        .onChange(of: active) { _, now in if now { status = .loading; reload = UUID() } }
+    }
+}
+
+private struct BilibiliWebPlayer: UIViewRepresentable {
+    let reference: BilibiliVideoReference
+    var autoplay: Bool
+    @Binding var status: BilibiliVideoPanel.PlayerStatus
+    var reload: UUID
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        var parent: BilibiliWebPlayer
+        var currentURL: URL?
+        var token: UUID?
+        var timeout: Task<Void,Never>?
+        init(parent: BilibiliWebPlayer) { self.parent = parent }
+        func update(_ status: BilibiliVideoPanel.PlayerStatus) {
+            timeout?.cancel(); timeout = nil
+            Task { @MainActor [weak self] in self?.parent.status = status }
+        }
+        func watchTimeout() {
+            timeout?.cancel()
+            timeout = Task { @MainActor [weak self] in
+                try? await Task.sleep(for:.seconds(16))
+                guard !Task.isCancelled, let self, self.parent.status == .loading else { return }
+                self.parent.status = .failed
+            }
+        }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { update(.ready) }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { update(.failed) }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code != NSURLErrorCancelled { update(.failed) }
+        }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { update(.failed) }
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy)->Void) {
+            guard let url = action.request.url else { decisionHandler(.cancel); return }
+            if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
+            if url.scheme == "https", url.host == BilibiliVideoReference.playerHost {
+                decisionHandler(.allow)
+            } else {
+                if action.navigationType == .linkActivated, url.scheme == "https",
+                   let host = url.host, BilibiliVideoReference.webpageHosts.contains(host) {
+                    UIApplication.shared.open(url)
+                }
+                decisionHandler(.cancel)
+            }
+        }
+        func webView(_ webView: WKWebView, createWebViewWith config: WKWebViewConfiguration,
+                     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url=action.request.url, url.scheme=="https", let host=url.host,
+               BilibiliVideoReference.webpageHosts.contains(host) {
+                UIApplication.shared.open(url)
+            }
+            return nil
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(parent:self) }
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = autoplay ? [] : .all
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame:.zero,configuration:config)
+        view.isOpaque = false
+        view.backgroundColor = .black
+        view.scrollView.isScrollEnabled = false
+        view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        let url = reference.playerURL(autoplay:autoplay)
+        if context.coordinator.currentURL != url || context.coordinator.token != reload {
+            context.coordinator.currentURL = url
+            context.coordinator.token = reload
+            view.stopLoading()
+            view.load(URLRequest(url:url))
+            context.coordinator.watchTimeout()
+        }
+    }
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.timeout?.cancel()
+        uiView.stopLoading()
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+        // Remove the page, so no hidden stream is playing after dismissal.
+        uiView.loadHTMLString("",baseURL:nil)
+    }
+}
+
+struct BilibiliVideoPicker: View {
+    var existing: String
+    let apply: (BilibiliVideoReference)->Void
+    @State private var input = ""
+    @State private var error: String?
+    @State private var resolving = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("选择雨声视频") {
+                    Button {
+                        var c = URLComponents(string:"https://search.bilibili.com/all")!
+                        c.queryItems=[.init(name:"keyword",value:"雨声 雨林 助眠 无音乐")]
+                        if let url=c.url { openURL(url) }
+                    } label: { Label("去 B 站搜索无音乐雨声视频",systemImage:"magnifyingglass") }
+                    TextField("粘贴 BV 号、视频链接或 b23.tv 分享链接",text:$input,axis:.vertical)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().lineLimit(2...4)
+                    if let error { Text(error).font(.caption).foregroundStyle(.red) }
+                    if resolving { ProgressView("正在检查分享链接") }
+                }
+                Section("播放方式") {
+                    Text("视频由 B 站官方外链播放器联网加载。请选择允许站外播放的无音乐自然雨声视频；默认静音，系统允许时自动播放；减弱动态效果下需手动播放，环境声继续使用本应用。播放、暂停、清晰度、广告与限制由 B 站负责，不下载视频，不绕过会员、地区或版权限制。").font(.caption).foregroundStyle(.secondary)
+                    Link("B 站外链播放器使用说明",destination:URL(string:"https://player.bilibili.com/")!)
+                }
+            }.navigationTitle("B 站雨声视频")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button("应用") {
+                            let value=input
+                            resolving=true; error=nil
+                            Task {
+                                defer { resolving=false }
+                                if let chosen=await ShortBilibiliLink.resolve(value) { apply(chosen); dismiss() }
+                                else { error="无法识别链接。请检查分享地址，或粘贴完整的 BV 视频链接。" }
+                            }
+                        }.disabled(resolving || input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .onAppear { if input.isEmpty { input=existing } }
+        }
+    }
+}
+
+/// Resolve only a user-entered HTTPS b23.tv link, without opening the final video page or other hosts.
+private enum ShortBilibiliLink {
+    final class RedirectStopper: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?)->Void) { completionHandler(nil) }
+    }
+    static func resolve(_ text: String) async -> BilibiliVideoReference? {
+        if let direct=BilibiliVideoReference(text) { return direct }
+        guard text.count<=2048,
+            let range=text.range(of:#"https://b23\.tv/[A-Za-z0-9]+"#,options:.regularExpression),
+            var url=URL(string:String(text[range])) else { return nil }
+        let config=URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest=8; config.timeoutIntervalForResource=12
+        let session=URLSession(configuration:config,delegate:RedirectStopper(),delegateQueue:nil)
+        defer { session.invalidateAndCancel() }
+        for _ in 0..<3 {
+            guard url.scheme=="https", url.host=="b23.tv", url.user==nil, url.password==nil, url.port==nil else { return nil }
+            var request=URLRequest(url:url); request.httpMethod="HEAD"
+            guard let (_,response)=try? await session.data(for:request), let http=response as? HTTPURLResponse,
+                  (300..<400).contains(http.statusCode), let location=http.value(forHTTPHeaderField:"Location"),
+                  let target=URL(string:location,relativeTo:url)?.absoluteURL else { return nil }
+            if let final=BilibiliVideoReference(target.absoluteString) { return final }
+            url=target
+        }
+        return nil
+    }
+}

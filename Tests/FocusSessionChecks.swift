@@ -4,6 +4,23 @@ import Foundation
         guard actual == expected else { fatalError("\(message): got \(actual), expected \(expected)") }
     }
     static func main() throws {
+        let bv = "BV1B7411m7LV"
+        let direct = BilibiliVideoReference(bv)
+        assertEqual(direct?.bvid, bv, "Bilibili BV parsing")
+        assertEqual(direct?.page, 1, "default page")
+        let shared = BilibiliVideoReference("【无音乐雨声】 https://www.bilibili.com/video/\(bv)/?p=3&share_source=copy_web")
+        assertEqual(shared?.page, 3, "share link page")
+        assertEqual(shared?.embedURL.host, "player.bilibili.com", "official embed host")
+        let query=URLComponents(url:shared!.embedURL,resolvingAgainstBaseURL:false)!.queryItems!
+        assertEqual(query.first(where:{$0.name=="muted"})?.value, "1", "mute online video")
+        assertEqual(query.first(where:{$0.name=="autoplay"})?.value, "1", "authorized muted autoplay")
+        let motionQuery=URLComponents(url:shared!.playerURL(autoplay:false),resolvingAgainstBaseURL:false)!.queryItems!
+        assertEqual(motionQuery.first(where:{$0.name=="autoplay"})?.value, "0", "reduce motion prevents autoplay")
+        assertEqual(BilibiliVideoReference("https://bilibili.com.example.org/video/\(bv)"),nil,"reject lookalike host")
+        assertEqual(BilibiliVideoReference("https://www.bilibili.com@bad.example/video/\(bv)"),nil,"reject userinfo")
+        assertEqual(BilibiliVideoReference("http://www.bilibili.com/video/\(bv)"),nil,"secure video URL only")
+        assertEqual(BilibiliVideoReference("https://www.bilibili.com/video/\(bv)?p=0"),nil,"reject invalid page")
+        assertEqual(BilibiliVideoReference("short"),nil,"reject arbitrary content")
         let t = Date(timeIntervalSince1970: 1000)
         var s = FocusSession()
         assertEqual(s.displaySeconds(at: t), 1500, "default timer")

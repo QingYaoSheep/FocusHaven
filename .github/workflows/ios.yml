@@ -44,6 +44,7 @@ jobs:
         timeout-minutes: 12
         env:
           FOCUSHAVEN_SCENE_SMOKE: ${{ contains(github.event.head_commit.message, '[scenes]') }}
+          FOCUSHAVEN_IMMERSIVE_SMOKE: ${{ contains(github.event.head_commit.message, '[immersive]') }}
         run: bash Scripts/simulator-smoke.sh
       - uses: actions/upload-artifact@v4
         if: ${{ always() && steps.simulator.outcome != 'skipped' }}

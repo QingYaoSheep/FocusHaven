@@ -8,6 +8,9 @@ struct Dashboard: View {
     @Bindable var sound: AmbientSound
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
+    @AppStorage("rain.useBilibili") private var useBilibili = false
+    @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
+    @State private var showBilibiliPicker = false
     @State private var showVideoImporter = false
     @State private var importingVideo = false
     @State private var videoImportError: String?
@@ -26,6 +29,8 @@ struct Dashboard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var compact: Bool { horizontalSizeClass == .compact }
     private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
+    private var bilibiliReference: BilibiliVideoReference? { BilibiliVideoReference(bilibiliURL) }
+    private var showingBilibili: Bool { scene == .rain && useBilibili && bilibiliReference != nil }
     private var visibleTasks: [StudyTask] { store.visibleTasks(taskFilter) }
     private var doneCount: Int { visibleTasks.filter(\.isDone).count }
 
@@ -81,6 +86,9 @@ struct Dashboard: View {
             }
         }
         .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-immersive") { immersive = true }
+            #endif
             store.refreshLiveActivity()
             Task { await store.refreshNotificationSettings() }
         }
@@ -98,6 +106,7 @@ struct Dashboard: View {
                 Task {
                     do {
                         rainVideoFilename = try await RainVideoStorage.importMovie(from: url, replacing: previous)
+                        useBilibili = false
                         useRainVideo = true
                     } catch { videoImportError = error.localizedDescription }
                     importingVideo = false
@@ -110,6 +119,13 @@ struct Dashboard: View {
             Button("好", role: .cancel) { videoImportError = nil }
         } message: { Text(videoImportError ?? "") }
         .fullScreenCover(isPresented: $immersive) { ImmersiveView(store: store, sound: sound, scene: scene) }
+        .sheet(isPresented: $showBilibiliPicker) {
+            BilibiliVideoPicker(existing: bilibiliURL) { reference in
+                bilibiliURL = reference.webURL.absoluteString
+                useRainVideo = false
+                useBilibili = true
+            }.presentationDetents([.large])
+        }
         .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
         .sheet(item: $editedTask) { task in
             TaskEditor(task: task, save: { store.edit($0) })
@@ -270,21 +286,32 @@ struct Dashboard: View {
             }
             if scene == .rain {
                 HStack {
-                    Label(useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : "实时雨林 · 离线", systemImage: "viewfinder")
+                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : "实时雨林 · 离线"), systemImage: "viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     if importingVideo { ProgressView().scaleEffect(0.8) }
                     Menu {
-                        Button("实时渲染", systemImage: "leaf") { useRainVideo = false }
+                        Button("实时渲染", systemImage: "leaf") { useRainVideo = false; useBilibili = false }
                         if RainVideoStorage.url(for: rainVideoFilename) != nil {
-                            Button("已导入视频", systemImage: "play.rectangle") { useRainVideo = true }
+                            Button("已导入视频", systemImage: "play.rectangle") { useBilibili = false; useRainVideo = true }
                         }
-                        Button("导入雨林视频", systemImage: "folder") { showVideoImporter = true }
+                        Button("导入本地雨林视频", systemImage: "folder") { showVideoImporter = true }
+                        if bilibiliReference != nil {
+                            Button("已添加的 B 站视频",systemImage:"play.rectangle") { useRainVideo=false;useBilibili=true }
+                        }
+                        Button("选择 B 站雨声视频",systemImage:"link") { showBilibiliPicker = true }
                     } label: {
                         Label("背景模式", systemImage: "chevron.down").font(.caption.weight(.medium))
                     }.disabled(importingVideo).tint(scene.accent)
                 }
-                if !useRainVideo {
+                if showingBilibili, let reference = bilibiliReference {
+                    BilibiliVideoPanel(reference:reference,active:!immersive && scenePhase == .active)
+                    HStack {
+                        Button("更换视频") { showBilibiliPicker=true }.font(.caption)
+                        Spacer()
+                        Button("恢复离线背景") { useBilibili=false }.font(.caption)
+                    }.foregroundStyle(scene.accent)
+                } else if !useRainVideo {
                     Picker("雨量", selection: $rainIntensity) {
                         Text("细雨").tag(0); Text("稳雨").tag(1); Text("大雨").tag(2)
                     }.pickerStyle(.segmented).accessibilityLabel("实时渲染雨量")
@@ -447,6 +474,8 @@ struct TimerSettings: View {
     }
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("appearance.panelFrost") private var panelFrost = 0.42
+    @AppStorage("appearance.sceneDim") private var sceneDim = 0.08
+    @AppStorage("appearance.economyRendering") private var economyRendering = false
     var body: some View {
         NavigationStack {
             Form {
@@ -468,6 +497,12 @@ struct TimerSettings: View {
                     }
                     Text("雾化越低，雨林背景越清晰；启用系统增强对比度时自动增强可读性。")
                         .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Text("背景暗度")
+                        Slider(value:$sceneDim,in:0...0.40).accessibilityLabel("背景暗度")
+                    }
+                    Toggle("节能背景渲染",isOn:$economyRendering)
+                    Text("原生动态场景默认流畅渲染，节能模式降至 15 FPS；系统低电量和减弱动态效果同样生效。").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("锁屏与提醒") {
                     Toggle("锁屏 / 灵动岛实时计时", isOn: Binding(get: { store.liveActivityEnabled }, set: { store.liveActivityEnabled = $0 }))

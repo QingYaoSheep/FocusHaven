@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// A distraction-free timer over the very same animated scene and persisted session.
+/// A responsive, distraction-free timer. Online video remains an interactive official player;
+/// controls never cover its playback chrome. Native and local backgrounds stay edge-to-edge.
 struct ImmersiveView: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
@@ -8,97 +9,210 @@ struct ImmersiveView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("rain.useBilibili") private var useBilibili = false
+    @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
+    @State private var showChrome = true
+
+    private var online: BilibiliVideoReference? {
+        guard useBilibili, scene == .rain else { return nil }
+        return BilibiliVideoReference(bilibiliURL)
+    }
 
     var body: some View {
         GeometryReader { geometry in
+            let size=geometry.size
+            let landscape=size.width>size.height*1.15
             ZStack {
                 SceneBackdrop(scene: scene)
-                VStack(spacing: 12) {
-                    HStack {
-                        Button { dismiss() } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .font(.headline).frame(width: 48, height: 48)
-                        }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
-                        Spacer()
-                        Label(scene.title, systemImage: scene.symbol)
-                            .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
-                        Spacer()
-                        Button { sound.toggle(scene: scene) } label: {
-                            Image(systemName: sound.isAwaitingResume ? "speaker.badge.exclamationmark" : (sound.isPlaying ? "speaker.wave.2.fill" : "speaker.slash.fill"))
-                                .font(.headline).frame(width: 48, height: 48)
-                        }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
+                VStack(spacing:landscape ? 7:13) {
+                    header
+                    if let reference=online {
+                        onlineLayout(reference,size:size,landscape:landscape)
+                    } else {
+                        nativeLayout(size:size,landscape:landscape)
                     }
-                    Spacer(minLength: 8)
-                    TimelineView(.animation(minimumInterval: 0.1, paused: !store.session.isRunning || scenePhase != .active)) { timeline in
-                        let seconds = store.session.displaySeconds(at: timeline.date)
-                        VStack(spacing: 13) {
-                            if let task = store.selectedTask {
-                                Label(task.title, systemImage: "scope").font(.caption).foregroundStyle(scene.accent).lineLimit(1)
-                            }
-                            Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻" : store.session.phase.title) : store.session.mode.title)
-                                .font(.system(.headline, design: .rounded)).tracking(3).foregroundStyle(scene.accent)
-                            Text(format(seconds))
-                                .font(.system(size: min(148, min(geometry.size.width * 0.22, geometry.size.height * 0.27)), weight: .ultraLight, design: .rounded))
-                                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
-                                .contentTransition(.numericText())
-                                .shadow(color: .black.opacity(0.35), radius: 12)
-                            if store.session.mode != .stopwatch {
-                                Capsule().fill(.white.opacity(0.1))
-                                    .overlay(alignment: .leading) {
-                                        GeometryReader { bar in
-                                            Capsule().fill(scene.accent)
-                                                .frame(width: bar.size.width * store.session.progress(at: timeline.date))
-                                        }
-                                    }.frame(width: min(geometry.size.width * 0.52, 280), height: 4)
-                            }
-                            Text(store.completionMessage ?? (store.session.isRunning ? "保持平静，慢慢向前" : "准备好时再开始"))
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity)
-                            .accessibilityElement(children: .combine)
-                    }
-                    Spacer(minLength: 8)
-                    GlassEffectContainer(spacing: 16) {
-                        HStack(spacing: 16) {
-                            Button { store.toggleTimer() } label: {
-                                Label(store.session.isRunning ? "暂停" : "开始", systemImage: store.session.isRunning ? "pause.fill" : "play.fill")
-                                    .font(.headline).frame(width: 160, height: 48)
-                            }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
-                            Button { store.resetTimer() } label: {
-                                Image(systemName: "arrow.counterclockwise").frame(width: 48, height: 48)
-                            }.buttonStyle(.glass).accessibilityLabel("重置")
-                        }
-                    }
-                    if sound.isAwaitingResume {
-                        Text("环境音已暂停 · 点击扬声器可取消恢复").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if sound.isPlaying {
-                        HStack {
-                            Image(systemName: "speaker.fill").font(.caption)
-                            Slider(value: $sound.volume).tint(scene.accent).accessibilityLabel("环境音音量")
-                            Image(systemName: "speaker.wave.3.fill").font(.caption)
-                        }.foregroundStyle(.secondary).frame(maxWidth: 280).padding(.vertical, 8)
-                    }
-                    if store.session.mode == .pomodoro && store.session.phase != .focus {
-                        Button("跳过休息") { store.skipRest() }.font(.caption).foregroundStyle(scene.accent)
-                    }
-                    SleepTimerControl(sound: sound, scene: scene)
-                    Text("静屿 · 深呼吸").font(.caption).foregroundStyle(.secondary)
-                }.padding(.horizontal, 24).padding(.vertical, 20)
+                }
+                .padding(.horizontal,landscape ? 21:18)
+                .padding(.vertical,landscape ? 6:13)
+                .frame(maxWidth:1400,maxHeight:.infinity)
             }
         }
-        .task(id: scenePhase) {
+        .statusBarHidden(true)
+        .task(id:scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
-                store.tick(allowAutoAdvance: true)
-                try? await Task.sleep(for: .milliseconds(250))
+                store.tick(allowAutoAdvance:true)
+                try? await Task.sleep(for:.milliseconds(250))
             }
         }
-        .alert("环境音", isPresented: Binding(get: { sound.errorMessage != nil }, set: { if !$0 { sound.errorMessage = nil } })) {
-            Button("好", role: .cancel) { sound.errorMessage = nil }
-        } message: { Text(sound.errorMessage ?? "") }
+        .alert("环境音",isPresented:Binding(get:{sound.errorMessage != nil},set:{if !$0 {sound.errorMessage=nil}})) {
+            Button("好",role:.cancel) {sound.errorMessage=nil}
+        } message: {Text(sound.errorMessage ?? "")}
     }
 
-    private func format(_ seconds: Int) -> String {
-        seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) : String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    private var header: some View {
+        HStack(spacing:10) {
+            Button { dismiss() } label: {
+                Image(systemName:"arrow.down.right.and.arrow.up.left").font(.headline).frame(width:42,height:42)
+            }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
+            Spacer(minLength:2)
+            Label(online == nil ? scene.title : "B 站雨声",systemImage: online == nil ? scene.symbol:"play.rectangle")
+                .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1)
+            Spacer(minLength:2)
+            Button {
+                withAnimation(reduceMotion ? nil:.smooth(duration:0.25)) {showChrome.toggle()}
+            } label: {
+                Image(systemName:showChrome ? "eye.slash":"eye").font(.headline).frame(width:42,height:42)
+            }.buttonStyle(.glass).accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
+            if showChrome {
+                Button {sound.toggle(scene:scene)} label: {
+                    Image(systemName:sound.isAwaitingResume ? "speaker.badge.exclamationmark" :
+                            (sound.isPlaying ? "speaker.wave.2.fill":"speaker.slash.fill"))
+                        .font(.headline).frame(width:42,height:42)
+                }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
+            }
+        }
+    }
+
+    @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool) -> some View {
+        if landscape && showChrome {
+            HStack(alignment:.center,spacing:28) {
+                timerFace(maxFont:min(146,size.width*0.13,size.height*0.40))
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                VStack(spacing:8) {
+                    timerControls
+                    soundControls
+                    SleepTimerControl(sound:sound,scene:scene)
+                }.frame(maxWidth:min(310,size.width*0.42))
+            }.frame(maxHeight:.infinity)
+        } else {
+            Spacer(minLength:0)
+            timerFace(maxFont:min(164,size.width*(showChrome ? 0.23:0.27),size.height*0.31))
+            Spacer(minLength:0)
+            if showChrome {
+                ViewThatFits(in:.vertical) {
+                    VStack(spacing:13) {
+                        timerControls
+                        soundControls
+                        SleepTimerControl(sound:sound,scene:scene)
+                    }
+                    ScrollView { VStack(spacing:10) {
+                        timerControls
+                        soundControls
+                        SleepTimerControl(sound:sound,scene:scene)
+                    } }.frame(maxHeight:180).scrollIndicators(.hidden)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func onlineLayout(_ reference:BilibiliVideoReference,size:CGSize,landscape:Bool) -> some View {
+        if landscape {
+            HStack(alignment:.center,spacing:14) {
+                VStack(spacing:6) {
+                    BilibiliVideoPanel(reference:reference,active:scenePhase == .active)
+                    if showChrome { offlineButton }
+                }.frame(maxWidth:size.width*(showChrome ? 0.56:0.68),maxHeight:.infinity)
+                VStack(spacing:7) {
+                    Spacer(minLength:0)
+                    timerFace(maxFont:min(100,size.width*0.105,size.height*0.30))
+                    Spacer(minLength:0)
+                    if showChrome {
+                        timerControls
+                        if sound.isPlaying { soundControls }
+                        SleepTimerControl(sound:sound,scene:scene)
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
+        } else {
+            ScrollView {
+                VStack(spacing:14) {
+                    BilibiliVideoPanel(reference:reference,active:scenePhase == .active)
+                        .frame(maxWidth:950)
+                    if showChrome { offlineButton }
+                    timerFace(maxFont:min(112,size.width*0.22,size.height*0.18))
+                        .padding(.vertical,8)
+                    if showChrome {
+                        timerControls
+                        soundControls
+                        SleepTimerControl(sound:sound,scene:scene)
+                    }
+                }.frame(maxWidth:.infinity)
+            }.scrollIndicators(.hidden).defaultScrollAnchor(.center)
+        }
+    }
+    private var offlineButton: some View {
+        Button {useBilibili=false} label: {
+            Label("切回离线雨林",systemImage:"leaf").font(.caption.weight(.medium))
+        }.buttonStyle(.glass)
+    }
+
+    private func timerFace(maxFont:CGFloat) -> some View {
+        TimelineView(.animation(minimumInterval:0.25,paused:!store.session.isRunning || scenePhase != .active)) { timeline in
+            let seconds=store.session.displaySeconds(at:timeline.date)
+            VStack(spacing:9) {
+                if let task=store.selectedTask, showChrome {
+                    Label(task.title, systemImage:"scope").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
+                        .lineLimit(1)
+                }
+                Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻":store.session.phase.title):store.session.mode.title)
+                    .font(.system(.subheadline,design:.rounded).weight(.medium)).tracking(3).foregroundStyle(scene.accent)
+                Text(format(seconds))
+                    .font(.system(size:max(35,maxFont),weight:.ultraLight,design:.rounded))
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.50)
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil:.easeOut(duration:0.20),value:seconds)
+                    .shadow(color:.black.opacity(0.4),radius:12)
+                if store.session.mode != .stopwatch {
+                    Capsule().fill(.white.opacity(0.13))
+                        .overlay(alignment:.leading) {
+                            GeometryReader { bar in
+                                Capsule().fill(scene.accent).frame(width:bar.size.width*store.session.progress(at:timeline.date))
+                            }
+                        }.frame(maxWidth:260).frame(height:4)
+                        .accessibilityHidden(true)
+                }
+                if showChrome {
+                    Text(store.completionMessage ?? (store.session.isRunning ? "保持平静，慢慢向前":"准备好时再开始"))
+                        .font(.caption).foregroundStyle(.white.opacity(0.74)).lineLimit(2)
+                }
+            }.frame(maxWidth:.infinity)
+                .padding(.horizontal,8)
+                .accessibilityElement(children:.combine)
+        }
+    }
+
+    private var timerControls: some View {
+        GlassEffectContainer(spacing:10) {
+            HStack(spacing:10) {
+                Button {store.toggleTimer()} label: {
+                    Label(store.session.isRunning ? "暂停":"开始",systemImage:store.session.isRunning ? "pause.fill":"play.fill")
+                        .font(.headline).frame(maxWidth:168).frame(height:44)
+                }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
+                Button {store.resetTimer()} label: {
+                    Image(systemName:"arrow.counterclockwise").frame(width:44,height:44)
+                }.buttonStyle(.glass).accessibilityLabel("重置计时")
+                if store.session.mode == .pomodoro && store.session.phase != .focus {
+                    Button {store.skipRest()} label: {
+                        Image(systemName:"forward.end.fill").frame(width:44,height:44)
+                    }.buttonStyle(.glass).accessibilityLabel("跳过休息")
+                }
+            }.frame(maxWidth:320)
+        }
+    }
+    @ViewBuilder private var soundControls: some View {
+        if sound.isAwaitingResume {
+            Text("环境音暂停 · 点击扬声器可取消恢复").font(.caption).foregroundStyle(.secondary)
+        } else if sound.isPlaying {
+            HStack {
+                Image(systemName:"speaker.fill").font(.caption)
+                Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("环境音音量")
+                Image(systemName:"speaker.wave.3.fill").font(.caption)
+            }.foregroundStyle(.white.opacity(0.72)).frame(maxWidth:260)
+        }
+    }
+    private func format(_ seconds:Int)->String {
+        seconds>=3600 ? String(format:"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60):
+            String(format:"%02d:%02d",seconds/60,seconds%60)
     }
 }

@@ -6,6 +6,7 @@ struct ExtendedSceneRenderer: View {
     var animate = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
+    @AppStorage("appearance.economyRendering") private var economy = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
@@ -19,7 +20,7 @@ struct ExtendedSceneRenderer: View {
                 default: break
                 }
             }
-            TimelineView(.animation(minimumInterval: lowPower ? 1.0/15 : 1.0/30,
+            TimelineView(.animation(minimumInterval: (lowPower || economy) ? 1.0/15 : 1.0/30,
                                     paused: reduceMotion || !animate || phase != .active)) { timeline in
                 let time = reduceMotion || !animate ? 0 : timeline.date.timeIntervalSinceReferenceDate
                 Canvas { ctx, size in
@@ -84,7 +85,7 @@ struct ExtendedSceneRenderer: View {
     }
     private func windowDrops(_ ctx: GraphicsContext, _ size: CGSize, t: Double) {
         let w=size.width, h=size.height
-        for i in 0..<104 {
+        for i in 0..<((lowPower || economy) ? 56 : 104) {
             let speed = Double(0.04+rand(i*7)*0.14)
             let y = CGFloat((Double(rand(i*13))+t*speed).truncatingRemainder(dividingBy:1))*h*0.78
             let x=rand(i*27+2)*w

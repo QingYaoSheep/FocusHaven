@@ -8,6 +8,7 @@ struct RainforestRenderer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage("appearance.economyRendering") private var economy = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
@@ -45,6 +46,18 @@ struct RainforestRenderer: View {
                         trunk.addQuadCurve(to: CGPoint(x: x + width * 0.70, y: floor), control: CGPoint(x: x + width * 0.35 + bend, y: h * 0.32))
                         trunk.closeSubpath()
                         context.fill(trunk, with: .linearGradient(Gradient(colors: [tone, tone.opacity(0.8), .black.opacity(0.55)]), startPoint: CGPoint(x: x + width, y: top), endPoint: CGPoint(x: x - width, y: floor)))
+                        // Static bark seams and wet highlights are shaded once, not per frame.
+                        if layer >= 2 {
+                            for j in 0..<5 {
+                                let offset = (unit(seed*3+j*19)-0.5)*width*0.88
+                                var seam=Path()
+                                seam.move(to:CGPoint(x:x+bend*0.5+offset,y:top+h*0.09))
+                                seam.addQuadCurve(to:CGPoint(x:x+offset*0.85,y:floor-width*0.2),
+                                    control:CGPoint(x:x+bend*0.3+offset*1.12,y:(floor+top)*0.56))
+                                context.stroke(seam,with:.color(j%2==0 ? .black.opacity(0.15):Color(red:0.54,green:0.65,blue:0.51).opacity(0.075)),
+                                    style:StrokeStyle(lineWidth:max(0.5,width*0.025),lineCap:.round))
+                            }
+                        }
                         if layer > 1 {
                             // Buttress roots taper organically into the forest floor.
                             for r in 0..<3 {
@@ -116,7 +129,7 @@ struct RainforestRenderer: View {
                     }
                 }
             }
-            TimelineView(.animation(minimumInterval: lowPower ? 1.0/15 : 1.0/30, paused: paused)) { timeline in
+            TimelineView(.animation(minimumInterval: (lowPower || economy) ? 1.0/15 : 1.0/30, paused: paused)) { timeline in
                 Canvas { context, size in
                     let w = size.width, h = size.height
                     guard w > 0, h > 0 else { return }
@@ -148,17 +161,30 @@ struct RainforestRenderer: View {
                     }
                     // Three rain depths; near streaks are longer and more diffuse.
                     let target = [95, 170, 260][max(0,min(2,intensity))]
-                    let count = lowPower ? target/2 : target
+                    let count = (lowPower || economy) ? target/2 : target
+                    // Batch by depth: 8 Canvas strokes rather than 2 per particle.
+                    var tails = Array(repeating:Path(),count:4)
+                    var tips = Array(repeating:Path(),count:4)
                     for i in 0..<count {
                         let depth = unit(i*17+13)
                         let speed = 0.22 + depth*0.88
                         let y = (unit(i*19+3)+t*speed).truncatingRemainder(dividingBy:1)*h
-                        let x = (unit(i*37+5)+t*(0.026+depth*0.02)).truncatingRemainder(dividingBy:1)*w
-                        let length = 4 + depth*27
-                        var p = Path()
-                        p.move(to:CGPoint(x:x,y:y))
-                        p.addLine(to:CGPoint(x:x-length*0.15,y:y+length))
-                        context.stroke(p,with:.color(Color(red:0.78,green:0.92,blue:0.89).opacity(0.04+depth*0.31)),style:StrokeStyle(lineWidth:0.45+depth*0.7,lineCap:.round))
+                        let drift = unit(i*37+5)-t*(0.020+depth*0.024)
+                        let x = (drift-floor(drift))*w
+                        let length = 3 + depth*24
+                        // A dimmer top and brighter falling tip give depth without harsh straight bars.
+                        let slant=length*(0.12+unit(i*7)*0.11)
+                        let a=CGPoint(x:x,y:y), b=CGPoint(x:x-slant*0.58,y:y+length*0.58)
+                        let c=CGPoint(x:x-slant,y:y+length)
+                        let bucket=min(3,Int(depth*4))
+                        tails[bucket].move(to:a);tails[bucket].addLine(to:b)
+                        tips[bucket].move(to:b);tips[bucket].addLine(to:c)
+                    }
+                    let tint=Color(red:0.78,green:0.92,blue:0.89)
+                    for bucket in 0..<4 {
+                        let depth=(Double(bucket)+0.5)/4
+                        context.stroke(tails[bucket],with:.color(tint.opacity(0.025+depth*0.10)),style:StrokeStyle(lineWidth:0.35+depth*0.53,lineCap:.round))
+                        context.stroke(tips[bucket],with:.color(tint.opacity(0.055+depth*0.22)),style:StrokeStyle(lineWidth:0.42+depth*0.60,lineCap:.round))
                     }
                 }
             }
