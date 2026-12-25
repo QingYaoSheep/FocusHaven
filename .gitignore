@@ -9,4 +9,6 @@ xcuserdata/
 App/Resources/*.wav
 App/Resources/*.m4a
 .audio-cache/
+.photo-cache/
+App/Resources/photo-*.jpg
 App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png

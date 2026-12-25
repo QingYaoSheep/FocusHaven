@@ -9,6 +9,7 @@ struct Dashboard: View {
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
     @AppStorage("rain.useBilibili") private var useBilibili = false
+    @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @State private var showBilibiliPicker = false
     @State private var showVideoImporter = false
@@ -38,7 +39,7 @@ struct Dashboard: View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 760
             ZStack {
-                SceneBackdrop(scene: scene, animate: !immersive)
+                if !immersive { SceneBackdrop(scene:scene) } else { Color.black.ignoresSafeArea() }
                 VStack(spacing: 7) {
                 ScrollView {
                     VStack(spacing: wide ? 24 : 12) {
@@ -70,11 +71,13 @@ struct Dashboard: View {
                 .scrollDismissesKeyboard(.interactively)
                 .scrollIndicators(.hidden)
                 .clipped()
-                NowPlayingBar()
-                    .padding(.horizontal, wide ? 34 : 16)
-                    .padding(.bottom, 4)
-                    .frame(maxWidth: 1240)
-                    .frame(maxWidth: .infinity)
+                if !immersive {
+                    NowPlayingBar()
+                        .padding(.horizontal, wide ? 34 : 16)
+                        .padding(.bottom, 4)
+                        .frame(maxWidth: 1240)
+                        .frame(maxWidth: .infinity)
+                }
                 }
             }
         }
@@ -286,12 +289,13 @@ struct Dashboard: View {
             }
             if scene == .rain {
                 HStack {
-                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : "实时雨林 · 离线"), systemImage: "viewfinder")
+                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? "摄影雨林 · 实时天气" : "原生绘制 · 离线")), systemImage: "viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     if importingVideo { ProgressView().scaleEffect(0.8) }
                     Menu {
-                        Button("实时渲染", systemImage: "leaf") { useRainVideo = false; useBilibili = false }
+                        Button("摄影质感 · 实时天气",systemImage:"camera.aperture") { photoScenes=true;useRainVideo=false;useBilibili=false }
+                        Button("原生绘制 · 实时雨林",systemImage:"leaf") { photoScenes=false;useRainVideo=false;useBilibili=false }
                         if RainVideoStorage.url(for: rainVideoFilename) != nil {
                             Button("已导入视频", systemImage: "play.rectangle") { useBilibili = false; useRainVideo = true }
                         }
@@ -474,7 +478,8 @@ struct TimerSettings: View {
     }
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("appearance.panelFrost") private var panelFrost = 0.42
-    @AppStorage("appearance.sceneDim") private var sceneDim = 0.08
+    @AppStorage("appearance.sceneDim") private var sceneDim = 0.05
+    @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.economyRendering") private var economyRendering = false
     var body: some View {
         NavigationStack {
@@ -501,6 +506,8 @@ struct TimerSettings: View {
                         Text("背景暗度")
                         Slider(value:$sceneDim,in:0...0.40).accessibilityLabel("背景暗度")
                     }
+                    Toggle("摄影质感背景",isOn:$photoScenes)
+                    Text("采用经过许可的真实摄影与 HDRI 雨林，设备实时绘制天气和光影。关闭后使用原生插画背景。").font(.caption).foregroundStyle(.secondary)
                     Toggle("节能背景渲染",isOn:$economyRendering)
                     Text("原生动态场景默认流畅渲染，节能模式降至 15 FPS；系统低电量和减弱动态效果同样生效。").font(.caption).foregroundStyle(.secondary)
                 }
@@ -527,6 +534,7 @@ struct TimerSettings: View {
                 Section("数据管理") {
                     NavigationLink("学习数据备份与导出") { DataToolsView(store: store) }
                     NavigationLink("环境音来源与音质") { SoundCreditsView() }
+                    NavigationLink("摄影背景来源与许可") { PhotoCreditsView() }
                 }
                 Section { Text(draft.requiresTimerReset(comparedTo: store.session) ? "更改计时时长或组轮数会重置当前计时。" : "未更改计时时长，保存不会重置当前计时。").font(.caption).foregroundStyle(.secondary) }
             }.navigationTitle("计时设置")

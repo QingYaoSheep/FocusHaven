@@ -7,7 +7,8 @@ struct SceneBackdrop: View {
     var animate = true
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
-    @AppStorage("appearance.sceneDim") private var sceneDim = 0.08
+    @AppStorage("appearance.sceneDim") private var sceneDim = 0.05
+    @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.economyRendering") private var economy = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -21,9 +22,13 @@ struct SceneBackdrop: View {
                         RainVideoBackdrop(url: url, playing: animate && !reduceMotion && scenePhase == .active)
                         LinearGradient(colors: [.black.opacity(0.20), .black.opacity(0.24), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
                     }
+                } else if photoScenes {
+                    PhotographicSceneRenderer(scene:scene,animate:animate)
                 } else {
                     RainforestRenderer(animate: animate)
                 }
+            } else if photoScenes {
+                PhotographicSceneRenderer(scene:scene,animate:animate)
             } else if scene == .window || scene == .creek || scene == .fireplace {
                 ExtendedSceneRenderer(scene: scene, animate: animate)
             } else {

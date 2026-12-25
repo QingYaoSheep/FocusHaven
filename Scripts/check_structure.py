@@ -15,7 +15,7 @@ for source in (root/'App').rglob('*.swift'):
 for source in (root/'Widgets').rglob('*.swift'):
     assert f'path = "{source.relative_to(root).as_posix()}";' in project
 assert 'Embed App Extensions' in project and 'FocusHavenWidgets.appex' in project
-for asset in ('Widgets/Info.plist','App/Resources/Assets.xcassets','App/Resources/AUDIO_CREDITS.txt','App/Info.plist')+tuple('App/Resources/'+name+'.m4a' for name in ('rainforest','snowwind','oceanwaves','windowrain','forestcreek','fireplace')):
+for asset in ('Widgets/Info.plist','App/Resources/Assets.xcassets','App/Resources/AUDIO_CREDITS.txt','App/Resources/PHOTO_CREDITS.txt','App/Resources/photo-rain-pano.jpg','App/Info.plist')+tuple('App/Resources/'+name+'.m4a' for name in ('rainforest','snowwind','oceanwaves','windowrain','forestcreek','fireplace'))+tuple(f'App/Resources/photo-{scene}-{kind}.jpg' for scene in ('rain','window','snow','ocean','creek','fireplace') for kind in ('portrait','landscape')):
     assert (root/asset).exists() and f'path = "{asset}";' in project
 scheme=ET.parse(root/'FocusHaven.xcodeproj/xcshareddata/xcschemes/FocusHaven.xcscheme')
 for ref in scheme.getroot().iter('BuildableReference'):
@@ -31,6 +31,8 @@ for p in (root/'App/Resources/Assets.xcassets').rglob('Contents.json'):
 im=Image.open(root/'App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png')
 assert im.size == (1024,1024) and im.mode == 'RGB'
 subprocess.run([sys.executable,str(root/'Scripts/generate_audio_assets.py'),'--verify'],check=True)
+subprocess.run([sys.executable,str(root/'Scripts/generate_photo_assets.py'),'--verify'],check=True)
+assert 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG"' in project
 workflow=yaml.load((root/'.github/workflows/ios.yml').read_text(),Loader=yaml.BaseLoader)
 assert workflow['jobs']['build']['runs-on']=='xcode-27'
 assert 'workflow_dispatch' in workflow['on']

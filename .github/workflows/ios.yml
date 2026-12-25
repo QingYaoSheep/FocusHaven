@@ -24,6 +24,11 @@ jobs:
         with:
           path: App/Resources/*.m4a
           key: focushaven-alac-v1-${{ hashFiles('Scripts/generate_audio_assets.py', 'App/Resources/AUDIO_CREDITS.txt') }}
+      - name: Cache credited photographic backgrounds
+        uses: actions/cache@v4
+        with:
+          path: App/Resources/photo-*.jpg
+          key: focushaven-photo-v1-${{ hashFiles('Scripts/generate_photo_assets.py', 'App/Resources/PHOTO_CREDITS.txt') }}
       - name: Generate verified local assets
         run: |
           python -m pip install -r Scripts/requirements-assets.txt

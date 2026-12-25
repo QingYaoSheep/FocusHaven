@@ -31,6 +31,10 @@ struct ImmersiveView: View {
                     } else {
                         nativeLayout(size:size,landscape:landscape)
                     }
+                    if showChrome {
+                        NowPlayingBar(immersive:true)
+                            .frame(maxWidth:landscape ? 580:500)
+                    }
                 }
                 .padding(.horizontal,landscape ? 21:18)
                 .padding(.vertical,landscape ? 6:13)
@@ -77,7 +81,7 @@ struct ImmersiveView: View {
     @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool) -> some View {
         if landscape && showChrome {
             HStack(alignment:.center,spacing:28) {
-                timerFace(maxFont:min(146,size.width*0.13,size.height*0.40))
+                timerFace(maxFont:min(146,size.width*0.13,size.height*0.32))
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
                 VStack(spacing:8) {
                     timerControls

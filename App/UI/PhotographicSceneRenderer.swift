@@ -1,0 +1,192 @@
+import SwiftUI
+import UIKit
+
+/// Cinematic photography/HDRI with original real-time optical weather layers.
+/// Only lightweight Canvas paths and the rain panorama camera animate; baked
+/// photographs preserve detail, and Reduce Motion/low-power are respected.
+struct PhotographicSceneRenderer: View {
+    let scene: AmbientScene
+    var animate = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("appearance.economyRendering") private var economy = false
+    @AppStorage("rain.intensity") private var intensity = 1
+    @State private var lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size=geometry.size
+            let portrait=size.height>size.width
+            let playing=animate && !reduceMotion && phase == .active
+            let efficient=lowPower || economy
+            let name="photo-\(scene.rawValue)-\(portrait ? "portrait":"landscape")"
+            ZStack {
+                if let picture=PhotoBackplateCache.image(named:name) {
+                    // A small baked plate is also a reliable fallback for Metal on the simulator.
+                    Image(uiImage:picture).resizable().scaledToFill()
+                        .frame(width:size.width,height:size.height).clipped()
+                    if scene == .rain {
+                        RainPanoramaView(playing:playing,economy:efficient)
+                            .frame(width:size.width,height:size.height).clipped()
+                    }
+                } else {
+                    // Keep the app usable even if an installation has a missing resource.
+                    fallback
+                }
+                TimelineView(.animation(minimumInterval:efficient ? 1.0/15:1.0/30,paused:!playing)) { timeline in
+                    let t=playing ? timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:3600):0
+                    Canvas { ctx, canvas in
+                        guard canvas.width>0,canvas.height>0 else { return }
+                        switch scene {
+                        case .rain: rain(ctx,canvas,t,efficient)
+                        case .window: waterOnGlass(ctx,canvas,t,efficient)
+                        case .snow: snowfall(ctx,canvas,t,efficient)
+                        case .ocean: shimmer(ctx,canvas,t,creek:false,efficient)
+                        case .creek: shimmer(ctx,canvas,t,creek:true,efficient)
+                        case .fireplace: firelight(ctx,canvas,t,efficient)
+                        }
+                    }
+                }
+                // Layered ambient lighting and readable text without flattening the whole image.
+                LinearGradient(colors:[.black.opacity(0.20),.clear,.black.opacity(0.41)],startPoint:.top,endPoint:.bottom)
+                RadialGradient(colors:[.clear,.black.opacity(0.22)],center:.center,startRadius:min(size.width,size.height)*0.22,endRadius:max(size.width,size.height)*0.70)
+            }.frame(width:size.width,height:size.height).clipped()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .accessibilityHidden(true).allowsHitTesting(false)
+    }
+
+    @ViewBuilder private var fallback: some View {
+        if scene == .rain { RainforestRenderer(animate:animate) }
+        else { LinearGradient(colors:[scene.accent.opacity(0.25),.black],startPoint:.top,endPoint:.bottom) }
+    }
+    private func rand(_ i:Int)->CGFloat {
+        let n=sin(Double(i)*12.9898+78.233)*43758.5453
+        return CGFloat(n-floor(n))
+    }
+    private func wrap(_ n:Double)->CGFloat { CGFloat(n-floor(n)) }
+    private func glow(_ ctx:GraphicsContext,center:CGPoint,radius:CGFloat,color:Color) {
+        let bounds=CGRect(x:center.x-radius,y:center.y-radius,width:radius*2,height:radius*2)
+        ctx.fill(Path(ellipseIn:bounds),with:.radialGradient(Gradient(colors:[color,.clear]),
+            center:center,startRadius:0,endRadius:radius))
+    }
+    private func rain(_ ctx:GraphicsContext,_ size:CGSize,_ t:Double,_ efficient:Bool) {
+        let w=size.width,h=size.height
+        // Two slowly changing diffuse atmospheric light sheets, not opaque gray fog bars.
+        for i in 0..<2 {
+            let x=w*(0.36+CGFloat(i)*0.25+CGFloat(sin(t*0.045+Double(i)))*0.09)
+            let y=h*(0.32+CGFloat(i)*0.19)
+            glow(ctx,center:CGPoint(x:x,y:y),radius:max(w,h)*0.60,color:Color(red:0.62,green:0.80,blue:0.73).opacity(0.052))
+        }
+        let target=[115,220,330][min(max(0,intensity),2)]
+        let count=efficient ? target/2:target
+        var tails=Array(repeating:Path(),count:4)
+        var tips=Array(repeating:Path(),count:4)
+        for i in 0..<count {
+            let depth=rand(i*11+27)
+            let x=wrap(Double(rand(i*21))-t*(0.018+Double(depth)*0.051))*w
+            let y=wrap(Double(rand(i*47))+t*(0.32+Double(depth)*1.05))*h
+            let length=4+depth*28
+            let slant=length*(0.17+rand(i*7)*0.11)
+            let a=CGPoint(x:x,y:y),b=CGPoint(x:x-slant*0.56,y:y+length*0.56),c=CGPoint(x:x-slant,y:y+length)
+            let bucket=min(3,Int(depth*4))
+            tails[bucket].move(to:a);tails[bucket].addLine(to:b)
+            tips[bucket].move(to:b);tips[bucket].addLine(to:c)
+        }
+        let tint=Color(red:0.77,green:0.91,blue:0.87)
+        for i in 0..<4 {
+            let d=(Double(i)+0.5)/4
+            ctx.stroke(tails[i],with:.color(tint.opacity(0.022+d*0.070)),style:StrokeStyle(lineWidth:0.30+d*0.52,lineCap:.round))
+            ctx.stroke(tips[i],with:.color(tint.opacity(0.052+d*0.17)),style:StrokeStyle(lineWidth:0.36+d*0.53,lineCap:.round))
+        }
+        // Low, scattered specular rain highlights; keep the true trail texture visible.
+        for i in 0..<(efficient ? 7:13) {
+            let p=wrap(Double(rand(i*19))+t*(0.14+Double(rand(i*17))*0.16))
+            let y=h*(0.69+rand(i*43)*0.27), x=w*(0.36+rand(i*37)*0.31)
+            let d=3+p*14
+            let rim=Path(ellipseIn:CGRect(x:x-d/2,y:y,width:d,height:d*0.19))
+            ctx.stroke(rim,with:.color(tint.opacity(Double(1-p)*0.075)),lineWidth:0.6)
+        }
+    }
+    private func waterOnGlass(_ ctx:GraphicsContext,_ size:CGSize,_ t:Double,_ efficient:Bool) {
+        let w=size.width,h=size.height
+        glow(ctx,center:CGPoint(x:w*0.62,y:h*0.69),radius:max(w,h)*0.55,
+             color:.orange.opacity(0.025+0.012*(0.5+0.5*sin(t*0.15))))
+        for i in 0..<(efficient ? 12:25) {
+            let y=wrap(Double(rand(i*47))+t*(0.022+Double(rand(i*7))*0.085))*h
+            let x=rand(i*17+3)*w, len=8+rand(i*37)*35
+            var trail=Path()
+            trail.move(to:CGPoint(x:x,y:y))
+            trail.addQuadCurve(to:CGPoint(x:x+1.5,y:y+len),control:CGPoint(x:x-2,y:y+len*0.54))
+            ctx.stroke(trail,with:.color(.white.opacity(0.04+Double(rand(i))*0.09)),style:StrokeStyle(lineWidth:0.7,lineCap:.round))
+            let drop=CGRect(x:x,y:y+len,width:2+rand(i*3),height:3+rand(i*3)*2)
+            ctx.fill(Path(ellipseIn:drop),with:.color(.white.opacity(0.12)))
+        }
+    }
+    private func snowfall(_ ctx:GraphicsContext,_ size:CGSize,_ t:Double,_ efficient:Bool) {
+        let w=size.width,h=size.height
+        // Warm window sill gradient frames the genuine snowy, lantern-lit evening.
+        let sill=CGRect(x:0,y:h*0.94,width:w,height:h*0.06)
+        ctx.fill(Path(sill),with:.linearGradient(Gradient(colors:[Color(red:0.18,green:0.10,blue:0.065).opacity(0.58),.black.opacity(0.82)]),startPoint:CGPoint(x:0,y:sill.minY),endPoint:CGPoint(x:0,y:sill.maxY)))
+        for i in 0..<(efficient ? 66:120) {
+            let depth=rand(i*13+8)
+            let y=wrap(Double(rand(i*43))+t*(0.022+Double(depth)*0.14))*h
+            let x=wrap(Double(rand(i*23))+sin(t*0.36+Double(i))*0.021+t*0.012)*w
+            let r=0.7+depth*3.8
+            let rect=CGRect(x:x-r/2,y:y-r/2,width:r,height:r)
+            ctx.fill(Path(ellipseIn:rect),with:.color(.white.opacity(0.10+Double(depth)*0.36)))
+        }
+    }
+    private func shimmer(_ ctx:GraphicsContext,_ size:CGSize,_ t:Double,creek:Bool,_ efficient:Bool) {
+        let w=size.width,h=size.height
+        let count=efficient ? 14:30
+        var glints=Array(repeating:Path(),count:3)
+        for i in 0..<count {
+            let p=wrap(Double(rand(i*11))+t*(creek ? 0.085:0.033))
+            let y=h*((creek ? 0.47:0.57)+p*(creek ? 0.52:0.36))
+            let span=(creek ? 0.18+0.32*p:0.78)
+            let x=w*(0.5+(rand(i*17)-0.5)*span)
+            let length=w*(0.012+rand(i*23)*0.055)*(0.3+0.7*p)
+            let bucket=min(2,Int(rand(i*7)*3))
+            glints[bucket].move(to:CGPoint(x:x-length/2,y:y))
+            glints[bucket].addQuadCurve(to:CGPoint(x:x+length/2,y:y+0.8),control:CGPoint(x:x,y:y-1.2))
+        }
+        for i in 0..<3 {
+            ctx.stroke(glints[i],with:.color(scene.accent.opacity(0.028+Double(i)*0.025)),style:StrokeStyle(lineWidth:0.5+Double(i)*0.22,lineCap:.round))
+        }
+        if creek {
+            glow(ctx,center:CGPoint(x:w*0.47,y:h*0.35),radius:w*0.65,color:scene.accent.opacity(0.035))
+        }
+    }
+    private func firelight(_ ctx:GraphicsContext,_ size:CGSize,_ t:Double,_ efficient:Bool) {
+        let w=size.width,h=size.height
+        let flutter=0.055+0.025*sin(t*2.1)+0.015*sin(t*4.3+1)
+        glow(ctx,center:CGPoint(x:w*0.52,y:h*0.64),radius:max(w,h)*0.60,color:.orange.opacity(max(0.02,flutter)))
+        for i in 0..<(efficient ? 12:25) {
+            let v=wrap(Double(rand(i*31))+t*(0.04+Double(rand(i*7))*0.15))
+            let x=w*(0.42+rand(i*17)*0.22)+CGFloat(sin(t+Double(i)))*v*12
+            let y=h*(0.84-v*0.59)
+            let r=0.6+rand(i*3)*1.8
+            let alpha=(1-v)*0.46
+            glow(ctx,center:CGPoint(x:x,y:y),radius:r*4,color:.orange.opacity(Double(alpha)*0.30))
+            ctx.fill(Path(ellipseIn:CGRect(x:x,y:y,width:r,height:r)),with:.color(Color(red:1,green:0.73,blue:0.38).opacity(Double(alpha))))
+        }
+    }
+}
+
+
+@MainActor private enum PhotoBackplateCache {
+    private static let cache: NSCache<NSString,UIImage> = {
+        let c=NSCache<NSString,UIImage>(); c.countLimit=3; c.totalCostLimit=56*1024*1024
+        return c
+    }()
+    static func image(named name:String)->UIImage? {
+        if let existing=cache.object(forKey:name as NSString) {return existing}
+        guard let url=Bundle.main.url(forResource:name,withExtension:"jpg"),let image=UIImage(contentsOfFile:url.path) else{return nil}
+        let cost=(image.cgImage?.width ?? 1440)*(image.cgImage?.height ?? 2700)*4
+        cache.setObject(image,forKey:name as NSString,cost:cost)
+        return image
+    }
+}

@@ -39,6 +39,7 @@ private struct MusicCover: View {
 }
 
 struct NowPlayingBar: View {
+    var immersive = false
     @State private var authorization = MusicAuthorization.currentStatus
     @State private var queue = SystemMusicPlayer.shared.queue
     @State private var state = SystemMusicPlayer.shared.state
@@ -51,7 +52,7 @@ struct NowPlayingBar: View {
     private let player = SystemMusicPlayer.shared
 
     private var compact: Bool { horizontalSizeClass == .compact }
-    private var coverSize: CGFloat { compact ? 44 : 52 }
+    private var coverSize: CGFloat { immersive ? 38 : (compact ? 44 : 52) }
     private var entry: MusicPlayer.Queue.Entry? { authorization == .authorized ? queue.currentEntry : nil }
 
     var body: some View {
@@ -63,9 +64,11 @@ struct NowPlayingBar: View {
                     HStack(spacing: compact ? 10 : 13) {
                         MusicCover(artwork: entry?.artwork, size: coverSize)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("APPLE MUSIC")
-                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                .tracking(1.6).foregroundStyle(.white.opacity(0.55))
+                            if !immersive {
+                                Text("APPLE MUSIC")
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                    .tracking(1.6).foregroundStyle(.white.opacity(0.55))
+                            }
                             if authorization == .authorized {
                                 Text(entry?.title ?? "尚未播放歌曲").font(.subheadline.bold()).lineLimit(1)
                                 Text(entry?.subtitle ?? "在 Apple Music 开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -79,7 +82,7 @@ struct NowPlayingBar: View {
                 }.buttonStyle(.plain).disabled(authorization != .authorized)
                     .accessibilityHint(authorization == .authorized ? "打开完整播放界面" : "")
                 if authorization == .authorized, entry != nil {
-                    if !compact {
+                    if !compact && !immersive {
                         Button { Task { await skip(previous: true) } } label: {
                             Image(systemName: "backward.end.fill").frame(width: 38, height: 44)
                         }.buttonStyle(.plain).accessibilityLabel("上一首")
@@ -108,7 +111,7 @@ struct NowPlayingBar: View {
                     }.buttonStyle(.glass)
                 }
             }
-            if let entry, let duration = trackDuration(entry) {
+            if !immersive, let entry, let duration = trackDuration(entry) {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
                         ProgressView(value: progress.fraction).tint(.white.opacity(0.80))
@@ -118,7 +121,7 @@ struct NowPlayingBar: View {
                 }
             }
         }
-        .padding(compact ? 10 : 13).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+        .padding(immersive ? 8 : (compact ? 10 : 13)).glassEffect(.regular, in: RoundedRectangle(cornerRadius:immersive ? 20:24))
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { authorization = MusicAuthorization.currentStatus }
         }
