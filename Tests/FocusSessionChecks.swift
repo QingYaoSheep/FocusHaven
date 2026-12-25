@@ -75,6 +75,24 @@ import Foundation
         assertEqual(sleep.gain(at: midnight.addingTimeInterval(61)), 0, "silence after expiry")
         sleep.cancel()
         assertEqual(sleep.gain(at: midnight.addingTimeInterval(61)), 1, "cancelling resets gain")
-        print("FocusSession and SleepTimer checks passed")
+        var assignment = StudyTask(title: "物理作业")
+        assertEqual(TaskFilter.today.includes(assignment, on: midnight, calendar: calendar), true, "undated task visible")
+        assignment.dueDate = midnight.addingTimeInterval(-86400)
+        assignment.subject = .physics
+        assignment.important = true
+        assertEqual(assignment.isOverdue(on: midnight, calendar: calendar), true, "overdue task")
+        assertEqual(TaskFilter.today.includes(assignment, on: midnight, calendar: calendar), true, "overdue task included")
+        assignment.toggleCompletion(at: midnight)
+        assertEqual(assignment.isOverdue(on: midnight, calendar: calendar), false, "done task not overdue")
+        assertEqual(TaskFilter.today.includes(assignment, on: midnight, calendar: calendar), true, "today completed retained")
+        assertEqual(TaskFilter.today.includes(assignment, on: midnight.addingTimeInterval(86400), calendar: calendar), false, "older completion not in today")
+        assignment.toggleCompletion(at: midnight)
+        assignment.dueDate = midnight.addingTimeInterval(86400)
+        assertEqual(TaskFilter.upcoming.includes(assignment, on: midnight, calendar: calendar), true, "future deadline")
+        assertEqual(TaskFilter.today.includes(assignment, on: midnight, calendar: calendar), false, "future not today")
+        let assignmentData = try JSONEncoder().encode(assignment)
+        let assignmentDecoded = try JSONDecoder().decode(StudyTask.self, from: assignmentData)
+        assertEqual(assignmentDecoded, assignment, "task metadata persistence")
+        print("FocusSession, SleepTimer and StudyTask checks passed")
     }
 }

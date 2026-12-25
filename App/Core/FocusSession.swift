@@ -145,9 +145,50 @@ struct FocusSession: Codable, Equatable {
     }
 }
 
+enum StudySubject: String, Codable, CaseIterable, Identifiable {
+    case chinese = "语文", math = "数学", english = "英语", physics = "物理", chemistry = "化学"
+    case biology = "生物", history = "历史", politics = "政治", geography = "地理", other = "其他"
+    var id: Self { self }
+}
+
+enum TaskFilter: String, CaseIterable, Identifiable {
+    case today = "今日", upcoming = "未来", all = "全部"
+    var id: Self { self }
+    func includes(_ task: StudyTask, on now: Date, calendar: Calendar = .current) -> Bool {
+        let start = calendar.startOfDay(for: now)
+        switch self {
+        case .all: return true
+        case .upcoming:
+            guard let due = task.dueDate else { return false }
+            return calendar.startOfDay(for: due) > start
+        case .today:
+            // Completed older dated tasks belong in All, not today's progress.
+            if task.isDone, let completed = task.completedAt,
+               !calendar.isDate(completed, inSameDayAs: now) { return false }
+            guard let due = task.dueDate else { return true }
+            return calendar.startOfDay(for: due) <= start
+        }
+    }
+}
+
 struct StudyTask: Identifiable, Codable, Equatable {
     var id = UUID()
     var title: String
     var isDone = false
     var createdAt = Date()
+    // Optional values support migrating earlier versions without losing tasks.
+    var dueDate: Date?
+    var subject: StudySubject?
+    var important: Bool?
+    var notes: String?
+    var completedAt: Date?
+
+    func isOverdue(on now: Date = .now, calendar: Calendar = .current) -> Bool {
+        guard !isDone, let dueDate else { return false }
+        return calendar.startOfDay(for: dueDate) < calendar.startOfDay(for: now)
+    }
+    mutating func toggleCompletion(at now: Date = .now) {
+        isDone.toggle()
+        completedAt = isDone ? now : nil
+    }
 }

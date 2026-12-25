@@ -26,6 +26,17 @@ import UserNotifications
         guard !cleaned.isEmpty, let index = tasks.firstIndex(where: { $0.id == id }) else { return }
         tasks[index].title = String(cleaned.prefix(160))
     }
+    func edit(_ edited: StudyTask) {
+        guard let i = tasks.firstIndex(where: { $0.id == edited.id }) else { return }
+        let title = edited.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        tasks[i].title = String(title.prefix(160))
+        tasks[i].subject = edited.subject
+        tasks[i].dueDate = edited.dueDate.map { Calendar.current.startOfDay(for: $0) }
+        tasks[i].important = edited.important
+        let notes = edited.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        tasks[i].notes = notes.isEmpty ? nil : String(notes.prefix(500))
+    }
     func moveToTop(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }), index != 0 else { return }
         let task = tasks.remove(at: index)
@@ -33,10 +44,15 @@ import UserNotifications
     }
     func toggle(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
-        tasks[index].isDone.toggle()
+        tasks[index].toggleCompletion()
     }
     func delete(_ id: UUID) { tasks.removeAll { $0.id == id } }
-    func clearCompleted() { tasks.removeAll { $0.isDone } }
+    func clearCompleted(identifiers: Set<UUID>) {
+        tasks.removeAll { $0.isDone && identifiers.contains($0.id) }
+    }
+    func visibleTasks(_ filter: TaskFilter, now: Date = .now) -> [StudyTask] {
+        tasks.filter { filter.includes($0, on: now) }
+    }
     func tick(now: Date = .now) {
         var next = session
         let previousPhase = next.phase
@@ -76,6 +92,16 @@ import UserNotifications
     func configure(focus: Int, rest: Int, countdown: Int) {
         resetTimer()
         session.configure(focus: focus, rest: rest, countdown: countdown)
+    }
+    func applyPreset(minutes: Int) {
+        guard !session.isRunning, session.mode != .stopwatch else { return }
+        var focus = session.focusMinutes
+        var rest = session.breakMinutes
+        var countdown = session.countdownMinutes
+        if session.mode == .countdown { countdown = minutes }
+        else if session.phase == .focus { focus = minutes }
+        else { rest = minutes }
+        configure(focus: focus, rest: rest, countdown: countdown)
     }
     private func scheduleNotification(seconds: TimeInterval, title: String) {
         let content = UNMutableNotificationContent()

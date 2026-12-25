@@ -62,24 +62,49 @@ struct FocusStatsCard: View {
 
 struct TaskEditor: View {
     let task: StudyTask
-    let save: (String) -> Void
-    @State private var title = ""
+    let save: (StudyTask) -> Void
+    @State private var draft: StudyTask
+    @State private var hasDate: Bool
+    @State private var selectedDate: Date
     @Environment(\.dismiss) private var dismiss
+
+    init(task: StudyTask, save: @escaping (StudyTask) -> Void) {
+        self.task = task
+        self.save = save
+        _draft = State(initialValue: task)
+        _hasDate = State(initialValue: task.dueDate != nil)
+        _selectedDate = State(initialValue: task.dueDate ?? .now)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("任务内容") {
-                    TextField("任务", text: $title, axis: .vertical).lineLimit(2...5)
+                    TextField("任务", text: $draft.title, axis: .vertical).lineLimit(2...5)
+                    TextField("备注（选填）", text: Binding(get: { draft.notes ?? "" }, set: { draft.notes = $0 }), axis: .vertical).lineLimit(2...5)
                 }
-            }
-            .navigationTitle("编辑计划").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save(title); dismiss() }
-                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Section("学习规划") {
+                    Picker("科目", selection: $draft.subject) {
+                        Text("不分类").tag(nil as StudySubject?)
+                        ForEach(StudySubject.allCases) { Text($0.rawValue).tag(Optional($0)) }
+                    }
+                    Toggle("重要任务", isOn: Binding(get: { draft.important ?? false }, set: { draft.important = $0 }))
+                    Toggle("设置截止日期", isOn: $hasDate)
+                    if hasDate {
+                        DatePicker("截止日期", selection: $selectedDate, displayedComponents: .date)
+                    }
                 }
-            }.onAppear { title = task.title }
+            }.navigationTitle("编辑计划").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            draft.dueDate = hasDate ? selectedDate : nil
+                            save(draft)
+                            dismiss()
+                        }.disabled(draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
         }
     }
 }

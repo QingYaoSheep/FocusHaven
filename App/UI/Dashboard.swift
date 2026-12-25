@@ -9,11 +9,14 @@ struct Dashboard: View {
     @State private var immersive = false
     @State private var newTask = ""
     @State private var editedTask: StudyTask?
+    @State private var taskFilter: TaskFilter = .today
+    @State private var confirmClear = false
     @FocusState private var taskInputFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
-    private var doneCount: Int { store.tasks.filter(\.isDone).count }
+    private var visibleTasks: [StudyTask] { store.visibleTasks(taskFilter) }
+    private var doneCount: Int { visibleTasks.filter(\.isDone).count }
 
     var body: some View {
         GeometryReader { geometry in
@@ -40,7 +43,6 @@ struct Dashboard: View {
                             taskCard
                             FocusStatsCard(session: store.session, goal: goalMinutes, accent: scene.accent)
                         }
-                        NowPlayingBar()
                     }
                     .padding(.horizontal, wide ? 34 : 18)
                     .padding(.vertical, 18)
@@ -49,6 +51,13 @@ struct Dashboard: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollIndicators(.hidden)
+                .safeAreaInset(edge: .bottom, spacing: 8) {
+                    NowPlayingBar()
+                        .padding(.horizontal, wide ? 34 : 18)
+                        .padding(.bottom, 5)
+                        .frame(maxWidth: 1240)
+                        .frame(maxWidth: .infinity)
+                }
             }
         }
         .task {
@@ -63,8 +72,8 @@ struct Dashboard: View {
         .fullScreenCover(isPresented: $immersive) { ImmersiveView(store: store, sound: sound, scene: scene) }
         .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
         .sheet(item: $editedTask) { task in
-            TaskEditor(task: task, save: { store.rename(task.id, to: $0) })
-                .presentationDetents([.medium])
+            TaskEditor(task: task, save: { store.edit($0) })
+                .presentationDetents([.large])
         }
         .alert("环境音", isPresented: Binding(get: { sound.errorMessage != nil }, set: { if !$0 { sound.errorMessage = nil } })) {
             Button("好", role: .cancel) { sound.errorMessage = nil }
@@ -104,6 +113,26 @@ struct Dashboard: View {
             Picker("计时模式", selection: Binding(get: { store.session.mode }, set: { store.setMode($0) })) {
                 ForEach(TimerMode.allCases) { mode in Text(mode.title).tag(mode) }
             }.pickerStyle(.segmented)
+            if store.session.mode != .stopwatch {
+                let quick = store.session.mode == .pomodoro && store.session.phase == .rest ? [3, 5, 10, 15] : [15, 25, 45, 60]
+                HStack(spacing: 8) {
+                    ForEach(quick, id: \.self) { minutes in
+                        let selected = Int(store.session.duration / 60) == minutes
+                        Button {
+                            store.applyPreset(minutes: minutes)
+                        } label: {
+                            Text("\(minutes)m")
+                                .font(.caption.monospacedDigit().weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(selected ? scene.accent.opacity(0.18) : Color.white.opacity(0.05), in: Capsule())
+                                .foregroundStyle(selected ? scene.accent : Color.white.opacity(0.67))
+                        }.buttonStyle(.plain)
+                            .accessibilityLabel("\(minutes) 分钟")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }.disabled(store.session.isRunning).opacity(store.session.isRunning ? 0.55 : 1)
+            }
             TimelineView(.animation(minimumInterval: 0.1, paused: !store.session.isRunning || scenePhase != .active)) { timeline in
                 let seconds = store.session.displaySeconds(at: timeline.date)
                 let progress = store.session.progress(at: timeline.date)
@@ -191,13 +220,16 @@ struct Dashboard: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("今日计划").font(.title3.bold())
+                    Text("学习计划").font(.title3.bold())
                     Text("把大目标拆成小步骤").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("\(doneCount)/\(store.tasks.count)").font(.subheadline.monospacedDigit()).foregroundStyle(scene.accent)
+                Text("\(doneCount)/\(visibleTasks.count)").font(.subheadline.monospacedDigit()).foregroundStyle(scene.accent)
             }
-            ProgressView(value: store.tasks.isEmpty ? 0 : Double(doneCount) / Double(store.tasks.count)).tint(scene.accent)
+            Picker("任务筛选", selection: $taskFilter) {
+                ForEach(TaskFilter.allCases) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            ProgressView(value: visibleTasks.isEmpty ? 0 : Double(doneCount) / Double(visibleTasks.count)).tint(scene.accent)
             HStack(spacing: 9) {
                 TextField("添加作业或目标…", text: $newTask)
                     .focused($taskInputFocused).submitLabel(.done).onSubmit(addTask)
@@ -206,15 +238,15 @@ struct Dashboard: View {
                     Image(systemName: "plus").font(.title3.weight(.medium)).frame(width: 44, height: 44)
                 }.buttonStyle(.glass).disabled(newTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("添加任务")
             }
-            if store.tasks.isEmpty {
+            if visibleTasks.isEmpty {
                 VStack(spacing: 9) {
                     Image(systemName: "checklist").font(.system(size: 29, weight: .light)).foregroundStyle(scene.accent)
-                    Text("从第一个小目标开始").font(.subheadline.weight(.medium))
+                    Text(taskFilter == .upcoming ? "暂时没有未来计划" : "从第一个小目标开始").font(.subheadline.weight(.medium))
                     Text("比如完成一道物理题").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity).padding(.vertical, 33)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(store.tasks) { task in
+                    ForEach(visibleTasks) { task in
                         HStack(spacing: 12) {
                             Button {
                                 withAnimation(reduceMotion ? nil : .snappy) { store.toggle(task.id) }
@@ -223,7 +255,26 @@ struct Dashboard: View {
                                     .font(.title2).foregroundStyle(task.isDone ? scene.accent : .white.opacity(0.55))
                                     .frame(width: 34, height: 44)
                             }.buttonStyle(.plain).accessibilityLabel(task.isDone ? "标记未完成：\(task.title)" : "完成：\(task.title)")
-                            Text(task.title).strikethrough(task.isDone).foregroundStyle(task.isDone ? .secondary : .primary).font(.subheadline)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(task.title).strikethrough(task.isDone).foregroundStyle(task.isDone ? .secondary : .primary).font(.subheadline)
+                                HStack(spacing: 6) {
+                                    if let subject = task.subject {
+                                        Text(subject.rawValue).foregroundStyle(scene.accent)
+                                    }
+                                    if task.important == true {
+                                        Image(systemName: "flag.fill").foregroundStyle(.orange).accessibilityLabel("重要")
+                                    }
+                                    if let date = task.dueDate {
+                                        Label {
+                                            Text(date, format: .dateTime.month().day())
+                                        } icon: { Image(systemName: "calendar") }
+                                        .foregroundStyle(task.isOverdue() ? Color.orange : Color.white.opacity(0.6))
+                                    }
+                                }.font(.caption2).lineLimit(1)
+                                if let notes = task.notes, !notes.isEmpty {
+                                    Text(notes).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                            }
                             Spacer(minLength: 7)
                             Menu {
                                 Button("编辑", systemImage: "pencil") { editedTask = task }
@@ -237,18 +288,28 @@ struct Dashboard: View {
                                 Image(systemName: "ellipsis").frame(width: 35, height: 44)
                             }.accessibilityLabel("任务选项")
                         }
-                        if task.id != store.tasks.last?.id { Divider().overlay(.white.opacity(0.04)) }
+                        if task.id != visibleTasks.last?.id { Divider().overlay(.white.opacity(0.04)) }
                     }
                 }
             }
             if doneCount > 0 {
-                Button("清除已完成任务") { withAnimation(reduceMotion ? nil : .snappy) { store.clearCompleted() } }
+                Button("清除当前列表已完成任务") { confirmClear = true }
+                    .confirmationDialog("清除当前列表中的已完成任务？", isPresented: $confirmClear, titleVisibility: .visible) {
+                        Button("清除", role: .destructive) {
+                            let ids = Set(visibleTasks.filter(\.isDone).map(\.id))
+                            withAnimation(reduceMotion ? nil : .snappy) { store.clearCompleted(identifiers: ids) }
+                        }
+                        Button("取消", role: .cancel) {}
+                    }
                     .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
             }
         }.padding(20).modifier(Panel())
     }
     private func addTask() {
-        withAnimation(reduceMotion ? nil : .snappy) { store.addTask(newTask) }
+        withAnimation(reduceMotion ? nil : .snappy) {
+            store.addTask(newTask)
+            if taskFilter == .upcoming { taskFilter = .today }
+        }
         newTask = ""
     }
     private func timeString(_ seconds: Int) -> String {
