@@ -5,7 +5,19 @@ import UserNotifications
 
 @MainActor @Observable final class StudyStore {
     private let defaults = UserDefaults.standard
-    var session = FocusSession() { didSet { persist(session, key: "session.v1") } }
+    let liveActivity = FocusLiveActivityManager()
+    var liveActivityEnabled = UserDefaults.standard.bool(forKey: "appearance.liveActivity") {
+        didSet {
+            defaults.set(liveActivityEnabled, forKey: "appearance.liveActivity")
+            refreshLiveActivity()
+        }
+    }
+    var session = FocusSession() {
+        didSet {
+            persist(session, key: "session.v1")
+            refreshLiveActivity()
+        }
+    }
     var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
     var completionMessage: String?
     var selectedTask: StudyTask? {
@@ -16,6 +28,9 @@ import UserNotifications
         if let data = defaults.data(forKey: "tasks.v1"), let saved = try? JSONDecoder().decode([StudyTask].self, from: data) { tasks = saved }
         tick()
         if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
+    }
+    func refreshLiveActivity() {
+        liveActivity.sync(session, enabled: liveActivityEnabled)
     }
     private func persist<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }

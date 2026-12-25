@@ -14,6 +14,7 @@ build/FocusSessionChecks
 xcodebuild -project FocusHaven.xcodeproj -scheme FocusHaven -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+test -f build/DerivedData/Build/Products/Release-iphoneos/FocusHaven.app/PlugIns/FocusHavenWidgets.appex/Info.plist
 rm -rf build/Payload
 mkdir -p build/Payload
 ditto build/DerivedData/Build/Products/Release-iphoneos/FocusHaven.app build/Payload/FocusHaven.app

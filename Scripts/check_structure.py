@@ -13,13 +13,19 @@ all_ids=set(re.findall(r'\b[0-9A-F]{24}\b',project))
 assert all_ids == ids, f'Unresolved project refs {all_ids-ids}'
 for source in (root/'App').rglob('*.swift'):
     assert f'path = "{source.relative_to(root).as_posix()}";' in project, f'missing {source}'
-for asset in ('App/Resources/Assets.xcassets','App/Resources/rainforest.wav','App/Resources/snowwind.wav','App/Resources/oceanwaves.wav','App/Info.plist'):
+for source in (root/'Widgets').rglob('*.swift'):
+    assert f'path = "{source.relative_to(root).as_posix()}";' in project
+assert 'Embed App Extensions' in project and 'FocusHavenWidgets.appex' in project
+for asset in ('Widgets/Info.plist','App/Resources/Assets.xcassets','App/Resources/rainforest.wav','App/Resources/snowwind.wav','App/Resources/oceanwaves.wav','App/Info.plist'):
     assert (root/asset).exists() and f'path = "{asset}";' in project
 scheme=ET.parse(root/'FocusHaven.xcodeproj/xcshareddata/xcschemes/FocusHaven.xcscheme')
 for ref in scheme.getroot().iter('BuildableReference'):
     assert ref.attrib['BlueprintIdentifier'] in ids
 info=plistlib.loads((root/'App/Info.plist').read_bytes())
 assert 'NSAppleMusicUsageDescription' in info and 'audio' in info['UIBackgroundModes']
+assert info['NSSupportsLiveActivities'] is True
+widget=plistlib.loads((root/'Widgets/Info.plist').read_bytes())
+assert widget['NSExtension']['NSExtensionPointIdentifier']=='com.apple.widgetkit-extension'
 assert 'IPHONEOS_DEPLOYMENT_TARGET = 27.0' in project
 for p in (root/'App/Resources/Assets.xcassets').rglob('Contents.json'):
     json.loads(p.read_text())

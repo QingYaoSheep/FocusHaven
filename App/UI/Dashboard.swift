@@ -78,8 +78,9 @@ struct Dashboard: View {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
+        .onAppear { store.refreshLiveActivity() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { store.tick(); sound.refresh() }
+            if phase == .active { store.tick(); sound.refresh(); store.refreshLiveActivity() }
         }
         .fileImporter(isPresented: $showVideoImporter, allowedContentTypes: [.movie]) { result in
             switch result {
@@ -461,7 +462,15 @@ struct TimerSettings: View {
                     Text("雾化越低，雨林背景越清晰；启用系统增强对比度时自动增强可读性。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("提醒") {
+                Section("锁屏与提醒") {
+                    Toggle("锁屏 / 灵动岛实时计时", isOn: Binding(get: { store.liveActivityEnabled }, set: { store.liveActivityEnabled = $0 }))
+                    Text("按需开启。只显示计时状态，不展示作业名称或备注。").font(.caption).foregroundStyle(.secondary)
+                    if store.liveActivityEnabled && !store.liveActivity.supported {
+                        Text("系统当前不允许实时活动，可在系统设置中调整。").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let error = store.liveActivity.errorMessage {
+                        Text(error).font(.caption).foregroundStyle(.secondary)
+                    }
                     Button("允许计时完成通知") {
                         Task { notificationState = await store.requestNotifications() ? "已允许通知" : "未允许，可在系统设置中修改" }
                     }
