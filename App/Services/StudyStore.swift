@@ -13,21 +13,31 @@ import OSLog
     var liveActivityEnabled = UserDefaults.standard.bool(forKey: "appearance.liveActivity") {
         didSet {
             defaults.set(liveActivityEnabled, forKey: "appearance.liveActivity")
-            refreshLiveActivity()
+            liveActivity.sync(session, enabled: liveActivityEnabled)
         }
     }
     var session = FocusSession() {
         didSet {
+            #if DEBUG
+            if session.finishedCountdown { completionLog.notice("finished session setter entered") }
+            #endif
             persist(session, key: "session.v1")
-            refreshLiveActivity()
-            syncForegroundTicker()
+            #if DEBUG
+            if session.finishedCountdown { completionLog.notice("finished session persisted") }
+            #endif
+            // Session observation publishes synchronously; system integrations run
+            // afterwards so their work cannot re-enter the observed setter.
+            Task { @MainActor [weak self] in
+                self?.syncForegroundTicker()
+                self?.refreshLiveActivity()
+            }
         }
     }
     var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
     var completionMessage: String?
     private(set) var completionPulseID: UUID?
     private(set) var completionPulseAt: Date?
-    @ObservationIgnored private var foregroundTicker: Task<Void,Never>?
+    @ObservationIgnored private var tickerID: UUID?
     @ObservationIgnored private var isForeground = false
     #if DEBUG
     private let completionLog = Logger(subsystem:"com.focushaven.study",category:"CompletionSmoke")
@@ -42,17 +52,20 @@ import OSLog
     }
     private func syncForegroundTicker() {
         guard isForeground, session.isRunning else {
-            foregroundTicker?.cancel()
-            foregroundTicker=nil
+            // Invalidating the generation lets the current tick return normally;
+            // never cancel the executing task from inside its own session write.
+            tickerID=nil
             return
         }
-        guard foregroundTicker == nil else { return }
-        foregroundTicker=Task { @MainActor [weak self] in
-            while !Task.isCancelled, self?.session.isRunning == true {
+        guard tickerID == nil else { return }
+        let id=UUID(); tickerID=id
+        Task { @MainActor [weak self] in
+            while self?.tickerID == id, self?.session.isRunning == true {
                 self?.tick(allowAutoAdvance:true)
-                guard !Task.isCancelled, self?.session.isRunning == true else { return }
-                do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
+                guard self?.tickerID == id, self?.session.isRunning == true else {break}
+                do { try await Task.sleep(for:.milliseconds(200)) } catch {break}
             }
+            if self?.tickerID == id {self?.tickerID=nil}
         }
     }
     private(set) var notificationStatus: UNAuthorizationStatus?
@@ -73,7 +86,8 @@ import OSLog
         if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
     }
     func refreshLiveActivity() {
-        liveActivity.sync(session, enabled: liveActivityEnabled)
+        guard liveActivityEnabled else {return}
+        liveActivity.sync(session, enabled: true)
     }
     private func persist<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
@@ -154,6 +168,9 @@ import OSLog
             completionLog.notice("deadline reconciled; running=\(next.isRunning) foreground=\(allowAutoAdvance)")
             #endif
             session = next
+            #if DEBUG
+            completionLog.notice("finished session published")
+            #endif
             if CompletionFeedbackPolicy.shouldCelebrate(mode:next.mode,previousPhase:previousPhase,
                                                        deadline:previousDeadline,now:now,foreground:allowAutoAdvance) {
                 completionPulseAt=now
@@ -161,11 +178,17 @@ import OSLog
             }
             completionMessage = next.mode == .countdown ? "倒计时结束" :
                 (previousPhase == .focus ? (next.phase == .longRest ? "完成一组番茄钟，准备长休息" : "专注完成，休息一下吧") : "休息结束，准备下一轮")
-            cancelTimerNotification()
-            if next.isRunning { scheduleCurrentTimer(at: now) }
             #if DEBUG
             completionLog.notice("completion UI state committed; seconds=\(next.displaySeconds(at:now)) pulse=\(self.completionPulseID != nil)")
             #endif
+            // Notification calls are not part of the UI-state transaction.
+            let generation=notificationGeneration
+            Task { @MainActor [weak self] in
+                guard let self,self.notificationGeneration == generation,
+                      self.session.deadline == next.deadline else {return}
+                self.cancelTimerNotification(onlyIfTracked:true)
+                if next.isRunning {self.scheduleCurrentTimer(at:now)}
+            }
             if foregroundHapticsEnabled, allowAutoAdvance, let deadline = previousDeadline,
                (0...3).contains(now.timeIntervalSince(deadline)) {
                 // Deliver haptic feedback after publishing the completed timer state.
@@ -243,10 +266,13 @@ import OSLog
         guard let status = notificationStatus else { return false }
         return status == .authorized || status == .provisional || status == .ephemeral
     }
-    private func cancelTimerNotification() {
+    private func cancelTimerNotification(onlyIfTracked: Bool = false) {
         notificationGeneration += 1
+        let hadPendingNotification=scheduledNotificationDeadline != nil
         scheduledNotificationDeadline = nil
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        if hadPendingNotification || !onlyIfTracked {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        }
         notificationError = nil
     }
     private func scheduleCurrentTimer(at now: Date) {

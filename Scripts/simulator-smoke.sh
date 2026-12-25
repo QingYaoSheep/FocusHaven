@@ -130,6 +130,10 @@ while IFS=$'\t' read -r family device state model; do
           cat "$OUT/completion-smoke.log"
           if [[ ! -s "$after" ]] || ! grep -F 'completion UI state committed' "$OUT/completion-smoke.log" || ! grep -F 'completion halo began' "$OUT/completion-smoke.log"; then
             echo "Completion smoke did not verify deadline and halo"
+            # If the UI is blocked, capture host process stacks for diagnosis.
+            if [[ "$scene_pid" =~ ^[0-9]+$ ]]; then
+              /usr/bin/sample "$scene_pid" 1 1 -file "$OUT/completion-sample.txt" || true
+            fi
             failures=$((failures+1))
           fi
         fi
