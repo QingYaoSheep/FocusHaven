@@ -16,9 +16,16 @@ struct SleepTimerState: Equatable {
     func isExpired(at now: Date = .now) -> Bool {
         deadline.map { now >= $0 } ?? false
     }
-    /// Ease to silence in the final 30 seconds; no volume jump if cancelled.
+    /// Preserve the original deadline during a potentially slow player setup,
+    /// even if tickSleep has since cleared the expired timer.
+    static func permitsAutomaticPlayback(deadline: Date?, at now: Date = .now) -> Bool {
+        deadline.map { now < $0 } ?? true
+    }
+    /// Ease to silence over the selected final interval; zero means stop at deadline.
     func gain(at now: Date = .now, fadeSeconds: TimeInterval = 30) -> Double {
         guard isActive else { return 1 }
+        if isExpired(at: now) { return 0 }
+        guard fadeSeconds.isFinite, fadeSeconds > 0 else { return 1 }
         let x = min(1, max(0, remaining(at: now) / max(1, fadeSeconds)))
         return x * x * (3 - 2 * x)
     }

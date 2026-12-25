@@ -64,6 +64,13 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         isAwaitingResume ? "取消环境音自动恢复" : (isPlaying ? "关闭环境音" : "播放环境音")
     }
     var errorMessage: String?
+    static let supportedSleepFades = [0, 15, 30, 60, 120]
+    var sleepFadeSeconds: Int = 30 {
+        didSet {
+            UserDefaults.standard.set(sleepFadeSeconds, forKey: "ambient.sleepFadeSeconds")
+            applyGain(fade: 0.3)
+        }
+    }
     var volume: Double = 0.36 {
         didSet {
             applyGain()
@@ -72,6 +79,8 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     }
     init() {
         if let saved = UserDefaults.standard.object(forKey: "ambient.volume") as? Double { volume = min(max(saved, 0), 1) }
+        if let saved = UserDefaults.standard.object(forKey: "ambient.sleepFadeSeconds") as? Int,
+           Self.supportedSleepFades.contains(saved) { sleepFadeSeconds = saved }
         if let raw=UserDefaults.standard.string(forKey:"ambient.independentSource"),let value=AmbientScene(rawValue:raw) {
             sourceSelection.choose(value.rawValue)
         }
@@ -84,15 +93,24 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         UserDefaults.standard.set(source?.rawValue,forKey:"ambient.independentSource")
         changeScene(scene)
     }
-    func toggle(scene: AmbientScene) { if hasPlaybackRequest { stop() } else { play(resolvedSource(visual:scene)) } }
+    func toggle(scene: AmbientScene) {
+        tickSleep()
+        if hasPlaybackRequest { stop() } else { play(resolvedSource(visual:scene)) }
+    }
     func changeScene(_ scene: AmbientScene) {
+        // A scene change is never a new playback request. If the sleep deadline
+        // passed while suspended, don't let switching scenes wake the audio.
+        tickSleep()
         let source=resolvedSource(visual:scene)
         if isAwaitingResume { requestedScene = source }
-        else if isPlaying && requestedScene != source { play(source) }
+        else if isPlaying && requestedScene != source {
+            play(source, respectingSleepDeadline: true)
+        }
     }
     private func play(_ scene: AmbientScene, respectingSleepDeadline: Bool = false) {
+        let continuationDeadline = respectingSleepDeadline ? sleepTimer.deadline : nil
         do {
-            if respectingSleepDeadline && sleepTimer.isExpired(at: .now) { stop(); return }
+            guard SleepTimerState.permitsAutomaticPlayback(deadline: continuationDeadline) else { stop(); return }
             tickSleep()
             interruption.cancel()
             guard let url = Bundle.main.url(forResource: scene.soundResource, withExtension: "m4a") else {
@@ -107,7 +125,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             newPlayer.numberOfLoops = -1
             newPlayer.volume = 0
             newPlayer.prepareToPlay()
-            if respectingSleepDeadline && sleepTimer.isExpired(at: .now) { stop(); return }
+            guard SleepTimerState.permitsAutomaticPlayback(deadline: continuationDeadline) else { stop(); return }
             guard newPlayer.play() else {
                 if player?.isPlaying != true { stop() }
                 errorMessage = "暂时无法播放环境音"
@@ -181,9 +199,13 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         isPlaying = player?.isPlaying ?? false
     }
     private func applyGain(fade: TimeInterval = 0.12) {
-        player?.setVolume(Float(min(max(volume, 0), 1) * sleepTimer.gain()), fadeDuration: fade)
+        let duration = Self.supportedSleepFades.contains(sleepFadeSeconds) ? sleepFadeSeconds : 30
+        player?.setVolume(Float(min(max(volume, 0), 1) * sleepTimer.gain(fadeSeconds: Double(duration))), fadeDuration: fade)
     }
     func startSleepTimer(minutes: Int, scene: AmbientScene) {
+        // This is a fresh, user-initiated timer; expired audio doesn't restart
+        // unless the user explicitly chooses this action.
+        tickSleep()
         if !hasPlaybackRequest { play(resolvedSource(visual:scene)) }
         guard hasPlaybackRequest else { return }
         sleepTimer.start(minutes: minutes)

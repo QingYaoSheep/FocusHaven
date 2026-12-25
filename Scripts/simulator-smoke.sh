@@ -46,14 +46,16 @@ while IFS=$'\t' read -r family device state model; do
   if ! xcrun simctl install "$device" "$APP"; then
     failures=$((failures+1)); continue
   fi
-  if [[ "${FOCUSHAVEN_PLANNER_SMOKE:-false}" == true ]]; then
+  if [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true ]]; then
+    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-settings)" || { failures=$((failures+1)); continue; }
+  elif [[ "${FOCUSHAVEN_PLANNER_SMOKE:-false}" == true ]]; then
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-planner)" || { failures=$((failures+1)); continue; }
   elif ! launch="$(xcrun simctl launch "$device" "$BUNDLE")"; then
     failures=$((failures+1)); continue
   fi
   printf '%s\n' "$launch"
   pid="${launch##*: }"
-  sleep 4
+  if [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true ]]; then sleep 7; else sleep 4; fi
   file="$OUT/FocusHaven-$family.png"
   # Prefer the default display, then the primary display if a foldable has two.
   if ! xcrun simctl io "$device" screenshot "$file" 2>"$OUT/$family-capture.log"; then
