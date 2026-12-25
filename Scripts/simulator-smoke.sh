@@ -47,6 +47,12 @@ while IFS=$'\t' read -r family device state model; do
     failures=$((failures+1)); continue
   fi
   if [[ "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true ]]; then
+    # First validate a normal fresh launch to distinguish preview setup issues.
+    baseline="$(xcrun simctl launch "$device" "$BUNDLE")" || { failures=$((failures+1)); continue; }
+    sleep 8
+    baseline_file="$OUT/FocusHaven-$family-baseline.png"
+    xcrun simctl io "$device" screenshot "$baseline_file" || { failures=$((failures+1)); }
+    xcrun simctl terminate "$device" "$BUNDLE" || true
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-timer-duration)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true ]]; then
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-settings)" || { failures=$((failures+1)); continue; }
@@ -57,7 +63,7 @@ while IFS=$'\t' read -r family device state model; do
   fi
   printf '%s\n' "$launch"
   pid="${launch##*: }"
-  if [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true || "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true ]]; then sleep 7; else sleep 4; fi
+  if [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true || "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true ]]; then sleep 12; else sleep 4; fi
   file="$OUT/FocusHaven-$family.png"
   # Prefer the default display, then the primary display if a foldable has two.
   if ! xcrun simctl io "$device" screenshot "$file" 2>"$OUT/$family-capture.log"; then

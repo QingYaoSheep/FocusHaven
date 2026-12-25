@@ -27,6 +27,9 @@ struct Dashboard: View {
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @State private var settings = false
     @State private var customDurationPanel = false
+    #if DEBUG
+    @State private var didPrepareTimerPreview = false
+    #endif
     @State private var pendingCustomMinutes: Int?
     @State private var pendingTimerConfiguration: PendingTimerConfiguration?
     @State private var immersive = false
@@ -104,10 +107,20 @@ struct Dashboard: View {
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-immersive") { immersive = true }
-            if ProcessInfo.processInfo.arguments.contains("--preview-timer-duration") {
-                store.setMode(.countdown)
-                store.applyPreset(minutes: 120)
-                customDurationPanel = true
+            if ProcessInfo.processInfo.arguments.contains("--preview-timer-duration"), !didPrepareTimerPreview {
+                didPrepareTimerPreview = true
+                Task { @MainActor in
+                    // Present only once the host dashboard has rendered.
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    var demo = FocusSession()
+                    demo.changeMode(.countdown)
+                    demo.configure(focus: 25, rest: 5, countdown: 120)
+                    store.session = demo
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled else { return }
+                    customDurationPanel = true
+                }
             }
             if ProcessInfo.processInfo.arguments.contains("--preview-planner"), store.tasks.isEmpty {
                 // Only in the isolated Debug simulator. Release installs never seed tasks.
