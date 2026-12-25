@@ -47,10 +47,11 @@ struct ImmersiveView: View {
             }
         }
         .statusBarHidden(true)
-        .task(id:scenePhase) {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
+        .task(id:scenePhase == .active && store.session.isRunning) {
+            guard scenePhase == .active && store.session.isRunning else { return }
+            while !Task.isCancelled && store.session.isRunning {
                 store.tick(allowAutoAdvance:true)
+                guard store.session.isRunning else { return }
                 try? await Task.sleep(for:.milliseconds(250))
             }
         }

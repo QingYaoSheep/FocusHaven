@@ -65,6 +65,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
         var player: AVQueuePlayer?
         var looper: AVPlayerLooper?
         var readyObserver: NSKeyValueObservation?
+        var playbackIntent = PlaybackIntent()
         func reset() {
             readyObserver?.invalidate();readyObserver=nil
             looper?.disableLooping()
@@ -73,6 +74,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
             player?.removeAllItems()
             player = nil
             url = nil
+            playbackIntent.reset()
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -86,7 +88,13 @@ struct RainVideoBackdrop: UIViewRepresentable {
     func updateUIView(_ view: PlayerContainer, context: Context) {
         if context.coordinator.url != url {
             context.coordinator.reset()
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            let audioSession = AVAudioSession.sharedInstance()
+            // Avoid reconfiguring the shared session every time a silent scene changes.
+            // Preserve mixing with separately playing Apple Music and nature audio.
+            if audioSession.category != .playback || audioSession.mode != .default ||
+                !audioSession.categoryOptions.contains(.mixWithOthers) {
+                try? audioSession.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
             let player = AVQueuePlayer()
             player.isMuted = true // ambient sound remains separate, never include movie music.
             player.volume = 0
@@ -107,8 +115,12 @@ struct RainVideoBackdrop: UIViewRepresentable {
                 }
             }
         }
-        if playing { context.coordinator.player?.play() }
-        else { context.coordinator.player?.pause() }
+        // SwiftUI updates can occur on every timer redraw. Do not repeatedly
+        // call play/pause on an already requested state or disrupt buffering.
+        if context.coordinator.playbackIntent.update(playing) {
+            if playing { context.coordinator.player?.play() }
+            else { context.coordinator.player?.pause() }
+        }
     }
     static func dismantleUIView(_ uiView: PlayerContainer, coordinator: Coordinator) {
         uiView.playerLayer.player = nil

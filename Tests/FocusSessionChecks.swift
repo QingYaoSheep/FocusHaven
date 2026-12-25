@@ -268,6 +268,13 @@ import Foundation
         assertEqual(PlaybackProgress(current: .nan, duration: 200), nil, "unknown playback time is omitted")
         assertEqual(PlaybackProgress(current: 30, duration: .infinity), nil, "live or invalid duration omitted")
         assertEqual(PlaybackProgress(current: 30, duration: nil), nil, "missing duration does not fabricate")
+        var intent = PlaybackIntent()
+        assertEqual(intent.update(true), true, "new video requests playback")
+        assertEqual(intent.update(true), false, "redraw does not repeat play")
+        assertEqual(intent.update(false), true, "background requests pause")
+        assertEqual(intent.update(false), false, "redraw does not repeat pause")
+        intent.reset()
+        assertEqual(intent.update(true), true, "new scene may request playback")
         let musicProgress = PlaybackProgress(current: 30, duration: 120)!
         assertEqual(musicProgress.fraction, 0.25, "real playback fraction")
         assertEqual(musicProgress.seekTime(fraction: 0.5), 60, "safe seek")

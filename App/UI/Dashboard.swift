@@ -97,16 +97,20 @@ struct Dashboard: View {
                 }
             }
         }
-        .task(id: scenePhase == .active && !immersive) {
-            guard scenePhase == .active && !immersive else { return }
-            while !Task.isCancelled {
+        .task(id: scenePhase == .active && !immersive && store.session.isRunning) {
+            guard scenePhase == .active && !immersive && store.session.isRunning else { return }
+            while !Task.isCancelled && store.session.isRunning {
                 store.tick(allowAutoAdvance: true)
+                guard store.session.isRunning else { return }
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-immersive") { immersive = true }
+            if ProcessInfo.processInfo.arguments.contains("--preview-running"), !store.session.isRunning {
+                store.toggleTimer()
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-timer-duration"), !didPrepareTimerPreview {
                 didPrepareTimerPreview = true
                 Task { @MainActor in
@@ -560,7 +564,7 @@ struct Dashboard: View {
         }.padding(20).modifier(Panel())
     }
     private var workloadSummary: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { t in
+        TimelineView(.periodic(from: .now, by: store.session.isRunning ? 30 : 60)) { t in
             let workload = StudyWorkload(tasks: visibleTasks, session: store.session, at: t.date)
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -588,7 +592,7 @@ struct Dashboard: View {
         return workload.remainingMinutes == 0 ? "预计时长已用完" : "预计还需 \(workload.remainingMinutes) 分钟"
     }
     private func taskTimeProgress(_ task: StudyTask) -> some View {
-        TimelineView(.periodic(from: .now, by: 30)) { time in
+        TimelineView(.periodic(from: .now, by: store.session.isRunning ? 30 : 60)) { time in
             let seconds = store.session.taskSeconds(for: task.id, asOf: time.date)
             let minutes = Int(seconds / 60)
             if let estimate = task.validEstimatedMinutes {

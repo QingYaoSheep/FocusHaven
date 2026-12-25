@@ -12,7 +12,7 @@ struct FocusStatsCard: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 15)) { timeline in
+        TimelineView(.periodic(from: .now, by: session.isRunning ? 15 : 60)) { timeline in
             let now = timeline.date
             let days = session.focusDays(ending: now)
             let today = session.focusSeconds(on: now, asOf: now)

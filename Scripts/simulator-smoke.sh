@@ -46,7 +46,9 @@ while IFS=$'\t' read -r family device state model; do
   if ! xcrun simctl install "$device" "$APP"; then
     failures=$((failures+1)); continue
   fi
-  if [[ "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true ]]; then
+  if [[ "${FOCUSHAVEN_RUNNING_SMOKE:-false}" == true ]]; then
+    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-running)" || { failures=$((failures+1)); continue; }
+  elif [[ "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true ]]; then
     # First validate a normal fresh launch to distinguish preview setup issues.
     baseline="$(xcrun simctl launch "$device" "$BUNDLE")" || { failures=$((failures+1)); continue; }
     sleep 8
@@ -83,6 +85,14 @@ while IFS=$'\t' read -r family device state model; do
       echo "Captured screenshot but could not verify process; review manually"
     fi
   fi
+  if [[ "${FOCUSHAVEN_RUNNING_SMOKE:-false}" == true ]]; then
+    sleep 3
+    running="$OUT/FocusHaven-$family-running-second.png"
+    if ! xcrun simctl io "$device" screenshot "$running"; then
+      if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$running" || true; fi
+    fi
+    if [[ ! -s "$running" ]]; then failures=$((failures+1)); fi
+  fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
   # Capture real immersive views in both simulator families when the layout changes.
   if [[ "${FOCUSHAVEN_IMMERSIVE_SMOKE:-false}" == true ]]; then
@@ -94,6 +104,14 @@ while IFS=$'\t' read -r family device state model; do
       fi
       scene_pid="${launch##*: }"
       if [[ ! -s "$target" ]] || ! ps -p "$scene_pid" -o comm= | grep -F FocusHaven; then failures=$((failures+1)); fi
+      if [[ "${FOCUSHAVEN_RUNNING_SMOKE:-false}" == true ]]; then
+        sleep 3
+        running="$OUT/FocusHaven-$family-immersive-running-second.png"
+        if ! xcrun simctl io "$device" screenshot "$running"; then
+          if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$running" || true; fi
+        fi
+        if [[ ! -s "$running" ]]; then failures=$((failures+1)); fi
+      fi
       if [[ "$family" == iPhone && "${FOCUSHAVEN_MOTION_SMOKE:-false}" == true ]]; then
         motion="$OUT/FocusHaven-iPhone-motion.mp4"
         xcrun simctl io "$device" recordVideo --codec=h264 --force "$motion" &
