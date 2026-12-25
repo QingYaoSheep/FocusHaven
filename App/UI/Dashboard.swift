@@ -25,6 +25,9 @@ struct Dashboard: View {
     @State private var immersive = false
     @State private var newTask = ""
     @State private var editedTask: StudyTask?
+    @State private var creatingTask = false
+    @AppStorage("tasks.sort") private var taskSortKey = StudyTaskSort.manual.rawValue
+    private var taskSort: StudyTaskSort { StudyTaskSort(rawValue: taskSortKey) ?? .manual }
     @State private var taskFilter: TaskFilter = .today
     @State private var confirmClear = false
     @FocusState private var taskInputFocused: Bool
@@ -35,7 +38,7 @@ struct Dashboard: View {
     private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
     private var bilibiliReference: BilibiliVideoReference? { BilibiliVideoReference(bilibiliURL) }
     private var showingBilibili: Bool { scene == .rain && useBilibili && bilibiliReference != nil }
-    private var visibleTasks: [StudyTask] { store.visibleTasks(taskFilter) }
+    private var visibleTasks: [StudyTask] { taskSort.ordered(store.visibleTasks(taskFilter)) }
     private var doneCount: Int { visibleTasks.filter(\.isDone).count }
 
     var body: some View {
@@ -94,6 +97,20 @@ struct Dashboard: View {
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-immersive") { immersive = true }
+            if ProcessInfo.processInfo.arguments.contains("--preview-planner"), store.tasks.isEmpty {
+                // Only in the isolated Debug simulator. Release installs never seed tasks.
+                var physics = StudyTask(title: "物理练习")
+                physics.subject = .physics; physics.dueDate = .now
+                physics.estimatedMinutes = 25; physics.important = true
+                store.addTask(physics)
+                var math = StudyTask(title: "数学作业")
+                math.estimatedMinutes = 40; math.dueDate = .now
+                store.addTask(math)
+                let reading = StudyTask(title: "复习单词")
+                store.addTask(reading)
+                let finished = StudyTask(title: "整理课堂笔记")
+                store.addTask(finished); store.toggle(finished.id)
+            }
             #endif
             store.refreshLiveActivity()
             Task { await store.refreshNotificationSettings() }
@@ -134,7 +151,13 @@ struct Dashboard: View {
         }
         .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
         .sheet(item: $editedTask) { task in
-            TaskEditor(task: task, save: { store.edit($0) })
+            TaskEditor(task: task, creating: creatingTask, save: { changed in
+                if creatingTask {
+                    store.addTask(changed)
+                    taskFilter = TaskFilter.upcoming.includes(changed, on: .now) ? .upcoming : .today
+                    newTask = ""
+                } else { store.edit(changed) }
+            })
                 .presentationDetents([.large])
         }
         .alert("环境音", isPresented: Binding(get: { sound.errorMessage != nil }, set: { if !$0 { sound.errorMessage = nil } })) {
@@ -372,6 +395,9 @@ struct Dashboard: View {
                 ForEach(TaskFilter.allCases) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
             ProgressView(value: visibleTasks.isEmpty ? 0 : Double(doneCount) / Double(visibleTasks.count)).tint(scene.accent)
+            if !visibleTasks.isEmpty {
+                workloadSummary
+            }
             HStack(spacing: 9) {
                 TextField("添加作业或目标…", text: $newTask)
                     .focused($taskInputFocused).submitLabel(.done).onSubmit(addTask)
@@ -380,6 +406,13 @@ struct Dashboard: View {
                     Image(systemName: "plus").font(.title3.weight(.medium)).frame(width: 44, height: 44)
                 }.buttonStyle(.glass).disabled(newTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("添加任务")
             }
+            Button {
+                creatingTask = true
+                editedTask = StudyTask(title: newTask.trimmingCharacters(in: .whitespacesAndNewlines))
+                taskInputFocused = false
+            } label: {
+                Label("详细添加计划", systemImage: "list.bullet.rectangle.portrait").font(.caption.weight(.medium))
+            }.tint(scene.accent)
             if visibleTasks.isEmpty {
                 VStack(spacing: 9) {
                     Image(systemName: "checklist").font(.system(size: 29, weight: .light)).foregroundStyle(scene.accent)
@@ -416,12 +449,7 @@ struct Dashboard: View {
                                         .foregroundStyle(task.isOverdue() ? Color.orange : Color.white.opacity(0.6))
                                     }
                                 }.font(.caption2).lineLimit(1)
-                                TimelineView(.periodic(from: .now, by: 30)) { time in
-                                    let minutes = Int(store.session.taskSeconds(for: task.id, asOf: time.date) / 60)
-                                    if minutes > 0 {
-                                        Text("已专注 \(minutes) 分钟").font(.caption2).foregroundStyle(scene.accent.opacity(0.8))
-                                    }
-                                }
+                                taskTimeProgress(task)
                                 if let notes = task.notes, !notes.isEmpty {
                                     Text(notes).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                                 }
@@ -435,9 +463,11 @@ struct Dashboard: View {
                                         Button("设为当前专注", systemImage: "scope") { store.selectTask(task.id) }
                                     }
                                 }
-                                Button("编辑", systemImage: "pencil") { editedTask = task }
-                                Button("置顶", systemImage: "arrow.up.to.line") {
-                                    withAnimation(reduceMotion ? nil : .snappy) { store.moveToTop(task.id) }
+                                Button("编辑", systemImage: "pencil") { creatingTask = false; editedTask = task }
+                                if taskSort == .manual {
+                                    Button("置顶", systemImage: "arrow.up.to.line") {
+                                        withAnimation(reduceMotion ? nil : .snappy) { store.moveToTop(task.id) }
+                                    }
                                 }
                                 Button("删除", systemImage: "trash", role: .destructive) {
                                     withAnimation(reduceMotion ? nil : .snappy) { store.delete(task.id) }
@@ -462,6 +492,50 @@ struct Dashboard: View {
                     .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
             }
         }.padding(20).modifier(Panel())
+    }
+    private var workloadSummary: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { t in
+            let workload = StudyWorkload(tasks: visibleTasks, session: store.session, at: t.date)
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(workloadLabel(workload))
+                        .font(.caption.weight(.medium)).foregroundStyle(scene.accent)
+                    if workload.unestimatedTasks > 0 {
+                        Text("\(workload.unestimatedTasks) 项未估时").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 2)
+                Menu {
+                    Picker("排序", selection: $taskSortKey) {
+                        ForEach(StudyTaskSort.allCases) { sort in Text(sort.rawValue).tag(sort.rawValue) }
+                    }
+                } label: {
+                    Label(taskSort.rawValue, systemImage: "arrow.up.arrow.down").font(.caption)
+                }.tint(scene.accent)
+            }
+        }
+    }
+    private func workloadLabel(_ workload: StudyWorkload) -> String {
+        if workload.estimatedTasks == 0 {
+            return workload.unestimatedTasks == 0 ? "当前列表已完成" : "未设置预计时间"
+        }
+        return workload.remainingMinutes == 0 ? "预计时长已用完" : "预计还需 \(workload.remainingMinutes) 分钟"
+    }
+    private func taskTimeProgress(_ task: StudyTask) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { time in
+            let seconds = store.session.taskSeconds(for: task.id, asOf: time.date)
+            let minutes = Int(seconds / 60)
+            if let estimate = task.validEstimatedMinutes {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("已专注 \(minutes) / 预计 \(estimate) 分钟")
+                        .font(.caption2).foregroundStyle(scene.accent.opacity(0.9))
+                    ProgressView(value: min(1, seconds / Double(estimate * 60))).tint(scene.accent)
+                        .accessibilityLabel("预计专注时长进度")
+                }
+            } else if minutes > 0 {
+                Text("已专注 \(minutes) 分钟").font(.caption2).foregroundStyle(scene.accent.opacity(0.8))
+            }
+        }
     }
     private func addTask() {
         withAnimation(reduceMotion ? nil : .snappy) {

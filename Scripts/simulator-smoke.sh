@@ -46,7 +46,9 @@ while IFS=$'\t' read -r family device state model; do
   if ! xcrun simctl install "$device" "$APP"; then
     failures=$((failures+1)); continue
   fi
-  if ! launch="$(xcrun simctl launch "$device" "$BUNDLE")"; then
+  if [[ "${FOCUSHAVEN_PLANNER_SMOKE:-false}" == true ]]; then
+    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-planner)" || { failures=$((failures+1)); continue; }
+  elif ! launch="$(xcrun simctl launch "$device" "$BUNDLE")"; then
     failures=$((failures+1)); continue
   fi
   printf '%s\n' "$launch"

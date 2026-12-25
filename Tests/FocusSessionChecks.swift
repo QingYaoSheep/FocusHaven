@@ -142,6 +142,31 @@ import Foundation
         assertEqual(TaskFilter.today.includes(assignment, on: midnight, calendar: calendar), false, "future not today")
         assignment.toggleCompletion(at: midnight)
         assertEqual(TaskFilter.today.includes(assignment, on: midnight, calendar: calendar), true, "future assignment completed early appears today")
+        assertEqual(assignment.validEstimatedMinutes, nil, "legacy task no estimate")
+        var workloadTask = StudyTask(title: "语文练习")
+        workloadTask.estimatedMinutes = 25
+        assertEqual(workloadTask.remainingEstimatedSeconds(focusedSeconds: 600), 900, "estimate minus focused seconds")
+        assertEqual(workloadTask.remainingEstimatedSeconds(focusedSeconds: 2000), 0, "overrun does not become negative")
+        workloadTask.toggleCompletion(at: midnight)
+        assertEqual(workloadTask.remainingEstimatedSeconds(focusedSeconds: 0), 0, "done assignment excluded from workload")
+        workloadTask.toggleCompletion(at: midnight)
+        var early = StudyTask(title: "明天物理")
+        early.dueDate = midnight.addingTimeInterval(86400)
+        var priority = StudyTask(title: "周末数学")
+        priority.dueDate = midnight.addingTimeInterval(3*86400)
+        priority.important = true
+        let manual = [workloadTask, priority, early]
+        assertEqual(StudyTaskSort.manual.ordered(manual).map { $0.id }, manual.map { $0.id }, "manual order preserved")
+        assertEqual(StudyTaskSort.deadline.ordered(manual).map { $0.id }, [early.id, priority.id, workloadTask.id], "deadline order, undated last")
+        assertEqual(StudyTaskSort.priority.ordered(manual).first?.id, priority.id, "important tasks first")
+        let workload = StudyWorkload(tasks: manual, session: FocusSession(), at: midnight)
+        assertEqual(workload.remainingMinutes, 25, "estimated workload total")
+        assertEqual(workload.unestimatedTasks, 2, "unknown estimates not counted as zero")
+        let oldTask = try JSONDecoder().decode(StudyTask.self, from: JSONEncoder().encode(early))
+        assertEqual(oldTask.estimatedMinutes, nil, "optional estimate decodes old data")
+        workloadTask.estimatedMinutes = -10
+        assertEqual(workloadTask.validEstimatedMinutes, nil, "invalid estimate not accepted")
+        assignment.estimatedMinutes = 40
         let assignmentData = try JSONEncoder().encode(assignment)
         let assignmentDecoded = try JSONDecoder().decode(StudyTask.self, from: assignmentData)
         assertEqual(assignmentDecoded, assignment, "task metadata persistence")

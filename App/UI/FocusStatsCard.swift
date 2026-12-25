@@ -62,14 +62,16 @@ struct FocusStatsCard: View {
 
 struct TaskEditor: View {
     let task: StudyTask
+    var creating: Bool
     let save: (StudyTask) -> Void
     @State private var draft: StudyTask
     @State private var hasDate: Bool
     @State private var selectedDate: Date
     @Environment(\.dismiss) private var dismiss
 
-    init(task: StudyTask, save: @escaping (StudyTask) -> Void) {
+    init(task: StudyTask, creating: Bool = false, save: @escaping (StudyTask) -> Void) {
         self.task = task
+        self.creating = creating
         self.save = save
         _draft = State(initialValue: task)
         _hasDate = State(initialValue: task.dueDate != nil)
@@ -89,12 +91,17 @@ struct TaskEditor: View {
                         ForEach(StudySubject.allCases) { Text($0.rawValue).tag(Optional($0)) }
                     }
                     Toggle("重要任务", isOn: Binding(get: { draft.important ?? false }, set: { draft.important = $0 }))
+                    Toggle("预计用时", isOn: Binding(get: { draft.validEstimatedMinutes != nil }, set: { draft.estimatedMinutes = $0 ? 25 : nil }))
+                    if draft.validEstimatedMinutes != nil {
+                        Stepper("\(draft.validEstimatedMinutes ?? 25) 分钟", value: Binding(get: { draft.validEstimatedMinutes ?? 25 }, set: { draft.estimatedMinutes = $0 }), in: 5...480, step: 5)
+                        Text("只统计真实专注时长，达到预计时间不自动完成作业。").font(.caption).foregroundStyle(.secondary)
+                    }
                     Toggle("设置截止日期", isOn: $hasDate)
                     if hasDate {
                         DatePicker("截止日期", selection: $selectedDate, displayedComponents: .date)
                     }
                 }
-            }.navigationTitle("编辑计划").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle(creating ? "新建计划" : "编辑计划").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {

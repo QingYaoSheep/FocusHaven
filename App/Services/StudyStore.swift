@@ -44,10 +44,19 @@ import UIKit
     private func persist<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
     }
-    func addTask(_ title: String) {
-        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    func addTask(_ title: String) { addTask(StudyTask(title: title)) }
+    func addTask(_ task: StudyTask) {
+        guard !tasks.contains(where: { $0.id == task.id }) else { return }
+        var new = task
+        let cleaned = new.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
-        tasks.append(StudyTask(title: String(cleaned.prefix(160))))
+        new.title = String(cleaned.prefix(160))
+        new.dueDate = new.dueDate.map { Calendar.current.startOfDay(for: $0) }
+        new.estimatedMinutes = new.validEstimatedMinutes
+        let notes = new.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        new.notes = notes.isEmpty ? nil : String(notes.prefix(500))
+        new.isDone = false; new.completedAt = nil
+        tasks.append(new)
     }
     func rename(_ id: UUID, to title: String) {
         let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -62,6 +71,7 @@ import UIKit
         tasks[i].subject = edited.subject
         tasks[i].dueDate = edited.dueDate.map { Calendar.current.startOfDay(for: $0) }
         tasks[i].important = edited.important
+        tasks[i].estimatedMinutes = edited.validEstimatedMinutes
         let notes = edited.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         tasks[i].notes = notes.isEmpty ? nil : String(notes.prefix(500))
     }

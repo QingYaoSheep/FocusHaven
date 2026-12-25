@@ -291,7 +291,17 @@ struct StudyTask: Identifiable, Codable, Equatable {
     var important: Bool?
     var notes: String?
     var completedAt: Date?
+    /// Optional per-assignment workload budget. Older task backups decode nil.
+    var estimatedMinutes: Int?
 
+    var validEstimatedMinutes: Int? {
+        guard let estimatedMinutes, (5...480).contains(estimatedMinutes) else { return nil }
+        return estimatedMinutes
+    }
+    func remainingEstimatedSeconds(focusedSeconds: TimeInterval) -> TimeInterval? {
+        guard let minutes = validEstimatedMinutes else { return nil }
+        return isDone ? 0 : max(0, Double(minutes * 60) - max(0, focusedSeconds))
+    }
     func isOverdue(on now: Date = .now, calendar: Calendar = .current) -> Bool {
         guard !isDone, let dueDate else { return false }
         return calendar.startOfDay(for: dueDate) < calendar.startOfDay(for: now)
@@ -299,5 +309,39 @@ struct StudyTask: Identifiable, Codable, Equatable {
     mutating func toggleCompletion(at now: Date = .now) {
         isDone.toggle()
         completedAt = isDone ? now : nil
+    }
+}
+
+/// Sort without mutating the user's manual order; ties retain that order.
+enum StudyTaskSort: String, CaseIterable, Identifiable {
+    case manual = "手动", deadline = "截止日期", priority = "重要优先"
+    var id: Self { self }
+    func ordered(_ tasks: [StudyTask]) -> [StudyTask] {
+        guard self != .manual else { return tasks }
+        return tasks.enumerated().sorted { a, b in
+            let lhs = a.element, rhs = b.element
+            if lhs.isDone != rhs.isDone { return !lhs.isDone }
+            if self == .priority, (lhs.important == true) != (rhs.important == true) {
+                return lhs.important == true
+            }
+            let left = lhs.dueDate ?? .distantFuture, right = rhs.dueDate ?? .distantFuture
+            if left != right { return left < right }
+            return a.offset < b.offset
+        }.map { $0.element }
+    }
+}
+
+struct StudyWorkload: Equatable {
+    var remainingSeconds: TimeInterval = 0
+    var estimatedTasks = 0
+    var unestimatedTasks = 0
+    var remainingMinutes: Int { Int(ceil(remainingSeconds / 60)) }
+    init(tasks: [StudyTask], session: FocusSession, at now: Date = .now) {
+        for task in tasks where !task.isDone {
+            if let seconds = task.remainingEstimatedSeconds(focusedSeconds: session.taskSeconds(for: task.id, asOf: now)) {
+                remainingSeconds += seconds
+                estimatedTasks += 1
+            } else { unestimatedTasks += 1 }
+        }
     }
 }

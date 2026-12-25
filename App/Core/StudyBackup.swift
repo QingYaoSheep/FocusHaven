@@ -55,7 +55,7 @@ struct StudyBackup: Codable, Equatable {
               backup.session.isValidForBackup,
               backup.tasks.allSatisfy({ task in
                   !task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && task.title.count <= 160 &&
-                  (task.notes?.count ?? 0) <= 500 && task.createdAt.timeIntervalSinceReferenceDate.isFinite &&
+                  (task.notes?.count ?? 0) <= 500 && (task.estimatedMinutes == nil || task.validEstimatedMinutes != nil) && task.createdAt.timeIntervalSinceReferenceDate.isFinite &&
                   (task.dueDate?.timeIntervalSinceReferenceDate.isFinite ?? true) &&
                   (task.completedAt?.timeIntervalSinceReferenceDate.isFinite ?? true)
               })
