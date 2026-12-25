@@ -38,7 +38,7 @@ struct RainforestRenderer: View {
                         let top = h * (-0.05 - depth * 0.12 + unit(seed + 13) * 0.15)
                         let tone = Color(red: 0.17 - depth * 0.13, green: 0.27 - depth * 0.18, blue: 0.24 - depth * 0.15)
                         var trunk = Path()
-                        let bend = side * w * 0.02 * unit(seed + 17)
+                        let bend = side * w * (0.014 + depth * 0.030) * (unit(seed + 17) - 0.23)
                         trunk.move(to: CGPoint(x: x - width * 0.68, y: floor))
                         trunk.addQuadCurve(to: CGPoint(x: x + bend - width * 0.28, y: top), control: CGPoint(x: x - width * 0.45 + bend * 0.5, y: h * 0.25))
                         trunk.addLine(to: CGPoint(x: x + bend + width * 0.26, y: top))
@@ -46,6 +46,17 @@ struct RainforestRenderer: View {
                         trunk.closeSubpath()
                         context.fill(trunk, with: .linearGradient(Gradient(colors: [tone, tone.opacity(0.8), .black.opacity(0.55)]), startPoint: CGPoint(x: x + width, y: top), endPoint: CGPoint(x: x - width, y: floor)))
                         if layer > 1 {
+                            // Buttress roots taper organically into the forest floor.
+                            for r in 0..<3 {
+                                let direction: CGFloat = r.isMultiple(of: 2) ? -1 : 1
+                                let reach = width * (1.4 + unit(seed + r*11)*2.0)
+                                var root = Path()
+                                root.move(to: CGPoint(x:x+direction*width*0.15,y:floor-width*1.5))
+                                root.addQuadCurve(to: CGPoint(x:x+direction*reach,y:floor+width*0.32),control: CGPoint(x:x+direction*width*0.9,y:floor-width*0.15))
+                                root.addLine(to:CGPoint(x:x+direction*width*0.48,y:floor+width*0.10))
+                                root.closeSubpath()
+                                context.fill(root,with:.color(tone.opacity(0.78)))
+                            }
                             for r in 0..<3 {
                                 var bark = Path()
                                 let a = x - width * 0.38 + width * CGFloat(r) * 0.23
@@ -61,6 +72,12 @@ struct RainforestRenderer: View {
                             let dx = (unit(seed + n * 8 + 91) - 0.5) * leafSize * 3.7
                             let y = h * (0.10 + depth * 0.14) + (unit(seed + n * 37 + 19) - 0.5) * leafSize * 2.5
                             let leafColor = Color(red: 0.10 - depth * 0.047 + t * 0.023, green: 0.26 - depth * 0.11 + t * 0.045, blue: 0.19 - depth * 0.082)
+                            if layer > 0 {
+                                var twig = Path()
+                                twig.move(to: CGPoint(x:x+bend*0.4, y:y+leafSize*0.75))
+                                twig.addQuadCurve(to:CGPoint(x:x+dx,y:y),control:CGPoint(x:x+dx*0.34,y:y-leafSize*0.16))
+                                context.stroke(twig,with:.color(tone.opacity(0.85)),style:StrokeStyle(lineWidth:max(0.5,leafSize*0.036),lineCap:.round))
+                            }
                             leaf(context, base: CGPoint(x: x + dx, y: y), length: leafSize * (0.72 + unit(seed+n*9)*0.60), angle: (unit(seed+n*13+2) - 0.5)*3.7, color: leafColor, vein: layer >= 3)
                         }
                     }
@@ -78,6 +95,15 @@ struct RainforestRenderer: View {
                 stream.addQuadCurve(to: CGPoint(x: w*0.55, y: h*0.53), control: CGPoint(x: w*0.48, y: h*0.74))
                 stream.closeSubpath()
                 context.fill(stream, with: .linearGradient(Gradient(colors: [Color(red: 0.26, green: 0.40, blue: 0.39).opacity(0.65), Color(red: 0.025, green: 0.095, blue: 0.11)]), startPoint: CGPoint(x: w*0.5, y: h*0.53), endPoint: CGPoint(x:w*0.5,y:h)))
+                // Small static flecks of reflected light add rain-wet surface texture.
+                for i in 0..<290 {
+                    let y = h * (0.57 + unit(i*52+1)*0.43)
+                    let depth = (y-h*0.57)/(h*0.43)
+                    let x = w*(0.51+(unit(i*73+7)-0.5)*(0.05+depth*0.57))
+                    let length = 0.6+depth*unit(i*13+5)*3.5
+                    let rect = CGRect(x:x,y:y,width:length,height:max(0.4,length*0.18))
+                    context.fill(Path(ellipseIn:rect),with:.color(Color(red:0.66,green:0.80,blue:0.73).opacity(0.014+unit(i*17)*0.04)))
+                }
                 // Ferns along the shore; darker leaves anchor the foreground.
                 for i in 0..<14 {
                     let side: CGFloat = i.isMultiple(of: 2) ? -1 : 1

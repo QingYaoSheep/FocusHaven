@@ -19,8 +19,10 @@ struct Dashboard: View {
     @State private var taskFilter: TaskFilter = .today
     @State private var confirmClear = false
     @FocusState private var taskInputFocused: Bool
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var compact: Bool { horizontalSizeClass == .compact }
     private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
     private var visibleTasks: [StudyTask] { store.visibleTasks(taskFilter) }
     private var doneCount: Int { visibleTasks.filter(\.isDone).count }
@@ -30,8 +32,9 @@ struct Dashboard: View {
             let wide = geometry.size.width >= 760
             ZStack {
                 SceneBackdrop(scene: scene, animate: !immersive)
+                VStack(spacing: 7) {
                 ScrollView {
-                    VStack(spacing: wide ? 24 : 16) {
+                    VStack(spacing: wide ? 24 : 12) {
                         header
                         if wide {
                             HStack(alignment: .top, spacing: 22) {
@@ -51,19 +54,20 @@ struct Dashboard: View {
                             FocusStatsCard(session: store.session, goal: goalMinutes, accent: scene.accent)
                         }
                     }
-                    .padding(.horizontal, wide ? 34 : 18)
-                    .padding(.vertical, 18)
+                    .padding(.horizontal, wide ? 34 : 16)
+                    .padding(.top, compact ? 9 : 18)
+                    .padding(.bottom, 12)
                     .frame(maxWidth: 1240)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .scrollIndicators(.hidden)
-                .safeAreaInset(edge: .bottom, spacing: 8) {
-                    NowPlayingBar()
-                        .padding(.horizontal, wide ? 34 : 18)
-                        .padding(.bottom, 5)
-                        .frame(maxWidth: 1240)
-                        .frame(maxWidth: .infinity)
+                .clipped()
+                NowPlayingBar()
+                    .padding(.horizontal, wide ? 34 : 16)
+                    .padding(.bottom, 4)
+                    .frame(maxWidth: 1240)
+                    .frame(maxWidth: .infinity)
                 }
             }
         }
@@ -113,8 +117,8 @@ struct Dashboard: View {
                     Image(systemName: "leaf.fill").foregroundStyle(scene.accent)
                     Text("FOCUS HAVEN").tracking(3).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.white.opacity(0.72))
                 }
-                Text("静屿").font(.system(size: 35, weight: .semibold, design: .rounded))
-                Text(Date.now, format: .dateTime.month(.wide).day().weekday(.wide)).font(.subheadline).foregroundStyle(.secondary)
+                Text("静屿").font(.system(size: compact ? 29 : 35, weight: .semibold, design: .rounded))
+                Text(Date.now, format: .dateTime.month(.wide).day().weekday(.wide)).font(compact ? .caption : .subheadline).foregroundStyle(.secondary)
             }
             Spacer()
             Button { immersive = true } label: {
@@ -127,7 +131,7 @@ struct Dashboard: View {
     }
 
     private var timerCard: some View {
-        VStack(spacing: 19) {
+        VStack(spacing: compact ? 12 : 19) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("专注时间").font(.headline)
@@ -160,7 +164,7 @@ struct Dashboard: View {
                             Text("\(minutes)m")
                                 .font(.caption.monospacedDigit().weight(.medium))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .padding(.vertical, compact ? 6 : 8)
                                 .background(selected ? scene.accent.opacity(0.18) : Color.white.opacity(0.05), in: Capsule())
                                 .foregroundStyle(selected ? scene.accent : Color.white.opacity(0.67))
                         }.buttonStyle(.plain)
@@ -180,12 +184,12 @@ struct Dashboard: View {
                         .animation(reduceMotion ? nil : .linear(duration: 0.12), value: progress)
                     VStack(spacing: 8) {
                         Text(timeString(seconds))
-                            .font(.system(size: seconds >= 3600 ? 39 : 52, weight: .light, design: .rounded))
+                            .font(.system(size: seconds >= 3600 ? (compact ? 32 : 39) : (compact ? 44 : 52), weight: .light, design: .rounded))
                             .monospacedDigit().contentTransition(.numericText()).minimumScaleFactor(0.6).lineLimit(1)
                         Text(store.session.isRunning ? "进行中" : (store.session.finishedCountdown ? "已完成" : "准备好时开始"))
                             .font(.caption).foregroundStyle(.secondary)
                     }.padding(18)
-                }.frame(width: 198, height: 198)
+                }.frame(width: compact ? 151 : 198, height: compact ? 151 : 198)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("计时器")
                     .accessibilityValue(timeString(seconds))
@@ -199,18 +203,18 @@ struct Dashboard: View {
                         store.toggleTimer()
                     } label: {
                         Label(store.session.isRunning ? "暂停" : "开始", systemImage: store.session.isRunning ? "pause.fill" : "play.fill")
-                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, compact ? 6 : 10)
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                     Button { store.resetTimer() } label: {
                         Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
                     }.buttonStyle(.glass).accessibilityLabel("重置")
                 }
             }
-        }.padding(21).modifier(Panel())
+        }.padding(compact ? 16 : 21).modifier(Panel())
     }
 
     private var environmentCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: compact ? 11 : 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("沉浸环境").font(.headline)
@@ -253,7 +257,7 @@ struct Dashboard: View {
                         Button("导入雨林视频", systemImage: "folder") { showVideoImporter = true }
                     } label: {
                         Label("背景模式", systemImage: "chevron.down").font(.caption.weight(.medium))
-                    }.disabled(importingVideo)
+                    }.disabled(importingVideo).tint(scene.accent)
                 }
                 if !useRainVideo {
                     Picker("雨量", selection: $rainIntensity) {
@@ -271,7 +275,7 @@ struct Dashboard: View {
                 Spacer()
                 Text("环境音到时渐弱停止").font(.caption2).foregroundStyle(.secondary)
             }
-        }.padding(19).modifier(Panel())
+        }.padding(compact ? 15 : 19).modifier(Panel())
     }
 
     private var taskCard: some View {
@@ -391,11 +395,20 @@ struct Dashboard: View {
     }
 }
 struct Panel: ViewModifier {
+    @AppStorage("appearance.panelFrost") private var frost = 0.42
+    @Environment(\.colorSchemeContrast) private var contrast
     func body(content: Content) -> some View {
+        let opacity = contrast == .increased ? 0.85 : min(0.85, max(0.22, frost))
+        let shape = RoundedRectangle(cornerRadius: 27)
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 29))
-            .overlay(RoundedRectangle(cornerRadius: 29).strokeBorder(.white.opacity(0.12), lineWidth: 0.8))
+            .background {
+                ZStack {
+                    shape.fill(Color.black.opacity(contrast == .increased ? 0.48 : 0.25))
+                    shape.fill(.ultraThinMaterial).opacity(opacity)
+                }
+            }
+            .overlay(shape.strokeBorder(.white.opacity(contrast == .increased ? 0.23 : 0.10), lineWidth: 0.8))
     }
 }
 struct TimerSettings: View {
@@ -406,6 +419,7 @@ struct TimerSettings: View {
     @State private var countdown = 45
     @State private var notificationState: String?
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
+    @AppStorage("appearance.panelFrost") private var panelFrost = 0.42
     var body: some View {
         NavigationStack {
             Form {
@@ -415,6 +429,15 @@ struct TimerSettings: View {
                 }
                 Section("倒计时") { Stepper("\(countdown) 分钟", value: $countdown, in: 1...240) }
                 Section("目标") { Stepper("每日专注 \(goalMinutes) 分钟", value: $goalMinutes, in: 15...480, step: 15) }
+                Section("视觉") {
+                    HStack {
+                        Text("卡片雾化")
+                        Slider(value: $panelFrost, in: 0.22...0.85)
+                            .accessibilityLabel("卡片雾化程度")
+                    }
+                    Text("雾化越低，雨林背景越清晰；启用系统增强对比度时自动增强可读性。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Section("提醒") {
                     Button("允许计时完成通知") {
                         Task { notificationState = await store.requestNotifications() ? "已允许通知" : "未允许，可在系统设置中修改" }

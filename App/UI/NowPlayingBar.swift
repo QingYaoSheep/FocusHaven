@@ -6,19 +6,22 @@ struct NowPlayingBar: View {
     @State private var queue = SystemMusicPlayer.shared.queue
     @State private var state = SystemMusicPlayer.shared.state
     @State private var error: String?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     private let player = SystemMusicPlayer.shared
+    private var compact: Bool { horizontalSizeClass == .compact }
+    private var coverSize: CGFloat { compact ? 44 : 52 }
 
     var body: some View {
-        HStack(spacing: 13) {
+        HStack(spacing: compact ? 10 : 13) {
             Group {
                 if authorization == .authorized, let artwork = queue.currentEntry?.artwork {
-                    ArtworkImage(artwork, width: 52, height: 52)
+                    ArtworkImage(artwork, width: coverSize, height: coverSize)
                 } else {
                     ZStack {
                         RoundedRectangle(cornerRadius: 13).fill(.white.opacity(0.10))
                         Image(systemName: "music.note").font(.title2)
-                    }.frame(width: 52, height: 52)
+                    }.frame(width: coverSize, height: coverSize)
                 }
             }.clipShape(RoundedRectangle(cornerRadius: 13))
             VStack(alignment: .leading, spacing: 4) {
@@ -59,7 +62,7 @@ struct NowPlayingBar: View {
                     .buttonStyle(.glass)
             }
         }
-        .padding(13).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+        .padding(compact ? 10 : 13).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
         .onChange(of: scenePhase) { _, phase in if phase == .active { authorization = MusicAuthorization.currentStatus } }
         .alert("Apple Music", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("好", role: .cancel) { error = nil }
