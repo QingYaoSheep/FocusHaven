@@ -168,7 +168,7 @@ import UIKit
         cancelTimerNotification()
     }
     func applyPreset(minutes: Int) {
-        guard !session.isRunning, session.mode != .stopwatch else { return }
+        guard session.acceptsPreset(minutes) else { return }
         var focus = session.focusMinutes
         var rest = session.breakMinutes
         var countdown = session.countdownMinutes

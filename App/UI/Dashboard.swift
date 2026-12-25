@@ -3,6 +3,10 @@ import UniformTypeIdentifiers
 import UserNotifications
 import UIKit
 
+private enum PendingTimerConfiguration {
+    case mode(TimerMode), duration(Int)
+}
+
 struct Dashboard: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
@@ -22,6 +26,9 @@ struct Dashboard: View {
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @State private var settings = false
+    @State private var customDurationPanel = false
+    @State private var pendingCustomMinutes: Int?
+    @State private var pendingTimerConfiguration: PendingTimerConfiguration?
     @State private var immersive = false
     @State private var newTask = ""
     @State private var editedTask: StudyTask?
@@ -97,6 +104,11 @@ struct Dashboard: View {
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-immersive") { immersive = true }
+            if ProcessInfo.processInfo.arguments.contains("--preview-timer-duration") {
+                store.setMode(.countdown)
+                store.applyPreset(minutes: 120)
+                customDurationPanel = true
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-planner"), store.tasks.isEmpty {
                 // Only in the isolated Debug simulator. Release installs never seed tasks.
                 var physics = StudyTask(title: "物理练习")
@@ -162,6 +174,24 @@ struct Dashboard: View {
             }.presentationDetents([.large])
         }
         .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $customDurationPanel, onDismiss: {
+            if let minutes = pendingCustomMinutes {
+                pendingCustomMinutes = nil
+                requestPreset(minutes)
+            }
+        }) {
+            if let range = store.session.allowedPresetMinutes {
+                TimerDurationEditor(minutes: Int(store.session.duration / 60), range: range) { pendingCustomMinutes = $0 }
+                    .presentationDetents([.medium])
+            }
+        }
+        .confirmationDialog("更改计时设置？", isPresented: Binding(get: { pendingTimerConfiguration != nil }, set: { if !$0 { pendingTimerConfiguration = nil } }),
+                            titleVisibility: .visible, presenting: pendingTimerConfiguration) { change in
+            Button("更改并重置", role: .destructive) {
+                applyTimerConfiguration(change); pendingTimerConfiguration = nil
+            }
+            Button("取消", role: .cancel) { pendingTimerConfiguration = nil }
+        } message: { _ in Text("当前暂停计时将重置，已经记录的专注时间不会丢失。") }
         .sheet(item: $editedTask) { task in
             TaskEditor(task: task, creating: creatingTask, save: { changed in
                 if creatingTask {
@@ -228,17 +258,17 @@ struct Dashboard: View {
                 }.padding(.horizontal, 10).padding(.vertical, 3)
                     .background(scene.accent.opacity(0.09), in: Capsule())
             }
-            Picker("计时模式", selection: Binding(get: { store.session.mode }, set: { store.setMode($0) })) {
+            Picker("计时模式", selection: Binding(get: { store.session.mode }, set: { requestMode($0) })) {
                 ForEach(TimerMode.allCases) { mode in Text(mode.title).tag(mode) }
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).disabled(store.session.isRunning)
+                .accessibilityHint(store.session.isRunning ? "暂停计时后可切换模式" : "")
             if store.session.mode != .stopwatch {
-                let quick = store.session.mode == .pomodoro && store.session.phase != .focus ?
-                    (store.session.phase == .longRest ? [10, 15, 20, 30] : [3, 5, 10, 15]) : [15, 25, 45, 60]
+                let quick = store.session.quickPresetMinutes
                 HStack(spacing: 8) {
                     ForEach(quick, id: \.self) { minutes in
                         let selected = Int(store.session.duration / 60) == minutes
                         Button {
-                            store.applyPreset(minutes: minutes)
+                            requestPreset(minutes)
                         } label: {
                             Text("\(minutes)m")
                                 .font(.caption.monospacedDigit().weight(.medium))
@@ -250,6 +280,17 @@ struct Dashboard: View {
                             .accessibilityLabel("\(minutes) 分钟")
                             .accessibilityAddTraits(selected ? .isSelected : [])
                     }
+                    Menu {
+                        ForEach(store.session.additionalPresetMinutes, id: \.self) { minutes in
+                            Button("\(minutes) 分钟") { requestPreset(minutes) }
+                        }
+                        Button("自定义分钟数…", systemImage: "slider.horizontal.3") { customDurationPanel = true }
+                    } label: {
+                        Image(systemName:"ellipsis").font(.caption.weight(.semibold))
+                            .frame(width: 32,height: 28)
+                            .background(Color.white.opacity(0.06),in: Capsule())
+                            .foregroundStyle(scene.accent)
+                    }.accessibilityLabel("更多计时预设")
                 }.disabled(store.session.isRunning).opacity(store.session.isRunning ? 0.55 : 1)
             }
             TimelineView(.animation(minimumInterval: 0.1, paused: !store.session.isRunning || scenePhase != .active)) { timeline in
@@ -549,6 +590,26 @@ struct Dashboard: View {
             }
         }
     }
+    private func requestMode(_ mode: TimerMode) {
+        guard !store.session.isRunning, store.session.mode != mode else { return }
+        requestTimerConfiguration(.mode(mode))
+    }
+    private func requestPreset(_ minutes: Int) {
+        guard store.session.acceptsPreset(minutes) else { return }
+        requestTimerConfiguration(.duration(minutes))
+    }
+    private func requestTimerConfiguration(_ change: PendingTimerConfiguration) {
+        if store.session.elapsed > 0, !store.session.finishedCountdown {
+            pendingTimerConfiguration = change
+        } else { applyTimerConfiguration(change) }
+    }
+    private func applyTimerConfiguration(_ change: PendingTimerConfiguration) {
+        guard !store.session.isRunning else { return }
+        switch change {
+        case .mode(let mode): store.setMode(mode)
+        case .duration(let minutes): store.applyPreset(minutes: minutes)
+        }
+    }
     private func addTask() {
         withAnimation(reduceMotion ? nil : .snappy) {
             store.addTask(newTask)
@@ -661,6 +722,39 @@ struct TimerSettings: View {
                     }
                 }
                 .task { await store.refreshNotificationSettings() }
+        }
+    }
+}
+
+private struct TimerDurationEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var minutes: Int
+    let range: ClosedRange<Int>
+    let save: (Int) -> Void
+    init(minutes: Int, range: ClosedRange<Int>, save: @escaping (Int) -> Void) {
+        self.range = range; self.save = save
+        _minutes = State(initialValue: min(range.upperBound,max(range.lowerBound,minutes)))
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("计时长度") {
+                    HStack(alignment:.firstTextBaseline) {
+                        Text("\(minutes)").font(.system(size:42,weight:.light,design:.rounded)).monospacedDigit()
+                        Text("分钟").foregroundStyle(.secondary)
+                    }
+                    Slider(value: Binding(get: { Double(minutes) }, set: { minutes = Int($0.rounded()) }),
+                           in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+                    Stepper("精确调整",value:$minutes,in:range)
+                }
+                Section {
+                    Text("改变暂停计时时长时，已记录的专注时长会保留。").font(.caption).foregroundStyle(.secondary)
+                }
+            }.navigationTitle("自定义计时").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("应用") { save(minutes); dismiss() } }
+                }
         }
     }
 }

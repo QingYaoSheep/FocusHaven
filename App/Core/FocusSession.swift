@@ -189,6 +189,47 @@ struct FocusSession: Codable, Equatable {
     }
 
     var isRunning: Bool { startedAt != nil }
+    /// Quick duration controls use the current timer mode and Pomodoro phase.
+    var allowedPresetMinutes: ClosedRange<Int>? {
+        switch mode {
+        case .stopwatch: return nil
+        case .countdown: return 1...240
+        case .pomodoro:
+            switch phase {
+            case .focus: return 1...180
+            case .rest: return 1...60
+            case .longRest: return 1...120
+            }
+        }
+    }
+    var quickPresetMinutes: [Int] {
+        switch mode {
+        case .stopwatch: return []
+        case .countdown: return [30,45,60,90]
+        case .pomodoro:
+            switch phase {
+            case .focus: return [15,25,45,60]
+            case .rest: return [3,5,10,15]
+            case .longRest: return [10,15,20,30]
+            }
+        }
+    }
+    var additionalPresetMinutes: [Int] {
+        switch mode {
+        case .stopwatch: return []
+        case .countdown: return [5,10,15,25,75,120,150,180,240]
+        case .pomodoro:
+            switch phase {
+            case .focus: return [5,10,30,75,90,120,180]
+            case .rest: return [1,2,20,30,45,60]
+            case .longRest: return [5,45,60,90,120]
+            }
+        }
+    }
+    func acceptsPreset(_ minutes: Int) -> Bool {
+        !isRunning && (allowedPresetMinutes?.contains(minutes) ?? false) &&
+            Int(duration / 60) != minutes
+    }
     var duration: TimeInterval {
         switch mode {
         case .pomodoro:
