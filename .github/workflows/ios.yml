@@ -30,3 +30,15 @@ jobs:
           name: FocusHaven-unsigned-IPA
           path: build/FocusHaven-unsigned.ipa
           if-no-files-found: error
+
+      - name: iOS 27 simulator smoke and real screenshots
+        id: simulator
+        continue-on-error: true
+        timeout-minutes: 12
+        run: bash Scripts/simulator-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FocusHaven-simulator-previews
+          path: build/simulator-shots/
+          if-no-files-found: warn

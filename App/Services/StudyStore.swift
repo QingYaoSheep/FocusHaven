@@ -8,10 +8,14 @@ import UserNotifications
     var session = FocusSession() { didSet { persist(session, key: "session.v1") } }
     var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
     var completionMessage: String?
+    var selectedTask: StudyTask? {
+        tasks.first { $0.id == session.selectedTaskID && !$0.isDone }
+    }
     init() {
         if let data = defaults.data(forKey: "session.v1"), let saved = try? JSONDecoder().decode(FocusSession.self, from: data) { session = saved }
         if let data = defaults.data(forKey: "tasks.v1"), let saved = try? JSONDecoder().decode([StudyTask].self, from: data) { tasks = saved }
         tick()
+        if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
     }
     private func persist<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
@@ -42,11 +46,20 @@ import UserNotifications
         let task = tasks.remove(at: index)
         tasks.insert(task, at: 0)
     }
+    func selectTask(_ id: UUID?) {
+        guard id == nil || tasks.contains(where: { $0.id == id && !$0.isDone }) else { return }
+        tick()
+        session.selectTask(id)
+    }
     func toggle(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
         tasks[index].toggleCompletion()
+        if tasks[index].isDone && session.selectedTaskID == id { selectTask(nil) }
     }
-    func delete(_ id: UUID) { tasks.removeAll { $0.id == id } }
+    func delete(_ id: UUID) {
+        if session.selectedTaskID == id { selectTask(nil) }
+        tasks.removeAll { $0.id == id }
+    }
     func clearCompleted(identifiers: Set<UUID>) {
         tasks.removeAll { $0.isDone && identifiers.contains($0.id) }
     }

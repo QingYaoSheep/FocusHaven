@@ -136,6 +136,16 @@ struct Dashboard: View {
                 Spacer()
                 Text("今日 \(store.session.completedRounds(on: .now)) 轮").font(.caption.monospacedDigit()).foregroundStyle(scene.accent)
             }
+            if let task = store.selectedTask {
+                HStack(spacing: 7) {
+                    Image(systemName: "scope").foregroundStyle(scene.accent)
+                    Text(task.title).font(.caption.weight(.medium)).lineLimit(1)
+                    Spacer()
+                    Button { store.selectTask(nil) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 28, height: 28) }
+                        .buttonStyle(.plain).accessibilityLabel("取消关联任务")
+                }.padding(.horizontal, 10).padding(.vertical, 3)
+                    .background(scene.accent.opacity(0.09), in: Capsule())
+            }
             Picker("计时模式", selection: Binding(get: { store.session.mode }, set: { store.setMode($0) })) {
                 ForEach(TimerMode.allCases) { mode in Text(mode.title).tag(mode) }
             }.pickerStyle(.segmented)
@@ -309,6 +319,9 @@ struct Dashboard: View {
                                     if let subject = task.subject {
                                         Text(subject.rawValue).foregroundStyle(scene.accent)
                                     }
+                                    if store.session.selectedTaskID == task.id {
+                                        Image(systemName: "scope").foregroundStyle(scene.accent).accessibilityLabel("当前专注任务")
+                                    }
                                     if task.important == true {
                                         Image(systemName: "flag.fill").foregroundStyle(.orange).accessibilityLabel("重要")
                                     }
@@ -319,12 +332,25 @@ struct Dashboard: View {
                                         .foregroundStyle(task.isOverdue() ? Color.orange : Color.white.opacity(0.6))
                                     }
                                 }.font(.caption2).lineLimit(1)
+                                TimelineView(.periodic(from: .now, by: 30)) { time in
+                                    let minutes = Int(store.session.taskSeconds(for: task.id, asOf: time.date) / 60)
+                                    if minutes > 0 {
+                                        Text("已专注 \(minutes) 分钟").font(.caption2).foregroundStyle(scene.accent.opacity(0.8))
+                                    }
+                                }
                                 if let notes = task.notes, !notes.isEmpty {
                                     Text(notes).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                                 }
                             }
                             Spacer(minLength: 7)
                             Menu {
+                                if !task.isDone {
+                                    if store.session.selectedTaskID == task.id {
+                                        Button("取消专注关联", systemImage: "xmark.circle") { store.selectTask(nil) }
+                                    } else {
+                                        Button("设为当前专注", systemImage: "scope") { store.selectTask(task.id) }
+                                    }
+                                }
                                 Button("编辑", systemImage: "pencil") { editedTask = task }
                                 Button("置顶", systemImage: "arrow.up.to.line") {
                                     withAnimation(reduceMotion ? nil : .snappy) { store.moveToTop(task.id) }

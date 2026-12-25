@@ -13,6 +13,7 @@ struct FocusRecord: Codable, Equatable {
     let start: Date
     let end: Date
     let mode: TimerMode
+    var taskID: UUID?
 
     func overlap(with interval: DateInterval) -> TimeInterval {
         max(0, min(end, interval.end).timeIntervalSince(max(start, interval.start)))
@@ -39,6 +40,7 @@ struct FocusSession: Codable, Equatable {
     // Optional for backward-compatible decoding of v0.1 sessions.
     private(set) var history: [FocusRecord]?
     private(set) var completedDates: [Date]?
+    private(set) var selectedTaskID: UUID?
 
     var isStudyPhase: Bool { mode != .pomodoro || phase == .focus }
 
@@ -46,7 +48,7 @@ struct FocusSession: Codable, Equatable {
         guard isStudyPhase, let start = startedAt else { return nil }
         let end = mode == .stopwatch ? now : min(now, start.addingTimeInterval(max(0, duration - elapsed)))
         guard end > start else { return nil }
-        return FocusRecord(start: start, end: end, mode: mode)
+        return FocusRecord(start: start, end: end, mode: mode, taskID: selectedTaskID)
     }
     private mutating func saveActiveRecord(at now: Date) {
         guard let record = activeRecord(at: now) else { return }
@@ -60,6 +62,24 @@ struct FocusSession: Codable, Equatable {
         guard let interval = calendar.dateInterval(of: .day, for: day) else { return 0 }
         let recorded = (history ?? []).reduce(0) { $0 + $1.overlap(with: interval) }
         return recorded + (activeRecord(at: now)?.overlap(with: interval) ?? 0)
+    }
+    func taskSeconds(for id: UUID, asOf now: Date = .now) -> TimeInterval {
+        let recorded = (history ?? []).filter { $0.taskID == id }.reduce(0) { $0 + max(0, $1.end.timeIntervalSince($1.start)) }
+        let active = activeRecord(at: now)
+        if let active, active.taskID == id { return recorded + max(0, active.end.timeIntervalSince(active.start)) }
+        return recorded
+    }
+    mutating func selectTask(_ id: UUID?, at now: Date = .now) {
+        guard id != selectedTaskID else { return }
+        if isRunning, !reconcile(at: now) {
+            // Split the running interval at the exact selection time, without changing
+            // the timer's elapsed time or original countdown deadline.
+            let accumulated = elapsedAt(now)
+            saveActiveRecord(at: now)
+            elapsed = accumulated
+            startedAt = now
+        }
+        selectedTaskID = id
     }
     func focusDays(ending now: Date, count: Int = 7, calendar: Calendar = .current) -> [DailyFocus] {
         let today = calendar.startOfDay(for: now)
@@ -163,8 +183,9 @@ enum TaskFilter: String, CaseIterable, Identifiable {
             return calendar.startOfDay(for: due) > start
         case .today:
             // Completed older dated tasks belong in All, not today's progress.
-            if task.isDone, let completed = task.completedAt,
-               !calendar.isDate(completed, inSameDayAs: now) { return false }
+            if task.isDone, let completed = task.completedAt {
+                return calendar.isDate(completed, inSameDayAs: now)
+            }
             guard let due = task.dueDate else { return true }
             return calendar.startOfDay(for: due) <= start
         }

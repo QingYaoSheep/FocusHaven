@@ -32,6 +32,9 @@ struct ImmersiveView: View {
                     TimelineView(.animation(minimumInterval: 0.1, paused: !store.session.isRunning || scenePhase != .active)) { timeline in
                         let seconds = store.session.displaySeconds(at: timeline.date)
                         VStack(spacing: 13) {
+                            if let task = store.selectedTask {
+                                Label(task.title, systemImage: "scope").font(.caption).foregroundStyle(scene.accent).lineLimit(1)
+                            }
                             Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻" : "放松一下") : store.session.mode.title)
                                 .font(.system(.headline, design: .rounded)).tracking(3).foregroundStyle(scene.accent)
                             Text(format(seconds))
