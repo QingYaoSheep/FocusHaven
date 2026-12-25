@@ -25,7 +25,7 @@ struct SoundCreditsView: View {
                 Label("48 kHz · Apple Lossless · 六种音景", systemImage: "waveform")
                 Text("采用获准使用的真实自然实录，进行截取、低频杂音控制、峰值保护、音量匹配和循环交叉淡化。雪夜叠加原创风声；部分原始录音为单声道或有损格式，无损封装不会恢复缺失细节。所有声音在设备本地播放。").font(.subheadline).foregroundStyle(.secondary)
             }
-            Section("原始录音与许可") {
+            Section {
                 ForEach(credits) { item in
                     VStack(alignment: .leading, spacing: 7) {
                         Text(item.title).font(.subheadline.weight(.medium))
@@ -41,6 +41,8 @@ struct SoundCreditsView: View {
                         }.font(.caption)
                     }.padding(.vertical, 3)
                 }
+            } header: {
+                Text("原始录音与许可")
             } footer: {
                 Text("录音经过编辑与混音；原作者不代表认可本应用。")
             }
