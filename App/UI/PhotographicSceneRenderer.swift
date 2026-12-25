@@ -1,6 +1,15 @@
 import SwiftUI
 import UIKit
 
+enum PhotographicRainLight: String,CaseIterable,Identifiable {
+    case overcast,daylight,night
+    var id:Self {self}
+    var title:String {switch self {case .overcast:"阴雨";case .daylight:"自然";case .night:"夜色"}}
+    var shader:SIMD4<Float> {switch self {case .overcast:SIMD4(0.92,0.84,0.22,0.14);case .daylight:SIMD4(1,1,0,0);case .night:SIMD4(0.40,0.76,0.50,0.18)}}
+    var tint:Color {switch self {case .overcast:Color(red:0.91,green:1,blue:0.98);case .daylight:.white;case .night:Color(red:0.67,green:0.80,blue:1)}}
+    var fallbackBrightness:Double {self == .night ? -0.17 : (self == .overcast ? -0.035:0)}
+}
+
 /// Cinematic photography/HDRI with original real-time optical weather layers.
 /// Only lightweight Canvas paths and the rain panorama camera animate; baked
 /// photographs preserve detail, and Reduce Motion/low-power are respected.
@@ -11,6 +20,8 @@ struct PhotographicSceneRenderer: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("appearance.economyRendering") private var economy = false
     @AppStorage("rain.intensity") private var intensity = 1
+    @AppStorage("appearance.rainLighting") private var lightKey=PhotographicRainLight.overcast.rawValue
+    private var light:PhotographicRainLight {PhotographicRainLight(rawValue:lightKey) ?? .overcast}
     @State private var lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
@@ -24,9 +35,11 @@ struct PhotographicSceneRenderer: View {
                 if let picture=PhotoBackplateCache.image(named:name) {
                     // A small baked plate is also a reliable fallback for Metal on the simulator.
                     Image(uiImage:picture).resizable().scaledToFill()
+                        .colorMultiply(scene == .rain ? light.tint:.white)
+                        .brightness(scene == .rain ? light.fallbackBrightness:0)
                         .frame(width:size.width,height:size.height).clipped()
                     if scene == .rain {
-                        RainPanoramaView(playing:playing,economy:efficient)
+                        RainPanoramaView(playing:playing,economy:efficient,light:light)
                             .frame(width:size.width,height:size.height).clipped()
                     }
                 } else {
@@ -78,7 +91,7 @@ struct PhotographicSceneRenderer: View {
         for i in 0..<2 {
             let x=w*(0.36+CGFloat(i)*0.25+CGFloat(sin(t*0.045+Double(i)))*0.09)
             let y=h*(0.32+CGFloat(i)*0.19)
-            glow(ctx,center:CGPoint(x:x,y:y),radius:max(w,h)*0.60,color:Color(red:0.62,green:0.80,blue:0.73).opacity(0.052))
+            glow(ctx,center:CGPoint(x:x,y:y),radius:max(w,h)*0.60,color:Color(red:0.62,green:0.80,blue:0.73).opacity(light == .overcast ? 0.075:0.042))
         }
         let target=[115,220,330][min(max(0,intensity),2)]
         let count=efficient ? target/2:target
@@ -98,8 +111,8 @@ struct PhotographicSceneRenderer: View {
         let tint=Color(red:0.77,green:0.91,blue:0.87)
         for i in 0..<4 {
             let d=(Double(i)+0.5)/4
-            ctx.stroke(tails[i],with:.color(tint.opacity(0.022+d*0.070)),style:StrokeStyle(lineWidth:0.30+d*0.52,lineCap:.round))
-            ctx.stroke(tips[i],with:.color(tint.opacity(0.052+d*0.17)),style:StrokeStyle(lineWidth:0.36+d*0.53,lineCap:.round))
+            ctx.stroke(tails[i],with:.color(tint.opacity(0.025+d*0.10)),style:StrokeStyle(lineWidth:0.30+d*0.52,lineCap:.round))
+            ctx.stroke(tips[i],with:.color(tint.opacity(0.055+d*0.24)),style:StrokeStyle(lineWidth:0.36+d*0.53,lineCap:.round))
         }
         // Low, scattered specular rain highlights; keep the true trail texture visible.
         for i in 0..<(efficient ? 7:13) {

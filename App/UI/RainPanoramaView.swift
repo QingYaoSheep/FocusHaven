@@ -8,12 +8,14 @@ import QuartzCore
 struct RainPanoramaView: UIViewRepresentable {
     let playing: Bool
     let economy: Bool
+    let light: PhotographicRainLight
 
     final class Coordinator: NSObject, MTKViewDelegate {
         var queue: MTLCommandQueue?
         var pipeline: MTLRenderPipelineState?
         var texture: MTLTexture?
         var playing = false
+        var lighting=PhotographicRainLight.overcast.shader
         let start = CACurrentMediaTime()
 
         func configure(_ view: MTKView, device: MTLDevice) -> Bool {
@@ -52,6 +54,8 @@ struct RainPanoramaView: UIViewRepresentable {
             encoder.setRenderPipelineState(pipeline)
             encoder.setFragmentTexture(texture,index:0)
             encoder.setFragmentBytes(&camera,length:MemoryLayout<SIMD4<Float>>.stride,index:0)
+            var lightingUniform=lighting
+            encoder.setFragmentBytes(&lightingUniform,length:MemoryLayout<SIMD4<Float>>.stride,index:1)
             encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
             encoder.endEncoding()
             command.present(drawable)
@@ -75,7 +79,8 @@ struct RainPanoramaView: UIViewRepresentable {
         }
         fragment float4 panoramaFragment(ScreenOut in [[stage_in]],
                                          texture2d<float> panorama [[texture(0)]],
-                                         constant float4& cam [[buffer(0)]]) {
+                                         constant float4& cam [[buffer(0)]],
+                                         constant float4& light [[buffer(1)]]) {
             constexpr sampler s(coord::normalized,address::repeat,filter::linear);
             float q=(in.uv.x-0.5)*2.0*cam.z*cam.w;
             float r=(0.5-in.uv.y)*2.0*cam.z;
@@ -87,7 +92,12 @@ struct RainPanoramaView: UIViewRepresentable {
             const float pi=3.14159265359;
             float u=fract(atan2(ray.x,ray.z)/(2.0*pi)+0.5);
             float v=clamp(0.5-asin(clamp(ray.y,-1.0,1.0))/pi,0.0001,0.9999);
-            return panorama.sample(s,float2(u,v));
+            float3 rgb=panorama.sample(s,float2(u,v)).rgb;
+            const float lum=dot(rgb,float3(0.2126,0.7152,0.0722));
+            rgb=mix(float3(lum),rgb,light.y)*light.x;
+            rgb*=float3(1.0-light.z*0.30,1.0+light.z*0.05,1.0+light.z*0.14);
+            rgb/=1.0+lum*light.w;
+            return float4(rgb,1.0);
         }
         """
     }
@@ -105,6 +115,7 @@ struct RainPanoramaView: UIViewRepresentable {
         view.delegate=context.coordinator
         view.preferredFramesPerSecond=economy ? 15:30
         context.coordinator.playing=playing
+        context.coordinator.lighting=light.shader
         view.enableSetNeedsDisplay = !playing
         view.isPaused = !playing
         if !playing { view.setNeedsDisplay() }
@@ -112,8 +123,9 @@ struct RainPanoramaView: UIViewRepresentable {
     }
     func updateUIView(_ view:UIView,context:Context) {
         guard let view=view as? MTKView else { return }
-        let changed=context.coordinator.playing != playing
+        let changed=context.coordinator.playing != playing || context.coordinator.lighting != light.shader
         context.coordinator.playing=playing
+        context.coordinator.lighting=light.shader
         view.preferredFramesPerSecond=economy ? 15:30
         view.enableSetNeedsDisplay = !playing
         view.isPaused = !playing

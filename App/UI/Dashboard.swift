@@ -16,6 +16,7 @@ struct Dashboard: View {
     @State private var importingVideo = false
     @State private var videoImportError: String?
     @AppStorage("rain.intensity") private var rainIntensity = 1
+    @AppStorage("appearance.rainLighting") private var rainLighting=PhotographicRainLight.overcast.rawValue
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @State private var settings = false
@@ -262,7 +263,7 @@ struct Dashboard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("沉浸环境").font(.headline)
-                    Text(sound.isAwaitingResume ? "声音已暂停 · 等待系统恢复" : scene.subtitle).font(.caption).foregroundStyle(.secondary)
+                    Text(sound.isAwaitingResume ? "声音已暂停 · 等待系统恢复" : (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { sound.toggle(scene: scene) } label: {
@@ -319,6 +320,13 @@ struct Dashboard: View {
                     Picker("雨量", selection: $rainIntensity) {
                         Text("细雨").tag(0); Text("稳雨").tag(1); Text("大雨").tag(2)
                     }.pickerStyle(.segmented).accessibilityLabel("实时渲染雨量")
+                    if photoScenes {
+                        Picker("雨林光照",selection:$rainLighting) {
+                            ForEach(PhotographicRainLight.allCases) { light in
+                                Text(light.title).tag(light.rawValue)
+                            }
+                        }.pickerStyle(.segmented).accessibilityLabel("摄影雨林光照")
+                    }
                 }
             }
             HStack(spacing: 10) {
@@ -327,9 +335,9 @@ struct Dashboard: View {
                 Text("\(Int(sound.volume * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             HStack {
-                SleepTimerControl(sound: sound, scene: scene)
-                Spacer()
-                Text("环境音到时渐弱停止").font(.caption2).foregroundStyle(.secondary)
+                AmbientSourceControl(sound:sound,scene:scene)
+                Spacer(minLength:0)
+                SleepTimerControl(sound:sound,scene:scene)
             }
         }.padding(compact ? 15 : 19).modifier(Panel())
     }

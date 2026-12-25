@@ -31,3 +31,29 @@ struct SleepTimerControl: View {
         .accessibilityHint("选择时间，到时环境音会渐弱并停止")
     }
 }
+
+
+struct AmbientSourceControl: View {
+    @Bindable var sound: AmbientSound
+    let scene: AmbientScene
+    var body: some View {
+        Menu {
+            Button {
+                sound.setSoundSource(nil,visual:scene)
+            } label: {
+                Label("跟随背景",systemImage:sound.overrideScene == nil ? "checkmark":"link")
+            }
+            ForEach(AmbientScene.allCases) { item in
+                Button { sound.setSoundSource(item,visual:scene) } label: {
+                    Label(item.title,systemImage:sound.overrideScene == item ? "checkmark":item.symbol)
+                }
+            }
+        } label: {
+            Label(sound.overrideScene == nil ? "音景 · 跟随" : "音景 · "+sound.resolvedSource(visual:scene).title,systemImage:"waveform")
+                .font(.caption.weight(.medium)).lineLimit(1).padding(.horizontal,11).padding(.vertical,9)
+                .foregroundStyle(scene.accent)
+        }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
+            .accessibilityLabel("环境声音来源")
+            .accessibilityValue(sound.overrideScene == nil ? "跟随背景":sound.resolvedSource(visual:scene).title)
+    }
+}

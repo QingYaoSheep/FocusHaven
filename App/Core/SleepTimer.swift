@@ -43,3 +43,11 @@ struct AmbientInterruptionState: Equatable {
         return shouldResume && !sleepExpired ? .resume : .stop
     }
 }
+
+
+/// Environment visuals and audio can be independently selected without resetting timers.
+struct AmbientSourceSelection: Equatable {
+    private(set) var independentKey: String?
+    mutating func choose(_ key:String?) { independentKey=key }
+    func resolvedKey(visualKey:String)->String { independentKey ?? visualKey }
+}

@@ -54,6 +54,8 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
     private(set) var sleepTimer = SleepTimerState()
     private var interruption = AmbientInterruptionState()
+    private var sourceSelection = AmbientSourceSelection()
+    var overrideScene: AmbientScene? { sourceSelection.independentKey.flatMap(AmbientScene.init(rawValue:)) }
     @ObservationIgnored private var requestedScene: AmbientScene?
     private(set) var isPlaying = false
     var isAwaitingResume: Bool { interruption.isAwaitingResume }
@@ -70,13 +72,25 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     }
     init() {
         if let saved = UserDefaults.standard.object(forKey: "ambient.volume") as? Double { volume = min(max(saved, 0), 1) }
+        if let raw=UserDefaults.standard.string(forKey:"ambient.independentSource"),let value=AmbientScene(rawValue:raw) {
+            sourceSelection.choose(value.rawValue)
+        }
     }
-    func toggle(scene: AmbientScene) { if hasPlaybackRequest { stop() } else { play(scene) } }
+    func resolvedSource(visual scene:AmbientScene)->AmbientScene {
+        AmbientScene(rawValue:sourceSelection.resolvedKey(visualKey:scene.rawValue)) ?? scene
+    }
+    func setSoundSource(_ source:AmbientScene?,visual scene:AmbientScene) {
+        sourceSelection.choose(source?.rawValue)
+        UserDefaults.standard.set(source?.rawValue,forKey:"ambient.independentSource")
+        changeScene(scene)
+    }
+    func toggle(scene: AmbientScene) { if hasPlaybackRequest { stop() } else { play(resolvedSource(visual:scene)) } }
     func changeScene(_ scene: AmbientScene) {
-        if isAwaitingResume { requestedScene = scene }
-        else if isPlaying { play(scene) }
+        let source=resolvedSource(visual:scene)
+        if isAwaitingResume { requestedScene = source }
+        else if isPlaying && requestedScene != source { play(source) }
     }
-    func play(_ scene: AmbientScene, respectingSleepDeadline: Bool = false) {
+    private func play(_ scene: AmbientScene, respectingSleepDeadline: Bool = false) {
         do {
             if respectingSleepDeadline && sleepTimer.isExpired(at: .now) { stop(); return }
             tickSleep()
@@ -170,7 +184,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         player?.setVolume(Float(min(max(volume, 0), 1) * sleepTimer.gain()), fadeDuration: fade)
     }
     func startSleepTimer(minutes: Int, scene: AmbientScene) {
-        if !hasPlaybackRequest { play(scene) }
+        if !hasPlaybackRequest { play(resolvedSource(visual:scene)) }
         guard hasPlaybackRequest else { return }
         sleepTimer.start(minutes: minutes)
         applyGain()

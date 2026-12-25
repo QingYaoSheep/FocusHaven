@@ -104,6 +104,12 @@ import Foundation
         assertEqual(settingsDraft.requiresTimerReset(comparedTo: settingsSession), false, "auto advance toggle preserves running timer")
         settingsDraft.longRest = 25
         assertEqual(settingsDraft.requiresTimerReset(comparedTo: settingsSession), true, "duration change requires reset")
+        var source = AmbientSourceSelection()
+        assertEqual(source.resolvedKey(visualKey:"rain"),"rain","default sound follows scenery")
+        source.choose("creek")
+        assertEqual(source.resolvedKey(visualKey:"snow"),"creek","independent sound retained across scenery")
+        source.choose(nil)
+        assertEqual(source.resolvedKey(visualKey:"snow"),"snow","restore linked environment")
         var interruption = AmbientInterruptionState()
         assertEqual(interruption.end(shouldResume: true, sleepExpired: false), .ignore, "no unsolicited resume")
         interruption.begin(wasRequested: false)

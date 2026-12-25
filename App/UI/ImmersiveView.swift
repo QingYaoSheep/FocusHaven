@@ -86,7 +86,7 @@ struct ImmersiveView: View {
                 VStack(spacing:8) {
                     timerControls
                     soundControls
-                    SleepTimerControl(sound:sound,scene:scene)
+                    audioFooter
                 }.frame(maxWidth:min(310,size.width*0.42))
             }.frame(maxHeight:.infinity)
         } else {
@@ -98,12 +98,12 @@ struct ImmersiveView: View {
                     VStack(spacing:13) {
                         timerControls
                         soundControls
-                        SleepTimerControl(sound:sound,scene:scene)
+                        audioFooter
                     }
                     ScrollView { VStack(spacing:10) {
                         timerControls
                         soundControls
-                        SleepTimerControl(sound:sound,scene:scene)
+                        audioFooter
                     } }.frame(maxHeight:180).scrollIndicators(.hidden)
                 }
             }
@@ -124,7 +124,7 @@ struct ImmersiveView: View {
                     if showChrome {
                         timerControls
                         if sound.isPlaying { soundControls }
-                        SleepTimerControl(sound:sound,scene:scene)
+                        audioFooter
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
@@ -139,10 +139,16 @@ struct ImmersiveView: View {
                     if showChrome {
                         timerControls
                         soundControls
-                        SleepTimerControl(sound:sound,scene:scene)
+                        audioFooter
                     }
                 }.frame(maxWidth:.infinity)
             }.scrollIndicators(.hidden).defaultScrollAnchor(.center)
+        }
+    }
+    private var audioFooter:some View {
+        HStack(spacing:8) {
+            AmbientSourceControl(sound:sound,scene:scene)
+            SleepTimerControl(sound:sound,scene:scene)
         }
     }
     private var offlineButton: some View {
@@ -160,9 +166,10 @@ struct ImmersiveView: View {
                         .lineLimit(1)
                 }
                 Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻":store.session.phase.title):store.session.mode.title)
-                    .font(.system(.subheadline,design:.rounded).weight(.medium)).tracking(3).foregroundStyle(scene.accent)
+                    .font(.system(.headline,design:.rounded).weight(.semibold)).tracking(2.6).foregroundStyle(.white)
+                    .shadow(color:.black.opacity(0.8),radius:4)
                 Text(format(seconds))
-                    .font(.system(size:max(35,maxFont),weight:.ultraLight,design:.rounded))
+                    .font(.system(size:max(35,maxFont),weight:.light,design:.rounded))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.50)
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil:.easeOut(duration:0.20),value:seconds)
@@ -181,7 +188,11 @@ struct ImmersiveView: View {
                         .font(.caption).foregroundStyle(.white.opacity(0.74)).lineLimit(2)
                 }
             }.frame(maxWidth:.infinity)
-                .padding(.horizontal,8)
+                .padding(.horizontal,8).padding(.vertical,13)
+                .background {
+                    RadialGradient(colors:[.black.opacity(0.22),.black.opacity(0.11),.clear],center:.center,startRadius:8,endRadius:max(150,maxFont*1.60))
+                        .allowsHitTesting(false)
+                }
                 .accessibilityElement(children:.combine)
         }
     }
