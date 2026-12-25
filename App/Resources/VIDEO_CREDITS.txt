@@ -1,7 +1,22 @@
-FocusHaven — dynamic rain background
+FocusHaven — dynamic natural backgrounds
 “A Rainy Day in a Green Forest” by binary Ego, Pexels (October 28, 2022).
 Original: https://www.pexels.com/video/a-rainy-day-in-a-green-forest-14213660/
 License: https://www.pexels.com/license/
 Used as an integrated background in this focus timer, not distributed as stock footage.
 Edited to an entirely silent 2304x1214, 24fps, 26.5-second video loop, with cropped/graded footage and end-to-start crossfade. The new photographic rain posters are extracted from this edited clip.
 The app's independent, licensed non-musical rain sound is unchanged; no original video audio is included. The creator does not endorse FocusHaven.
+
+Window rain — “Raindrops Flowing on Glass” by Phil Desforges.
+Original: https://www.pexels.com/video/raindrops-flowing-on-glass-15161525/
+License: https://www.pexels.com/license/
+Edited, graded, entirely silent 24 fps H.264 seamless loop with end-to-start crossfade; matching stills derived from edited footage. Used as an integrated app background, not distributed as stock footage.
+
+Snow night — “Snow-Covered Pine Branches at Night” by Natallia Vlasenko.
+Original: https://www.pexels.com/video/snow-covered-pine-branches-at-night-34941942/
+License: https://www.pexels.com/license/
+Edited, graded, entirely silent 24 fps H.264 seamless loop with end-to-start crossfade; matching stills derived from edited footage. Used as an integrated app background, not distributed as stock footage.
+
+Fireplace — “Close up on Fire in Fireplace” by marshall krasser.
+Original: https://www.pexels.com/video/close-up-on-fire-in-fireplace-10482174/
+License: https://www.pexels.com/license/
+Edited, graded, entirely silent 24 fps H.264 seamless loop with end-to-start crossfade; matching stills derived from edited footage. Used as an integrated app background, not distributed as stock footage.

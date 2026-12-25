@@ -8,12 +8,12 @@
     "bytes": 1558222
   },
   "photo-fireplace-landscape.jpg": {
-    "sha256": "84b8f7b12d8c02e7c1e28e4d3151b407a0734edbc06c061ab0dca9b2e3e5fe9c",
-    "bytes": 289278
+    "sha256": "378880b26fdf31bf339bf102d2c1981007242fd15f26a335a61111a0b1e6a45d",
+    "bytes": 331655
   },
   "photo-fireplace-portrait.jpg": {
-    "sha256": "70a88abb39906e09202472b5a380d5a0f59bb8ce28a2b533d3a1ab2dede42e0a",
-    "bytes": 295234
+    "sha256": "98b74fb1d20f724a662baa31a456ffac331c641d048b53dd1ea092e572a33d2f",
+    "bytes": 296530
   },
   "photo-ocean-landscape.jpg": {
     "sha256": "bcfc0818e3d3d878adbb57ce77669ea1b8397442d32f1db0ae31f6c5d5ee3651",
@@ -32,19 +32,19 @@
     "bytes": 380300
   },
   "photo-snow-landscape.jpg": {
-    "sha256": "8e76b6fa7c9a467bf80569d0655f53084ffea70c9476769cc33f549ba7cc639a",
-    "bytes": 1083770
+    "sha256": "ae66870d8bf0750a1060c6a805a145f8240b3d5e03aad6287e6a384441dd00f4",
+    "bytes": 320880
   },
   "photo-snow-portrait.jpg": {
-    "sha256": "9a53beb2888e94716ae22fc9c0af8ce9a0f4718369c085b0658b90ccf07975b1",
-    "bytes": 1082248
+    "sha256": "7938b5e78d3d62da75794578fa01f8a5dad554e4fdc44ed655bfdaf9cbb96530",
+    "bytes": 396461
   },
   "photo-window-landscape.jpg": {
-    "sha256": "c4166cb1714c7d14a0cccc4283b646d77acfa1c6fcfec90c7f3f8353300b9ac8",
-    "bytes": 807613
+    "sha256": "1d71ea29c83791d12e07b46117222df994b43f20418d58208fb52dca45132762",
+    "bytes": 598490
   },
   "photo-window-portrait.jpg": {
-    "sha256": "5debb8a27c440441143547e47838c3da99f5036a46e5d9b1f8cf5d98057bcd8a",
-    "bytes": 582747
+    "sha256": "b17038e5b91a83b0fb1ea1038dd23525e95898b8a3bcd72120151dee92cd5a9c",
+    "bytes": 547779
   }
 }

@@ -1,0 +1,95 @@
+[
+  {
+    "scene": "window",
+    "file": "App/Resources/window-live-loop.mp4",
+    "bytes": 4298116,
+    "sha256": "32ffbdc16dd66b45902fb1b9f6325fe4f1d2942520e799c7478c8a0fda99d691",
+    "codec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "frames": 312,
+    "duration": 13.0,
+    "original": {
+      "title": "Raindrops Flowing on Glass",
+      "author": "Phil Desforges",
+      "url": "https://www.pexels.com/video/raindrops-flowing-on-glass-15161525/",
+      "license": "https://www.pexels.com/license/",
+      "sha256": "1b76c283400d48b65cabfe5ffffc87777ea9476a94e8b9443e522af781df7e0f"
+    },
+    "parts": [
+      {
+        "path": "Assets/SceneVideos/window/part00.bin",
+        "bytes": 3145728,
+        "sha256": "2c29f5b385c19a1d0d4a3f8db84cdabd1371e14ce01bbe7a57004a6c717e6bd5"
+      },
+      {
+        "path": "Assets/SceneVideos/window/part01.bin",
+        "bytes": 1152388,
+        "sha256": "6239987bdef3e720b823d3413e457715bf2e0f6f9ff6166c6f7def52e87f4b38"
+      }
+    ]
+  },
+  {
+    "scene": "snow",
+    "file": "App/Resources/snow-live-loop.mp4",
+    "bytes": 4743945,
+    "sha256": "6cd5b6d95a7d456484a2c2b10f73165d2335165ae3355d337f889216ec619c39",
+    "codec": "h264",
+    "width": 1080,
+    "height": 1920,
+    "fps": 24,
+    "frames": 360,
+    "duration": 15.0,
+    "original": {
+      "title": "Snow-Covered Pine Branches at Night",
+      "author": "Natallia Vlasenko",
+      "url": "https://www.pexels.com/video/snow-covered-pine-branches-at-night-34941942/",
+      "license": "https://www.pexels.com/license/",
+      "sha256": "1d8d99a95879bef0560f73aa9ec7e5605a4c6ca47e059159d866cf35f74dc77a"
+    },
+    "parts": [
+      {
+        "path": "Assets/SceneVideos/snow/part00.bin",
+        "bytes": 3145728,
+        "sha256": "fcbcbd3424ce7ec934dabe7c70e907667410df345c14dc98864e4a6c61c36f2b"
+      },
+      {
+        "path": "Assets/SceneVideos/snow/part01.bin",
+        "bytes": 1598217,
+        "sha256": "4e56f6f7a884df84651f0e84b1b34d02c1ce18cd4799dcffe2b844c4b9644c81"
+      }
+    ]
+  },
+  {
+    "scene": "fireplace",
+    "file": "App/Resources/fireplace-live-loop.mp4",
+    "bytes": 5129404,
+    "sha256": "3b2772db1bd162607799cfbd84c2b28a319a3a8d4d3b16bfda7a4bc7aa5264b0",
+    "codec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "frames": 360,
+    "duration": 15.0,
+    "original": {
+      "title": "Close up on Fire in Fireplace",
+      "author": "marshall krasser",
+      "url": "https://www.pexels.com/video/close-up-on-fire-in-fireplace-10482174/",
+      "license": "https://www.pexels.com/license/",
+      "sha256": "f7ae4fa9d9b37af2b5183f81fd957213b238802eca41a62090cc6e9ebdddc507"
+    },
+    "parts": [
+      {
+        "path": "Assets/SceneVideos/fireplace/part00.bin",
+        "bytes": 3145728,
+        "sha256": "f34365b7b2b968d57abba9a421aaf9bbf60edf1a5f4b0073072aaa8623187304"
+      },
+      {
+        "path": "Assets/SceneVideos/fireplace/part01.bin",
+        "bytes": 1983676,
+        "sha256": "d71059a2453d5ac3832253a81049f41ca0d687b796666077a947754c7db2cd95"
+      }
+    ]
+  }
+]

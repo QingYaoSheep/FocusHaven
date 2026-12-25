@@ -102,13 +102,23 @@ while IFS=$'\t' read -r family device state model; do
   fi
   # Optional scene-specific shots use the process argument defaults domain.
   if [[ "$family" == iPhone && "${FOCUSHAVEN_SCENE_SMOKE:-false}" == true ]]; then
-    for scene in window creek fireplace; do
+    for scene in window snow fireplace creek ocean; do
       target="$OUT/FocusHaven-iPhone-$scene.png"
-      if launch="$(xcrun simctl launch "$device" "$BUNDLE" -scene.v1 "$scene")"; then
+      scene_args=(-scene.v1 "$scene")
+      if [[ "${FOCUSHAVEN_IMMERSIVE_SMOKE:-false}" == true ]]; then scene_args+=(--preview-immersive); fi
+      if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${scene_args[@]}")"; then
         echo "$scene $launch"
         sleep 3
         if ! xcrun simctl io "$device" screenshot "$target"; then
           if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+        fi
+        if [[ "${FOCUSHAVEN_MOTION_SMOKE:-false}" == true && "$scene" != creek && "$scene" != ocean ]]; then
+          sleep 2
+          second="$OUT/FocusHaven-iPhone-$scene-motion-frame.png"
+          if ! xcrun simctl io "$device" screenshot "$second"; then
+            if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$second" || true; fi
+          fi
+          if [[ ! -s "$second" ]]; then failures=$((failures+1)); fi
         fi
         scene_pid="${launch##*: }"
         if [[ ! -s "$target" ]] || ! ps -p "$scene_pid" -o comm= | grep -F FocusHaven; then

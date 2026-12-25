@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare credited, local photographic backplates and a real CC0 HDR panorama.
+"""Prepare credited, local photographic backplates.
 
-The rain environment uses a frame from the approved, edited local rainy video.
-Other scenes use credited photographic backplates and on-device optical weather.
+Four environments use frames from their verified, muted local videos.
+Ocean and creek use credited photographic backplates and on-device optical weather.
 No runtime fetch.
 """
 from pathlib import Path
@@ -15,25 +15,20 @@ ROOT=Path(__file__).resolve().parent.parent
 RES=ROOT/"App"/"Resources"
 CACHE=Path(os.getenv("FOCUSHAVEN_PHOTO_SOURCES",ROOT/".photo-cache"))
 SOURCES={
-    "window2.jpg":("https://upload.wikimedia.org/wikipedia/commons/2/23/Clear_glass_with_water_dews.jpg","4abf28ae3e536e161841235024c6f495f68acd9c8fb5fa57e32d7ca8147b42e8"),
-    "snow2.jpg":("https://upload.wikimedia.org/wikipedia/commons/3/3e/Snowy_forest_in_Vuosaari.jpg","51d1670874a169a57172e4a8dede583d0075619c0e62012c35d462353443ca00"),
     "ocean3.jpg":("https://upload.wikimedia.org/wikipedia/commons/b/b8/The_moonlight_sea.jpg","fb0bdd59b8938c914b089b4bc043698594d2beaff8d306505a1e4a7889b1160b"),
     "creek2.jpg":("https://upload.wikimedia.org/wikipedia/commons/3/37/Forest_stream_water_%28Unsplash%29.jpg","6efcd3b283406a4e5a6f6a42ee8d1d259e3a8a3ebcfb99859591088bf20694bf"),
-    "fire.jpg":("https://upload.wikimedia.org/wikipedia/commons/1/17/Campfire_Flames.jpg","fce47a430403d6d516a86d835db25840174e44681a1bae2a8bdc211b42bd1fce"),
 }
 SCENES={
    # name: source, portrait crop anchor, landscape crop anchor, exposure,
    # color saturation, warm/cool shadows. Preserve photographic highlight detail.
-   "window":("window2.jpg",(.50,.58),(.50,.58),.88,.82,(.91,.99,1.08)),
-   "snow":("snow2.jpg",(.55,.55),(.5,.50),.82,.72,(.87,.99,1.15)),
    "ocean":("ocean3.jpg",(.10,.46),(.5,.50),.92,.95,(.82,1.02,1.12)),
    "creek":("creek2.jpg",(.5,.58),(.5,.58),.82,.82,(.84,1.04,1.02)),
-   "fireplace":("fire.jpg",(.53,.58),(.5,.61),.72,.92,(1.02,.95,.86)),
 }
 PORTRAIT=(1440,2700)
 LANDSCAPE=(2500,1600)
 OUTPUTS={}
-for name in ("rain",*SCENES):
+VIDEO_SCENES=("rain","window","snow","fireplace")
+for name in (*VIDEO_SCENES,*SCENES):
     OUTPUTS[f"photo-{name}-portrait.jpg"]=PORTRAIT
     OUTPUTS[f"photo-{name}-landscape.jpg"]=LANDSCAPE
 
@@ -73,10 +68,10 @@ def grade(img,exposure,saturation,shadow):
     a=a*(.98+.04*np.minimum(luma,1.0))
     return Image.fromarray(np.rint(np.clip(a,0,1)*255).astype(np.uint8))
 
-def rain_frame():
-    p=RES/"rain-live-loop.mp4"
-    if not p.exists():raise FileNotFoundError("Assemble verified rain video before generating posters")
-    frame=subprocess.check_output(["ffmpeg","-v","error","-ss","7","-i",str(p),"-frames:v","1","-f","image2pipe","-vcodec","png","pipe:1"])
+def video_frame(scene):
+    p=RES/f"{scene}-live-loop.mp4"
+    if not p.exists():raise FileNotFoundError("Assemble verified video before generating posters")
+    frame=subprocess.check_output(["ffmpeg","-v","error","-ss","7" if scene=="rain" else "4","-i",str(p),"-frames:v","1","-f","image2pipe","-vcodec","png","pipe:1"])
     return Image.open(BytesIO(frame)).convert("RGB")
 
 def verify():
@@ -95,9 +90,10 @@ def verify():
 
 def generate():
     RES.mkdir(parents=True,exist_ok=True)
-    frame=rain_frame()
-    for kind,size in (("portrait",PORTRAIT),("landscape",LANDSCAPE)):
-        write(f"photo-rain-{kind}.jpg",ImageOps.fit(frame,size,Image.Resampling.LANCZOS,centering=(.5,.5)))
+    for scene in VIDEO_SCENES:
+        frame=video_frame(scene)
+        for kind,size in (("portrait",PORTRAIT),("landscape",LANDSCAPE)):
+            write(f"photo-{scene}-{kind}.jpg",ImageOps.fit(frame,size,Image.Resampling.LANCZOS,centering=(.5,.5)))
     for name,(filename,portrait_anchor,landscape_anchor,exposure,saturation,shadow) in SCENES.items():
         with Image.open(source(filename)) as img:
             img=ImageOps.exif_transpose(img).convert("RGB")

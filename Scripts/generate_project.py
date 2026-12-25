@@ -10,7 +10,7 @@ def obj(id, body): objects.append(f'\t\t{id} = {{ {body} }};')
 sources = sorted(p.relative_to(root).as_posix() for p in (root/'App').rglob('*.swift'))
 widget_only = sorted(p.relative_to(root).as_posix() for p in (root/'Widgets').rglob('*.swift'))
 widget_sources = widget_only + ['App/Core/FocusActivityAttributes.swift']
-resources = ['App/Resources/Assets.xcassets', 'App/Resources/AUDIO_CREDITS.txt', 'App/Resources/PHOTO_CREDITS.txt', 'App/Resources/VIDEO_CREDITS.txt', 'App/Resources/rain-live-loop.mp4'] + [f'App/Resources/{name}.m4a' for name in ('rainforest','snowwind','oceanwaves','windowrain','forestcreek','fireplace')] + [f'App/Resources/photo-{scene}-{kind}.jpg' for scene in ('rain','window','snow','ocean','creek','fireplace') for kind in ('portrait','landscape')]
+resources = ['App/Resources/Assets.xcassets', 'App/Resources/AUDIO_CREDITS.txt', 'App/Resources/PHOTO_CREDITS.txt', 'App/Resources/VIDEO_CREDITS.txt', 'App/Resources/rain-live-loop.mp4'] + [f'App/Resources/{name}-live-loop.mp4' for name in ('window','snow','fireplace')] + [f'App/Resources/{name}.m4a' for name in ('rainforest','snowwind','oceanwaves','windowrain','forestcreek','fireplace')] + [f'App/Resources/photo-{scene}-{kind}.jpg' for scene in ('rain','window','snow','ocean','creek','fireplace') for kind in ('portrait','landscape')]
 project, target, main, products, app = [uid(s) for s in ('project','target','main','products','app')]
 srcphase, resphase, framework = [uid(s) for s in ('sources','resources','frameworks')]
 widget_target, widget_app, widget_sources_phase, widget_frameworks, widget_resources_phase, embed_phase, dependency, proxy = [uid(s) for s in ('widget-target','widget-app','widget-sources','widget-frameworks','widget-resources','embed-widgets','widget-dependency','widget-proxy')]
@@ -62,7 +62,7 @@ for name in ('Debug','Release'):
     target_cfgs.append(config(name,'target',{
         'PRODUCT_NAME':'"$(TARGET_NAME)"',
         'PRODUCT_BUNDLE_IDENTIFIER':'com.focushaven.study',
-        'MARKETING_VERSION':'0.17.0','CURRENT_PROJECT_VERSION':'17',
+        'MARKETING_VERSION':'0.18.0','CURRENT_PROJECT_VERSION':'18',
         'TARGETED_DEVICE_FAMILY':q('1,2'),'SUPPORTED_PLATFORMS':q('iphoneos iphonesimulator'),
         'INFOPLIST_FILE':'App/Info.plist','GENERATE_INFOPLIST_FILE':'NO',
         'ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','CODE_SIGN_STYLE':'Automatic',
@@ -72,7 +72,7 @@ for name in ('Debug','Release'):
     widget_cfgs.append(config(name,'widget',{
         'PRODUCT_NAME':'"$(TARGET_NAME)"',
         'PRODUCT_BUNDLE_IDENTIFIER':'com.focushaven.study.widgets',
-        'MARKETING_VERSION':'0.17.0','CURRENT_PROJECT_VERSION':'17',
+        'MARKETING_VERSION':'0.18.0','CURRENT_PROJECT_VERSION':'18',
         'TARGETED_DEVICE_FAMILY':q('1,2'),'SUPPORTED_PLATFORMS':q('iphoneos iphonesimulator'),
         'INFOPLIST_FILE':'Widgets/Info.plist','GENERATE_INFOPLIST_FILE':'NO',
         'CODE_SIGN_STYLE':'Automatic','SKIP_INSTALL':'YES','APPLICATION_EXTENSION_API_ONLY':'YES',

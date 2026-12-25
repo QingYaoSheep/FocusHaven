@@ -1,17 +1,17 @@
 FocusHaven — photographic background credits
-The following assets are actual photographs, prepared as color-graded and cropped cinematic background plates. Rainforest backplates are cropped from the licensed actual rainy footage. Dynamic rain, mist, snow, glow and water effects are original procedural overlays, not additional captured scenes.
+The following assets are actual photographs, prepared as color-graded and cropped cinematic background plates. Rainforest, window rain, snow night, and fireplace backplates are cropped from their licensed actual edited footage. Dynamic rain, mist, snow, glow and water effects are original procedural overlays, not additional captured scenes.
 
 Rainforest — A Rainy Day in a Green Forest, binary Ego, Pexels License. Actual rainy footage, edited for this application; the portrait and landscape stills are frames from the edited video.
 https://www.pexels.com/video/a-rainy-day-in-a-green-forest-14213660/
 https://www.pexels.com/license/
 
-Window rain — Clear glass with water dews, Juairiaa — CC BY 4.0.
-https://commons.wikimedia.org/wiki/File:Clear_glass_with_water_dews.jpg
-https://creativecommons.org/licenses/by/4.0/
+Window rain — Raindrops Flowing on Glass, Phil Desforges — Pexels License. Still frames from the edited app background loop.
+https://www.pexels.com/video/raindrops-flowing-on-glass-15161525/
+https://www.pexels.com/license/
 
-Snow — Snowy forest in Vuosaari, JIP — CC BY-SA 4.0. The cropped and color-graded snow photograph files (photo-snow-portrait.jpg and photo-snow-landscape.jpg) are distributed under CC BY-SA 4.0; the separately authored app code and other elements are not part of this image license.
-https://commons.wikimedia.org/wiki/File:Snowy_forest_in_Vuosaari.jpg
-https://creativecommons.org/licenses/by-sa/4.0/
+Snow night — Snow-Covered Pine Branches at Night, Natallia Vlasenko — Pexels License. Still frames from the edited app background loop.
+https://www.pexels.com/video/snow-covered-pine-branches-at-night-34941942/
+https://www.pexels.com/license/
 
 Ocean — The moonlight sea, Damien.Vallélian — CC BY 4.0.
 https://commons.wikimedia.org/wiki/File:The_moonlight_sea.jpg
@@ -21,8 +21,8 @@ Creek — Forest stream water, Daniil Silantev (published 2016, Unsplash pre-201
 https://commons.wikimedia.org/wiki/File:Forest_stream_water_(Unsplash).jpg
 https://creativecommons.org/publicdomain/zero/1.0/
 
-Fireplace fire texture — Campfire Flames, Free Nature Stock via ISO Republic — CC0 1.0.
-https://commons.wikimedia.org/wiki/File:Campfire_Flames.jpg
-https://creativecommons.org/publicdomain/zero/1.0/
+Fireplace — Close up on Fire in Fireplace, marshall krasser — Pexels License. Still frames from the edited app background loop.
+https://www.pexels.com/video/close-up-on-fire-in-fireplace-10482174/
+https://www.pexels.com/license/
 
 The authors do not endorse FocusHaven. License links and source links are also provided in app settings.

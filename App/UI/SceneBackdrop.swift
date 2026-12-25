@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Original scene illustration: static layers + a low-cost animated Canvas.
-/// No external video downloads; animation is suspended by Reduce Motion.
+/// Offline cinematic scenes, original dynamic-weather fallback and user-authorized video.
+/// Respect system Reduce Motion, app visibility and energy-saving preferences.
 struct SceneBackdrop: View {
     var scene: AmbientScene
     var animate = true
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
+    @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("appearance.rainLighting") private var rainLightKey=PhotographicRainLight.overcast.rawValue
     private var rainLight:PhotographicRainLight {PhotographicRainLight(rawValue:rainLightKey) ?? .overcast}
@@ -28,20 +29,15 @@ struct SceneBackdrop: View {
                     }
                 } else if photoScenes && bundledVideo && !useBilibili,
                           let url = Bundle.main.url(forResource:"rain-live-loop",withExtension:"mp4") {
-                    ZStack {
-                        // Static rainy frame on Reduce Motion or during app transition.
-                        PhotographicSceneRenderer(scene:scene,animate:false)
-                        if animate && !reduceMotion && scenePhase == .active {
-                            RainVideoBackdrop(url:url,playing:true)
-                                .overlay { rainLight.videoOverlay.allowsHitTesting(false) }
-                            .overlay { LinearGradient(colors:[.black.opacity(0.13),.clear,.black.opacity(0.30)],startPoint:.top,endPoint:.bottom).allowsHitTesting(false) }
-                        }
-                    }
+                    cinematicBackdrop(url: url)
                 } else if photoScenes {
                     PhotographicSceneRenderer(scene:scene,animate:animate)
                 } else {
                     RainforestRenderer(animate: animate)
                 }
+            } else if photoScenes && liveSceneVideos,
+                      let url = Bundle.main.url(forResource:"\(scene.rawValue)-live-loop",withExtension:"mp4") {
+                cinematicBackdrop(url: url)
             } else if photoScenes {
                 PhotographicSceneRenderer(scene:scene,animate:animate)
             } else if scene == .window || scene == .creek || scene == .fireplace {
@@ -55,6 +51,25 @@ struct SceneBackdrop: View {
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
+    }
+    private func cinematicBackdrop(url: URL) -> some View {
+        let active = animate && !reduceMotion && scenePhase == .active
+        let useVideo = active && !lowPower && !economy
+        return ZStack {
+            // Matching frames remain visible while the decoder loads, or when video is paused.
+            // The efficient optical fallback still animates in Low Power mode.
+            PhotographicSceneRenderer(scene:scene,animate:active && !useVideo)
+            if useVideo {
+                RainVideoBackdrop(url:url,playing:true)
+                    .overlay {
+                        if scene == .rain { rainLight.videoOverlay.allowsHitTesting(false) }
+                    }
+                    .overlay {
+                        LinearGradient(colors:[.black.opacity(0.13),.clear,.black.opacity(0.30)],
+                                       startPoint:.top,endPoint:.bottom).allowsHitTesting(false)
+                    }
+            }
+        }
     }
     private var simpleBackdrop: some View {
         ZStack {

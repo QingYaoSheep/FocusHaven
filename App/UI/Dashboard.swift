@@ -11,6 +11,7 @@ struct Dashboard: View {
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.photoScenes") private var photoScenes = true
+    @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @State private var showBilibiliPicker = false
     @State private var showVideoImporter = false
@@ -334,6 +335,15 @@ struct Dashboard: View {
                         }.pickerStyle(.segmented).accessibilityLabel("摄影雨林光照")
                     }
                 }
+            } else if photoScenes && [.window,.snow,.fireplace].contains(scene) {
+                HStack {
+                    Label(liveSceneVideos ? "真实动态实拍 · 离线" : "摄影底图 · 实时光影",systemImage:"viewfinder")
+                        .font(.caption).foregroundStyle(scene.accent)
+                    Spacer()
+                    Button(liveSceneVideos ? "切换实时光影" : "切换实拍",systemImage:"arrow.triangle.2.circlepath") {
+                        liveSceneVideos.toggle()
+                    }.font(.caption).tint(scene.accent)
+                }
             }
             HStack(spacing: 10) {
                 Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
@@ -494,6 +504,7 @@ struct TimerSettings: View {
     @AppStorage("appearance.panelFrost") private var panelFrost = 0.42
     @AppStorage("appearance.sceneDim") private var sceneDim = 0.05
     @AppStorage("appearance.photoScenes") private var photoScenes = true
+    @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
     @AppStorage("appearance.economyRendering") private var economyRendering = false
     var body: some View {
         NavigationStack {
@@ -521,9 +532,10 @@ struct TimerSettings: View {
                         Slider(value:$sceneDim,in:0...0.40).accessibilityLabel("背景暗度")
                     }
                     Toggle("摄影质感背景",isOn:$photoScenes)
-                    Text("采用许可清晰的动态阴雨雨林视频与真实摄影，或设备原生动态天气和光影。关闭后使用原生插画背景。").font(.caption).foregroundStyle(.secondary)
+                    Text("阴雨雨林、窗雨、雪夜、壁炉均有真实动态实拍；夜海和溪流使用真实摄影与实时光影，关闭后为原生插画。").font(.caption).foregroundStyle(.secondary)
+                    Toggle("窗雨、雪夜、壁炉使用实拍视频",isOn:$liveSceneVideos).disabled(!photoScenes)
                     Toggle("节能背景渲染",isOn:$economyRendering)
-                    Text("原生动态场景默认流畅渲染，节能模式降至 15 FPS；系统低电量和减弱动态效果同样生效。").font(.caption).foregroundStyle(.secondary)
+                    Text("节能或低电量时使用摄影底图和 15 FPS 动态光影，系统减弱动态效果时停止动画；切到后台暂停视频。").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("锁屏与提醒") {
                     Toggle("锁屏 / 灵动岛实时计时", isOn: Binding(get: { store.liveActivityEnabled }, set: { store.liveActivityEnabled = $0 }))

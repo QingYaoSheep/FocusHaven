@@ -13,3 +13,7 @@ App/Resources/*.m4a
 App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 
 App/Resources/rain-live-loop.mp4
+
+App/Resources/window-live-loop.mp4
+App/Resources/snow-live-loop.mp4
+App/Resources/fireplace-live-loop.mp4
