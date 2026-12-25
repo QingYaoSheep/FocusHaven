@@ -1,0 +1,277 @@
+import SwiftUI
+
+struct Dashboard: View {
+    @Bindable var store: StudyStore
+    @Bindable var sound: AmbientSound
+    @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
+    @State private var settings = false
+    @State private var newTask = ""
+    @FocusState private var taskInputFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
+    private var doneCount: Int { store.tasks.filter(\.isDone).count }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= 760
+            ZStack {
+                SceneBackdrop(scene: scene)
+                ScrollView {
+                    VStack(spacing: wide ? 24 : 16) {
+                        header
+                        if wide {
+                            HStack(alignment: .top, spacing: 22) {
+                                VStack(spacing: 16) {
+                                    timerCard
+                                    environmentCard
+                                }.frame(maxWidth: .infinity)
+                                taskCard.frame(width: min(390, geometry.size.width * 0.39))
+                            }
+                        } else {
+                            timerCard
+                            environmentCard
+                            taskCard
+                        }
+                        NowPlayingBar()
+                    }
+                    .padding(.horizontal, wide ? 34 : 18)
+                    .padding(.vertical, 18)
+                    .frame(maxWidth: 1240)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .scrollIndicators(.hidden)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                store.tick()
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { store.tick(); sound.refresh() }
+        }
+        .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
+        .alert("环境音", isPresented: Binding(get: { sound.errorMessage != nil }, set: { if !$0 { sound.errorMessage = nil } })) {
+            Button("好", role: .cancel) { sound.errorMessage = nil }
+        } message: { Text(sound.errorMessage ?? "") }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Image(systemName: "leaf.fill").foregroundStyle(scene.accent)
+                    Text("FOCUS HAVEN").tracking(3).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.white.opacity(0.72))
+                }
+                Text("静屿").font(.system(size: 35, weight: .semibold, design: .rounded))
+                Text(Date.now, format: .dateTime.month(.wide).day().weekday(.wide)).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button { settings = true } label: {
+                Image(systemName: "slider.horizontal.3").font(.title3).frame(width: 47, height: 47)
+            }.buttonStyle(.glass).accessibilityLabel("计时与通知设置")
+        }
+    }
+
+    private var timerCard: some View {
+        VStack(spacing: 19) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("专注时间").font(.headline)
+                    Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注 · 一次只做一件事" : "休息 · 恢复能量") : store.session.mode.title).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(store.session.completedFocusSessions) 轮").font(.caption.monospacedDigit()).foregroundStyle(scene.accent)
+            }
+            Picker("计时模式", selection: Binding(get: { store.session.mode }, set: { store.setMode($0) })) {
+                ForEach(TimerMode.allCases) { mode in Text(mode.title).tag(mode) }
+            }.pickerStyle(.segmented)
+            TimelineView(.animation(minimumInterval: 0.1, paused: !store.session.isRunning || scenePhase != .active)) { timeline in
+                let seconds = store.session.displaySeconds(at: timeline.date)
+                let progress = store.session.progress(at: timeline.date)
+                ZStack {
+                    Circle().stroke(.white.opacity(0.09), lineWidth: 7)
+                    Circle().trim(from: 0, to: store.session.mode == .stopwatch ? (Double(seconds % 60) / 60) : progress)
+                        .stroke(scene.accent.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .linear(duration: 0.12), value: progress)
+                    VStack(spacing: 8) {
+                        Text(timeString(seconds))
+                            .font(.system(size: seconds >= 3600 ? 39 : 52, weight: .light, design: .rounded))
+                            .monospacedDigit().contentTransition(.numericText()).minimumScaleFactor(0.6).lineLimit(1)
+                        Text(store.session.isRunning ? "进行中" : (store.session.finishedCountdown ? "已完成" : "准备好时开始"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(18)
+                }.frame(width: 198, height: 198)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("计时器")
+                    .accessibilityValue(timeString(seconds))
+            }
+            if let completion = store.completionMessage {
+                Text(completion).font(.subheadline).foregroundStyle(scene.accent)
+            }
+            GlassEffectContainer(spacing: 15) {
+                HStack(spacing: 15) {
+                    Button {
+                        store.toggleTimer()
+                    } label: {
+                        Label(store.session.isRunning ? "暂停" : "开始", systemImage: store.session.isRunning ? "pause.fill" : "play.fill")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
+                    }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
+                    Button { store.resetTimer() } label: {
+                        Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
+                    }.buttonStyle(.glass).accessibilityLabel("重置")
+                }
+            }
+        }.padding(21).modifier(Panel())
+    }
+
+    private var environmentCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("沉浸环境").font(.headline)
+                    Text(scene.subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { sound.toggle(scene: scene) } label: {
+                    Image(systemName: sound.isPlaying ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .font(.title3).frame(width: 44, height: 44)
+                }.buttonStyle(.glass).accessibilityLabel(sound.isPlaying ? "关闭环境音" : "播放环境音")
+            }
+            HStack(spacing: 10) {
+                ForEach(AmbientScene.allCases) { item in
+                    Button {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) { sceneKey = item.rawValue }
+                        sound.changeScene(item)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: item.symbol)
+                            Text(item.title).font(.subheadline.weight(.medium))
+                            Spacer(minLength: 0)
+                            if scene == item { Image(systemName: "checkmark").font(.caption.bold()) }
+                        }.padding(.horizontal, 13).padding(.vertical, 13)
+                            .background(scene == item ? item.accent.opacity(0.17) : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 17))
+                            .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(scene == item ? item.accent.opacity(0.4) : .clear, lineWidth: 1))
+                    }.buttonStyle(.plain).accessibilityAddTraits(scene == item ? .isSelected : [])
+                }
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
+                Slider(value: $sound.volume, in: 0...1).tint(scene.accent).accessibilityLabel("环境音音量")
+                Text("\(Int(sound.volume * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }.padding(19).modifier(Panel())
+    }
+
+    private var taskCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("今日计划").font(.title3.bold())
+                    Text("把大目标拆成小步骤").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(doneCount)/\(store.tasks.count)").font(.subheadline.monospacedDigit()).foregroundStyle(scene.accent)
+            }
+            ProgressView(value: store.tasks.isEmpty ? 0 : Double(doneCount) / Double(store.tasks.count)).tint(scene.accent)
+            HStack(spacing: 9) {
+                TextField("添加作业或目标…", text: $newTask)
+                    .focused($taskInputFocused).submitLabel(.done).onSubmit(addTask)
+                    .padding(13).background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 14))
+                Button(action: addTask) {
+                    Image(systemName: "plus").font(.title3.weight(.medium)).frame(width: 44, height: 44)
+                }.buttonStyle(.glass).disabled(newTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("添加任务")
+            }
+            if store.tasks.isEmpty {
+                VStack(spacing: 9) {
+                    Image(systemName: "checklist").font(.system(size: 29, weight: .light)).foregroundStyle(scene.accent)
+                    Text("从第一个小目标开始").font(.subheadline.weight(.medium))
+                    Text("比如完成一道物理题").font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity).padding(.vertical, 33)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(store.tasks) { task in
+                        HStack(spacing: 12) {
+                            Button {
+                                withAnimation(reduceMotion ? nil : .snappy) { store.toggle(task.id) }
+                            } label: {
+                                Image(systemName: task.isDone ? "checkmark.circle.fill" : "circle")
+                                    .font(.title2).foregroundStyle(task.isDone ? scene.accent : .white.opacity(0.55))
+                                    .frame(width: 34, height: 44)
+                            }.buttonStyle(.plain).accessibilityLabel(task.isDone ? "标记未完成：\(task.title)" : "完成：\(task.title)")
+                            Text(task.title).strikethrough(task.isDone).foregroundStyle(task.isDone ? .secondary : .primary).font(.subheadline)
+                            Spacer(minLength: 7)
+                            Menu {
+                                Button("删除", systemImage: "trash", role: .destructive) {
+                                    withAnimation(reduceMotion ? nil : .snappy) { store.delete(task.id) }
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis").frame(width: 35, height: 44)
+                            }.accessibilityLabel("任务选项")
+                        }
+                        if task.id != store.tasks.last?.id { Divider().overlay(.white.opacity(0.04)) }
+                    }
+                }
+            }
+            if doneCount > 0 {
+                Button("清除已完成任务") { withAnimation(reduceMotion ? nil : .snappy) { store.clearCompleted() } }
+                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }.padding(20).modifier(Panel())
+    }
+    private func addTask() {
+        withAnimation(reduceMotion ? nil : .snappy) { store.addTask(newTask) }
+        newTask = ""
+    }
+    private func timeString(_ seconds: Int) -> String {
+        seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) : String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+}
+struct Panel: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 29))
+            .overlay(RoundedRectangle(cornerRadius: 29).strokeBorder(.white.opacity(0.12), lineWidth: 0.8))
+    }
+}
+struct TimerSettings: View {
+    var store: StudyStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var focus = 25
+    @State private var rest = 5
+    @State private var countdown = 45
+    @State private var notificationState: String?
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("番茄钟") {
+                    Stepper("专注 \(focus) 分钟", value: $focus, in: 1...180)
+                    Stepper("休息 \(rest) 分钟", value: $rest, in: 1...60)
+                }
+                Section("倒计时") { Stepper("\(countdown) 分钟", value: $countdown, in: 1...240) }
+                Section("提醒") {
+                    Button("允许计时完成通知") {
+                        Task { notificationState = await store.requestNotifications() ? "已允许通知" : "未允许，可在系统设置中修改" }
+                    }
+                    if let notificationState { Text(notificationState).font(.caption) }
+                }
+                Section { Text("保存时会重置当前计时。").font(.caption).foregroundStyle(.secondary) }
+            }.navigationTitle("计时设置")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") { store.configure(focus: focus, rest: rest, countdown: countdown); dismiss() }
+                    }
+                }
+                .onAppear {
+                    focus = store.session.focusMinutes; rest = store.session.breakMinutes; countdown = store.session.countdownMinutes
+                }
+        }
+    }
+}

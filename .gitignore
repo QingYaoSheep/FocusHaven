@@ -1,0 +1,10 @@
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+*.ipa
+
+# Reproducible generated binary assets (included in source ZIPs)
+App/Resources/*.wav
+App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png

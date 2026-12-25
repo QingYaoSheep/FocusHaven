@@ -1,0 +1,80 @@
+import Foundation
+import SwiftUI
+import Observation
+import UserNotifications
+
+@MainActor @Observable final class StudyStore {
+    private let defaults = UserDefaults.standard
+    var session = FocusSession() { didSet { persist(session, key: "session.v1") } }
+    var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
+    var completionMessage: String?
+    init() {
+        if let data = defaults.data(forKey: "session.v1"), let saved = try? JSONDecoder().decode(FocusSession.self, from: data) { session = saved }
+        if let data = defaults.data(forKey: "tasks.v1"), let saved = try? JSONDecoder().decode([StudyTask].self, from: data) { tasks = saved }
+        tick()
+    }
+    private func persist<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
+    }
+    func addTask(_ title: String) {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        tasks.append(StudyTask(title: String(cleaned.prefix(160))))
+    }
+    func toggle(_ id: UUID) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        tasks[index].isDone.toggle()
+    }
+    func delete(_ id: UUID) { tasks.removeAll { $0.id == id } }
+    func clearCompleted() { tasks.removeAll { $0.isDone } }
+    func tick(now: Date = .now) {
+        var next = session
+        let previousPhase = next.phase
+        if next.reconcile(at: now) {
+            session = next
+            completionMessage = next.mode == .countdown ? "倒计时结束" : (previousPhase == .focus ? "专注完成，休息一下吧" : "休息结束，准备下一轮")
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        }
+    }
+    func toggleTimer(now: Date = .now) {
+        tick(now: now)
+        if session.isRunning {
+            session.pause(at: now)
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        } else {
+            completionMessage = nil
+            session.start(at: now)
+            if session.mode != .stopwatch {
+                let seconds = max(1, session.duration - session.elapsedAt(now))
+                let title = session.mode == .pomodoro && session.phase == .focus ? "专注完成" : "计时结束"
+                scheduleNotification(seconds: seconds, title: title)
+            }
+        }
+    }
+    func resetTimer() {
+        session.reset()
+        completionMessage = nil
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+    }
+    func setMode(_ mode: TimerMode) {
+        if mode != session.mode {
+            resetTimer()
+            session.changeMode(mode)
+        }
+    }
+    func configure(focus: Int, rest: Int, countdown: Int) {
+        resetTimer()
+        session.configure(focus: focus, rest: rest, countdown: countdown)
+    }
+    private func scheduleNotification(seconds: TimeInterval, title: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = "静屿 · 留一点时间给自己"
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "session-complete", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false))
+        UNUserNotificationCenter.current().add(request) { _ in }
+    }
+    func requestNotifications() async -> Bool {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+    }
+}
