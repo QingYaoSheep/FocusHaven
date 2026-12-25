@@ -1,6 +1,9 @@
 import SwiftUI
 import Observation
 import AVFoundation
+#if DEBUG
+import OSLog
+#endif
 
 enum AmbientScene: String, CaseIterable, Identifiable {
     case rain, window, snow, ocean, creek, fireplace
@@ -50,6 +53,17 @@ enum AmbientScene: String, CaseIterable, Identifiable {
 @MainActor @Observable final class AmbientSound {
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var retiringPlayer: AVAudioPlayer?
+    @ObservationIgnored private var layerPlayer: AVAudioPlayer?
+    @ObservationIgnored private var retiringLayer: AVAudioPlayer?
+    @ObservationIgnored private var layerFadeTask: Task<Void,Never>?
+    @ObservationIgnored private var playingLayerScene: AmbientScene?
+    private(set) var layerScene: AmbientScene?
+    var blendFraction: Double = 0.35 {
+        didSet {
+            UserDefaults.standard.set(AmbientMixGains.unit(blendFraction),forKey:"ambient.blendFraction")
+            applyGain(fade:0.15)
+        }
+    }
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
     private(set) var sleepTimer = SleepTimerState()
@@ -84,6 +98,12 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         if let raw=UserDefaults.standard.string(forKey:"ambient.independentSource"),let value=AmbientScene(rawValue:raw) {
             sourceSelection.choose(value.rawValue)
         }
+        if let raw=UserDefaults.standard.string(forKey:"ambient.layerScene") {
+            layerScene=AmbientScene(rawValue:raw)
+        }
+        if let saved=UserDefaults.standard.object(forKey:"ambient.blendFraction") as? Double {
+            blendFraction=AmbientMixGains.unit(saved)
+        }
     }
     func resolvedSource(visual scene:AmbientScene)->AmbientScene {
         AmbientScene(rawValue:sourceSelection.resolvedKey(visualKey:scene.rawValue)) ?? scene
@@ -93,6 +113,33 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         UserDefaults.standard.set(source?.rawValue,forKey:"ambient.independentSource")
         changeScene(scene)
     }
+    func distinctLayer(visual scene:AmbientScene)->AmbientScene? {
+        guard let layerScene, layerScene != resolvedSource(visual:scene) else {return nil}
+        return layerScene
+    }
+    func setLayer(_ layer:AmbientScene?) {
+        tickSleep()
+        layerScene=layer
+        UserDefaults.standard.set(layer?.rawValue,forKey:"ambient.layerScene")
+        // Changing a mix while muted or interrupted never starts audio.
+        guard isPlaying, let source=requestedScene else {return}
+        syncLayer(for:source)
+    }
+    #if DEBUG
+    /// CI-only playback check; both real offline recordings must have a player.
+    func validateMixerPreview(scene:AmbientScene) async {
+        let log=Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
+        toggle(scene:scene)
+        do {try await Task.sleep(for:.milliseconds(1500))} catch {stop();return}
+        if player?.isPlaying == true && layerPlayer?.isPlaying == true {
+            log.notice("both layers playing")
+        } else {log.error("mixed playback did not start")}
+        stop()
+        if player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil {
+            log.notice("both layers stopped")
+        }
+    }
+    #endif
     func toggle(scene: AmbientScene) {
         tickSleep()
         if hasPlaybackRequest { stop() } else { play(resolvedSource(visual:scene)) }
@@ -139,6 +186,8 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             isPlaying = true
             errorMessage = nil
             retiringPlayer?.setVolume(0, fadeDuration: 0.8)
+            syncLayer(for:scene)
+            guard isPlaying else {return}
             applyGain(fade: 0.8)
             fadeTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(850))
@@ -151,10 +200,50 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             errorMessage = "环境音播放失败：\(error.localizedDescription)"
         }
     }
+    /// The secondary layer never changes the shared audio session or restarts
+    /// the primary recording. Both players share the sleep deadline and master gain.
+    private func syncLayer(for primary:AmbientScene) {
+        let wanted=(layerScene == primary ? nil:layerScene)
+        if wanted == playingLayerScene, wanted == nil || layerPlayer?.isPlaying == true {
+            applyGain(fade:0.8);return
+        }
+        let deadline=sleepTimer.deadline
+        guard SleepTimerState.permitsAutomaticPlayback(deadline:deadline) else {stop();return}
+        var replacement:AVAudioPlayer?
+        if let wanted {
+            do {
+                if let url=Bundle.main.url(forResource:wanted.soundResource,withExtension:"m4a") {
+                    let new=try AVAudioPlayer(contentsOf:url)
+                    new.numberOfLoops = -1;new.volume=0
+                    new.prepareToPlay()
+                    guard SleepTimerState.permitsAutomaticPlayback(deadline:deadline) else {stop();return}
+                    if new.play() {replacement=new}
+                    else {errorMessage="暂时无法播放混合音景"}
+                } else {errorMessage="混合音景资源缺失"}
+            } catch {
+                errorMessage="混合音景播放失败：\(error.localizedDescription)"
+            }
+        }
+        layerFadeTask?.cancel()
+        retiringLayer?.stop()
+        retiringLayer=layerPlayer
+        layerPlayer=replacement
+        playingLayerScene=replacement == nil ? nil:wanted
+        retiringLayer?.setVolume(0,fadeDuration:0.8)
+        applyGain(fade:0.8)
+        layerFadeTask=Task { @MainActor [weak self] in
+            try? await Task.sleep(for:.milliseconds(850))
+            guard !Task.isCancelled else {return}
+            self?.retiringLayer?.stop(); self?.retiringLayer=nil
+        }
+    }
     private func releasePlayers() {
         fadeTask?.cancel(); fadeTask = nil
+        layerFadeTask?.cancel(); layerFadeTask=nil
         retiringPlayer?.stop(); retiringPlayer = nil
+        retiringLayer?.stop(); retiringLayer=nil
         player?.stop(); player = nil
+        layerPlayer?.stop();layerPlayer=nil;playingLayerScene=nil
         isPlaying = false
     }
     func stop() {
@@ -196,11 +285,15 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     func handleMediaServicesReset() { stop() }
     func refresh() {
         tickSleep()
-        isPlaying = player?.isPlaying ?? false
+        if isPlaying && player?.isPlaying != true {stop()}
     }
     private func applyGain(fade: TimeInterval = 0.12) {
         let duration = Self.supportedSleepFades.contains(sleepFadeSeconds) ? sleepFadeSeconds : 30
-        player?.setVolume(Float(min(max(volume, 0), 1) * sleepTimer.gain(fadeSeconds: Double(duration))), fadeDuration: fade)
+        let gains=AmbientMixGains.make(master:volume,blend:blendFraction,
+                                      sleepGain:sleepTimer.gain(fadeSeconds:Double(duration)),
+                                      hasDistinctSecondary:layerPlayer?.isPlaying == true)
+        player?.setVolume(Float(gains.primary),fadeDuration:fade)
+        layerPlayer?.setVolume(Float(gains.secondary),fadeDuration:fade)
     }
     func startSleepTimer(minutes: Int, scene: AmbientScene) {
         // This is a fresh, user-initiated timer; expired audio doesn't restart

@@ -110,6 +110,17 @@ import Foundation
         assertEqual(source.resolvedKey(visualKey:"snow"),"creek","independent sound retained across scenery")
         source.choose(nil)
         assertEqual(source.resolvedKey(visualKey:"snow"),"snow","restore linked environment")
+        let blended=AmbientMixGains.make(master:0.8,blend:0.25,sleepGain:0.5,hasDistinctSecondary:true)
+        assertEqual(abs(blended.primary-0.3)<0.000001,true,"primary gain respects total volume and sleep fade")
+        assertEqual(abs(blended.secondary-0.1)<0.000001,true,"secondary gain respects mix fraction and sleep fade")
+        assertEqual(AmbientMixGains.make(master:1,blend:0.5,sleepGain:1,hasDistinctSecondary:false),
+                    AmbientMixGains(primary:1,secondary:0),"duplicate or absent layer does not double playback")
+        assertEqual(AmbientMixGains.make(master:1,blend:0.3,sleepGain:0,hasDistinctSecondary:true),
+                    AmbientMixGains(primary:0,secondary:0),"sleep cutoff silences both layers")
+        assertEqual(AmbientMixGains.make(master:2,blend:-1,sleepGain:2,hasDistinctSecondary:true),
+                    AmbientMixGains(primary:1,secondary:0),"invalid bounds cannot exceed master gain")
+        assertEqual(AmbientMixGains.make(master:.nan,blend:.nan,sleepGain:1,hasDistinctSecondary:true),
+                    AmbientMixGains(primary:0,secondary:0),"nonfinite levels are safe")
         var interruption = AmbientInterruptionState()
         assertEqual(interruption.end(shouldResume: true, sleepExpired: false), .ignore, "no unsolicited resume")
         interruption.begin(wasRequested: false)

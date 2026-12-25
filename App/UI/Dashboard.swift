@@ -399,7 +399,7 @@ struct Dashboard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("沉浸环境").font(.headline)
-                    Text(sound.isAwaitingResume ? "声音已暂停 · 等待系统恢复" : (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title)).font(.caption).foregroundStyle(.secondary)
+                    Text(sound.isAwaitingResume ? "声音已暂停 · 等待系统恢复" : (sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+" · "+$0.title+" 混合"} ?? (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title))).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { sound.toggle(scene: scene) } label: {

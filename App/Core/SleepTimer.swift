@@ -58,3 +58,19 @@ struct AmbientSourceSelection: Equatable {
     mutating func choose(_ key:String?) { independentKey=key }
     func resolvedKey(visualKey:String)->String { independentKey ?? visualKey }
 }
+
+
+/// A constant-sum blend keeps the selected master level and sleep fade shared
+/// by both layers, even when two recordings peak at the same moment.
+struct AmbientMixGains: Equatable {
+    let primary: Double
+    let secondary: Double
+    static func unit(_ value:Double)->Double {
+        value.isFinite ? min(1,max(0,value)):0
+    }
+    static func make(master:Double,blend:Double,sleepGain:Double,hasDistinctSecondary:Bool)->Self {
+        let total=unit(master)*unit(sleepGain)
+        let secondaryShare=hasDistinctSecondary ? unit(blend):0
+        return Self(primary:total*(1-secondaryShare),secondary:total*secondaryShare)
+    }
+}

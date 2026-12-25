@@ -86,6 +86,10 @@ struct SleepTimerControl: View {
 struct AmbientSourceControl: View {
     @Bindable var sound: AmbientSound
     let scene: AmbientScene
+    @State private var mixerPresented=false
+    #if DEBUG
+    @State private var didPreviewMixer=false
+    #endif
     var body: some View {
         Menu {
             Button {
@@ -98,12 +102,99 @@ struct AmbientSourceControl: View {
                     Label(item.title,systemImage:sound.overrideScene == item ? "checkmark":item.symbol)
                 }
             }
+            Divider()
+            Button("双层混音…",systemImage:"slider.horizontal.3") {mixerPresented=true}
         } label: {
-            Label(sound.overrideScene == nil ? "音景 · 跟随" : "音景 · "+sound.resolvedSource(visual:scene).title,systemImage:"waveform")
+            Label(sound.distinctLayer(visual:scene) != nil ? "音景 · 混合" :
+                    (sound.overrideScene == nil ? "音景 · 跟随" : "音景 · "+sound.resolvedSource(visual:scene).title),systemImage:"waveform")
                 .font(.caption.weight(.medium)).lineLimit(1).padding(.horizontal,11).padding(.vertical,9)
                 .foregroundStyle(scene.accent)
         }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
             .accessibilityLabel("环境声音来源")
-            .accessibilityValue(sound.overrideScene == nil ? "跟随背景":sound.resolvedSource(visual:scene).title)
+            .accessibilityValue(sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+"与"+$0.title} ??
+                                (sound.overrideScene == nil ? "跟随背景":sound.resolvedSource(visual:scene).title))
+            .sheet(isPresented:$mixerPresented) { AmbientMixSheet(sound:sound,scene:scene) }
+            .onAppear {
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--preview-mixer"), !didPreviewMixer {
+                    didPreviewMixer=true
+                    Task { @MainActor in
+                        try? await Task.sleep(for:.seconds(2))
+                        guard !Task.isCancelled else {return}
+                        sound.setLayer(.fireplace)
+                        mixerPresented=true
+                        await sound.validateMixerPreview(scene:scene)
+                    }
+                }
+                #endif
+            }
+    }
+}
+
+private struct AmbientMixSheet:View {
+    @Bindable var sound:AmbientSound
+    let scene:AmbientScene
+    @Environment(\.dismiss) private var dismiss
+    private var primary:AmbientScene {sound.resolvedSource(visual:scene)}
+    private var layer:AmbientScene? {sound.distinctLayer(visual:scene)}
+    private var share:Int {Int(AmbientMixGains.unit(sound.blendFraction)*100)}
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing:12) {
+                        mixTile(primary,role:"主音景")
+                        Image(systemName:"plus").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                        if let layer {mixTile(layer,role:"叠加音景")}
+                        else {
+                            VStack(spacing:8) {
+                                Image(systemName:"waveform.badge.plus").font(.title2)
+                                Text("未叠加").font(.caption)
+                            }.foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:86)
+                                .background(.thinMaterial,in:RoundedRectangle(cornerRadius:16))
+                        }
+                    }.listRowInsets(EdgeInsets(top:10,leading:12,bottom:10,trailing:12))
+                    Picker("主音景",selection:Binding<AmbientScene?>(get:{sound.overrideScene},set:{sound.setSoundSource($0,visual:scene)})) {
+                        Text("跟随背景").tag(nil as AmbientScene?)
+                        ForEach(AmbientScene.allCases) {item in Label(item.title,systemImage:item.symbol).tag(Optional(item))}
+                    }
+                    Picker("叠加音景",selection:Binding<AmbientScene?>(get:{sound.layerScene},set:{sound.setLayer($0)})) {
+                        Text("无").tag(nil as AmbientScene?)
+                        ForEach(AmbientScene.allCases) {item in Label(item.title,systemImage:item.symbol).tag(Optional(item))}
+                    }
+                    if sound.layerScene != nil && layer == nil {
+                        Text("主音景和叠加音景相同，已自动去除重复声音。").font(.caption).foregroundStyle(.secondary)
+                    }
+                } header: {Text("环境音组合")} footer: {Text("两种声音来自离线自然实录，不需要联网。")}
+                Section("混音比例") {
+                    HStack {
+                        Text(primary.title+" "+String(layer == nil ? 100:100-share)+"%")
+                        Spacer()
+                        Text(layer.map {$0.title+" "+String(share)+"%"} ?? "0%")
+                    }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Slider(value:$sound.blendFraction,in:0...1).tint(scene.accent)
+                        .disabled(layer == nil).accessibilityLabel("叠加音景比例")
+                }
+                Section("总音量") {
+                    Slider(value:$sound.volume,in:0...1).tint(scene.accent).accessibilityLabel("环境音总音量")
+                    Button {sound.toggle(scene:scene)} label: {
+                        Label(sound.playbackLabel,systemImage:sound.hasPlaybackRequest ? "speaker.slash.fill":"speaker.wave.2.fill")
+                    }
+                    Text("助眠定时会同时渐弱并停止两种环境音，不影响 Apple Music 或学习计时。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.navigationTitle("双层音景").navigationBarTitleDisplayMode(.inline)
+                .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {dismiss()}}}
+        }.presentationDetents([.large])
+    }
+    private func mixTile(_ item:AmbientScene,role:String)->some View {
+        VStack(spacing:5) {
+            Image(systemName:item.symbol).font(.title2).foregroundStyle(item.accent)
+            Text(item.title).font(.subheadline.weight(.semibold))
+            Text(role).font(.caption2).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,minHeight:86)
+            .background(item.accent.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
+            .overlay {RoundedRectangle(cornerRadius:16).strokeBorder(item.accent.opacity(0.24),lineWidth:1)}
+            .accessibilityElement(children:.combine)
     }
 }

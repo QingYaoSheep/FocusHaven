@@ -48,6 +48,7 @@ jobs:
           FOCUSHAVEN_SHOWCASE_SMOKE: ${{ contains(github.event.head_commit.message, '[showcase]') }}
           FOCUSHAVEN_RUNNING_SMOKE: ${{ contains(github.event.head_commit.message, '[running]') }}
           FOCUSHAVEN_TIMER_SMOKE: ${{ contains(github.event.head_commit.message, '[timer]') }}
+          FOCUSHAVEN_MIXER_SMOKE: ${{ contains(github.event.head_commit.message, '[mixer]') }}
           FOCUSHAVEN_SLEEP_SMOKE: ${{ contains(github.event.head_commit.message, '[sleep]') }}
           FOCUSHAVEN_PLANNER_SMOKE: ${{ contains(github.event.head_commit.message, '[planner]') }}
           FOCUSHAVEN_SCENE_SMOKE: ${{ contains(github.event.head_commit.message, '[scenes]') }}
