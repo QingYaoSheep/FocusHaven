@@ -75,6 +75,18 @@ import Foundation
         assertEqual(sleep.gain(at: midnight.addingTimeInterval(61)), 0, "silence after expiry")
         sleep.cancel()
         assertEqual(sleep.gain(at: midnight.addingTimeInterval(61)), 1, "cancelling resets gain")
+        var settingsSession = FocusSession()
+        settingsSession.configurePomodoro(longBreak: 22, rounds: 6, autoAdvance: true)
+        settingsSession.start(at: midnight)
+        var settingsDraft = TimerSettingsDraft(session: settingsSession)
+        assertEqual(settingsDraft.longRest, 22, "load customized long break")
+        assertEqual(settingsDraft.rounds, 6, "load custom round count")
+        assertEqual(settingsDraft.autoAdvance, true, "load saved auto advance")
+        assertEqual(settingsDraft.requiresTimerReset(comparedTo: settingsSession), false, "unrelated settings do not reset")
+        settingsDraft.autoAdvance = false
+        assertEqual(settingsDraft.requiresTimerReset(comparedTo: settingsSession), false, "auto advance toggle preserves running timer")
+        settingsDraft.longRest = 25
+        assertEqual(settingsDraft.requiresTimerReset(comparedTo: settingsSession), true, "duration change requires reset")
         var interruption = AmbientInterruptionState()
         assertEqual(interruption.end(shouldResume: true, sleepExpired: false), .ignore, "no unsolicited resume")
         interruption.begin(wasRequested: false)

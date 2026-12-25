@@ -1,5 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
+import UIKit
 
 struct Dashboard: View {
     @Bindable var store: StudyStore
@@ -78,9 +80,15 @@ struct Dashboard: View {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
-        .onAppear { store.refreshLiveActivity() }
+        .onAppear {
+            store.refreshLiveActivity()
+            Task { await store.refreshNotificationSettings() }
+        }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { store.tick(); sound.refresh(); store.refreshLiveActivity() }
+            if phase == .active {
+                store.tick(); sound.refresh(); store.refreshLiveActivity()
+                Task { await store.refreshNotificationSettings() }
+            }
         }
         .fileImporter(isPresented: $showVideoImporter, allowedContentTypes: [.movie]) { result in
             switch result {
@@ -431,27 +439,26 @@ struct Panel: ViewModifier {
 struct TimerSettings: View {
     var store: StudyStore
     @Environment(\.dismiss) private var dismiss
-    @State private var focus = 25
-    @State private var rest = 5
-    @State private var countdown = 45
-    @State private var longRest = 15
-    @State private var rounds = 4
-    @State private var autoAdvance = false
-    @State private var notificationState: String?
+    @State private var draft: TimerSettingsDraft
+    @Environment(\.openURL) private var openURL
+    init(store: StudyStore) {
+        self.store = store
+        _draft = State(initialValue: TimerSettingsDraft(session: store.session))
+    }
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("appearance.panelFrost") private var panelFrost = 0.42
     var body: some View {
         NavigationStack {
             Form {
                 Section("番茄钟") {
-                    Stepper("专注 \(focus) 分钟", value: $focus, in: 1...180)
-                    Stepper("短休息 \(rest) 分钟", value: $rest, in: 1...60)
-                    Stepper("长休息 \(longRest) 分钟", value: $longRest, in: 1...120)
-                    Stepper("每 \(rounds) 轮进入长休息", value: $rounds, in: 2...12)
-                    Toggle("前台自动衔接下一阶段", isOn: $autoAdvance)
+                    Stepper("专注 \(draft.focus) 分钟", value: $draft.focus, in: 1...180)
+                    Stepper("短休息 \(draft.rest) 分钟", value: $draft.rest, in: 1...60)
+                    Stepper("长休息 \(draft.longRest) 分钟", value: $draft.longRest, in: 1...120)
+                    Stepper("每 \(draft.rounds) 轮进入长休息", value: $draft.rounds, in: 2...12)
+                    Toggle("前台自动衔接下一阶段", isOn: $draft.autoAdvance)
                     Text("仅在应用前台到点时自动开始；长期离开 App 时不会虚增专注记录。").font(.caption).foregroundStyle(.secondary)
                 }
-                Section("倒计时") { Stepper("\(countdown) 分钟", value: $countdown, in: 1...240) }
+                Section("倒计时") { Stepper("\(draft.countdown) 分钟", value: $draft.countdown, in: 1...240) }
                 Section("目标") { Stepper("每日专注 \(goalMinutes) 分钟", value: $goalMinutes, in: 15...480, step: 15) }
                 Section("视觉") {
                     HStack {
@@ -471,30 +478,33 @@ struct TimerSettings: View {
                     if let error = store.liveActivity.errorMessage {
                         Text(error).font(.caption).foregroundStyle(.secondary)
                     }
-                    Button("允许计时完成通知") {
-                        Task { notificationState = await store.requestNotifications() ? "已允许通知" : "未允许，可在系统设置中修改" }
+                    Toggle("前台完成时触感提醒", isOn: Binding(get: { store.foregroundHapticsEnabled }, set: { store.foregroundHapticsEnabled = $0 }))
+                    Text(store.notificationDetail).font(.caption).foregroundStyle(.secondary)
+                    if store.notificationStatus == .notDetermined {
+                        Button("允许计时完成通知") { Task { await store.requestNotifications() } }
+                    } else {
+                        Button("打开系统通知设置") {
+                            if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                        }
                     }
-                    if let notificationState { Text(notificationState).font(.caption) }
+                    if let error = store.notificationError { Text(error).font(.caption).foregroundStyle(.secondary) }
                 }
                 Section("数据管理") {
                     NavigationLink("学习数据备份与导出") { DataToolsView(store: store) }
                 }
-                Section { Text("保存时会重置当前计时。").font(.caption).foregroundStyle(.secondary) }
+                Section { Text(draft.requiresTimerReset(comparedTo: store.session) ? "更改计时时长或组轮数会重置当前计时。" : "未更改计时时长，保存不会重置当前计时。").font(.caption).foregroundStyle(.secondary) }
             }.navigationTitle("计时设置")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("保存") {
-                            store.configure(focus: focus, rest: rest, countdown: countdown)
-                            store.configureRules(longBreak: longRest, rounds: rounds, autoAdvance: autoAdvance)
+                            store.applyTimerSettings(draft)
                             dismiss()
                         }
                     }
                 }
-                .onAppear {
-                    focus = store.session.focusMinutes; rest = store.session.breakMinutes; countdown = store.session.countdownMinutes
-                }
+                .task { await store.refreshNotificationSettings() }
         }
     }
 }

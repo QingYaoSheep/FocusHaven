@@ -20,6 +20,28 @@ struct PomodoroRules: Codable, Equatable {
     var autoAdvance = false
 }
 
+/// Settings are a draft until Save; changing unrelated settings cannot reset a timer.
+struct TimerSettingsDraft: Equatable {
+    var focus: Int
+    var rest: Int
+    var countdown: Int
+    var longRest: Int
+    var rounds: Int
+    var autoAdvance: Bool
+
+    init(session: FocusSession) {
+        focus = session.focusMinutes; rest = session.breakMinutes
+        countdown = session.countdownMinutes; longRest = session.rules.longBreakMinutes
+        rounds = session.rules.roundsPerLongBreak; autoAdvance = session.rules.autoAdvance
+    }
+
+    func requiresTimerReset(comparedTo session: FocusSession) -> Bool {
+        focus != session.focusMinutes || rest != session.breakMinutes ||
+        countdown != session.countdownMinutes || longRest != session.rules.longBreakMinutes ||
+        rounds != session.rules.roundsPerLongBreak
+    }
+}
+
 struct FocusRecord: Codable, Equatable {
     let start: Date
     let end: Date

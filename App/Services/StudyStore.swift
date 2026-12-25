@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Observation
 import UserNotifications
+import UIKit
 
 @MainActor @Observable final class StudyStore {
     private let defaults = UserDefaults.standard
@@ -20,6 +21,14 @@ import UserNotifications
     }
     var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
     var completionMessage: String?
+    private(set) var notificationStatus: UNAuthorizationStatus?
+    private(set) var notificationDetail = "正在检查系统通知权限"
+    private(set) var notificationError: String?
+    @ObservationIgnored private var notificationGeneration = 0
+    @ObservationIgnored private var scheduledNotificationDeadline: Date?
+    var foregroundHapticsEnabled = UserDefaults.standard.object(forKey: "focus.foregroundHaptics") as? Bool ?? true {
+        didSet { defaults.set(foregroundHapticsEnabled, forKey: "focus.foregroundHaptics") }
+    }
     var selectedTask: StudyTask? {
         tasks.first { $0.id == session.selectedTaskID && !$0.isDone }
     }
@@ -80,7 +89,7 @@ import UserNotifications
     }
     func restoreBackup(_ backup: StudyBackup) {
         // User explicitly confirms this replacement in DataToolsView.
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        cancelTimerNotification()
         session = backup.session
         tasks = backup.tasks
         defaults.set(backup.dailyGoalMinutes, forKey: "focus.dailyGoalMinutes")
@@ -93,19 +102,24 @@ import UserNotifications
     func tick(now: Date = .now, allowAutoAdvance: Bool = false) {
         var next = session
         let previousPhase = next.phase
+        let previousDeadline = next.deadline
         if next.advanceIfDue(at: now, inForeground: allowAutoAdvance) {
             session = next
             completionMessage = next.mode == .countdown ? "倒计时结束" :
                 (previousPhase == .focus ? (next.phase == .longRest ? "完成一组番茄钟，准备长休息" : "专注完成，休息一下吧") : "休息结束，准备下一轮")
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+            cancelTimerNotification()
             if next.isRunning { scheduleCurrentTimer(at: now) }
+            if foregroundHapticsEnabled, allowAutoAdvance, let deadline = previousDeadline,
+               (0...3).contains(now.timeIntervalSince(deadline)) {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
         }
     }
     func toggleTimer(now: Date = .now) {
         tick(now: now)
         if session.isRunning {
             session.pause(at: now)
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+            cancelTimerNotification()
         } else {
             completionMessage = nil
             session.start(at: now)
@@ -116,7 +130,7 @@ import UserNotifications
         tick()
         session.reset()
         completionMessage = nil
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        cancelTimerNotification()
     }
     func setMode(_ mode: TimerMode) {
         if mode != session.mode {
@@ -128,13 +142,20 @@ import UserNotifications
         resetTimer()
         session.configure(focus: focus, rest: rest, countdown: countdown)
     }
+    func applyTimerSettings(_ draft: TimerSettingsDraft) {
+        guard draft != TimerSettingsDraft(session: session) else { return }
+        if draft.requiresTimerReset(comparedTo: session) {
+            configure(focus: draft.focus, rest: draft.rest, countdown: draft.countdown)
+        }
+        configureRules(longBreak: draft.longRest, rounds: draft.rounds, autoAdvance: draft.autoAdvance)
+    }
     func configureRules(longBreak: Int, rounds: Int, autoAdvance: Bool) {
         session.configurePomodoro(longBreak: longBreak, rounds: rounds, autoAdvance: autoAdvance)
     }
     func skipRest() {
         session.skipRest()
         completionMessage = "已跳过休息，准备下一轮"
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        cancelTimerNotification()
     }
     func applyPreset(minutes: Int) {
         guard !session.isRunning, session.mode != .stopwatch else { return }
@@ -151,21 +172,64 @@ import UserNotifications
         else { rest = minutes }
         configure(focus: focus, rest: rest, countdown: countdown)
     }
+    private var notificationsAuthorized: Bool {
+        guard let status = notificationStatus else { return false }
+        return status == .authorized || status == .provisional || status == .ephemeral
+    }
+    private func cancelTimerNotification() {
+        notificationGeneration += 1
+        scheduledNotificationDeadline = nil
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        notificationError = nil
+    }
     private func scheduleCurrentTimer(at now: Date) {
-        guard session.mode != .stopwatch, session.isRunning else { return }
-        let seconds = max(1, session.duration - session.elapsedAt(now))
-        let title = session.mode == .pomodoro && session.phase == .focus ? "专注完成" : "计时结束"
-        scheduleNotification(seconds: seconds, title: title)
+        guard notificationsAuthorized, let deadline = session.deadline, deadline > now else { return }
+        if let scheduled = scheduledNotificationDeadline, abs(scheduled.timeIntervalSince(deadline)) < 0.1 { return }
+        scheduledNotificationDeadline = deadline
+        let title = session.mode == .countdown ? "倒计时结束" :
+            (session.phase == .focus ? "专注完成" : "休息结束")
+        scheduleNotification(seconds: max(1, deadline.timeIntervalSince(now)), title: title)
     }
     private func scheduleNotification(seconds: TimeInterval, title: String) {
+        notificationGeneration += 1
+        let generation = notificationGeneration
+        notificationError = nil
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = "静屿 · 留一点时间给自己"
         content.sound = .default
         let request = UNNotificationRequest(identifier: "session-complete", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false))
-        UNUserNotificationCenter.current().add(request) { _ in }
+        UNUserNotificationCenter.current().add(request) { [weak self] error in
+            let message = error?.localizedDescription
+            Task { @MainActor [weak self] in
+                guard let self, self.notificationGeneration == generation else { return }
+                if message != nil { self.scheduledNotificationDeadline = nil }
+                self.notificationError = message.map { "提醒未能安排：\($0)" }
+            }
+        }
     }
-    func requestNotifications() async -> Bool {
-        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+    /// Re-read settings on entry and after authorization; resume the current deadline if permitted.
+    func refreshNotificationSettings() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        notificationStatus = settings.authorizationStatus
+        switch settings.authorizationStatus {
+        case .notDetermined: notificationDetail = "尚未请求权限 · 后台计时需要通知授权"
+        case .denied: notificationDetail = "未允许通知 · 可前往系统设置开启"
+        case .authorized, .ephemeral:
+            notificationDetail = settings.soundSetting == .enabled ? "已授权计时通知" : "已授权通知 · 系统通知声音已关闭"
+        case .provisional: notificationDetail = "已授权静默通知 · 可在系统设置开启声音与横幅"
+        @unknown default: notificationDetail = "系统通知权限未知"
+        }
+        if notificationsAuthorized { scheduleCurrentTimer(at: .now) }
+        else { cancelTimerNotification() }
+    }
+    func requestNotifications() async {
+        do {
+            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            await refreshNotificationSettings()
+        } catch {
+            await refreshNotificationSettings()
+            notificationError = "无法请求通知权限：\(error.localizedDescription)"
+        }
     }
 }
