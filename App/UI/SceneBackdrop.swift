@@ -4,10 +4,29 @@ import SwiftUI
 /// No external video downloads; animation is suspended by Reduce Motion.
 struct SceneBackdrop: View {
     var scene: AmbientScene
+    var animate = true
+    @AppStorage("rain.useVideo") private var useRainVideo = false
+    @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        Group {
+            if scene == .rain {
+                if useRainVideo, let url = RainVideoStorage.url(for: rainVideoFilename) {
+                    ZStack {
+                        RainVideoBackdrop(url: url, playing: animate && !reduceMotion && scenePhase == .active)
+                        LinearGradient(colors: [.black.opacity(0.20), .black.opacity(0.24), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                    }
+                } else {
+                    RainforestRenderer(animate: animate)
+                }
+            } else {
+                simpleBackdrop
+            }
+        }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
+    }
+    private var simpleBackdrop: some View {
         ZStack {
             LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
             Canvas { context, size in
@@ -40,9 +59,9 @@ struct SceneBackdrop: View {
                     context.fill(Path(CGRect(x: 0, y: h * 0.81, width: w, height: 13)), with: .color(frame.opacity(0.62)))
                 }
             }
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !animate || scenePhase != .active)) { timeline in
                 Canvas { ctx, size in
-                    let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+                    let time = (reduceMotion || !animate) ? 0 : timeline.date.timeIntervalSinceReferenceDate
                     let w = size.width, h = size.height
                     if scene == .ocean {
                         oceanRipples(ctx, size: size, time: time)

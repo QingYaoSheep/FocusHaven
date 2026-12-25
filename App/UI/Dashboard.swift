@@ -1,8 +1,15 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Dashboard: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
+    @AppStorage("rain.useVideo") private var useRainVideo = false
+    @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
+    @State private var showVideoImporter = false
+    @State private var importingVideo = false
+    @State private var videoImportError: String?
+    @AppStorage("rain.intensity") private var rainIntensity = 1
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @State private var settings = false
@@ -22,7 +29,7 @@ struct Dashboard: View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 760
             ZStack {
-                SceneBackdrop(scene: scene)
+                SceneBackdrop(scene: scene, animate: !immersive)
                 ScrollView {
                     VStack(spacing: wide ? 24 : 16) {
                         header
@@ -69,6 +76,25 @@ struct Dashboard: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { store.tick(); sound.refresh() }
         }
+        .fileImporter(isPresented: $showVideoImporter, allowedContentTypes: [.movie]) { result in
+            switch result {
+            case .success(let url):
+                importingVideo = true
+                let previous = rainVideoFilename
+                Task {
+                    do {
+                        rainVideoFilename = try await RainVideoStorage.importMovie(from: url, replacing: previous)
+                        useRainVideo = true
+                    } catch { videoImportError = error.localizedDescription }
+                    importingVideo = false
+                }
+            case .failure(let error):
+                videoImportError = error.localizedDescription
+            }
+        }
+        .alert("视频背景", isPresented: Binding(get: { videoImportError != nil }, set: { if !$0 { videoImportError = nil } })) {
+            Button("好", role: .cancel) { videoImportError = nil }
+        } message: { Text(videoImportError ?? "") }
         .fullScreenCover(isPresented: $immersive) { ImmersiveView(store: store, sound: sound, scene: scene) }
         .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
         .sheet(item: $editedTask) { task in
@@ -201,6 +227,28 @@ struct Dashboard: View {
                             .background(scene == item ? item.accent.opacity(0.17) : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 17))
                             .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(scene == item ? item.accent.opacity(0.4) : .clear, lineWidth: 1))
                     }.buttonStyle(.plain).accessibilityAddTraits(scene == item ? .isSelected : [])
+                }
+            }
+            if scene == .rain {
+                HStack {
+                    Label(useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : "实时雨林 · 离线", systemImage: "viewfinder")
+                        .font(.caption).foregroundStyle(scene.accent)
+                    Spacer()
+                    if importingVideo { ProgressView().scaleEffect(0.8) }
+                    Menu {
+                        Button("实时渲染", systemImage: "leaf") { useRainVideo = false }
+                        if RainVideoStorage.url(for: rainVideoFilename) != nil {
+                            Button("已导入视频", systemImage: "play.rectangle") { useRainVideo = true }
+                        }
+                        Button("导入雨林视频", systemImage: "folder") { showVideoImporter = true }
+                    } label: {
+                        Label("背景模式", systemImage: "chevron.down").font(.caption.weight(.medium))
+                    }.disabled(importingVideo)
+                }
+                if !useRainVideo {
+                    Picker("雨量", selection: $rainIntensity) {
+                        Text("细雨").tag(0); Text("稳雨").tag(1); Text("大雨").tag(2)
+                    }.pickerStyle(.segmented).accessibilityLabel("实时渲染雨量")
                 }
             }
             HStack(spacing: 10) {
