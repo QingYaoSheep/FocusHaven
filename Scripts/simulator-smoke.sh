@@ -108,11 +108,12 @@ while IFS=$'\t' read -r family device state model; do
       if [[ "${FOCUSHAVEN_IMMERSIVE_SMOKE:-false}" == true ]]; then scene_args+=(--preview-immersive); fi
       if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${scene_args[@]}")"; then
         echo "$scene $launch"
-        sleep 3
+        # Allow SwiftUI launch/full-screen transition and AVPlayer first frame to settle.
+        sleep 7
         if ! xcrun simctl io "$device" screenshot "$target"; then
           if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
         fi
-        if [[ "${FOCUSHAVEN_MOTION_SMOKE:-false}" == true && "$scene" != creek && "$scene" != ocean ]]; then
+        if [[ "${FOCUSHAVEN_MOTION_SMOKE:-false}" == true ]]; then
           sleep 2
           second="$OUT/FocusHaven-iPhone-$scene-motion-frame.png"
           if ! xcrun simctl io "$device" screenshot "$second"; then

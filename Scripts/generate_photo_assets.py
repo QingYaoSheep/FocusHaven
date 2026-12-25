@@ -1,111 +1,41 @@
 #!/usr/bin/env python3
-"""Prepare credited, local photographic backplates.
-
-Four environments use frames from their verified, muted local videos.
-Ocean and creek use credited photographic backplates and on-device optical weather.
-No runtime fetch.
-"""
+"""Verify or create matching local posters from six verified silent nature clips."""
 from pathlib import Path
-import argparse, hashlib, json, os, subprocess, urllib.request, time
+import argparse,hashlib,json,subprocess
 from io import BytesIO
 import numpy as np
-from PIL import Image, ImageOps, ImageEnhance
-
+from PIL import Image, ImageOps
 ROOT=Path(__file__).resolve().parent.parent
 RES=ROOT/"App"/"Resources"
-CACHE=Path(os.getenv("FOCUSHAVEN_PHOTO_SOURCES",ROOT/".photo-cache"))
-SOURCES={
-    "ocean3.jpg":("https://upload.wikimedia.org/wikipedia/commons/b/b8/The_moonlight_sea.jpg","fb0bdd59b8938c914b089b4bc043698594d2beaff8d306505a1e4a7889b1160b"),
-    "creek2.jpg":("https://upload.wikimedia.org/wikipedia/commons/3/37/Forest_stream_water_%28Unsplash%29.jpg","6efcd3b283406a4e5a6f6a42ee8d1d259e3a8a3ebcfb99859591088bf20694bf"),
-}
-SCENES={
-   # name: source, portrait crop anchor, landscape crop anchor, exposure,
-   # color saturation, warm/cool shadows. Preserve photographic highlight detail.
-   "ocean":("ocean3.jpg",(.10,.46),(.5,.50),.92,.95,(.82,1.02,1.12)),
-   "creek":("creek2.jpg",(.5,.58),(.5,.58),.82,.82,(.84,1.04,1.02)),
-}
-PORTRAIT=(1440,2700)
-LANDSCAPE=(2500,1600)
-OUTPUTS={}
-VIDEO_SCENES=("rain","window","snow","fireplace")
-for name in (*VIDEO_SCENES,*SCENES):
-    OUTPUTS[f"photo-{name}-portrait.jpg"]=PORTRAIT
-    OUTPUTS[f"photo-{name}-landscape.jpg"]=LANDSCAPE
-
-def digest(path):
-    with path.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
-
-def source(name):
-    CACHE.mkdir(parents=True,exist_ok=True)
-    p=CACHE/name;url,sha=SOURCES[name]
-    if p.exists() and digest(p)==sha:return p
-    temp=p.with_suffix(p.suffix+".part")
-    for attempt in range(3):
-        try:
-            req=urllib.request.Request(url,headers={"User-Agent":"FocusHaven/0.16 (personal educational app; licensed photographic source)"})
-            with urllib.request.urlopen(req,timeout=65) as res,temp.open("wb") as out:
-                while chunk:=res.read(1024*1024):out.write(chunk)
-            if digest(temp)!=sha:raise ValueError("Image source checksum changed: "+name)
-            temp.replace(p);return p
-        except Exception as e:
-            temp.unlink(missing_ok=True)
-            if attempt==2:raise RuntimeError("Unable to verify photo "+name) from e
-            time.sleep(2**attempt)
-    raise AssertionError("unreachable")
-
-def write(name,img):
-    p=RES/name
-    img.convert("RGB").save(p,format="JPEG",quality=88,optimize=True,subsampling=0)
-    print(name,p.stat().st_size)
-
-def grade(img,exposure,saturation,shadow):
-    img=ImageEnhance.Color(img).enhance(saturation)
-    a=np.asarray(img,dtype=np.float32)/255
-    luma=(a[:,:,0]*.2126+a[:,:,1]*.7152+a[:,:,2]*.0722)[:,:,None]
-    # Slightly cool shadows, preserve warm practical light, gentle highlight rolloff.
-    a=a*(1+(np.asarray(shadow,dtype=np.float32)-1)*(1-luma)**1.6)
-    a=np.maximum(0,a*exposure)
-    a=a*(.98+.04*np.minimum(luma,1.0))
-    return Image.fromarray(np.rint(np.clip(a,0,1)*255).astype(np.uint8))
-
-def video_frame(scene):
-    p=RES/f"{scene}-live-loop.mp4"
-    if not p.exists():raise FileNotFoundError("Assemble verified video before generating posters")
-    frame=subprocess.check_output(["ffmpeg","-v","error","-ss","7" if scene=="rain" else "4","-i",str(p),"-frames:v","1","-f","image2pipe","-vcodec","png","pipe:1"])
-    return Image.open(BytesIO(frame)).convert("RGB")
-
+MANIFEST=ROOT/"Scripts"/"photo_asset_manifest.json"
+SCENES=("rain","window","snow","fireplace","ocean","creek")
+SIZES={"portrait":(1440,2700),"landscape":(2500,1600)}
+OUTPUTS={f"photo-{scene}-{kind}.jpg":size for scene in SCENES for kind,size in SIZES.items()}
+def digest(p):
+    with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
 def verify():
-    manifest_path=ROOT/"Scripts"/"photo_asset_manifest.json"
-    manifest=json.loads(manifest_path.read_text()) if manifest_path.exists() else None
+    m=json.loads(MANIFEST.read_text())
+    assert set(m)==set(OUTPUTS)
     for name,size in OUTPUTS.items():
         p=RES/name
         with Image.open(p) as img:
             assert img.size==size and img.mode=="RGB",(name,img.size,img.mode)
-            color=np.array(img.resize((96,96)),dtype=np.float32)
-            assert np.std(color)>8 and np.max(color)-np.min(color)>70, name
+            color=np.asarray(img.resize((96,96)),dtype=np.float32)
+            assert color.std()>8 and color.max()-color.min()>70,name
         assert p.stat().st_size>=30000,(name,p.stat().st_size)
-        if manifest is not None:
-            assert manifest[name]["sha256"]==digest(p) and manifest[name]["bytes"]==p.stat().st_size, f"Photo checksum mismatch: {name}"
+        assert m[name]["sha256"]==digest(p) and m[name]["bytes"]==p.stat().st_size,f"Photo checksum mismatch: {name}"
         print(f"{name}: {size[0]}x{size[1]} ({p.stat().st_size} bytes)")
-
 def generate():
-    RES.mkdir(parents=True,exist_ok=True)
-    for scene in VIDEO_SCENES:
-        frame=video_frame(scene)
-        for kind,size in (("portrait",PORTRAIT),("landscape",LANDSCAPE)):
-            write(f"photo-{scene}-{kind}.jpg",ImageOps.fit(frame,size,Image.Resampling.LANCZOS,centering=(.5,.5)))
-    for name,(filename,portrait_anchor,landscape_anchor,exposure,saturation,shadow) in SCENES.items():
-        with Image.open(source(filename)) as img:
-            img=ImageOps.exif_transpose(img).convert("RGB")
-            for kind,size,anchor in (("portrait",PORTRAIT,portrait_anchor),("landscape",LANDSCAPE,landscape_anchor)):
-                cropped=ImageOps.fit(img,size,Image.Resampling.LANCZOS,centering=anchor)
-                write(f"photo-{name}-{kind}.jpg",grade(cropped,exposure,saturation,shadow))
-    manifest={name:{"sha256":digest(RES/name),"bytes":(RES/name).stat().st_size} for name in OUTPUTS}
-    (ROOT/"Scripts"/"photo_asset_manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")
+    for scene in SCENES:
+        movie=RES/f"{scene}-live-loop.mp4"
+        raw=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-ss","7" if scene=="rain" else "4","-i",str(movie),"-an","-frames:v","1","-f","image2pipe","-vcodec","png","pipe:1"])
+        img=Image.open(BytesIO(raw)).convert("RGB")
+        for kind,size in SIZES.items():
+            target=RES/f"photo-{scene}-{kind}.jpg"
+            ImageOps.fit(img,size,Image.Resampling.LANCZOS,centering=(.5,.5)).save(target,format="JPEG",quality=88,optimize=True,subsampling=0)
+    MANIFEST.write_text(json.dumps({n:{"sha256":digest(RES/n),"bytes":(RES/n).stat().st_size} for n in OUTPUTS},indent=2)+"\n")
     verify()
-
 if __name__=="__main__":
     parser=argparse.ArgumentParser();parser.add_argument("--verify",action="store_true");parser.add_argument("--regenerate",action="store_true");args=parser.parse_args()
-    if args.regenerate: generate()
-    elif args.verify or all((RES/name).exists() for name in OUTPUTS):verify()
-    else:generate()
+    if args.regenerate:generate()
+    else:verify()

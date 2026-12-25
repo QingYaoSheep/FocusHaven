@@ -1,11 +1,11 @@
 {
   "photo-creek-landscape.jpg": {
-    "sha256": "858c7a9c7aa349ac0fdf181dfa3582633ef546cf1b8fd6c88c63b960e746c1a3",
-    "bytes": 1609597
+    "sha256": "693c56768926b4dbca5aef1dedc7096a7ffb485303beae12617c2d6a312d3a37",
+    "bytes": 984755
   },
   "photo-creek-portrait.jpg": {
-    "sha256": "f7a9d8eaa6a5cb974d69587d77d019c41fb1b15f2d5056b8c39aa0aa7b95b21c",
-    "bytes": 1558222
+    "sha256": "ae248d1433af5e546920ab978ab119b6c2304c3d011500de06e6ea8b9390ae42",
+    "bytes": 730730
   },
   "photo-fireplace-landscape.jpg": {
     "sha256": "378880b26fdf31bf339bf102d2c1981007242fd15f26a335a61111a0b1e6a45d",
@@ -16,12 +16,12 @@
     "bytes": 296530
   },
   "photo-ocean-landscape.jpg": {
-    "sha256": "bcfc0818e3d3d878adbb57ce77669ea1b8397442d32f1db0ae31f6c5d5ee3651",
-    "bytes": 301806
+    "sha256": "c36fa16e9aba3c3ebed289dd16410b18196b618f6ee41ccc3d19a29d3e5b6831",
+    "bytes": 229478
   },
   "photo-ocean-portrait.jpg": {
-    "sha256": "d5667414fac41b8fa1618442d67deb827b1cdd3c7559e4bfe4cfa0513eae7b30",
-    "bytes": 259359
+    "sha256": "5c6d2a419faf4208aa4938201b558f773d2aaf0489625fce5083649facd74b06",
+    "bytes": 182772
   },
   "photo-rain-landscape.jpg": {
     "sha256": "44c28df8735049435b3b3e813bdced023c70b97f7da8b314ad2981c9593293a7",

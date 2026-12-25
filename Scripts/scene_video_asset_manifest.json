@@ -91,5 +91,70 @@
         "sha256": "d71059a2453d5ac3832253a81049f41ca0d687b796666077a947754c7db2cd95"
       }
     ]
+  },
+  {
+    "scene": "ocean",
+    "file": "App/Resources/ocean-live-loop.mp4",
+    "bytes": 5129397,
+    "sha256": "67e7d9c88e432d8ff79bcdd38d5a5abd0e7f3e90834b381bdfcb384d0097779b",
+    "codec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "frames": 456,
+    "duration": 19.0,
+    "original": {
+      "title": "Full Moon over Sea Shore",
+      "author": "Luz Calor Som",
+      "url": "https://www.pexels.com/video/full-moon-over-sea-shore-12178173/",
+      "license": "https://www.pexels.com/license/",
+      "sha256": "34a18ecbc654463feda361ac1bdacfd76b0b90b7425648b2e727f99f11ea52ff"
+    },
+    "parts": [
+      {
+        "path": "Assets/SceneVideos/ocean/part00.bin",
+        "bytes": 3145728,
+        "sha256": "d24052d029a4257ff366937b94af2c6ccadbcb1c0e4566fface717586f9f9aae"
+      },
+      {
+        "path": "Assets/SceneVideos/ocean/part01.bin",
+        "bytes": 1983669,
+        "sha256": "f5fe3b70c3bdf2ce2b53bb9e9150b0e68670ae7b87c61f315909c739b2ac7019"
+      }
+    ],
+    "motion_region": {
+      "top_fraction": 0.66
+    }
+  },
+  {
+    "scene": "creek",
+    "file": "App/Resources/creek-live-loop.mp4",
+    "bytes": 5982059,
+    "sha256": "d30eb6b5bda5d3ffb8b29fc4c4d2c04ca12fc2dccf41d1cad149d1de68266c24",
+    "codec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "frames": 408,
+    "duration": 17.0,
+    "original": {
+      "title": "Serene Forest Stream Flowing over Mossy Rocks",
+      "author": "Engin Akyurt",
+      "url": "https://www.pexels.com/video/serene-forest-stream-flowing-over-mossy-rocks-30764222/",
+      "license": "https://www.pexels.com/license/",
+      "sha256": "2c81eeaa1061d6aa45cc0d5ac2fe3b4b32d9efc53635c6d531a8eadad01e1529"
+    },
+    "parts": [
+      {
+        "path": "Assets/SceneVideos/creek/part00.bin",
+        "bytes": 3145728,
+        "sha256": "ec47bccd9444923027195f917980ca926f6e950b67ce4cd3ab7af3b59049c958"
+      },
+      {
+        "path": "Assets/SceneVideos/creek/part01.bin",
+        "bytes": 2836331,
+        "sha256": "f0f07fe47b31608a09cc74cb3f9a1f16b1b206067d576b1fa0617561c7d7690f"
+      }
+    ]
   }
 ]

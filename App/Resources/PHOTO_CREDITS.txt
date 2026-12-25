@@ -1,5 +1,5 @@
 FocusHaven — photographic background credits
-The following assets are actual photographs, prepared as color-graded and cropped cinematic background plates. Rainforest, window rain, snow night, and fireplace backplates are cropped from their licensed actual edited footage. Dynamic rain, mist, snow, glow and water effects are original procedural overlays, not additional captured scenes.
+The following assets are actual photographs, prepared as color-graded and cropped cinematic background plates. All six backplates are cropped from their licensed actual edited footage. Dynamic rain, mist, snow, glow and water effects are original procedural overlays, not additional captured scenes.
 
 Rainforest — A Rainy Day in a Green Forest, binary Ego, Pexels License. Actual rainy footage, edited for this application; the portrait and landscape stills are frames from the edited video.
 https://www.pexels.com/video/a-rainy-day-in-a-green-forest-14213660/
@@ -13,13 +13,13 @@ Snow night — Snow-Covered Pine Branches at Night, Natallia Vlasenko — Pexels
 https://www.pexels.com/video/snow-covered-pine-branches-at-night-34941942/
 https://www.pexels.com/license/
 
-Ocean — The moonlight sea, Damien.Vallélian — CC BY 4.0.
-https://commons.wikimedia.org/wiki/File:The_moonlight_sea.jpg
-https://creativecommons.org/licenses/by/4.0/
+Ocean — Full Moon over Sea Shore, Luz Calor Som — Pexels License. Still frames from the edited app background loop.
+https://www.pexels.com/video/full-moon-over-sea-shore-12178173/
+https://www.pexels.com/license/
 
-Creek — Forest stream water, Daniil Silantev (published 2016, Unsplash pre-2017 CC0) — CC0 1.0.
-https://commons.wikimedia.org/wiki/File:Forest_stream_water_(Unsplash).jpg
-https://creativecommons.org/publicdomain/zero/1.0/
+Creek — Serene Forest Stream Flowing over Mossy Rocks, Engin Akyurt — Pexels License. Still frames from the edited app background loop.
+https://www.pexels.com/video/serene-forest-stream-flowing-over-mossy-rocks-30764222/
+https://www.pexels.com/license/
 
 Fireplace — Close up on Fire in Fireplace, marshall krasser — Pexels License. Still frames from the edited app background loop.
 https://www.pexels.com/video/close-up-on-fire-in-fireplace-10482174/

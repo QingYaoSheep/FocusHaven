@@ -335,7 +335,7 @@ struct Dashboard: View {
                         }.pickerStyle(.segmented).accessibilityLabel("摄影雨林光照")
                     }
                 }
-            } else if photoScenes && [.window,.snow,.fireplace].contains(scene) {
+            } else if photoScenes {
                 HStack {
                     Label(liveSceneVideos ? "真实动态实拍 · 离线" : "摄影底图 · 实时光影",systemImage:"viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
@@ -532,8 +532,8 @@ struct TimerSettings: View {
                         Slider(value:$sceneDim,in:0...0.40).accessibilityLabel("背景暗度")
                     }
                     Toggle("摄影质感背景",isOn:$photoScenes)
-                    Text("阴雨雨林、窗雨、雪夜、壁炉均有真实动态实拍；夜海和溪流使用真实摄影与实时光影，关闭后为原生插画。").font(.caption).foregroundStyle(.secondary)
-                    Toggle("窗雨、雪夜、壁炉使用实拍视频",isOn:$liveSceneVideos).disabled(!photoScenes)
+                    Text("六种场景均可离线播放真实实拍视频，也可切换匹配摄影图片及实时光影，关闭后为原生插画。").font(.caption).foregroundStyle(.secondary)
+                    Toggle("其他场景使用实拍视频（雨林单独设置）",isOn:$liveSceneVideos).disabled(!photoScenes)
                     Toggle("节能背景渲染",isOn:$economyRendering)
                     Text("节能或低电量时使用摄影底图和 15 FPS 动态光影，系统减弱动态效果时停止动画；切到后台暂停视频。").font(.caption).foregroundStyle(.secondary)
                 }
