@@ -1,12 +1,13 @@
-# 静屿 · Focus Haven (v0.1.0)
+# 静屿 · Focus Haven (v0.2.0)
 
-面向高中生的 iOS 27 / iPadOS 27 原生沉浸式学习和休息空间。本工程是首次原型，名称与视觉方向均可后续调整。
+面向高中生的 iOS 27 / iPadOS 27 原生沉浸式学习和休息空间。本工程持续迭代，名称与视觉方向均可后续调整。
 
 ## 已实现的源码
 - SwiftUI 自适应首页：iPad/宽屏双栏，手机纵向滚动。
 - 雨林、雪夜两种绘制场景，30 fps Canvas 雨滴/雪花、低功耗静态背景，尊重“减弱动态效果”设置；原创立体声雨声/风声，音量可调，支持本地循环与 Apple Music 混音。
 - 番茄钟（默认 25/5 分钟）、自定义倒计时、正计时；暂停、继续、重置、日期差计时、跨休眠恢复、本地通知授权。
-- 今日计划：添加、打勾/划线、撤销完成、删除、清除完成项，本地持久化。
+- 今日计划：添加、打勾/划线、撤销完成、编辑、置顶、删除、清除完成项，本地持久化。
+- 每日专注目标、累计时长与七日专注图，按日期统计，自动排除休息时间；全屏沉浸模式。
 - MusicKit SystemMusicPlayer：授权之后展示当前歌曲/艺术家/封面及播放状态、播放/暂停与下一首；没有音乐时明确显示空状态，不伪造歌曲。
 - 原生 Liquid Glass 控件与底部音乐栏。
 
@@ -16,7 +17,7 @@
 3. 如新增或移除 Swift 文件，运行 `python3 Scripts/generate_project.py` 重新生成 Xcode 工程。
 4. 下载的源码 ZIP 包含环境声和 App 图标；Git 仓库内的二进制资源会在 CI 中自动生成。若从 Git 仓库本地构建，先运行 `python3 -m pip install -r Scripts/requirements-assets.txt` 后运行 `python3 Scripts/generate_assets.py`。
 
-## GitHub Actions (尚未启用)
+## GitHub Actions
 工作流 `.github/workflows/ios.yml` 使用 GitHub 官方 `xcode-27` runner，构建脚本硬性验证 Xcode 主版本为 27，且 SDK 为 iOS 27。先运行核心状态机测试，再编译 Release app，打包未签名 IPA。
 - 仓库为 QingYaoSheep/FocusHaven，私有。每次 main 分支版本提交自动构建；生成资源、验证 SDK、运行核心检查再打包。
 - IPA 产物为 unsigned，仅构建产物，不可直接安装，安装前必须合法签名。
@@ -26,7 +27,7 @@
 - [Apple SystemMusicPlayer](https://developer.apple.com/documentation/musickit/systemmusicplayer)
 
 ## 验证状态
-当前开发环境为 Linux，无 Xcode/iOS SDK/Swift 编译器。工程引用、资产、工作流和 ZIP 结构可进行静态验证；iOS 编译、运行、真机画面及 MusicKit 授权/后台音频尚未验证。首次 Xcode 27 CI 应优先消除任何编译错误。
+当前本地开发环境为 Linux，无 Xcode/iOS SDK/Swift 编译器。v0.1 已通过 GitHub Actions 的 Xcode 27.1 / iOS 27.1 SDK 编译及核心检查并生成未签名 IPA；v0.2 将通过同一工作流编译。真机画面、MusicKit 授权与后台音频仍待设备验证。
 
 ## 开发原则
 - 本地、无广告、核心功能无需联网；用户任务文本不传输给第三方。

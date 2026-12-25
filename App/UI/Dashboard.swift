@@ -3,9 +3,12 @@ import SwiftUI
 struct Dashboard: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
+    @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @State private var settings = false
+    @State private var immersive = false
     @State private var newTask = ""
+    @State private var editedTask: StudyTask?
     @FocusState private var taskInputFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,12 +29,16 @@ struct Dashboard: View {
                                     timerCard
                                     environmentCard
                                 }.frame(maxWidth: .infinity)
-                                taskCard.frame(width: min(390, geometry.size.width * 0.39))
+                                VStack(spacing: 16) {
+                                    taskCard
+                                    FocusStatsCard(session: store.session, goal: goalMinutes, accent: scene.accent)
+                                }.frame(width: min(390, geometry.size.width * 0.39))
                             }
                         } else {
                             timerCard
                             environmentCard
                             taskCard
+                            FocusStatsCard(session: store.session, goal: goalMinutes, accent: scene.accent)
                         }
                         NowPlayingBar()
                     }
@@ -53,7 +60,12 @@ struct Dashboard: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { store.tick(); sound.refresh() }
         }
+        .fullScreenCover(isPresented: $immersive) { ImmersiveView(store: store, sound: sound, scene: scene) }
         .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
+        .sheet(item: $editedTask) { task in
+            TaskEditor(task: task, save: { store.rename(task.id, to: $0) })
+                .presentationDetents([.medium])
+        }
         .alert("环境音", isPresented: Binding(get: { sound.errorMessage != nil }, set: { if !$0 { sound.errorMessage = nil } })) {
             Button("好", role: .cancel) { sound.errorMessage = nil }
         } message: { Text(sound.errorMessage ?? "") }
@@ -70,6 +82,9 @@ struct Dashboard: View {
                 Text(Date.now, format: .dateTime.month(.wide).day().weekday(.wide)).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
+            Button { immersive = true } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.title3).frame(width: 47, height: 47)
+            }.buttonStyle(.glass).accessibilityLabel("进入沉浸模式")
             Button { settings = true } label: {
                 Image(systemName: "slider.horizontal.3").font(.title3).frame(width: 47, height: 47)
             }.buttonStyle(.glass).accessibilityLabel("计时与通知设置")
@@ -84,7 +99,7 @@ struct Dashboard: View {
                     Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注 · 一次只做一件事" : "休息 · 恢复能量") : store.session.mode.title).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("\(store.session.completedFocusSessions) 轮").font(.caption.monospacedDigit()).foregroundStyle(scene.accent)
+                Text("今日 \(store.session.completedRounds(on: .now)) 轮").font(.caption.monospacedDigit()).foregroundStyle(scene.accent)
             }
             Picker("计时模式", selection: Binding(get: { store.session.mode }, set: { store.setMode($0) })) {
                 ForEach(TimerMode.allCases) { mode in Text(mode.title).tag(mode) }
@@ -206,6 +221,10 @@ struct Dashboard: View {
                             Text(task.title).strikethrough(task.isDone).foregroundStyle(task.isDone ? .secondary : .primary).font(.subheadline)
                             Spacer(minLength: 7)
                             Menu {
+                                Button("编辑", systemImage: "pencil") { editedTask = task }
+                                Button("置顶", systemImage: "arrow.up.to.line") {
+                                    withAnimation(reduceMotion ? nil : .snappy) { store.moveToTop(task.id) }
+                                }
                                 Button("删除", systemImage: "trash", role: .destructive) {
                                     withAnimation(reduceMotion ? nil : .snappy) { store.delete(task.id) }
                                 }
@@ -246,6 +265,7 @@ struct TimerSettings: View {
     @State private var rest = 5
     @State private var countdown = 45
     @State private var notificationState: String?
+    @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     var body: some View {
         NavigationStack {
             Form {
@@ -254,6 +274,7 @@ struct TimerSettings: View {
                     Stepper("休息 \(rest) 分钟", value: $rest, in: 1...60)
                 }
                 Section("倒计时") { Stepper("\(countdown) 分钟", value: $countdown, in: 1...240) }
+                Section("目标") { Stepper("每日专注 \(goalMinutes) 分钟", value: $goalMinutes, in: 15...480, step: 15) }
                 Section("提醒") {
                     Button("允许计时完成通知") {
                         Task { notificationState = await store.requestNotifications() ? "已允许通知" : "未允许，可在系统设置中修改" }

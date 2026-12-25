@@ -21,6 +21,16 @@ import UserNotifications
         guard !cleaned.isEmpty else { return }
         tasks.append(StudyTask(title: String(cleaned.prefix(160))))
     }
+    func rename(_ id: UUID, to title: String) {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        tasks[index].title = String(cleaned.prefix(160))
+    }
+    func moveToTop(_ id: UUID) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }), index != 0 else { return }
+        let task = tasks.remove(at: index)
+        tasks.insert(task, at: 0)
+    }
     func toggle(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
         tasks[index].isDone.toggle()
@@ -52,6 +62,7 @@ import UserNotifications
         }
     }
     func resetTimer() {
+        tick()
         session.reset()
         completionMessage = nil
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])

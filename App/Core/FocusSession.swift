@@ -9,6 +9,22 @@ enum TimerMode: String, Codable, CaseIterable, Identifiable {
 }
 enum FocusPhase: String, Codable { case focus, rest }
 
+struct FocusRecord: Codable, Equatable {
+    let start: Date
+    let end: Date
+    let mode: TimerMode
+
+    func overlap(with interval: DateInterval) -> TimeInterval {
+        max(0, min(end, interval.end).timeIntervalSince(max(start, interval.start)))
+    }
+}
+
+struct DailyFocus: Identifiable, Equatable {
+    let date: Date
+    let seconds: TimeInterval
+    var id: Date { date }
+}
+
 /// Pure value-type state machine. Uses absolute dates, not accumulated UI ticks.
 struct FocusSession: Codable, Equatable {
     var mode: TimerMode = .pomodoro
@@ -20,6 +36,41 @@ struct FocusSession: Codable, Equatable {
     private(set) var startedAt: Date?
     private(set) var completedFocusSessions = 0
     private(set) var finishedCountdown = false
+    // Optional for backward-compatible decoding of v0.1 sessions.
+    private(set) var history: [FocusRecord]?
+    private(set) var completedDates: [Date]?
+
+    var isStudyPhase: Bool { mode != .pomodoro || phase == .focus }
+
+    private func activeRecord(at now: Date) -> FocusRecord? {
+        guard isStudyPhase, let start = startedAt else { return nil }
+        let end = mode == .stopwatch ? now : min(now, start.addingTimeInterval(max(0, duration - elapsed)))
+        guard end > start else { return nil }
+        return FocusRecord(start: start, end: end, mode: mode)
+    }
+    private mutating func saveActiveRecord(at now: Date) {
+        guard let record = activeRecord(at: now) else { return }
+        var records = history ?? []
+        records.append(record)
+        // Keep a full year of active intervals without retaining an unbounded history.
+        let cutoff = now.addingTimeInterval(-366 * 86400)
+        history = records.filter { $0.end >= cutoff }
+    }
+    func focusSeconds(on day: Date, asOf now: Date, calendar: Calendar = .current) -> TimeInterval {
+        guard let interval = calendar.dateInterval(of: .day, for: day) else { return 0 }
+        let recorded = (history ?? []).reduce(0) { $0 + $1.overlap(with: interval) }
+        return recorded + (activeRecord(at: now)?.overlap(with: interval) ?? 0)
+    }
+    func focusDays(ending now: Date, count: Int = 7, calendar: Calendar = .current) -> [DailyFocus] {
+        let today = calendar.startOfDay(for: now)
+        return (0..<max(1, min(count, 31))).reversed().compactMap { offset in
+            guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            return DailyFocus(date: date, seconds: focusSeconds(on: date, asOf: now, calendar: calendar))
+        }
+    }
+    func completedRounds(on day: Date, calendar: Calendar = .current) -> Int {
+        (completedDates ?? []).filter { calendar.isDate($0, inSameDayAs: day) }.count
+    }
 
     var isRunning: Bool { startedAt != nil }
     var duration: TimeInterval {
@@ -42,38 +93,48 @@ struct FocusSession: Codable, Equatable {
     }
     mutating func start(at now: Date) {
         guard !isRunning else { return }
-        if mode == .countdown && finishedCountdown { reset() }
+        if mode == .countdown && finishedCountdown { reset(at: now) }
         startedAt = now
     }
     mutating func pause(at now: Date) {
         guard isRunning else { return }
         if reconcile(at: now) { return }
+        saveActiveRecord(at: now)
         elapsed = elapsedAt(now)
         startedAt = nil
     }
-    mutating func reset() {
+    mutating func reset(at now: Date = .now) {
+        saveActiveRecord(at: now)
         elapsed = 0
         startedAt = nil
         finishedCountdown = false
     }
-    mutating func changeMode(_ newMode: TimerMode) {
+    mutating func changeMode(_ newMode: TimerMode, at now: Date = .now) {
         guard newMode != mode else { return }
+        reset(at: now)
         mode = newMode
         phase = .focus
-        reset()
     }
-    mutating func configure(focus: Int, rest: Int, countdown: Int) {
+    mutating func configure(focus: Int, rest: Int, countdown: Int, at now: Date = .now) {
+        reset(at: now)
         focusMinutes = min(max(focus, 1), 180)
         breakMinutes = min(max(rest, 1), 60)
         countdownMinutes = min(max(countdown, 1), 240)
-        reset()
     }
     /// End a phase only once, even after a suspended app resumes.
     @discardableResult mutating func reconcile(at now: Date) -> Bool {
         guard isRunning, mode != .stopwatch, elapsedAt(now) >= duration else { return false }
+        let finishedAt = startedAt?.addingTimeInterval(max(0, duration - elapsed)) ?? now
+        saveActiveRecord(at: finishedAt)
         startedAt = nil
         if mode == .pomodoro {
-            if phase == .focus { completedFocusSessions += 1; phase = .rest }
+            if phase == .focus {
+                completedFocusSessions += 1
+                var dates = completedDates ?? []
+                dates.append(finishedAt)
+                completedDates = dates.filter { $0 >= now.addingTimeInterval(-366 * 86400) }
+                phase = .rest
+            }
             else { phase = .focus }
             elapsed = 0
         } else {
