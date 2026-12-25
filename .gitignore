@@ -11,3 +11,5 @@ App/Resources/*.m4a
 .audio-cache/
 .photo-cache/
 App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+App/Resources/rain-live-loop.mp4

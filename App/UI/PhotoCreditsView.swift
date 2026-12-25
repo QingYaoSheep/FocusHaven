@@ -10,7 +10,7 @@ struct PhotoCreditsView: View {
         let licenseURL: String
     }
     private let credits = [
-        Credit(title:"Rainforest Trail HDRI",author:"Dimitrios Savva · Jarod Guest / Poly Haven",source:"https://polyhaven.com/a/rainforest_trail",license:"CC0 1.0",licenseURL:"https://creativecommons.org/publicdomain/zero/1.0/"),
+        Credit(title:"A Rainy Day in a Green Forest",author:"binary Ego · 雨林实拍视频/画面",source:"https://www.pexels.com/video/a-rainy-day-in-a-green-forest-14213660/",license:"Pexels License",licenseURL:"https://www.pexels.com/license/"),
         Credit(title:"Clear glass with water dews",author:"Juairiaa · 窗雨",source:"https://commons.wikimedia.org/wiki/File:Clear_glass_with_water_dews.jpg",license:"CC BY 4.0",licenseURL:"https://creativecommons.org/licenses/by/4.0/"),
         Credit(title:"Snowy forest in Vuosaari",author:"JIP · 雪夜",source:"https://commons.wikimedia.org/wiki/File:Snowy_forest_in_Vuosaari.jpg",license:"CC BY-SA 4.0",licenseURL:"https://creativecommons.org/licenses/by-sa/4.0/"),
         Credit(title:"The moonlight sea",author:"Damien.Vallélian · 夜海",source:"https://commons.wikimedia.org/wiki/File:The_moonlight_sea.jpg",license:"CC BY 4.0",licenseURL:"https://creativecommons.org/licenses/by/4.0/"),
@@ -20,7 +20,7 @@ struct PhotoCreditsView: View {
     var body: some View {
         List {
             Section("摄影背景") {
-                Text("背景均取自真实摄影，进行裁切、色彩和光影调校。雨林采用真实 360° HDRI，设备实时投影与绘制天气；其它场景为摄影底图加实时光影效果。图片离线使用，原作者不代表认可静屿。")
+                Text("背景均取自真实摄影，进行裁切、色彩和光影调校。雨林采用真实无直射阳光的动态雨天视频，可切换静音帧底图+实时天气；其它场景为摄影底图加实时光影效果。图片离线使用，原作者不代表认可静屿。")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Section {

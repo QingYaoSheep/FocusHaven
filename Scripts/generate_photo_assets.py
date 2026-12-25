@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Prepare credited, local photographic backplates and a real CC0 HDR panorama.
 
-The rain environment is decoded from an actual 360-degree HDR photograph,
-tone-mapped, color-graded, and also projected to device-oriented fallback plates.
-The application performs camera and weather animation on-device. No runtime fetch.
+The rain environment uses a frame from the approved, edited local rainy video.
+Other scenes use credited photographic backplates and on-device optical weather.
+No runtime fetch.
 """
 from pathlib import Path
 import argparse, hashlib, json, os, subprocess, urllib.request, time
+from io import BytesIO
 import numpy as np
 from PIL import Image, ImageOps, ImageEnhance
 
@@ -14,7 +15,6 @@ ROOT=Path(__file__).resolve().parent.parent
 RES=ROOT/"App"/"Resources"
 CACHE=Path(os.getenv("FOCUSHAVEN_PHOTO_SOURCES",ROOT/".photo-cache"))
 SOURCES={
-    "rainforest_trail_4k.hdr":("https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/4k/rainforest_trail_4k.hdr","a11f555159873d65c6f0796f1b39d16f2d28132d48745516e7c9e60fc81b2e88"),
     "window2.jpg":("https://upload.wikimedia.org/wikipedia/commons/2/23/Clear_glass_with_water_dews.jpg","4abf28ae3e536e161841235024c6f495f68acd9c8fb5fa57e32d7ca8147b42e8"),
     "snow2.jpg":("https://upload.wikimedia.org/wikipedia/commons/3/3e/Snowy_forest_in_Vuosaari.jpg","51d1670874a169a57172e4a8dede583d0075619c0e62012c35d462353443ca00"),
     "ocean3.jpg":("https://upload.wikimedia.org/wikipedia/commons/b/b8/The_moonlight_sea.jpg","fb0bdd59b8938c914b089b4bc043698594d2beaff8d306505a1e4a7889b1160b"),
@@ -32,7 +32,7 @@ SCENES={
 }
 PORTRAIT=(1440,2700)
 LANDSCAPE=(2500,1600)
-OUTPUTS={"photo-rain-pano.jpg":(4096,2048)}
+OUTPUTS={}
 for name in ("rain",*SCENES):
     OUTPUTS[f"photo-{name}-portrait.jpg"]=PORTRAIT
     OUTPUTS[f"photo-{name}-landscape.jpg"]=LANDSCAPE
@@ -73,45 +73,11 @@ def grade(img,exposure,saturation,shadow):
     a=a*(.98+.04*np.minimum(luma,1.0))
     return Image.fromarray(np.rint(np.clip(a,0,1)*255).astype(np.uint8))
 
-def rain_panorama():
-    w,h=4096,2048
-    data=subprocess.check_output(["ffmpeg","-nostdin","-v","error","-i",str(source("rainforest_trail_4k.hdr")),"-frames:v","1","-pix_fmt","gbrpf32le","-f","rawvideo","pipe:1"])
-    planes=np.frombuffer(data,dtype="<f4").reshape(3,h,w)
-    rgb=np.moveaxis(planes[[2,0,1]],0,2).copy()
-    # Real HDR scene exposure: compress sunlit canopy to an overcast, cool rain palette.
-    reduced=rgb[::8,::8]
-    lum=reduced[:,:,0]*.2126+reduced[:,:,1]*.7152+reduced[:,:,2]*.0722
-    gain=.069/max(float(np.median(lum)),1e-6)
-    rgb*=gain
-    rgb=(rgb*(2.51*rgb+.03))/(rgb*(2.43*rgb+.59)+.14)
-    rgb=np.clip(rgb,0,1)**(1/2.2)
-    tone=grade(Image.fromarray(np.rint(rgb*255).astype(np.uint8)),.90,.76,(.76,1.03,1.08))
-    return tone
-
-def project(pano,size,yaw=-110,pitch=-6,fov=72):
-    # Rectilinear perspective fallback, using the same projection and orientation
-    # as the real-time Metal sampler in the application.
-    pixels=np.asarray(pano).astype(np.float32)
-    h,w,_=pixels.shape
-    ow,oh=size
-    yaw,pitch=np.deg2rad(yaw),np.deg2rad(pitch)
-    scale=np.tan(np.deg2rad(fov/2))
-    q=(np.arange(ow,dtype=np.float32)/(ow-1)-.5)*2*(ow/oh)*scale
-    out=np.empty((oh,ow,3),dtype=np.uint8)
-    for start in range(0,oh,192):
-        end=min(oh,start+192)
-        r=(.5-np.arange(start,end,dtype=np.float32)/(oh-1))*2*scale
-        r=r[:,None];q2=q[None,:]
-        dy=r*np.cos(pitch)+np.sin(pitch);dz=np.cos(pitch)-r*np.sin(pitch)
-        dx=q2*np.cos(yaw)+dz*np.sin(yaw);dz2=dz*np.cos(yaw)-q2*np.sin(yaw)
-        u=(np.arctan2(dx,dz2)/(2*np.pi)+.5)%1*w
-        v=np.clip(.5-np.arcsin(np.clip(dy/np.sqrt(dx*dx+dy*dy+dz2*dz2),-1,1))/np.pi,0,.99999)*(h-1)
-        x0=np.floor(u).astype(int)%w;x1=(x0+1)%w
-        y0=np.floor(v).astype(int);y1=np.minimum(y0+1,h-1)
-        ax=(u-np.floor(u))[:,:,None];ay=(v-np.floor(v))[:,:,None]
-        color=(pixels[y0,x0]*(1-ax)+pixels[y0,x1]*ax)*(1-ay)+(pixels[y1,x0]*(1-ax)+pixels[y1,x1]*ax)*ay
-        out[start:end]=np.clip(color,0,255).astype(np.uint8)
-    return Image.fromarray(out)
+def rain_frame():
+    p=RES/"rain-live-loop.mp4"
+    if not p.exists():raise FileNotFoundError("Assemble verified rain video before generating posters")
+    frame=subprocess.check_output(["ffmpeg","-v","error","-ss","7","-i",str(p),"-frames:v","1","-f","image2pipe","-vcodec","png","pipe:1"])
+    return Image.open(BytesIO(frame)).convert("RGB")
 
 def verify():
     manifest_path=ROOT/"Scripts"/"photo_asset_manifest.json"
@@ -129,10 +95,9 @@ def verify():
 
 def generate():
     RES.mkdir(parents=True,exist_ok=True)
-    pano=rain_panorama()
-    write("photo-rain-pano.jpg",pano)
-    write("photo-rain-portrait.jpg",project(pano,PORTRAIT,fov=76))
-    write("photo-rain-landscape.jpg",project(pano,LANDSCAPE,fov=58))
+    frame=rain_frame()
+    for kind,size in (("portrait",PORTRAIT),("landscape",LANDSCAPE)):
+        write(f"photo-rain-{kind}.jpg",ImageOps.fit(frame,size,Image.Resampling.LANCZOS,centering=(.5,.5)))
     for name,(filename,portrait_anchor,landscape_anchor,exposure,saturation,shadow) in SCENES.items():
         with Image.open(source(filename)) as img:
             img=ImageOps.exif_transpose(img).convert("RGB")

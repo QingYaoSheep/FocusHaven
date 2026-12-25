@@ -7,6 +7,7 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 RES = ROOT / 'App' / 'Resources'
 subprocess.run([sys.executable, str(ROOT / 'Scripts' / 'generate_audio_assets.py')],check=True)
+subprocess.run([sys.executable, str(ROOT / 'Scripts' / 'assemble_rain_video.py')],check=True)
 subprocess.run([sys.executable, str(ROOT / 'Scripts' / 'generate_photo_assets.py')],check=True)
 # Minimal icon: circular clock orbit and an illustrated water droplet.
 size = 2048

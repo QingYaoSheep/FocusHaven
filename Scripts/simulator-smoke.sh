@@ -82,6 +82,20 @@ while IFS=$'\t' read -r family device state model; do
       fi
       scene_pid="${launch##*: }"
       if [[ ! -s "$target" ]] || ! ps -p "$scene_pid" -o comm= | grep -F FocusHaven; then failures=$((failures+1)); fi
+      if [[ "$family" == iPhone && "${FOCUSHAVEN_MOTION_SMOKE:-false}" == true ]]; then
+        motion="$OUT/FocusHaven-iPhone-motion.mp4"
+        xcrun simctl io "$device" recordVideo --codec=h264 --force "$motion" &
+        recorder=$!
+        sleep 6
+        kill -INT "$recorder" 2>/dev/null || true
+        wait "$recorder" || true
+        if [[ -s "$motion" ]] && ffprobe -v error -select_streams v:0 -show_entries stream=duration -of csv=p=0 "$motion"; then
+          echo "Immersive motion recording captured"
+        else
+          echo "Immersive motion recording unavailable"
+          failures=$((failures+1))
+        fi
+      fi
       xcrun simctl terminate "$device" "$BUNDLE" || true
     else failures=$((failures+1))
     fi

@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import UIKit
+import QuartzCore
 import UniformTypeIdentifiers
 
 /// User-authorized local movie import. Never downloads or plays a video's soundtrack.
@@ -63,7 +64,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
         var url: URL?
         var player: AVQueuePlayer?
         var looper: AVPlayerLooper?
+        var readyObserver: NSKeyValueObservation?
         func reset() {
+            readyObserver?.invalidate();readyObserver=nil
             looper?.disableLooping()
             looper = nil
             player?.pause()
@@ -75,7 +78,8 @@ struct RainVideoBackdrop: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> PlayerContainer {
         let view = PlayerContainer()
-        view.backgroundColor = .black
+        view.backgroundColor = .clear
+        view.playerLayer.opacity=0
         view.playerLayer.videoGravity = .resizeAspectFill
         return view
     }
@@ -90,7 +94,18 @@ struct RainVideoBackdrop: UIViewRepresentable {
             context.coordinator.looper = AVPlayerLooper(player: player, templateItem: item)
             context.coordinator.player = player
             context.coordinator.url = url
-            view.playerLayer.player = player
+            let layer=view.playerLayer
+            layer.opacity=0
+            layer.player = player
+            context.coordinator.readyObserver=layer.observe(\.isReadyForDisplay,options:[.initial,.new]) { [weak layer,weak player] _,_ in
+                DispatchQueue.main.async {
+                    guard let layer,let player,layer.player === player else {return}
+                    CATransaction.begin()
+                    CATransaction.setAnimationDuration(0.24)
+                    layer.opacity=layer.isReadyForDisplay ? 1:0
+                    CATransaction.commit()
+                }
+            }
         }
         if playing { context.coordinator.player?.play() }
         else { context.coordinator.player?.pause() }

@@ -10,7 +10,7 @@ def obj(id, body): objects.append(f'\t\t{id} = {{ {body} }};')
 sources = sorted(p.relative_to(root).as_posix() for p in (root/'App').rglob('*.swift'))
 widget_only = sorted(p.relative_to(root).as_posix() for p in (root/'Widgets').rglob('*.swift'))
 widget_sources = widget_only + ['App/Core/FocusActivityAttributes.swift']
-resources = ['App/Resources/Assets.xcassets', 'App/Resources/AUDIO_CREDITS.txt', 'App/Resources/PHOTO_CREDITS.txt', 'App/Resources/photo-rain-pano.jpg'] + [f'App/Resources/{name}.m4a' for name in ('rainforest','snowwind','oceanwaves','windowrain','forestcreek','fireplace')] + [f'App/Resources/photo-{scene}-{kind}.jpg' for scene in ('rain','window','snow','ocean','creek','fireplace') for kind in ('portrait','landscape')]
+resources = ['App/Resources/Assets.xcassets', 'App/Resources/AUDIO_CREDITS.txt', 'App/Resources/PHOTO_CREDITS.txt', 'App/Resources/VIDEO_CREDITS.txt', 'App/Resources/rain-live-loop.mp4'] + [f'App/Resources/{name}.m4a' for name in ('rainforest','snowwind','oceanwaves','windowrain','forestcreek','fireplace')] + [f'App/Resources/photo-{scene}-{kind}.jpg' for scene in ('rain','window','snow','ocean','creek','fireplace') for kind in ('portrait','landscape')]
 project, target, main, products, app = [uid(s) for s in ('project','target','main','products','app')]
 srcphase, resphase, framework = [uid(s) for s in ('sources','resources','frameworks')]
 widget_target, widget_app, widget_sources_phase, widget_frameworks, widget_resources_phase, embed_phase, dependency, proxy = [uid(s) for s in ('widget-target','widget-app','widget-sources','widget-frameworks','widget-resources','embed-widgets','widget-dependency','widget-proxy')]
@@ -19,7 +19,7 @@ for path in sources + resources + ['App/Info.plist'] + widget_only + ['Widgets/I
     ref = uid('ref:'+path)
     refs.append(ref)
     ext = Path(path).suffix
-    typ = {'.swift':'sourcecode.swift','.xcassets':'folder.assetcatalog','.m4a':'audio.m4a','.txt':'text','.jpg':'image.jpeg','.plist':'text.plist.xml'}[ext]
+    typ = {'.swift':'sourcecode.swift','.xcassets':'folder.assetcatalog','.m4a':'audio.m4a','.txt':'text','.jpg':'image.jpeg','.mp4':'video.mp4','.plist':'text.plist.xml'}[ext]
     obj(ref, f'isa = PBXFileReference; lastKnownFileType = {typ}; name = {q(Path(path).name)}; path = {q(path)}; sourceTree = "<group>";')
     if path in sources or path in resources:
         build = uid('build:'+path)

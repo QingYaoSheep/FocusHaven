@@ -4,14 +4,24 @@ import UIKit
 enum PhotographicRainLight: String,CaseIterable,Identifiable {
     case overcast,daylight,night
     var id:Self {self}
-    var title:String {switch self {case .overcast:"阴雨";case .daylight:"自然";case .night:"夜色"}}
-    var shader:SIMD4<Float> {switch self {case .overcast:SIMD4(0.92,0.84,0.22,0.14);case .daylight:SIMD4(1,1,0,0);case .night:SIMD4(0.40,0.76,0.50,0.18)}}
+    var title:String {switch self {case .overcast:"阴雨";case .daylight:"原片";case .night:"夜色"}}
     var tint:Color {switch self {case .overcast:Color(red:0.91,green:1,blue:0.98);case .daylight:.white;case .night:Color(red:0.67,green:0.80,blue:1)}}
-    var fallbackBrightness:Double {self == .night ? -0.17 : (self == .overcast ? -0.035:0)}
+    var fallbackBrightness:Double {self == .night ? -0.12 : (self == .overcast ? -0.02:0)}
+    @ViewBuilder var videoOverlay:some View {
+        switch self {
+        case .daylight: Color.clear
+        case .overcast: Color(red:0.03,green:0.11,blue:0.12).opacity(0.055)
+        case .night:
+            ZStack {
+                Color(red:0.03,green:0.08,blue:0.24).opacity(0.21).blendMode(.multiply)
+                Color.black.opacity(0.27)
+            }
+        }
+    }
 }
 
-/// Cinematic photography/HDRI with original real-time optical weather layers.
-/// Only lightweight Canvas paths and the rain panorama camera animate; baked
+/// Cinematic photography with original real-time optical weather layers.
+/// Only lightweight optical Canvas paths animate over the real image; baked
 /// photographs preserve detail, and Reduce Motion/low-power are respected.
 struct PhotographicSceneRenderer: View {
     let scene: AmbientScene
@@ -33,15 +43,11 @@ struct PhotographicSceneRenderer: View {
             let name="photo-\(scene.rawValue)-\(portrait ? "portrait":"landscape")"
             ZStack {
                 if let picture=PhotoBackplateCache.image(named:name) {
-                    // A small baked plate is also a reliable fallback for Metal on the simulator.
+                    // Rain uses an actual frame of the new rainy video, including in fallback mode.
                     Image(uiImage:picture).resizable().scaledToFill()
                         .colorMultiply(scene == .rain ? light.tint:.white)
                         .brightness(scene == .rain ? light.fallbackBrightness:0)
                         .frame(width:size.width,height:size.height).clipped()
-                    if scene == .rain {
-                        RainPanoramaView(playing:playing,economy:efficient,light:light)
-                            .frame(width:size.width,height:size.height).clipped()
-                    }
                 } else {
                     // Keep the app usable even if an installation has a missing resource.
                     fallback

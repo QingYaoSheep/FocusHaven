@@ -9,6 +9,7 @@ struct Dashboard: View {
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
     @AppStorage("rain.useBilibili") private var useBilibili = false
+    @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @State private var showBilibiliPicker = false
@@ -290,12 +291,13 @@ struct Dashboard: View {
             }
             if scene == .rain {
                 HStack {
-                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? "摄影雨林 · 实时天气" : "原生绘制 · 离线")), systemImage: "viewfinder")
+                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? (bundledVideo ? "真实动态雨林 · 离线" : "阴雨摄影 · 实时天气") : "原生绘制 · 离线")), systemImage: "viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     if importingVideo { ProgressView().scaleEffect(0.8) }
                     Menu {
-                        Button("摄影质感 · 实时天气",systemImage:"camera.aperture") { photoScenes=true;useRainVideo=false;useBilibili=false }
+                        Button("真实动态雨林 · 离线",systemImage:"play.rectangle.fill") { photoScenes=true;bundledVideo=true;useRainVideo=false;useBilibili=false }
+                        Button("阴雨摄影 · 实时天气",systemImage:"camera.aperture") { photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false }
                         Button("原生绘制 · 实时雨林",systemImage:"leaf") { photoScenes=false;useRainVideo=false;useBilibili=false }
                         if RainVideoStorage.url(for: rainVideoFilename) != nil {
                             Button("已导入视频", systemImage: "play.rectangle") { useBilibili = false; useRainVideo = true }
@@ -314,12 +316,16 @@ struct Dashboard: View {
                     HStack {
                         Button("更换视频") { showBilibiliPicker=true }.font(.caption)
                         Spacer()
-                        Button("恢复离线背景") { useBilibili=false }.font(.caption)
+                        Button("恢复离线背景") { useBilibili=false;photoScenes=true;bundledVideo=true }.font(.caption)
                     }.foregroundStyle(scene.accent)
                 } else if !useRainVideo {
-                    Picker("雨量", selection: $rainIntensity) {
+                    if photoScenes && bundledVideo {
+                        Text("真实连续降雨实拍 · 画面循环 · 默认静音").font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Picker("雨量", selection: $rainIntensity) {
                         Text("细雨").tag(0); Text("稳雨").tag(1); Text("大雨").tag(2)
-                    }.pickerStyle(.segmented).accessibilityLabel("实时渲染雨量")
+                        }.pickerStyle(.segmented).accessibilityLabel("实时渲染雨量")
+                    }
                     if photoScenes {
                         Picker("雨林光照",selection:$rainLighting) {
                             ForEach(PhotographicRainLight.allCases) { light in
@@ -515,7 +521,7 @@ struct TimerSettings: View {
                         Slider(value:$sceneDim,in:0...0.40).accessibilityLabel("背景暗度")
                     }
                     Toggle("摄影质感背景",isOn:$photoScenes)
-                    Text("采用经过许可的真实摄影与 HDRI 雨林，设备实时绘制天气和光影。关闭后使用原生插画背景。").font(.caption).foregroundStyle(.secondary)
+                    Text("采用许可清晰的动态阴雨雨林视频与真实摄影，或设备原生动态天气和光影。关闭后使用原生插画背景。").font(.caption).foregroundStyle(.secondary)
                     Toggle("节能背景渲染",isOn:$economyRendering)
                     Text("原生动态场景默认流畅渲染，节能模式降至 15 FPS；系统低电量和减弱动态效果同样生效。").font(.caption).foregroundStyle(.secondary)
                 }

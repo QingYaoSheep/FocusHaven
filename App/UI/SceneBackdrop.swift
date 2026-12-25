@@ -6,6 +6,10 @@ struct SceneBackdrop: View {
     var scene: AmbientScene
     var animate = true
     @AppStorage("rain.useVideo") private var useRainVideo = false
+    @AppStorage("rain.bundledVideo") private var bundledVideo = true
+    @AppStorage("rain.useBilibili") private var useBilibili = false
+    @AppStorage("appearance.rainLighting") private var rainLightKey=PhotographicRainLight.overcast.rawValue
+    private var rainLight:PhotographicRainLight {PhotographicRainLight(rawValue:rainLightKey) ?? .overcast}
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
     @AppStorage("appearance.sceneDim") private var sceneDim = 0.05
     @AppStorage("appearance.photoScenes") private var photoScenes = true
@@ -21,6 +25,17 @@ struct SceneBackdrop: View {
                     ZStack {
                         RainVideoBackdrop(url: url, playing: animate && !reduceMotion && scenePhase == .active)
                         LinearGradient(colors: [.black.opacity(0.20), .black.opacity(0.24), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                    }
+                } else if photoScenes && bundledVideo && !useBilibili,
+                          let url = Bundle.main.url(forResource:"rain-live-loop",withExtension:"mp4") {
+                    ZStack {
+                        // Static rainy frame on Reduce Motion or during app transition.
+                        PhotographicSceneRenderer(scene:scene,animate:false)
+                        if animate && !reduceMotion && scenePhase == .active {
+                            RainVideoBackdrop(url:url,playing:true)
+                                .overlay { rainLight.videoOverlay.allowsHitTesting(false) }
+                            .overlay { LinearGradient(colors:[.black.opacity(0.13),.clear,.black.opacity(0.30)],startPoint:.top,endPoint:.bottom).allowsHitTesting(false) }
+                        }
                     }
                 } else if photoScenes {
                     PhotographicSceneRenderer(scene:scene,animate:animate)

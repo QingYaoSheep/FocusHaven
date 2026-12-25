@@ -1,0 +1,50 @@
+{
+  "file": "App/Resources/rain-live-loop.mp4",
+  "bytes": 18722673,
+  "sha256": "6b0a9f5300e2dc713add255ca50b211867a297483c63e883342a68b7093c1043",
+  "codec": "h264",
+  "width": 2304,
+  "height": 1214,
+  "fps": 24,
+  "frames": 636,
+  "duration": 26.5,
+  "original": {
+    "title": "A Rainy Day in a Green Forest",
+    "author": "binary Ego",
+    "url": "https://www.pexels.com/video/a-rainy-day-in-a-green-forest-14213660/",
+    "license": "https://www.pexels.com/license/",
+    "sha256": "2187031c77a119f8558ebd658e71616fdad05c0b985e091e01392af579dd75fd"
+  },
+  "parts": [
+    {
+      "path": "Assets/RainVideo/part00.bin",
+      "bytes": 3145728,
+      "sha256": "9940f48dae4292e9d2c1561cf80066b81f10d2443668043c1d7c117e03af93c6"
+    },
+    {
+      "path": "Assets/RainVideo/part01.bin",
+      "bytes": 3145728,
+      "sha256": "2bfe47a380389b50fc9d950deef6c4aa021d8cb0cd8ec1988a84dc5b88d4ae20"
+    },
+    {
+      "path": "Assets/RainVideo/part02.bin",
+      "bytes": 3145728,
+      "sha256": "fd1b00b6bfdc677c6d3fd8b05f6d7486094acd42ac05b27403d75ee3a331bbdd"
+    },
+    {
+      "path": "Assets/RainVideo/part03.bin",
+      "bytes": 3145728,
+      "sha256": "b312d483d3ff9f8a288a976791eda0f69072a65452f24bf3da028e1169ac7f50"
+    },
+    {
+      "path": "Assets/RainVideo/part04.bin",
+      "bytes": 3145728,
+      "sha256": "9f8eb3ff7093226e87532d090241dcf83a13a673933cd6950edf56f71cc48113"
+    },
+    {
+      "path": "Assets/RainVideo/part05.bin",
+      "bytes": 2994033,
+      "sha256": "5277ab4f4d9690311739e6f9589c226e23085339d25b52c701e22894fa332697"
+    }
+  ]
+}

@@ -11,6 +11,8 @@ struct ImmersiveView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
+    @AppStorage("rain.bundledVideo") private var bundledVideo=true
+    @AppStorage("appearance.photoScenes") private var photoScenes=true
     @State private var showChrome = true
 
     private var online: BilibiliVideoReference? {
@@ -152,7 +154,7 @@ struct ImmersiveView: View {
         }
     }
     private var offlineButton: some View {
-        Button {useBilibili=false} label: {
+        Button {photoScenes=true;bundledVideo=true;useBilibili=false} label: {
             Label("切回离线雨林",systemImage:"leaf").font(.caption.weight(.medium))
         }.buttonStyle(.glass)
     }

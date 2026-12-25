@@ -24,16 +24,12 @@
     "bytes": 259359
   },
   "photo-rain-landscape.jpg": {
-    "sha256": "0ead8fb2fa54911f65d842722c9a3ca02ecca734ad862efb84c4dd0538f5814e",
-    "bytes": 1010904
-  },
-  "photo-rain-pano.jpg": {
-    "sha256": "1ecac52fa8618cbe76d2da61cdddc18b69906b96da1dc304979f3f8ba15afffb",
-    "bytes": 3748463
+    "sha256": "44c28df8735049435b3b3e813bdced023c70b97f7da8b314ad2981c9593293a7",
+    "bytes": 502579
   },
   "photo-rain-portrait.jpg": {
-    "sha256": "0a3310b13f82c23f4ff90b90128d71dc04554f07e6af0b7aae6ed122e9f32f77",
-    "bytes": 859742
+    "sha256": "142ca9173e23b6c7c743605e57dd3d18762508101a7fb21c79456320a222278d",
+    "bytes": 380300
   },
   "photo-snow-landscape.jpg": {
     "sha256": "8e76b6fa7c9a467bf80569d0655f53084ffea70c9476769cc33f549ba7cc639a",
