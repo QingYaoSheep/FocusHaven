@@ -59,6 +59,17 @@ struct ImmersiveView: View {
                                 .frame(width:panelWidth).frame(maxHeight:.infinity)
                                 .transition(elaborateMotion ? .move(edge:.trailing).combined(with:.opacity):.identity)
                         }.frame(maxHeight:.infinity)
+                    } else if !wide && !landscape && showChrome && compactPlanVisible {
+                        // On a phone, reserve space instead of masking the digits.
+                        let height=min(275,max(190,size.height*0.31))
+                        VStack(spacing:10) {
+                            planPanel
+                                .frame(width:min(340,max(220,size.width*0.84)),height:height)
+                                .frame(maxWidth:.infinity,alignment:.trailing)
+                                .transition(elaborateMotion ? .move(edge:.trailing).combined(with:.opacity):.identity)
+                            immersiveContent(size:CGSize(width:size.width,height:max(280,size.height-height-90)))
+                                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        }.frame(maxHeight:.infinity)
                     } else {
                         ZStack(alignment:.trailing) {
                             immersiveContent(size:size)
