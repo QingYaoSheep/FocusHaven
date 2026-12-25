@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
 
 /// The visible dial is drawn from actual elapsed time, not a separate animation clock.
 struct FocusDial: View {
@@ -116,11 +119,12 @@ struct PolishedTimerButtonLabel: View {
 /// One-shot native transform/opacity animation, reserved for a real completion.
 struct CompletionHalo: View {
     let token: UUID?
+    let occurredAt: Date?
     let accent: Color
     let enabled: Bool
     @State private var visible=false
     @State private var expanded=false
-    @State private var cleanup: Task<Void,Never>?
+
     var body: some View {
         GeometryReader { geometry in
             let radius = min(geometry.size.width,geometry.size.height) * 0.5
@@ -143,26 +147,25 @@ struct CompletionHalo: View {
             }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }.allowsHitTesting(false).accessibilityHidden(true)
-            .onChange(of:token) { _, value in
-                if value != nil && enabled { play() } else { cancel() }
+            .task(id:token) {
+                // State starts from a non-animated baseline; cancel on identity change.
+                var baseline=Transaction(animation:nil)
+                baseline.disablesAnimations=true
+                withTransaction(baseline) { visible=false;expanded=false }
+                guard token != nil, enabled, let occurredAt,
+                      (0...1).contains(Date.now.timeIntervalSince(occurredAt)) else {return}
+                withTransaction(baseline) {visible=true}
+                #if DEBUG
+                Logger(subsystem:"com.focushaven.study",category:"CompletionSmoke").notice("completion halo began")
+                #endif
+                do { try await Task.sleep(for:.milliseconds(32)) } catch {return}
+                guard !Task.isCancelled, enabled else {return}
+                withAnimation(.easeOut(duration:0.72)) {expanded=true}
+                do { try await Task.sleep(for:.milliseconds(770)) } catch {return}
+                guard !Task.isCancelled else {return}
+                visible=false
             }
-            .onChange(of:enabled) { _, value in if !value { cancel() } }
-            .onDisappear { cancel() }
-    }
-    private func play() {
-        cancel()
-        var immediate=Transaction(animation:nil);immediate.disablesAnimations=true
-        withTransaction(immediate) {visible=true;expanded=false}
-        cleanup=Task { @MainActor in
-            try? await Task.sleep(for:.milliseconds(24))
-            guard !Task.isCancelled else {return}
-            withAnimation(.easeOut(duration:0.72)) {expanded=true}
-            try? await Task.sleep(for:.milliseconds(770))
-            guard !Task.isCancelled else {return}
-            visible=false
-        }
-    }
-    private func cancel() {
-        cleanup?.cancel();cleanup=nil;visible=false;expanded=false
-    }
+            .onChange(of:enabled) { _, value in
+                if !value {visible=false}
+            }
 }

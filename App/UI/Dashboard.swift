@@ -107,14 +107,6 @@ struct Dashboard: View {
                 }
             }
         }
-        .task(id: scenePhase == .active && !immersive && store.session.isRunning) {
-            guard scenePhase == .active && !immersive && store.session.isRunning else { return }
-            while !Task.isCancelled && store.session.isRunning {
-                store.tick(allowAutoAdvance: true)
-                guard store.session.isRunning else { return }
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-        }
         .onAppear {
             if !dashboardRevealed {
                 Task { @MainActor in
@@ -377,7 +369,7 @@ struct Dashboard: View {
                     .accessibilityLabel("计时器")
                     .accessibilityValue(timeString(seconds))
             }.overlay {
-                CompletionHalo(token:store.completionPulseID,accent:scene.accent,enabled:elaborateMotion)
+                CompletionHalo(token:store.completionPulseID,occurredAt:store.completionPulseAt,accent:scene.accent,enabled:elaborateMotion)
                     .frame(width:compact ? 163:208,height:compact ? 163:208)
             }
             if let completion = store.completionMessage {

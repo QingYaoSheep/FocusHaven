@@ -93,14 +93,6 @@ struct ImmersiveView: View {
         .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) { _ in
             lowPowerMotion=ProcessInfo.processInfo.isLowPowerModeEnabled
         }
-        .task(id:scenePhase == .active && store.session.isRunning) {
-            guard scenePhase == .active && store.session.isRunning else { return }
-            while !Task.isCancelled && store.session.isRunning {
-                store.tick(allowAutoAdvance:true)
-                guard store.session.isRunning else { return }
-                try? await Task.sleep(for:.milliseconds(250))
-            }
-        }
         .alert("环境音",isPresented:Binding(get:{sound.errorMessage != nil},set:{if !$0 {sound.errorMessage=nil}})) {
             Button("好",role:.cancel) {sound.errorMessage=nil}
         } message: {Text(sound.errorMessage ?? "")}
@@ -299,7 +291,7 @@ struct ImmersiveView: View {
                 }
                 .accessibilityElement(children:.combine)
         }.overlay {
-            CompletionHalo(token:store.completionPulseID,accent:scene.accent,enabled:elaborateMotion)
+            CompletionHalo(token:store.completionPulseID,occurredAt:store.completionPulseAt,accent:scene.accent,enabled:elaborateMotion)
                 .frame(width:min(260,maxFont*2.3),height:min(260,maxFont*2.3))
         }
     }

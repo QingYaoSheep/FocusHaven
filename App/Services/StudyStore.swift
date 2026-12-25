@@ -3,6 +3,9 @@ import SwiftUI
 import Observation
 import UserNotifications
 import UIKit
+#if DEBUG
+import OSLog
+#endif
 
 @MainActor @Observable final class StudyStore {
     private let defaults = UserDefaults.standard
@@ -17,11 +20,41 @@ import UIKit
         didSet {
             persist(session, key: "session.v1")
             refreshLiveActivity()
+            syncForegroundTicker()
         }
     }
     var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
     var completionMessage: String?
     private(set) var completionPulseID: UUID?
+    private(set) var completionPulseAt: Date?
+    @ObservationIgnored private var foregroundTicker: Task<Void,Never>?
+    @ObservationIgnored private var isForeground = false
+    #if DEBUG
+    private let completionLog = Logger(subsystem:"com.focushaven.study",category:"CompletionSmoke")
+    #endif
+    /// Exactly one timer reconciler for the entire window; presenting or dismissing
+    /// the immersive screen should never interrupt deadline reconciliation.
+    func setForeground(_ active: Bool) {
+        guard isForeground != active else { return }
+        isForeground=active
+        if active { tick() }
+        syncForegroundTicker()
+    }
+    private func syncForegroundTicker() {
+        guard isForeground, session.isRunning else {
+            foregroundTicker?.cancel()
+            foregroundTicker=nil
+            return
+        }
+        guard foregroundTicker == nil else { return }
+        foregroundTicker=Task { @MainActor [weak self] in
+            while !Task.isCancelled, self?.session.isRunning == true {
+                self?.tick(allowAutoAdvance:true)
+                guard !Task.isCancelled, self?.session.isRunning == true else { return }
+                do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
+            }
+        }
+    }
     private(set) var notificationStatus: UNAuthorizationStatus?
     private(set) var notificationDetail = "正在检查系统通知权限"
     private(set) var notificationError: String?
@@ -107,6 +140,7 @@ import UIKit
         if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
         completionMessage = nil
         completionPulseID = nil
+        completionPulseAt = nil
     }
     func visibleTasks(_ filter: TaskFilter, now: Date = .now) -> [StudyTask] {
         tasks.filter { filter.includes($0, on: now) }
@@ -116,18 +150,31 @@ import UIKit
         let previousPhase = next.phase
         let previousDeadline = next.deadline
         if next.advanceIfDue(at: now, inForeground: allowAutoAdvance) {
+            #if DEBUG
+            completionLog.notice("deadline reconciled; running=\(next.isRunning) foreground=\(allowAutoAdvance)")
+            #endif
             session = next
             if CompletionFeedbackPolicy.shouldCelebrate(mode:next.mode,previousPhase:previousPhase,
                                                        deadline:previousDeadline,now:now,foreground:allowAutoAdvance) {
+                completionPulseAt=now
                 completionPulseID=UUID()
             }
             completionMessage = next.mode == .countdown ? "倒计时结束" :
                 (previousPhase == .focus ? (next.phase == .longRest ? "完成一组番茄钟，准备长休息" : "专注完成，休息一下吧") : "休息结束，准备下一轮")
             cancelTimerNotification()
             if next.isRunning { scheduleCurrentTimer(at: now) }
+            #if DEBUG
+            completionLog.notice("completion UI state committed; seconds=\(next.displaySeconds(at:now)) pulse=\(self.completionPulseID != nil)")
+            #endif
             if foregroundHapticsEnabled, allowAutoAdvance, let deadline = previousDeadline,
                (0...3).contains(now.timeIntervalSince(deadline)) {
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                // Deliver haptic feedback after publishing the completed timer state.
+                Task { @MainActor in
+                    await Task.yield()
+                    #if !targetEnvironment(simulator)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    #endif
+                }
             }
         }
     }
@@ -139,6 +186,7 @@ import UIKit
         } else {
             completionMessage = nil
             completionPulseID = nil
+            completionPulseAt = nil
             session.start(at: now)
             scheduleCurrentTimer(at: now)
         }
@@ -148,6 +196,7 @@ import UIKit
         session.reset()
         completionMessage = nil
         completionPulseID = nil
+        completionPulseAt = nil
         cancelTimerNotification()
     }
     func setMode(_ mode: TimerMode) {

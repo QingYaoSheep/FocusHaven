@@ -123,6 +123,16 @@ while IFS=$'\t' read -r family device state model; do
         if [[ "${FOCUSHAVEN_SHOWCASE_SMOKE:-false}" == true || "${FOCUSHAVEN_COMPLETION_SMOKE:-false}" == true ]]; then sleep 13; else sleep 6; fi
         kill -INT "$recorder" 2>/dev/null || true
         wait "$recorder" || true
+        if [[ "${FOCUSHAVEN_COMPLETION_SMOKE:-false}" == true ]]; then
+          after="$OUT/FocusHaven-iPhone-completion-final.png"
+          xcrun simctl io "$device" screenshot "$after" || true
+          xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "CompletionSmoke"' > "$OUT/completion-smoke.log" 2>&1 || true
+          cat "$OUT/completion-smoke.log"
+          if [[ ! -s "$after" ]] || ! grep -F 'completion UI state committed' "$OUT/completion-smoke.log" || ! grep -F 'completion halo began' "$OUT/completion-smoke.log"; then
+            echo "Completion smoke did not verify deadline and halo"
+            failures=$((failures+1))
+          fi
+        fi
         if [[ -s "$motion" ]] && ffprobe -v error -select_streams v:0 -show_entries stream=duration -of csv=p=0 "$motion"; then
           echo "Immersive motion recording captured"
         else
