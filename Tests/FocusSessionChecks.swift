@@ -141,6 +141,16 @@ import Foundation
         cycle.start(at: midnight.addingTimeInterval(550))
         assertEqual(cycle.advanceIfDue(at: midnight.addingTimeInterval(610), inForeground: false), true, "background completion")
         assertEqual(cycle.isRunning, false, "background cannot auto start")
-        print("FocusSession, SleepTimer and StudyTask checks passed")
+        assertEqual(PlaybackProgress(current: .nan, duration: 200), nil, "unknown playback time is omitted")
+        assertEqual(PlaybackProgress(current: 30, duration: .infinity), nil, "live or invalid duration omitted")
+        assertEqual(PlaybackProgress(current: 30, duration: nil), nil, "missing duration does not fabricate")
+        let musicProgress = PlaybackProgress(current: 30, duration: 120)!
+        assertEqual(musicProgress.fraction, 0.25, "real playback fraction")
+        assertEqual(musicProgress.seekTime(fraction: 0.5), 60, "safe seek")
+        assertEqual(musicProgress.seekTime(fraction: 3), 120, "seek clamp")
+        assertEqual(musicProgress.seekTime(fraction: .nan), nil, "invalid seek rejected")
+        assertEqual(PlaybackProgress(current: 150, duration: 120)?.fraction, 1, "progress clamp")
+        assertEqual(PlaybackProgress.label(125), "02:05", "music duration format")
+        print("FocusSession, SleepTimer, StudyTask and Music playback checks passed")
     }
 }

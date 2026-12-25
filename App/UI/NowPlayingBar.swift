@@ -1,71 +1,254 @@
 import SwiftUI
 import MusicKit
+import UIKit
+
+/// Only system MusicKit metadata and control APIs are used. We do not download,
+/// proxy, save, synthesize or otherwise reproduce Apple Music songs.
+private func trackDuration(_ entry: MusicPlayer.Queue.Entry?) -> TimeInterval? {
+    guard let entry, let item = entry.item else { return nil }
+    // Custom queue ranges have ambiguous playbackTime origins; don't offer a seek.
+    if let start = entry.startTime, start > 0 { return nil }
+    let duration: TimeInterval?
+    switch item {
+    case .song(let song): duration = song.duration
+    case .musicVideo(let video): duration = video.duration
+    @unknown default: duration = nil
+    }
+    if let end = entry.endTime, end.isFinite, end > 0 {
+        return duration.map { min($0, end) } ?? end
+    }
+    return duration
+}
+
+private struct MusicCover: View {
+    let artwork: Artwork?
+    let size: CGFloat
+    var body: some View {
+        Group {
+            if let artwork {
+                ArtworkImage(artwork, width: size, height: size)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: size * 0.22).fill(.white.opacity(0.085))
+                    Image(systemName: "music.note").font(.system(size: size * 0.36, weight: .light))
+                }.frame(width: size, height: size)
+            }
+        }.clipShape(RoundedRectangle(cornerRadius: size * 0.22))
+            .accessibilityHidden(true)
+    }
+}
 
 struct NowPlayingBar: View {
     @State private var authorization = MusicAuthorization.currentStatus
     @State private var queue = SystemMusicPlayer.shared.queue
     @State private var state = SystemMusicPlayer.shared.state
     @State private var error: String?
+    @State private var expanded = false
+    @State private var requestingAccess = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     private let player = SystemMusicPlayer.shared
+
     private var compact: Bool { horizontalSizeClass == .compact }
     private var coverSize: CGFloat { compact ? 44 : 52 }
+    private var entry: MusicPlayer.Queue.Entry? { authorization == .authorized ? queue.currentEntry : nil }
 
     var body: some View {
-        HStack(spacing: compact ? 10 : 13) {
-            Group {
-                if authorization == .authorized, let artwork = queue.currentEntry?.artwork {
-                    ArtworkImage(artwork, width: coverSize, height: coverSize)
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 13).fill(.white.opacity(0.10))
-                        Image(systemName: "music.note").font(.title2)
-                    }.frame(width: coverSize, height: coverSize)
-                }
-            }.clipShape(RoundedRectangle(cornerRadius: 13))
-            VStack(alignment: .leading, spacing: 4) {
-                Text("APPLE MUSIC").font(.system(size: 9, weight: .semibold, design: .monospaced)).tracking(1.6).foregroundStyle(.white.opacity(0.55))
-                if authorization == .authorized {
-                    Text(queue.currentEntry?.title ?? "尚未播放歌曲").font(.subheadline.bold()).lineLimit(1)
-                    Text(queue.currentEntry?.subtitle ?? "在 Apple Music 开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                } else {
-                    Text("连接 Apple Music").font(.subheadline.bold())
-                    Text(authorization == .denied || authorization == .restricted ? "请在系统设置允许音乐访问" : "实时显示当前播放歌曲").font(.caption).foregroundStyle(.secondary)
+        VStack(spacing: 7) {
+            HStack(spacing: compact ? 10 : 13) {
+                Button {
+                    if authorization == .authorized { expanded = true }
+                } label: {
+                    HStack(spacing: compact ? 10 : 13) {
+                        MusicCover(artwork: entry?.artwork, size: coverSize)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("APPLE MUSIC")
+                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                .tracking(1.6).foregroundStyle(.white.opacity(0.55))
+                            if authorization == .authorized {
+                                Text(entry?.title ?? "尚未播放歌曲").font(.subheadline.bold()).lineLimit(1)
+                                Text(entry?.subtitle ?? "在 Apple Music 开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            } else {
+                                Text("连接 Apple Music").font(.subheadline.bold())
+                                Text(authorization == .denied || authorization == .restricted ? "请在系统设置允许音乐访问" : "实时显示当前播放歌曲")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }.buttonStyle(.plain).disabled(authorization != .authorized)
+                    .accessibilityHint(authorization == .authorized ? "打开完整播放界面" : "")
+                if authorization == .authorized, entry != nil {
+                    if !compact {
+                        Button { Task { await skip(previous: true) } } label: {
+                            Image(systemName: "backward.end.fill").frame(width: 38, height: 44)
+                        }.buttonStyle(.plain).accessibilityLabel("上一首")
+                    }
+                    Button { Task { await togglePlayback() } } label: {
+                        Image(systemName: state.playbackStatus == .playing ? "pause.fill" : "play.fill")
+                            .font(.title3).frame(width: 44, height: 44)
+                    }.buttonStyle(.glass).accessibilityLabel(state.playbackStatus == .playing ? "暂停音乐" : "播放音乐")
+                    Button { Task { await skip(previous: false) } } label: {
+                        Image(systemName: "forward.end.fill").frame(width: 38, height: 44)
+                    }.buttonStyle(.plain).accessibilityLabel("下一首")
+                } else if authorization == .notDetermined {
+                    Button {
+                        guard !requestingAccess else { return }
+                        requestingAccess = true
+                        Task {
+                            authorization = await MusicAuthorization.request()
+                            requestingAccess = false
+                        }
+                    } label: {
+                        if requestingAccess { ProgressView() } else { Text("连接") }
+                    }.buttonStyle(.glass).disabled(requestingAccess)
+                } else if authorization == .denied {
+                    Button("设置") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }.buttonStyle(.glass)
                 }
             }
-            Spacer(minLength: 4)
-            if authorization == .authorized, queue.currentEntry != nil {
-                Button {
-                    Task {
-                        do {
-                            if state.playbackStatus == .playing { player.pause() }
-                            else { try await player.play() }
-                            error = nil
-                        } catch { self.error = "无法控制当前播放" }
+            if let entry, let duration = trackDuration(entry) {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
+                        ProgressView(value: progress.fraction).tint(.white.opacity(0.80))
+                            .accessibilityLabel("歌曲播放进度")
+                            .accessibilityValue("\(PlaybackProgress.label(progress.current)) / \(PlaybackProgress.label(progress.duration))")
                     }
-                } label: {
-                    Image(systemName: state.playbackStatus == .playing ? "pause.fill" : "play.fill")
-                        .font(.title3).frame(width: 44, height: 44)
-                }.buttonStyle(.glass)
-                    .accessibilityLabel(state.playbackStatus == .playing ? "暂停音乐" : "播放音乐")
-                Button {
-                    Task {
-                        do { try await player.skipToNextEntry(); error = nil }
-                        catch { self.error = "无法切换歌曲" }
-                    }
-                } label: {
-                    Image(systemName: "forward.end.fill").frame(width: 38, height: 44)
-                }.buttonStyle(.plain).accessibilityLabel("下一首")
-            } else if authorization == .notDetermined {
-                Button("连接") { Task { authorization = await MusicAuthorization.request() } }
-                    .buttonStyle(.glass)
+                }
             }
         }
         .padding(compact ? 10 : 13).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
-        .onChange(of: scenePhase) { _, phase in if phase == .active { authorization = MusicAuthorization.currentStatus } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { authorization = MusicAuthorization.currentStatus }
+        }
+        .sheet(isPresented: $expanded) { MusicPlaybackPanel().presentationDetents([.large]) }
         .alert("Apple Music", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("好", role: .cancel) { error = nil }
         } message: { Text(error ?? "") }
+    }
+
+    private func togglePlayback() async {
+        do {
+            if state.playbackStatus == .playing { player.pause() } else { try await player.play() }
+            error = nil
+        } catch {
+            self.error = "无法控制当前播放"
+        }
+    }
+    private func skip(previous: Bool) async {
+        do {
+            if previous { try await player.skipToPreviousEntry() } else { try await player.skipToNextEntry() }
+            error = nil
+        } catch {
+            self.error = "无法切换歌曲"
+        }
+    }
+}
+
+struct MusicPlaybackPanel: View {
+    @State private var queue = SystemMusicPlayer.shared.queue
+    @State private var state = SystemMusicPlayer.shared.state
+    @State private var authorization = MusicAuthorization.currentStatus
+    @State private var scrubFraction: Double?
+    @State private var scrubEntryID: String?
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    private let player = SystemMusicPlayer.shared
+    private var entry: MusicPlayer.Queue.Entry? { authorization == .authorized ? queue.currentEntry : nil }
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geometry in
+                let size = min(310, min(geometry.size.width - 64, geometry.size.height * 0.45))
+                ScrollView {
+                    VStack(spacing: 22) {
+                        MusicCover(artwork: entry?.artwork, size: max(120,size))
+                            .shadow(color:.black.opacity(0.32),radius:18,y:10)
+                        VStack(spacing: 7) {
+                            Text(entry?.title ?? "暂无播放").font(.title2.weight(.semibold))
+                                .multilineTextAlignment(.center)
+                            Text(entry?.subtitle ?? "请先在 Apple Music 开始播放")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        if let entry, let duration = trackDuration(entry) {
+                            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                                if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
+                                    VStack(spacing: 6) {
+                                        Slider(value: Binding(get: { scrubFraction ?? progress.fraction }, set: { value in
+                                            scrubFraction = value
+                                        }), in: 0...1, onEditingChanged: { editing in
+                                            if editing {
+                                                scrubEntryID = entry.id
+                                                scrubFraction = progress.fraction
+                                            } else {
+                                                // Track changes while dragging must not seek the new item.
+                                                if let scrubEntryID, scrubEntryID == queue.currentEntry?.id,
+                                                   authorization == .authorized, let fraction = scrubFraction,
+                                                   let target = progress.seekTime(fraction: fraction) {
+                                                    player.playbackTime = target
+                                                }
+                                                scrubFraction = nil
+                                                scrubEntryID = nil
+                                            }
+                                        }).tint(.white)
+                                            .accessibilityLabel("播放位置")
+                                        HStack {
+                                            Text(PlaybackProgress.label((scrubFraction ?? progress.fraction) * duration))
+                                            Spacer()
+                                            Text(PlaybackProgress.label(duration))
+                                        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                } else { Text("播放进度暂不可用").font(.caption).foregroundStyle(.secondary) }
+                            }
+                        } else {
+                            Text("播放进度暂不可用").font(.caption).foregroundStyle(.secondary)
+                        }
+                        GlassEffectContainer(spacing: 20) {
+                            HStack(spacing: 20) {
+                                Button { Task { await skip(previous: true) } } label: {
+                                    Image(systemName: "backward.end.fill").font(.title2).frame(width: 54, height: 54)
+                                }.buttonStyle(.glass).accessibilityLabel("上一首")
+                                Button { Task { await togglePlayback() } } label: {
+                                    Image(systemName: state.playbackStatus == .playing ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 30, weight: .semibold)).frame(width: 65,height: 65)
+                                }.buttonStyle(.glassProminent).tint(Color(red: 0.67, green: 0.93, blue: 0.82)).foregroundStyle(.black)
+                                    .accessibilityLabel(state.playbackStatus == .playing ? "暂停音乐" : "播放音乐")
+                                Button { Task { await skip(previous: false) } } label: {
+                                    Image(systemName: "forward.end.fill").font(.title2).frame(width: 54,height: 54)
+                                }.buttonStyle(.glass).accessibilityLabel("下一首")
+                            }.disabled(entry == nil)
+                        }
+                        Text("通过系统 Apple Music 控制播放 · 环境音可同时独立播放")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding(27).frame(maxWidth: 510).frame(maxWidth: .infinity)
+                }.scrollIndicators(.hidden)
+            }
+            .background(LinearGradient(colors: [.black, Color(red:0.08,green:0.15,blue:0.16)], startPoint:.top, endPoint:.bottom).ignoresSafeArea())
+            .navigationTitle("正在播放").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .onChange(of: queue.currentEntry?.id) { _, _ in scrubFraction = nil; scrubEntryID = nil }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { authorization = MusicAuthorization.currentStatus } }
+            .alert("Apple Music", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("好", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
+        }
+    }
+
+    private func togglePlayback() async {
+        guard entry != nil else { return }
+        do {
+            if state.playbackStatus == .playing { player.pause() } else { try await player.play() }
+            error = nil
+        } catch { self.error = "无法控制当前播放" }
+    }
+    private func skip(previous: Bool) async {
+        guard entry != nil else { return }
+        do {
+            if previous { try await player.skipToPreviousEntry() } else { try await player.skipToNextEntry() }
+            error = nil
+        } catch { self.error = "无法切换歌曲" }
     }
 }

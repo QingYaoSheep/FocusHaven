@@ -1,0 +1,26 @@
+import Foundation
+
+/// A validated view of real MusicKit playback time. Streaming/live/unknown
+/// durations and NaN do not become fabricated progress.
+struct PlaybackProgress: Equatable {
+    let current: TimeInterval
+    let duration: TimeInterval
+
+    init?(current: TimeInterval, duration: TimeInterval?) {
+        guard current.isFinite, let duration, duration.isFinite, duration > 0 else { return nil }
+        self.duration = duration
+        self.current = min(duration, max(0, current))
+    }
+
+    var fraction: Double { current / duration }
+    func seekTime(fraction: Double) -> TimeInterval? {
+        guard fraction.isFinite else { return nil }
+        return min(1, max(0, fraction)) * duration
+    }
+
+    static func label(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max / 2) else { return "--:--" }
+        let s = Int(seconds.rounded(.down))
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s/3600, s/60%60, s%60) : String(format: "%02d:%02d", s/60, s%60)
+    }
+}
