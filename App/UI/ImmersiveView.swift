@@ -5,7 +5,10 @@ import SwiftUI
 struct ImmersiveView: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
-    let scene: AmbientScene
+    @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
+    @AppStorage("rain.useVideo") private var useRainVideo = false
+    @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
+    private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -62,8 +65,11 @@ struct ImmersiveView: View {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").font(.headline).frame(width:42,height:42)
             }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
             Spacer(minLength:2)
-            Label(online == nil ? scene.title : "B 站雨声",systemImage: online == nil ? scene.symbol:"play.rectangle")
-                .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1)
+            if showChrome {
+                scenePicker
+            } else {
+                sceneTitle
+            }
             Spacer(minLength:2)
             Button {
                 withAnimation(reduceMotion ? nil:.smooth(duration:0.25)) {showChrome.toggle()}
@@ -78,6 +84,57 @@ struct ImmersiveView: View {
                 }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
             }
         }
+    }
+
+    private var sceneTitle: some View {
+        Label(online == nil ? scene.title : "B 站雨声",
+              systemImage: online == nil ? scene.symbol:"play.rectangle")
+            .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1)
+    }
+    private var scenePicker: some View {
+        Menu {
+            Section("沉浸背景") {
+                ForEach(AmbientScene.allCases) { item in
+                    Button {
+                        selectScene(item)
+                    } label: {
+                        Label(item.title, systemImage: scene == item ? "checkmark" : item.symbol)
+                    }
+                }
+            }
+            Section("雨林视频来源") {
+                Button("真实动态雨林 · 离线", systemImage: "leaf") {
+                    photoScenes=true; bundledVideo=true; useBilibili=false; useRainVideo=false
+                    selectScene(.rain)
+                }
+                if RainVideoStorage.url(for: rainVideoFilename) != nil {
+                    Button("已导入本地视频", systemImage: "play.rectangle") {
+                        useBilibili=false;useRainVideo=true;selectScene(.rain)
+                    }
+                }
+                if BilibiliVideoReference(bilibiliURL) != nil {
+                    Button("已添加 B 站视频", systemImage: "link") {
+                        useRainVideo=false;useBilibili=true;selectScene(.rain)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                sceneTitle
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(scene.accent)
+            }.padding(.horizontal, 8).frame(minHeight: 42)
+        }.buttonStyle(.plain)
+            .accessibilityLabel("切换沉浸背景")
+            .accessibilityValue(online == nil ? scene.title : "B 站雨声")
+    }
+    private func selectScene(_ item: AmbientScene) {
+        // Shared storage keeps the dashboard and cover in sync. Do not reset
+        // either the focus timer or the sleep deadline when choosing a scene.
+        guard item != scene else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.30)) {
+            sceneKey = item.rawValue
+        }
+        sound.changeScene(item)
     }
 
     @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool) -> some View {
@@ -154,7 +211,7 @@ struct ImmersiveView: View {
         }
     }
     private var offlineButton: some View {
-        Button {photoScenes=true;bundledVideo=true;useBilibili=false} label: {
+        Button {photoScenes=true;bundledVideo=true;useBilibili=false;useRainVideo=false} label: {
             Label("切回离线雨林",systemImage:"leaf").font(.caption.weight(.medium))
         }.buttonStyle(.glass)
     }

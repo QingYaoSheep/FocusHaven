@@ -153,7 +153,7 @@ struct Dashboard: View {
         .alert("视频背景", isPresented: Binding(get: { videoImportError != nil }, set: { if !$0 { videoImportError = nil } })) {
             Button("好", role: .cancel) { videoImportError = nil }
         } message: { Text(videoImportError ?? "") }
-        .fullScreenCover(isPresented: $immersive) { ImmersiveView(store: store, sound: sound, scene: scene) }
+        .fullScreenCover(isPresented: $immersive) { ImmersiveView(store: store, sound: sound) }
         .sheet(isPresented: $showBilibiliPicker) {
             BilibiliVideoPicker(existing: bilibiliURL) { reference in
                 bilibiliURL = reference.webURL.absoluteString
