@@ -24,9 +24,9 @@ struct ImmersiveView: View {
                             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
                         Spacer()
                         Button { sound.toggle(scene: scene) } label: {
-                            Image(systemName: sound.isPlaying ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                            Image(systemName: sound.isAwaitingResume ? "speaker.badge.exclamationmark" : (sound.isPlaying ? "speaker.wave.2.fill" : "speaker.slash.fill"))
                                 .font(.headline).frame(width: 48, height: 48)
-                        }.buttonStyle(.glass).accessibilityLabel(sound.isPlaying ? "关闭环境音" : "开启环境音")
+                        }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
                     }
                     Spacer(minLength: 8)
                     TimelineView(.animation(minimumInterval: 0.1, paused: !store.session.isRunning || scenePhase != .active)) { timeline in
@@ -67,6 +67,9 @@ struct ImmersiveView: View {
                                 Image(systemName: "arrow.counterclockwise").frame(width: 48, height: 48)
                             }.buttonStyle(.glass).accessibilityLabel("重置")
                         }
+                    }
+                    if sound.isAwaitingResume {
+                        Text("环境音已暂停 · 点击扬声器可取消恢复").font(.caption).foregroundStyle(.secondary)
                     }
                     if sound.isPlaying {
                         HStack {

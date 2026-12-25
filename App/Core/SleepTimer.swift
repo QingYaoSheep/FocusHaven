@@ -23,3 +23,23 @@ struct SleepTimerState: Equatable {
         return x * x * (3 - 2 * x)
     }
 }
+
+
+/// Interruption resume is permission from the system, not a new playback request.
+/// Cancelling or disconnecting headphones clears the pending request explicitly.
+struct AmbientInterruptionState: Equatable {
+    enum Resolution: Equatable { case ignore, resume, stop }
+    private(set) var isAwaitingResume = false
+
+    mutating func begin(wasRequested: Bool) {
+        if wasRequested { isAwaitingResume = true }
+    }
+
+    mutating func cancel() { isAwaitingResume = false }
+
+    mutating func end(shouldResume: Bool, sleepExpired: Bool) -> Resolution {
+        guard isAwaitingResume else { return .ignore }
+        cancel()
+        return shouldResume && !sleepExpired ? .resume : .stop
+    }
+}
