@@ -21,6 +21,8 @@ struct SceneBackdrop: View {
                 } else {
                     RainforestRenderer(animate: animate)
                 }
+            } else if scene == .window || scene == .creek || scene == .fireplace {
+                ExtendedSceneRenderer(scene: scene, animate: animate)
             } else {
                 simpleBackdrop
             }
@@ -97,6 +99,9 @@ struct SceneBackdrop: View {
         case .rain: [Color(red: 0.13, green: 0.30, blue: 0.30), Color(red: 0.08, green: 0.20, blue: 0.19), Color(red: 0.015, green: 0.06, blue: 0.08)]
         case .snow: [Color(red: 0.25, green: 0.31, blue: 0.44), Color(red: 0.13, green: 0.20, blue: 0.36), Color(red: 0.065, green: 0.08, blue: 0.17)]
         case .ocean: [Color(red: 0.09, green: 0.15, blue: 0.27), Color(red: 0.14, green: 0.25, blue: 0.39), Color(red: 0.025, green: 0.09, blue: 0.17)]
+        case .window: [Color.blue.opacity(0.35), .black]
+        case .creek: [Color.green.opacity(0.35), .black]
+        case .fireplace: [Color.orange.opacity(0.35), .black]
         }
     }
     private func oceanHorizon(_ ctx: GraphicsContext, size: CGSize) {

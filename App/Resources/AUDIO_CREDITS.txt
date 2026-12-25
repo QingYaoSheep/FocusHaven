@@ -1,0 +1,27 @@
+FocusHaven — environmental sound credits
+All listed recordings are non-musical. Edited for short, smoothly crossfaded offline loops, level matching, rumble reduction and transient protection. ALAC files preserve the processed PCM; original Ogg files retain their original source bandwidth. Mono recordings are not claimed to be native stereo.
+
+雨林 / Rainforest: “Light Rain Distant Thunder July 5th 2016” — kvgarlic, CC0 1.0
+https://commons.wikimedia.org/wiki/File:Light_Rain_Distant_Thunder_July_5th_2016.wav
+https://creativecommons.org/publicdomain/zero/1.0/
+
+窗雨 / Window rain: “Rain against the window” — cori (Cori Samuel), public domain dedication; mixed with the above CC0 rain
+https://commons.wikimedia.org/wiki/File:Rain_against_the_window.ogg
+
+溪流 / Forest creek: “Forest lawn creek” — Dsw4, public domain dedication
+https://commons.wikimedia.org/wiki/File:Forest_lawn_creek.ogg
+
+夜海 / Ocean: “Oceanwavescrushing” — Luftrum, CC BY 3.0 Unported (cropped, EQ, level and crossfade edited)
+https://commons.wikimedia.org/wiki/File:Oceanwavescrushing.ogg
+https://creativecommons.org/licenses/by/3.0/
+
+雪夜 / Snow night: “Howling wind” — Tvabutzku1234, CC0 1.0, filtered and mixed with original synthesized diffuse wind
+https://commons.wikimedia.org/wiki/File:Howling_wind.ogg
+https://creativecommons.org/publicdomain/zero/1.0/
+
+壁炉 / Fireplace: “Campfire sound ambience” — Glaneur de sons, CC BY 3.0 Unported (cropped, EQ, level, loop and mix edited)
+https://commons.wikimedia.org/wiki/File:Campfire_sound_ambience.ogg
+https://creativecommons.org/licenses/by/3.0/
+Additional crackle: “Fire Crackle” — Dma62, CC0 1.0
+https://commons.wikimedia.org/wiki/File:Fire_Crackle.wav
+https://creativecommons.org/publicdomain/zero/1.0/

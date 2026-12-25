@@ -72,6 +72,26 @@ while IFS=$'\t' read -r family device state model; do
     fi
   fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
+  # Optional scene-specific shots use the process argument defaults domain.
+  if [[ "$family" == iPhone && "${FOCUSHAVEN_SCENE_SMOKE:-false}" == true ]]; then
+    for scene in window creek fireplace; do
+      target="$OUT/FocusHaven-iPhone-$scene.png"
+      if launch="$(xcrun simctl launch "$device" "$BUNDLE" -scene.v1 "$scene")"; then
+        echo "$scene $launch"
+        sleep 3
+        if ! xcrun simctl io "$device" screenshot "$target"; then
+          if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+        fi
+        scene_pid="${launch##*: }"
+        if [[ ! -s "$target" ]] || ! ps -p "$scene_pid" -o comm= | grep -F FocusHaven; then
+          echo "Scene smoke failed: $scene"
+          failures=$((failures+1))
+        fi
+        xcrun simctl terminate "$device" "$BUNDLE" || true
+      else failures=$((failures+1))
+      fi
+    done
+  fi
   if [[ "$state" != Booted ]]; then xcrun simctl shutdown "$device" || true; fi
 done < "$OUT/targets.tsv"
 # Check the screenshots really contain varied pixels rather than blank screens.
@@ -79,8 +99,8 @@ python3 - "$OUT" <<'PYVERIFY'
 from pathlib import Path
 from PIL import Image, ImageStat
 p=Path(__import__('sys').argv[1])
-for kind in ['iPhone','iPad']:
-    target=p / f'FocusHaven-{kind}.png'
+for target in sorted(p.glob('FocusHaven-*.png')):
+    kind=target.stem
     if not target.exists():
         print(f'{kind}: screenshot unavailable')
         continue

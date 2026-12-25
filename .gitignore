@@ -7,4 +7,6 @@ xcuserdata/
 
 # Reproducible generated binary assets (included in source ZIPs)
 App/Resources/*.wav
+App/Resources/*.m4a
+.audio-cache/
 App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png

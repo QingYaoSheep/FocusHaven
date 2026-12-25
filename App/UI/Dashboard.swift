@@ -251,7 +251,7 @@ struct Dashboard: View {
                         .font(.title3).frame(width: 44, height: 44)
                 }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
             }
-            HStack(spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(AmbientScene.allCases) { item in
                     Button {
                         withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) { sceneKey = item.rawValue }
@@ -259,7 +259,7 @@ struct Dashboard: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: item.symbol)
-                            Text(item.title).font(.subheadline.weight(.medium))
+                            Text(item.title).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
                             Spacer(minLength: 0)
 
                         }.padding(.horizontal, 10).padding(.vertical, 13)
@@ -491,6 +491,7 @@ struct TimerSettings: View {
                 }
                 Section("数据管理") {
                     NavigationLink("学习数据备份与导出") { DataToolsView(store: store) }
+                    NavigationLink("环境音来源与音质") { SoundCreditsView() }
                 }
                 Section { Text(draft.requiresTimerReset(comparedTo: store.session) ? "更改计时时长或组轮数会重置当前计时。" : "未更改计时时长，保存不会重置当前计时。").font(.caption).foregroundStyle(.secondary) }
             }.navigationTitle("计时设置")

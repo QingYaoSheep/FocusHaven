@@ -3,25 +3,46 @@ import Observation
 import AVFoundation
 
 enum AmbientScene: String, CaseIterable, Identifiable {
-    case rain, snow, ocean
+    case rain, window, snow, ocean, creek, fireplace
     var id: Self { self }
     var title: String {
-        switch self { case .rain: "雨林"; case .snow: "雪夜"; case .ocean: "夜海" }
+        switch self {
+        case .rain: "雨林"; case .window: "窗雨"; case .snow: "雪夜"
+        case .ocean: "夜海"; case .creek: "溪流"; case .fireplace: "壁炉"
+        }
     }
     var subtitle: String {
-        switch self { case .rain: "细雨穿过树冠"; case .snow: "静听窗外的风雪"; case .ocean: "潮汐轻轻漫过沙岸" }
+        switch self {
+        case .rain: "真实林间雨滴 · 远处低沉雷声"
+        case .window: "窗边雨点 · 室外雨幕"
+        case .snow: "窗外风声 · 柔和空气层"
+        case .ocean: "海浪与细石 · 缓慢潮汐"
+        case .creek: "林间小溪 · 清澈流水"
+        case .fireplace: "近处木火 · 轻柔噼啪"
+        }
     }
     var symbol: String {
-        switch self { case .rain: "cloud.rain.fill"; case .snow: "snowflake"; case .ocean: "water.waves" }
+        switch self {
+        case .rain: "cloud.rain.fill"; case .window: "window.vertical.closed"
+        case .snow: "snowflake"; case .ocean: "water.waves"
+        case .creek: "drop.fill"; case .fireplace: "flame.fill"
+        }
     }
     var soundResource: String {
-        switch self { case .rain: "rainforest"; case .snow: "snowwind"; case .ocean: "oceanwaves" }
+        switch self {
+        case .rain: "rainforest"; case .window: "windowrain"
+        case .snow: "snowwind"; case .ocean: "oceanwaves"
+        case .creek: "forestcreek"; case .fireplace: "fireplace"
+        }
     }
     var accent: Color {
         switch self {
         case .rain: Color(red: 0.65, green: 0.91, blue: 0.81)
+        case .window: Color(red: 0.72, green: 0.85, blue: 0.98)
         case .snow: Color(red: 0.72, green: 0.83, blue: 1)
         case .ocean: Color(red: 0.70, green: 0.88, blue: 0.96)
+        case .creek: Color(red: 0.65, green: 0.91, blue: 0.76)
+        case .fireplace: Color(red: 1, green: 0.78, blue: 0.51)
         }
     }
 }
@@ -60,7 +81,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             if respectingSleepDeadline && sleepTimer.isExpired(at: .now) { stop(); return }
             tickSleep()
             interruption.cancel()
-            guard let url = Bundle.main.url(forResource: scene.soundResource, withExtension: "wav") else {
+            guard let url = Bundle.main.url(forResource: scene.soundResource, withExtension: "m4a") else {
                 if player?.isPlaying != true { stop() }
                 errorMessage = "环境音资源缺失"
                 return

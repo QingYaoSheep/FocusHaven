@@ -10,7 +10,7 @@ def obj(id, body): objects.append(f'\t\t{id} = {{ {body} }};')
 sources = sorted(p.relative_to(root).as_posix() for p in (root/'App').rglob('*.swift'))
 widget_only = sorted(p.relative_to(root).as_posix() for p in (root/'Widgets').rglob('*.swift'))
 widget_sources = widget_only + ['App/Core/FocusActivityAttributes.swift']
-resources = ['App/Resources/Assets.xcassets', 'App/Resources/rainforest.wav', 'App/Resources/snowwind.wav', 'App/Resources/oceanwaves.wav']
+resources = ['App/Resources/Assets.xcassets', 'App/Resources/AUDIO_CREDITS.txt'] + [f'App/Resources/{name}.m4a' for name in ('rainforest','snowwind','oceanwaves','windowrain','forestcreek','fireplace')]
 project, target, main, products, app = [uid(s) for s in ('project','target','main','products','app')]
 srcphase, resphase, framework = [uid(s) for s in ('sources','resources','frameworks')]
 widget_target, widget_app, widget_sources_phase, widget_frameworks, widget_resources_phase, embed_phase, dependency, proxy = [uid(s) for s in ('widget-target','widget-app','widget-sources','widget-frameworks','widget-resources','embed-widgets','widget-dependency','widget-proxy')]
@@ -19,7 +19,7 @@ for path in sources + resources + ['App/Info.plist'] + widget_only + ['Widgets/I
     ref = uid('ref:'+path)
     refs.append(ref)
     ext = Path(path).suffix
-    typ = {'.swift':'sourcecode.swift','.xcassets':'folder.assetcatalog','.wav':'audio.wav','.plist':'text.plist.xml'}[ext]
+    typ = {'.swift':'sourcecode.swift','.xcassets':'folder.assetcatalog','.m4a':'audio.m4a','.txt':'text','.plist':'text.plist.xml'}[ext]
     obj(ref, f'isa = PBXFileReference; lastKnownFileType = {typ}; name = {q(Path(path).name)}; path = {q(path)}; sourceTree = "<group>";')
     if path in sources or path in resources:
         build = uid('build:'+path)
@@ -62,7 +62,7 @@ for name in ('Debug','Release'):
     target_cfgs.append(config(name,'target',{
         'PRODUCT_NAME':'"$(TARGET_NAME)"',
         'PRODUCT_BUNDLE_IDENTIFIER':'com.focushaven.study',
-        'MARKETING_VERSION':'0.13.0','CURRENT_PROJECT_VERSION':'13',
+        'MARKETING_VERSION':'0.14.0','CURRENT_PROJECT_VERSION':'14',
         'TARGETED_DEVICE_FAMILY':q('1,2'),'SUPPORTED_PLATFORMS':q('iphoneos iphonesimulator'),
         'INFOPLIST_FILE':'App/Info.plist','GENERATE_INFOPLIST_FILE':'NO',
         'ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','CODE_SIGN_STYLE':'Automatic',
@@ -72,7 +72,7 @@ for name in ('Debug','Release'):
     widget_cfgs.append(config(name,'widget',{
         'PRODUCT_NAME':'"$(TARGET_NAME)"',
         'PRODUCT_BUNDLE_IDENTIFIER':'com.focushaven.study.widgets',
-        'MARKETING_VERSION':'0.13.0','CURRENT_PROJECT_VERSION':'13',
+        'MARKETING_VERSION':'0.14.0','CURRENT_PROJECT_VERSION':'14',
         'TARGETED_DEVICE_FAMILY':q('1,2'),'SUPPORTED_PLATFORMS':q('iphoneos iphonesimulator'),
         'INFOPLIST_FILE':'Widgets/Info.plist','GENERATE_INFOPLIST_FILE':'NO',
         'CODE_SIGN_STYLE':'Automatic','SKIP_INSTALL':'YES','APPLICATION_EXTENSION_API_ONLY':'YES',
