@@ -6,7 +6,7 @@ tone-mapped, color-graded, and also projected to device-oriented fallback plates
 The application performs camera and weather animation on-device. No runtime fetch.
 """
 from pathlib import Path
-import argparse, hashlib, os, subprocess, urllib.request, time
+import argparse, hashlib, json, os, subprocess, urllib.request, time
 import numpy as np
 from PIL import Image, ImageOps, ImageEnhance
 
@@ -114,6 +114,8 @@ def project(pano,size,yaw=-110,pitch=-6,fov=72):
     return Image.fromarray(out)
 
 def verify():
+    manifest_path=ROOT/"Scripts"/"photo_asset_manifest.json"
+    manifest=json.loads(manifest_path.read_text()) if manifest_path.exists() else None
     for name,size in OUTPUTS.items():
         p=RES/name
         with Image.open(p) as img:
@@ -121,6 +123,8 @@ def verify():
             color=np.array(img.resize((96,96)),dtype=np.float32)
             assert np.std(color)>8 and np.max(color)-np.min(color)>70, name
         assert p.stat().st_size>=30000,(name,p.stat().st_size)
+        if manifest is not None:
+            assert manifest[name]["sha256"]==digest(p) and manifest[name]["bytes"]==p.stat().st_size, f"Photo checksum mismatch: {name}"
         print(f"{name}: {size[0]}x{size[1]} ({p.stat().st_size} bytes)")
 
 def generate():
@@ -135,12 +139,12 @@ def generate():
             for kind,size,anchor in (("portrait",PORTRAIT,portrait_anchor),("landscape",LANDSCAPE,landscape_anchor)):
                 cropped=ImageOps.fit(img,size,Image.Resampling.LANCZOS,centering=anchor)
                 write(f"photo-{name}-{kind}.jpg",grade(cropped,exposure,saturation,shadow))
+    manifest={name:{"sha256":digest(RES/name),"bytes":(RES/name).stat().st_size} for name in OUTPUTS}
+    (ROOT/"Scripts"/"photo_asset_manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")
     verify()
 
 if __name__=="__main__":
-    parser=argparse.ArgumentParser();parser.add_argument("--verify",action="store_true");args=parser.parse_args()
-    if args.verify:verify()
-    elif all((RES/name).exists() for name in OUTPUTS):
-        try:verify()
-        except (AssertionError,OSError):generate()
-    else: generate()
+    parser=argparse.ArgumentParser();parser.add_argument("--verify",action="store_true");parser.add_argument("--regenerate",action="store_true");args=parser.parse_args()
+    if args.regenerate: generate()
+    elif args.verify or all((RES/name).exists() for name in OUTPUTS):verify()
+    else:generate()
