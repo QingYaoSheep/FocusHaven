@@ -2,8 +2,14 @@ import SwiftUI
 
 struct FocusStatsCard: View {
     var session: FocusSession
+    var tasks: [StudyTask] = []
     var goal: Int
+    @State private var subjectDays = 1
+    @State private var allSubjects = false
     var accent: Color
+    init(session: FocusSession, tasks: [StudyTask] = [], goal: Int, accent: Color) {
+        self.session = session; self.tasks = tasks; self.goal = goal; self.accent = accent
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { timeline in
@@ -55,7 +61,43 @@ struct FocusStatsCard: View {
                             .accessibilityValue("\(Int(day.seconds / 60)) 分钟")
                     }
                 }
+                Divider().overlay(.white.opacity(0.04))
+                subjectBreakdown(now: now)
             }.padding(20).modifier(Panel())
+        }
+    }
+    private func subjectBreakdown(now: Date) -> some View {
+        let groups = session.subjectBreakdown(tasks: tasks, days: subjectDays, asOf: now)
+        let total = groups.reduce(0) { $0 + $1.seconds }
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack {
+                Text("科目专注分布").font(.subheadline.weight(.medium))
+                Spacer(minLength: 4)
+                Picker("统计范围", selection: $subjectDays) {
+                    Text("今天").tag(1); Text("7天").tag(7)
+                }.pickerStyle(.segmented).frame(maxWidth: 130)
+            }
+            if groups.isEmpty {
+                Text("关联作业后开始计时，即可查看各科用时。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(allSubjects ? groups : Array(groups.prefix(4))) { group in
+                    HStack(spacing: 8) {
+                        Text(group.bucket.label).font(.caption).lineLimit(1).frame(minWidth: 68, alignment: .leading)
+                        ProgressView(value: group.seconds / max(total, 1)).tint(accent)
+                            .accessibilityHidden(true)
+                        Text(group.seconds < 60 ? "<1 分钟" : "\(Int(group.seconds / 60)) 分钟")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            .frame(minWidth: 52, alignment: .trailing)
+                    }.accessibilityElement(children: .combine)
+                }
+                if groups.count > 4 {
+                    Button(allSubjects ? "收起" : "查看全部 \(groups.count) 项") { allSubjects.toggle() }
+                        .font(.caption).foregroundStyle(accent)
+                }
+            }
+            Text("按当前作业科目归类；已删除、未关联和未分类的专注时间仍计入。")
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 }

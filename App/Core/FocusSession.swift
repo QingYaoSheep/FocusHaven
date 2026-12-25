@@ -127,6 +127,44 @@ struct FocusSession: Codable, Equatable {
         if let active, active.taskID == id { return recorded + max(0, active.end.timeIntervalSince(active.start)) }
         return recorded
     }
+    func taskTotals(asOf now: Date = .now) -> [UUID: TimeInterval] {
+        var totals: [UUID: TimeInterval] = [:]
+        for record in history ?? [] {
+            if let id = record.taskID { totals[id, default: 0] += max(0, record.end.timeIntervalSince(record.start)) }
+        }
+        if let active = activeRecord(at: now), let id = active.taskID {
+            totals[id, default: 0] += max(0, active.end.timeIntervalSince(active.start))
+        }
+        return totals
+    }
+    /// Group actual completed and active focus intervals by the task's current subject.
+    /// Deleted, unclassified, and unlinked tasks remain distinct; no time is discarded.
+    func subjectBreakdown(tasks: [StudyTask], days: Int = 1, asOf now: Date = .now,
+                          calendar: Calendar = .current) -> [SubjectFocus] {
+        let today = calendar.startOfDay(for: now)
+        guard let start = calendar.date(byAdding: .day, value: 1 - min(max(days, 1), 31), to: today),
+              now > start else { return [] }
+        let interval = DateInterval(start: start, end: now)
+        var current: [UUID: StudyTask] = [:]
+        for task in tasks { current[task.id] = task }
+        var groups: [StudyFocusBucket: TimeInterval] = [:]
+        func accumulate(_ record: FocusRecord) {
+            let duration = record.overlap(with: interval)
+            guard duration > 0 else { return }
+            let bucket: StudyFocusBucket
+            if let id = record.taskID {
+                if let task = current[id] {
+                    bucket = task.subject.map { StudyFocusBucket.subject($0) } ?? .unclassified
+                } else { bucket = .deletedTask }
+            } else { bucket = .noTask }
+            groups[bucket, default: 0] += duration
+        }
+        for record in history ?? [] { accumulate(record) }
+        if let active = activeRecord(at: now) { accumulate(active) }
+        return groups.map { SubjectFocus(bucket: $0.key, seconds: $0.value) }.sorted {
+            $0.seconds == $1.seconds ? $0.bucket.label < $1.bucket.label : $0.seconds > $1.seconds
+        }
+    }
     mutating func selectTask(_ id: UUID?, at now: Date = .now) {
         guard id != selectedTaskID else { return }
         if isRunning, !reconcile(at: now) {
@@ -337,11 +375,29 @@ struct StudyWorkload: Equatable {
     var unestimatedTasks = 0
     var remainingMinutes: Int { Int(ceil(remainingSeconds / 60)) }
     init(tasks: [StudyTask], session: FocusSession, at now: Date = .now) {
+        let totals = session.taskTotals(asOf: now)
         for task in tasks where !task.isDone {
-            if let seconds = task.remainingEstimatedSeconds(focusedSeconds: session.taskSeconds(for: task.id, asOf: now)) {
+            if let seconds = task.remainingEstimatedSeconds(focusedSeconds: totals[task.id] ?? 0) {
                 remainingSeconds += seconds
                 estimatedTasks += 1
             } else { unestimatedTasks += 1 }
         }
     }
+}
+
+enum StudyFocusBucket: Hashable {
+    case subject(StudySubject), unclassified, noTask, deletedTask
+    var label: String {
+        switch self {
+        case .subject(let subject): subject.rawValue
+        case .unclassified: "未分类作业"
+        case .noTask: "未关联作业"
+        case .deletedTask: "已删除作业"
+        }
+    }
+}
+struct SubjectFocus: Identifiable, Equatable {
+    let bucket: StudyFocusBucket
+    let seconds: TimeInterval
+    var id: StudyFocusBucket { bucket }
 }

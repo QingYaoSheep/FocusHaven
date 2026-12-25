@@ -58,14 +58,14 @@ struct Dashboard: View {
                                 }.frame(maxWidth: .infinity)
                                 VStack(spacing: 16) {
                                     taskCard
-                                    FocusStatsCard(session: store.session, goal: goalMinutes, accent: scene.accent)
+                                    FocusStatsCard(session: store.session, tasks: store.tasks, goal: goalMinutes, accent: scene.accent)
                                 }.frame(width: min(390, geometry.size.width * 0.39))
                             }
                         } else {
                             timerCard
                             environmentCard
                             taskCard
-                            FocusStatsCard(session: store.session, goal: goalMinutes, accent: scene.accent)
+                            FocusStatsCard(session: store.session, tasks: store.tasks, goal: goalMinutes, accent: scene.accent)
                         }
                     }
                     .padding(.horizontal, wide ? 34 : 16)
@@ -104,12 +104,24 @@ struct Dashboard: View {
                 physics.estimatedMinutes = 25; physics.important = true
                 store.addTask(physics)
                 var math = StudyTask(title: "数学作业")
-                math.estimatedMinutes = 40; math.dueDate = .now
+                math.estimatedMinutes = 40; math.dueDate = .now; math.subject = .math
                 store.addTask(math)
                 let reading = StudyTask(title: "复习单词")
                 store.addTask(reading)
                 let finished = StudyTask(title: "整理课堂笔记")
                 store.addTask(finished); store.toggle(finished.id)
+                // Illustrative completed intervals, exclusively for the Debug preview.
+                let now = Date.now
+                var sample = FocusSession()
+                sample.changeMode(.stopwatch, at: now.addingTimeInterval(-45*60))
+                sample.selectTask(physics.id, at: now.addingTimeInterval(-45*60))
+                sample.start(at: now.addingTimeInterval(-45*60))
+                sample.pause(at: now.addingTimeInterval(-29*60))
+                sample.selectTask(math.id, at: now.addingTimeInterval(-25*60))
+                sample.start(at: now.addingTimeInterval(-25*60))
+                sample.pause(at: now.addingTimeInterval(-5*60))
+                sample.changeMode(.pomodoro, at: now)
+                store.session = sample
             }
             #endif
             store.refreshLiveActivity()
@@ -474,7 +486,7 @@ struct Dashboard: View {
                                 }
                             } label: {
                                 Image(systemName: "ellipsis").frame(width: 35, height: 44)
-                            }.accessibilityLabel("任务选项")
+                            }.tint(scene.accent).accessibilityLabel("任务选项")
                         }
                         if task.id != visibleTasks.last?.id { Divider().overlay(.white.opacity(0.04)) }
                     }
