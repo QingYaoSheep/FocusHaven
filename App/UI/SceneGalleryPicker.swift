@@ -5,13 +5,14 @@ import UIKit
 @MainActor private enum SceneThumbnailCache {
     private static let cache: NSCache<NSString,UIImage> = {
         let c=NSCache<NSString,UIImage>()
-        c.countLimit=6; c.totalCostLimit=4*1024*1024
+        c.countLimit=9; c.totalCostLimit=5*1024*1024
         return c
     }()
-    static func image(_ scene: AmbientScene) -> UIImage? {
-        let key=scene.rawValue as NSString
+    static func image(_ scene: AmbientScene,highDefinition:Bool) -> UIImage? {
+        let name=highDefinition ? "preview-hd-\(scene.rawValue)":"preview-\(scene.rawValue)"
+        let key=name as NSString
         if let cached=cache.object(forKey:key) { return cached }
-        guard let url=Bundle.main.url(forResource:"preview-\(scene.rawValue)",withExtension:"jpg"),
+        guard let url=Bundle.main.url(forResource:name,withExtension:"jpg") ?? Bundle.main.url(forResource:"preview-\(scene.rawValue)",withExtension:"jpg"),
               let image=UIImage(contentsOfFile:url.path) else { return nil }
         cache.setObject(image,forKey:key,cost:480*288*4)
         return image
@@ -24,12 +25,14 @@ struct SceneThumbnailTile: View {
     var compact = false
     var motion = true
     var selectionNamespace: Namespace.ID?
-    
+    @AppStorage("appearance.hdScenes") private var hdScenes=true
+    @AppStorage("rain.bundledVideo") private var rainVideo=true
+    private var hd:Bool {HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:rainVideo)}
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             GeometryReader { geometry in
                 let size=geometry.size
-                if let photo=SceneThumbnailCache.image(scene) {
+                if let photo=SceneThumbnailCache.image(scene,highDefinition:hd) {
                     Image(uiImage:photo).resizable().scaledToFill()
                         .frame(width:size.width,height:size.height).clipped()
                 } else {
@@ -53,6 +56,15 @@ struct SceneThumbnailTile: View {
                 .padding(compact ? 8:12)
         }
         .frame(height:compact ? 52:106)
+        .overlay(alignment:.topTrailing) {
+            if hd {
+                Text(scene == .rain ? "高清":"4K")
+                    .font(.system(size:compact ? 8:10,weight:.semibold,design:.rounded))
+                    .padding(.horizontal,5).padding(.vertical,3)
+                    .background(.black.opacity(0.45),in:Capsule()).foregroundStyle(.white)
+                    .padding(5)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius:compact ? 16:20))
         .overlay {
             let shape=RoundedRectangle(cornerRadius:compact ? 16:20)
@@ -79,16 +91,25 @@ struct SceneGalleryPicker: View {
     let motion: Bool
     let select: (AmbientScene)->Void
     let offlineRain: ()->Void
+    let highQualityRain: ()->Void
     let localRain: ()->Void
     let bilibiliRain: ()->Void
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
+    @AppStorage("appearance.hdScenes") private var hdScenes=true
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
-                    Text("实拍场景 · 离线循环")
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Text("实拍场景 · 离线循环").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button {hdScenes.toggle()} label: {
+                            Label(hdScenes ? "高清已开启":"标准画质",systemImage:hdScenes ? "4k.tv.fill":"tv")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal,8).padding(.vertical,6)
+                        }.buttonStyle(.glass).accessibilityLabel("切换场景高清画质")
+                    }
                     GlassEffectContainer(spacing:10) {
                         LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
                             ForEach(AmbientScene.allCases) { scene in
@@ -106,6 +127,10 @@ struct SceneGalleryPicker: View {
                         Text("雨林视频来源").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Button { offlineRain() } label: {
                             Label("真实动态雨林 · 离线",systemImage:"leaf")
+                                .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
+                        }.buttonStyle(.glass)
+                        Button {highQualityRain()} label: {
+                            Label("高清雾林 · 实时降雨",systemImage:"cloud.rain")
                                 .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
                         }.buttonStyle(.glass)
                         if hasLocal {

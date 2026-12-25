@@ -16,6 +16,7 @@ struct Dashboard: View {
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
+    @AppStorage("appearance.hdScenes") private var hdScenes = true
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     @AppStorage("appearance.economyRendering") private var economyMotion = false
     @State private var lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -420,13 +421,14 @@ struct Dashboard: View {
             }
             if scene == .rain {
                 HStack {
-                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? (bundledVideo ? "真实动态雨林 · 离线" : "阴雨摄影 · 实时天气") : "原生绘制 · 离线")), systemImage: "viewfinder")
+                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? (bundledVideo ? "真实动态雨林 · 离线" : (hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气")) : "原生绘制 · 离线")), systemImage: "viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     if importingVideo { ProgressView().scaleEffect(0.8) }
                     Menu {
                         Button("真实动态雨林 · 离线",systemImage:"play.rectangle.fill") { photoScenes=true;bundledVideo=true;useRainVideo=false;useBilibili=false }
-                        Button("阴雨摄影 · 实时天气",systemImage:"camera.aperture") { photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false }
+                        Button("高清雾林 · 实时降雨",systemImage:"cloud.rain") {hdScenes=true;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
+                        Button("阴雨摄影 · 标准天气",systemImage:"camera.aperture") {hdScenes=false;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
                         Button("原生绘制 · 实时雨林",systemImage:"leaf") { photoScenes=false;useRainVideo=false;useBilibili=false }
                         if RainVideoStorage.url(for: rainVideoFilename) != nil {
                             Button("已导入视频", systemImage: "play.rectangle") { useBilibili = false; useRainVideo = true }
@@ -465,12 +467,18 @@ struct Dashboard: View {
                 }
             } else if photoScenes {
                 HStack {
-                    Label(liveSceneVideos ? "真实动态实拍 · 离线" : "摄影底图 · 实时光影",systemImage:"viewfinder")
+                    Label(liveSceneVideos ? (HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) ? "原生 4K 实拍 · 离线":"真实动态实拍 · 离线") : "摄影底图 · 实时光影",systemImage:"viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     Button(liveSceneVideos ? "切换实时光影" : "切换实拍",systemImage:"arrow.triangle.2.circlepath") {
                         liveSceneVideos.toggle()
                     }.font(.caption).tint(scene.accent)
+                }
+                if HDScenePolicy.video(sceneKey:scene.rawValue,enabled:true) {
+                    Button {hdScenes.toggle()} label: {
+                        Label(hdScenes ? "已启用原生 4K · 切换标准":"标准素材 · 切换原生 4K",systemImage:hdScenes ? "4k.tv.fill":"tv")
+                            .font(.caption)
+                    }.tint(scene.accent)
                 }
             }
             HStack(spacing: 10) {
@@ -714,6 +722,7 @@ struct TimerSettings: View {
     @AppStorage("appearance.sceneDim") private var sceneDim = 0.05
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
+    @AppStorage("appearance.hdScenes") private var hdScenes = true
     @AppStorage("appearance.economyRendering") private var economyRendering = false
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     var body: some View {
@@ -744,6 +753,9 @@ struct TimerSettings: View {
                     Toggle("摄影质感背景",isOn:$photoScenes)
                     Text("六种场景均可离线播放真实实拍视频，也可切换匹配摄影图片及实时光影，关闭后为原生插画。").font(.caption).foregroundStyle(.secondary)
                     Toggle("其他场景使用实拍视频（雨林单独设置）",isOn:$liveSceneVideos).disabled(!photoScenes)
+                    Toggle("原生高清场景",isOn:$hdScenes).disabled(!photoScenes)
+                    Text("窗雨和溪流升级原生 3840×2160 实拍循环，雾林使用高清实拍摄影与实时雨雾。关闭可恢复原场景；低电量仍优先节能。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Toggle("流光动效",isOn:$cinematicMotion)
                     Text("更柔和的场景过渡、流光计时盘与卡片入场；减弱动态效果和节能优先。").font(.caption).foregroundStyle(.secondary)
                     Toggle("节能背景渲染",isOn:$economyRendering)

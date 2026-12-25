@@ -1,0 +1,346 @@
+{
+  "videos": [
+    {
+      "scene": "window",
+      "file": "App/Resources/window-hd-loop.mp4",
+      "bytes": 32439086,
+      "sha256": "1c20c3a714ff6bb118de72e69878e369f9d13152d831c0c08b7430f83f5267b1",
+      "codec": "h264",
+      "width": 3840,
+      "height": 2160,
+      "fps": 24,
+      "frames": 294,
+      "duration": 12.25,
+      "original": {
+        "title": "Raindrops 2 2016-05-17.webm",
+        "author": "F ASTILY (Fastily)",
+        "url": "https://commons.wikimedia.org/wiki/File:Raindrops_2_2016-05-17.webm",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "3de997d97343815a46bb805814be5335b0f6446ceb9590fdf168a223f8fc789b",
+        "source_size": [
+          3840,
+          2160
+        ],
+        "changes": "trim, cool dusk color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+      },
+      "parts": [
+        {
+          "path": "Assets/HDSceneVideos/window/part00.bin",
+          "bytes": 3145728,
+          "sha256": "11f7fd21bad3b75670677dabfcb8c8a6c88777e928e917a06881c7c574e42c49"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part01.bin",
+          "bytes": 3145728,
+          "sha256": "d8a1ff91597ece7f6fe79caab87ef5f9af8a55d0d53146cdc8c20b4d1bc9aff7"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part02.bin",
+          "bytes": 3145728,
+          "sha256": "efb9d6bc51d2310587d6a7e93a59f4439c6288f5b45bb2f8d9e6d2ee353d1816"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part03.bin",
+          "bytes": 3145728,
+          "sha256": "778507b72d6a2eb535d4b28bdc35a9bb83ea7251e85ed961548b0593d70b5f91"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part04.bin",
+          "bytes": 3145728,
+          "sha256": "b955173d54f5c1b4b8c94eab0ac9b51809acc0d2bb694aabe34ac103e19c0b8c"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part05.bin",
+          "bytes": 3145728,
+          "sha256": "2ddf992757b720004e534ec746f4d8b27892206b7fd666d4100d7d31d6d99855"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part06.bin",
+          "bytes": 3145728,
+          "sha256": "4bacfa7c3a3d4313b6678be064bd9ff258682a3ea3368cb70494add8ba9973d4"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part07.bin",
+          "bytes": 3145728,
+          "sha256": "4367f80ec2a42a48dd4f317574fd850e4a11a09d5083c69300200b37d0ffa66d"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part08.bin",
+          "bytes": 3145728,
+          "sha256": "88aecf627196d2f043a20f34a66e979910631ad01202b98dabdb23c52d3756e5"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part09.bin",
+          "bytes": 3145728,
+          "sha256": "64dc735b9895422ef5cf7895b16a0996d338a26125f5902614ec845c5c961854"
+        },
+        {
+          "path": "Assets/HDSceneVideos/window/part10.bin",
+          "bytes": 981806,
+          "sha256": "356d2932221ca62dced1f6286fc4fe969afa40b954143c9a11c9ab84b9874d0e"
+        }
+      ]
+    },
+    {
+      "scene": "creek",
+      "file": "App/Resources/creek-hd-loop.mp4",
+      "bytes": 35097165,
+      "sha256": "412570c90591c942e2f0cc7b8946adf17f108478e88145b0fee7b21a44729026",
+      "codec": "h264",
+      "width": 3840,
+      "height": 2160,
+      "fps": 24,
+      "frames": 318,
+      "duration": 13.25,
+      "original": {
+        "title": "Erawan Waterfall by Don Ramey Logan.webm",
+        "author": "Don Ramey Logan",
+        "url": "https://commons.wikimedia.org/wiki/File:Erawan_Waterfall_by_Don_Ramey_Logan.webm",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "49397fc4662f3245c1c7cb768d82ff1865117a23370f2d9d5b79949bbe7c2543",
+        "source_size": [
+          3840,
+          2160
+        ],
+        "changes": "trim, subdued color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+      },
+      "parts": [
+        {
+          "path": "Assets/HDSceneVideos/creek/part00.bin",
+          "bytes": 3145728,
+          "sha256": "d47c8099858473adba3b4ae53f90382dbf0bceec0306687bb955e95f9a5453bd"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part01.bin",
+          "bytes": 3145728,
+          "sha256": "0e1805bd02c37480296dc3718163f5045d3244295832d45aadff226f277958f4"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part02.bin",
+          "bytes": 3145728,
+          "sha256": "22e635310f41338d7bc32ec7a0e3f8b5d0af4cc98b9aa5c7e6bcfeafa8705752"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part03.bin",
+          "bytes": 3145728,
+          "sha256": "5ff9e3251bfed41a9b3c1a8c55f9e443f11de0a277a66c2f9e8df8eb51bc3f2a"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part04.bin",
+          "bytes": 3145728,
+          "sha256": "c9752ebc0ace234600770cb36b13276840ca37640bab05e6a229cc3fdc5768c8"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part05.bin",
+          "bytes": 3145728,
+          "sha256": "8c7aca12e6a30e0111ce0272c51ae6b75100ec3401750b7c2a08f08ef1daba69"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part06.bin",
+          "bytes": 3145728,
+          "sha256": "28b8281d53852b1eb44ea16813f89fe56ee5d041b8ed5fa38ead3379100436f2"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part07.bin",
+          "bytes": 3145728,
+          "sha256": "e5f0fe3564b22b80dc844da5aaf48c66fef6f9636eb9aa221a18d2ea42941aa9"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part08.bin",
+          "bytes": 3145728,
+          "sha256": "4279fb8354908394430bec16f8650a46144832d683b959b1b84386549867fc6a"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part09.bin",
+          "bytes": 3145728,
+          "sha256": "faebf861f9d62269581aeb14b386587d177885a8dfaeabc6103e174d9a304d6e"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part10.bin",
+          "bytes": 3145728,
+          "sha256": "fd96d97b7b829c75f3632ad9f1c730895d7c6bb324cb3897e63cbf878d72354e"
+        },
+        {
+          "path": "Assets/HDSceneVideos/creek/part11.bin",
+          "bytes": 494157,
+          "sha256": "cff802d506b142b2a4585d99f28f8f00e7eb667ef1dbe6cf4a9190e59c30530e"
+        }
+      ]
+    }
+  ],
+  "images": {
+    "photo-hd-window-landscape.jpg": {
+      "bytes": 1126870,
+      "sha256": "b7b7804b10159795282292226179df315a3e8dd2e3243e34da5310d781607a96",
+      "width": 3840,
+      "height": 2160,
+      "source": {
+        "title": "Raindrops 2 2016-05-17.webm",
+        "author": "F ASTILY (Fastily)",
+        "url": "https://commons.wikimedia.org/wiki/File:Raindrops_2_2016-05-17.webm",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "3de997d97343815a46bb805814be5335b0f6446ceb9590fdf168a223f8fc789b",
+        "source_size": [
+          3840,
+          2160
+        ],
+        "changes": "trim, cool dusk color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+      }
+    },
+    "photo-hd-window-portrait.jpg": {
+      "bytes": 397462,
+      "sha256": "1968f275ac9d5935c7eff3024bc68d3133c958441b8fae83a7133148d0ed9862",
+      "width": 1200,
+      "height": 2134,
+      "source": {
+        "title": "Raindrops 2 2016-05-17.webm",
+        "author": "F ASTILY (Fastily)",
+        "url": "https://commons.wikimedia.org/wiki/File:Raindrops_2_2016-05-17.webm",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "3de997d97343815a46bb805814be5335b0f6446ceb9590fdf168a223f8fc789b",
+        "source_size": [
+          3840,
+          2160
+        ],
+        "changes": "trim, cool dusk color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+      }
+    },
+    "photo-hd-creek-landscape.jpg": {
+      "bytes": 1577366,
+      "sha256": "86b85c01ebd2f7522209a961575b2d13f939fe28e95931046bc51983b9104ad0",
+      "width": 3840,
+      "height": 2160,
+      "source": {
+        "title": "Erawan Waterfall by Don Ramey Logan.webm",
+        "author": "Don Ramey Logan",
+        "url": "https://commons.wikimedia.org/wiki/File:Erawan_Waterfall_by_Don_Ramey_Logan.webm",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "49397fc4662f3245c1c7cb768d82ff1865117a23370f2d9d5b79949bbe7c2543",
+        "source_size": [
+          3840,
+          2160
+        ],
+        "changes": "trim, subdued color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+      }
+    },
+    "photo-hd-creek-portrait.jpg": {
+      "bytes": 612581,
+      "sha256": "0ff88bcd31f26da7ca5215a5076add6f05020e5b63b74153e0b3301b0749f1bf",
+      "width": 1200,
+      "height": 2134,
+      "source": {
+        "title": "Erawan Waterfall by Don Ramey Logan.webm",
+        "author": "Don Ramey Logan",
+        "url": "https://commons.wikimedia.org/wiki/File:Erawan_Waterfall_by_Don_Ramey_Logan.webm",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "49397fc4662f3245c1c7cb768d82ff1865117a23370f2d9d5b79949bbe7c2543",
+        "source_size": [
+          3840,
+          2160
+        ],
+        "changes": "trim, subdued color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+      }
+    },
+    "photo-hd-rain-landscape.jpg": {
+      "bytes": 1741024,
+      "sha256": "faa2dd7d5721f0db96f1ec80cf3dfc0a63d862af53afcabb30d1b98432b68f9e",
+      "width": 3200,
+      "height": 1800,
+      "source": {
+        "title": "Foggy forest trail.jpg",
+        "author": "Mar Mkrtchyan",
+        "url": "https://commons.wikimedia.org/wiki/File:Foggy_forest_trail.jpg",
+        "license": "CC0 1.0",
+        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "sha256": "31cc6e81b596e39122460a91419e3909092360d1d2c81b35ab0bfb7f60ccf962",
+        "source_size": [
+          3311,
+          4967
+        ],
+        "changes": "orientation-specific native-resolution crop; dynamically rendered original rain and mist overlay in app"
+      }
+    },
+    "photo-hd-rain-portrait.jpg": {
+      "bytes": 2564226,
+      "sha256": "d5a92d2148488e6035335e40b2eef049bbfd5fe8e4e167ea74d866dcd85c3d76",
+      "width": 2160,
+      "height": 3840,
+      "source": {
+        "title": "Foggy forest trail.jpg",
+        "author": "Mar Mkrtchyan",
+        "url": "https://commons.wikimedia.org/wiki/File:Foggy_forest_trail.jpg",
+        "license": "CC0 1.0",
+        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "sha256": "31cc6e81b596e39122460a91419e3909092360d1d2c81b35ab0bfb7f60ccf962",
+        "source_size": [
+          3311,
+          4967
+        ],
+        "changes": "orientation-specific native-resolution crop; dynamically rendered original rain and mist overlay in app"
+      }
+    },
+    "preview-hd-rain.jpg": {
+      "bytes": 47764,
+      "sha256": "f80118907dbbd048ac1946f46c3f2a2470b62435a9ad2a9ff5ebf90b5138f3ed",
+      "width": 480,
+      "height": 288,
+      "source": {
+        "title": "Foggy forest trail.jpg",
+        "author": "Mar Mkrtchyan",
+        "url": "https://commons.wikimedia.org/wiki/File:Foggy_forest_trail.jpg",
+        "license": "CC0 1.0",
+        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "sha256": "31cc6e81b596e39122460a91419e3909092360d1d2c81b35ab0bfb7f60ccf962",
+        "source_size": [
+          3311,
+          4967
+        ],
+        "changes": "orientation-specific native-resolution crop; dynamically rendered original rain and mist overlay in app"
+      }
+    },
+    "preview-hd-window.jpg": {
+      "bytes": 58154,
+      "sha256": "7349829908f13cb66ed2170b376e90d8c11304c6a91525c641ef5da2b63ee0cd",
+      "width": 480,
+      "height": 288,
+      "source": {
+        "title": "Raindrops 2 2016-05-17.webm",
+        "author": "F ASTILY (Fastily)",
+        "url": "https://commons.wikimedia.org/wiki/File:Raindrops_2_2016-05-17.webm",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "3de997d97343815a46bb805814be5335b0f6446ceb9590fdf168a223f8fc789b",
+        "source_size": [
+          3840,
+          2160
+        ],
+        "changes": "trim, cool dusk color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+      }
+    },
+    "preview-hd-creek.jpg": {
+      "bytes": 62116,
+      "sha256": "51c6e0c73e101929eb58bd3dfb0b8dc7162342400b2448a6a2cf7d4e3d553590",
+      "width": 480,
+      "height": 288,
+      "source": {
+        "title": "Erawan Waterfall by Don Ramey Logan.webm",
+        "author": "Don Ramey Logan",
+        "url": "https://commons.wikimedia.org/wiki/File:Erawan_Waterfall_by_Don_Ramey_Logan.webm",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "49397fc4662f3245c1c7cb768d82ff1865117a23370f2d9d5b79949bbe7c2543",
+        "source_size": [
+          3840,
+          2160
+        ],
+        "changes": "trim, subdued color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+      }
+    }
+  }
+}

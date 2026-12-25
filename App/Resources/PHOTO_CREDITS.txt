@@ -26,3 +26,9 @@ https://www.pexels.com/video/close-up-on-fire-in-fireplace-10482174/
 https://www.pexels.com/license/
 
 The authors do not endorse FocusHaven. License links and source links are also provided in app settings.
+
+HD foggy forest: Foggy forest trail.jpg by Mar Mkrtchyan, Wikimedia Commons
+https://commons.wikimedia.org/wiki/File:Foggy_forest_trail.jpg
+CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Native photo 3311x4967, cropped/downsampled to 2160x3840 portrait and 3200x1800 landscape, with original real-time rain and mist renderer.
+HD window and creek posters/previews extracted from the corresponding adapted 4K videos (see VIDEO_CREDITS.txt); CC BY-SA 4.0.

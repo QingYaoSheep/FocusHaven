@@ -452,3 +452,14 @@ enum CompletionFeedbackPolicy {
         return mode == .countdown || (mode == .pomodoro && previousPhase == .focus)
     }
 }
+
+
+/// Only scenes with true native high-resolution assets use the enhanced path.
+enum HDScenePolicy {
+    static func video(sceneKey:String,enabled:Bool)->Bool {
+        enabled && (sceneKey == "window" || sceneKey == "creek")
+    }
+    static func photo(sceneKey:String,enabled:Bool,rainVideo:Bool)->Bool {
+        enabled && (video(sceneKey:sceneKey,enabled:enabled) || (sceneKey == "rain" && !rainVideo))
+    }
+}

@@ -3,8 +3,11 @@
 import argparse, hashlib, json, subprocess
 from pathlib import Path
 import numpy as np
+from PIL import Image
 ROOT=Path(__file__).resolve().parent.parent
 MANIFESTS=[json.loads((ROOT/"Scripts"/"video_asset_manifest.json").read_text())]+json.loads((ROOT/"Scripts"/"scene_video_asset_manifest.json").read_text())
+HD_MANIFEST=json.loads((ROOT/"Scripts"/"hd_asset_manifest.json").read_text())
+MANIFESTS+=HD_MANIFEST["videos"]
 def digest(p):
     with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
 def check_file(MANIFEST,TARGET):
@@ -50,3 +53,9 @@ if __name__=="__main__":
         target=ROOT/manifest["file"]
         if not args.verify:assemble(manifest,target)
         verify(manifest,target)
+    for name,row in HD_MANIFEST["images"].items():
+        target=ROOT/"App"/"Resources"/name
+        check_file(row,target)
+        with Image.open(target) as im:
+            assert im.size==(row["width"],row["height"]) and im.mode=="RGB",name
+        print(f"{name}: {row['width']}x{row['height']} native source crop verified")

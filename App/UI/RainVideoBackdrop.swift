@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
 import AVFoundation
 import UIKit
 import QuartzCore
@@ -108,6 +111,11 @@ struct RainVideoBackdrop: UIViewRepresentable {
             context.coordinator.readyObserver=layer.observe(\.isReadyForDisplay,options:[.initial,.new]) { [weak layer,weak player] _,_ in
                 DispatchQueue.main.async {
                     guard let layer,let player,layer.player === player else {return}
+                    #if DEBUG
+                    if layer.isReadyForDisplay, url.lastPathComponent.hasSuffix("-hd-loop.mp4") {
+                        Logger(subsystem:"com.focushaven.study",category:"HDSceneSmoke").notice("HD ready: \(url.lastPathComponent,privacy:.public)")
+                    }
+                    #endif
                     CATransaction.begin()
                     CATransaction.setAnimationDuration(0.24)
                     layer.opacity=layer.isReadyForDisplay ? 1:0

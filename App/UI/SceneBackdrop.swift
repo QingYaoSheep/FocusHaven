@@ -9,6 +9,7 @@ struct SceneBackdrop: View {
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
+    @AppStorage("appearance.hdScenes") private var hdScenes = true
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("appearance.rainLighting") private var rainLightKey=PhotographicRainLight.overcast.rawValue
     private var rainLight:PhotographicRainLight {PhotographicRainLight(rawValue:rainLightKey) ?? .overcast}
@@ -37,15 +38,17 @@ struct SceneBackdrop: View {
                           let url = Bundle.main.url(forResource:"rain-live-loop",withExtension:"mp4") {
                     cinematicBackdrop(url: url)
                 } else if photoScenes {
-                    PhotographicSceneRenderer(scene:scene,animate:animate)
+                    PhotographicSceneRenderer(scene:scene,animate:animate,
+                                              highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo))
                 } else {
                     RainforestRenderer(animate: animate)
                 }
             } else if photoScenes && liveSceneVideos,
-                      let url = Bundle.main.url(forResource:"\(scene.rawValue)-live-loop",withExtension:"mp4") {
-                cinematicBackdrop(url: url)
+                      let url = sceneVideoURL {
+                cinematicBackdrop(url:url,highDefinition:HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) && url.lastPathComponent.contains("-hd-loop"))
             } else if photoScenes {
-                PhotographicSceneRenderer(scene:scene,animate:animate)
+                PhotographicSceneRenderer(scene:scene,animate:animate,
+                                          highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo))
             } else if scene == .window || scene == .creek || scene == .fireplace {
                 ExtendedSceneRenderer(scene: scene, animate: animate)
             } else {
@@ -69,12 +72,19 @@ struct SceneBackdrop: View {
         }
         .ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
+    private var sceneVideoURL:URL? {
+        if HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes),
+           let hd=Bundle.main.url(forResource:"\(scene.rawValue)-hd-loop",withExtension:"mp4") {return hd}
+        return Bundle.main.url(forResource:"\(scene.rawValue)-live-loop",withExtension:"mp4")
+    }
     @ViewBuilder private var sceneTransitionLayer: some View {
         if let old = previousScene {
             GeometryReader { geometry in
                 let size = geometry.size
                 let portrait = size.height > size.width
-                let name = "photo-\(old.rawValue)-\(portrait ? "portrait":"landscape")"
+                let hd=HDScenePolicy.photo(sceneKey:old.rawValue,enabled:hdScenes,rainVideo:bundledVideo)
+                let prefix=hd ? "photo-hd":"photo"
+                let name = "\(prefix)-\(old.rawValue)-\(portrait ? "portrait":"landscape")"
                 let isCustomRain = old == .rain && (useRainVideo || useBilibili)
                 ZStack {
                     if photoScenes && !isCustomRain, let image = PhotoBackplateCache.image(named: name) {
@@ -139,13 +149,13 @@ struct SceneBackdrop: View {
         transitionOpacity = 0
         transitionScale = 1
     }
-    private func cinematicBackdrop(url: URL) -> some View {
+    private func cinematicBackdrop(url: URL,highDefinition:Bool = false) -> some View {
         let active = animate && !reduceMotion && scenePhase == .active
         let useVideo = active && !lowPower && !economy
         return ZStack {
             // Matching frames remain visible while the decoder loads, or when video is paused.
             // The efficient optical fallback still animates in Low Power mode.
-            PhotographicSceneRenderer(scene:scene,animate:active && !useVideo)
+            PhotographicSceneRenderer(scene:scene,animate:active && !useVideo,highDefinition:highDefinition)
             if useVideo {
                 RainVideoBackdrop(url:url,playing:true)
                     .overlay {

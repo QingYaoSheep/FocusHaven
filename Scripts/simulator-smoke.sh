@@ -195,6 +195,28 @@ while IFS=$'\t' read -r family device state model; do
       fi
     done
   fi
+  if [[ "$family" == iPhone && "${FOCUSHAVEN_HD_SMOKE:-false}" == true ]]; then
+    for scene in window creek rain; do
+      target="$OUT/FocusHaven-iPhone-HD-$scene.png"
+      args=(-scene.v1 "$scene" -appearance.hdScenes YES --preview-immersive)
+      if [[ "$scene" == rain ]]; then args+=(-rain.bundledVideo NO); fi
+      if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${args[@]}")"; then
+        sleep 7
+        xcrun simctl io "$device" screenshot "$target" || true
+        sleep 2
+        second="$OUT/FocusHaven-iPhone-HD-$scene-second.png"
+        xcrun simctl io "$device" screenshot "$second" || true
+        xcrun simctl spawn "$device" log show --last 1m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "HDSceneSmoke"' > "$OUT/HD-$scene.log" 2>&1 || true
+        cat "$OUT/HD-$scene.log"
+        if [[ "$scene" == rain ]]; then expected='HD fog photo rendered'; else expected="HD ready: $scene-hd-loop.mp4"; fi
+        if [[ ! -s "$target" || ! -s "$second" ]] || ! grep -F "$expected" "$OUT/HD-$scene.log"; then
+          echo "HD scene not verified: $scene"; failures=$((failures+1))
+        fi
+        xcrun simctl terminate "$device" "$BUNDLE" || true
+      else failures=$((failures+1))
+      fi
+    done
+  fi
   if [[ "$state" != Booted ]]; then xcrun simctl shutdown "$device" || true; fi
 done < "$OUT/targets.tsv"
 # Check the screenshots really contain varied pixels rather than blank screens.

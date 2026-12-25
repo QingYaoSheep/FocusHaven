@@ -18,6 +18,7 @@ struct ImmersiveView: View {
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @AppStorage("rain.bundledVideo") private var bundledVideo=true
+    @AppStorage("appearance.hdScenes") private var hdScenes=true
     @AppStorage("appearance.photoScenes") private var photoScenes=true
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion=true
     @AppStorage("appearance.economyRendering") private var economyMotion=false
@@ -230,6 +231,7 @@ struct ImmersiveView: View {
                     hasBilibili:BilibiliVideoReference(bilibiliURL) != nil,motion:elaborateMotion,
                     select:selectScene,
                     offlineRain:{photoScenes=true;bundledVideo=true;useBilibili=false;useRainVideo=false;selectScene(.rain)},
+                    highQualityRain:{hdScenes=true;photoScenes=true;bundledVideo=false;useBilibili=false;useRainVideo=false;selectScene(.rain)},
                     localRain:{useBilibili=false;useRainVideo=true;selectScene(.rain)},
                     bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)})
                     .presentationCompactAdaptation(.sheet)

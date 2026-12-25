@@ -17,6 +17,9 @@ for source in (root/'Widgets').rglob('*.swift'):
 assert 'Embed App Extensions' in project and 'FocusHavenWidgets.appex' in project
 for asset in ('Widgets/Info.plist','App/Resources/Assets.xcassets','App/Resources/AUDIO_CREDITS.txt','App/Resources/PHOTO_CREDITS.txt','App/Resources/VIDEO_CREDITS.txt','App/Resources/rain-live-loop.mp4','App/Resources/window-live-loop.mp4','App/Resources/snow-live-loop.mp4','App/Resources/fireplace-live-loop.mp4','App/Resources/creek-live-loop.mp4','App/Resources/ocean-live-loop.mp4','App/Info.plist')+tuple('App/Resources/'+name+'.m4a' for name in ('rainforest','snowwind','oceanwaves','windowrain','forestcreek','fireplace'))+tuple(f'App/Resources/photo-{scene}-{kind}.jpg' for scene in ('rain','window','snow','ocean','creek','fireplace') for kind in ('portrait','landscape'))+tuple(f'App/Resources/preview-{scene}.jpg' for scene in ('rain','window','snow','ocean','creek','fireplace')):
     assert (root/asset).exists() and f'path = "{asset}";' in project
+hd=json.loads((root/"Scripts"/"hd_asset_manifest.json").read_text())
+for asset in [r["file"] for r in hd["videos"]]+["App/Resources/"+name for name in hd["images"]]:
+    assert (root/asset).exists() and f'path = "{asset}";' in project
 scheme=ET.parse(root/'FocusHaven.xcodeproj/xcshareddata/xcschemes/FocusHaven.xcscheme')
 for ref in scheme.getroot().iter('BuildableReference'):
     assert ref.attrib['BlueprintIdentifier'] in ids

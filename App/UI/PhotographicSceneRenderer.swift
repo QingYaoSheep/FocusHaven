@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
 import UIKit
 
 enum PhotographicRainLight: String,CaseIterable,Identifiable {
@@ -26,6 +29,7 @@ enum PhotographicRainLight: String,CaseIterable,Identifiable {
 struct PhotographicSceneRenderer: View {
     let scene: AmbientScene
     var animate = true
+    var highDefinition = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @AppStorage("appearance.economyRendering") private var economy = false
@@ -40,9 +44,11 @@ struct PhotographicSceneRenderer: View {
             let portrait=size.height>size.width
             let playing=animate && !reduceMotion && phase == .active
             let efficient=lowPower || economy
-            let name="photo-\(scene.rawValue)-\(portrait ? "portrait":"landscape")"
+            let kind=portrait ? "portrait":"landscape"
+            let ordinaryName="photo-\(scene.rawValue)-\(kind)"
+            let name=highDefinition ? "photo-hd-\(scene.rawValue)-\(kind)":ordinaryName
             ZStack {
-                if let picture=PhotoBackplateCache.image(named:name) {
+                if let picture=PhotoBackplateCache.image(named:name) ?? PhotoBackplateCache.image(named:ordinaryName) {
                     // Rain uses an actual frame of the new rainy video, including in fallback mode.
                     Image(uiImage:picture).resizable().scaledToFill()
                         .colorMultiply(scene == .rain ? light.tint:.white)
@@ -70,6 +76,13 @@ struct PhotographicSceneRenderer: View {
                 LinearGradient(colors:[.black.opacity(0.20),.clear,.black.opacity(0.41)],startPoint:.top,endPoint:.bottom)
                 RadialGradient(colors:[.clear,.black.opacity(0.22)],center:.center,startRadius:min(size.width,size.height)*0.22,endRadius:max(size.width,size.height)*0.70)
             }.frame(width:size.width,height:size.height).clipped()
+        }
+        .onAppear {
+            #if DEBUG
+            if scene == .rain && highDefinition && Bundle.main.url(forResource:"photo-hd-rain-portrait",withExtension:"jpg") != nil {
+                Logger(subsystem:"com.focushaven.study",category:"HDSceneSmoke").notice("HD fog photo rendered")
+            }
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) { _ in
             lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
