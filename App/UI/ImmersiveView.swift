@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
 
 /// A responsive, distraction-free timer. Online video remains an interactive official player;
 /// controls never cover its playback chrome. Native and local backgrounds stay edge-to-edge.
@@ -26,8 +29,11 @@ struct ImmersiveView: View {
     private var elaborateMotion:Bool { MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     @State private var showChrome = true
     @State private var showSceneGallery=false
+    @AppStorage("appearance.immersivePlan") private var widePlanVisible=true
+    @State private var compactPlanVisible=false
     #if DEBUG
     @State private var galleryPreviewStarted=false
+    @State private var planPreviewStarted=false
     #endif
 
     private var online: BilibiliVideoReference? {
@@ -39,14 +45,35 @@ struct ImmersiveView: View {
         GeometryReader { geometry in
             let size=geometry.size
             let landscape=size.width>size.height*1.15
+            let wide=size.width>=700
+            let panelWidth=min(320,max(230,size.width*0.29))
             ZStack {
                 SceneBackdrop(scene: scene)
                 VStack(spacing:landscape ? 7:13) {
-                    header.modifier(PanelReveal(visible:revealed,order:0,elaborate:elaborateMotion))
-                    if let reference=online {
-                        onlineLayout(reference,size:size,landscape:landscape)
+                    header(wide:wide).modifier(PanelReveal(visible:revealed,order:0,elaborate:elaborateMotion))
+                    if wide && showChrome && widePlanVisible {
+                        HStack(spacing:16) {
+                            immersiveContent(size:CGSize(width:max(300,size.width-panelWidth-62),height:size.height))
+                                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            planPanel
+                                .frame(width:panelWidth).frame(maxHeight:.infinity)
+                                .transition(elaborateMotion ? .move(edge:.trailing).combined(with:.opacity):.identity)
+                        }.frame(maxHeight:.infinity)
                     } else {
-                        nativeLayout(size:size,landscape:landscape)
+                        ZStack(alignment:.trailing) {
+                            immersiveContent(size:size)
+                                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            if !wide && showChrome && compactPlanVisible {
+                                Color.black.opacity(0.28).contentShape(Rectangle())
+                                    .onTapGesture {togglePlan(wide:false)}
+                                    .accessibilityHidden(true)
+                                    .transition(.opacity)
+                                planPanel
+                                    .frame(width:min(320,max(220,size.width*0.78)))
+                                    .frame(maxHeight:.infinity)
+                                    .transition(elaborateMotion ? .move(edge:.trailing).combined(with:.opacity):.identity)
+                            }
+                        }.frame(maxHeight:.infinity)
                     }
                     if showChrome {
                         NowPlayingBar(immersive:true)
@@ -76,6 +103,26 @@ struct ImmersiveView: View {
                     showSceneGallery=true
                 }
             }
+            if ProcessInfo.processInfo.arguments.contains("--preview-immersive-plan"), !planPreviewStarted {
+                planPreviewStarted=true
+                Task { @MainActor in
+                    try? await Task.sleep(for:.seconds(2))
+                    guard !Task.isCancelled else {return}
+                    widePlanVisible=true;compactPlanVisible=true
+                    if store.tasks.isEmpty {
+                        var math=StudyTask(title:"数学课后作业"); math.subject = .math; math.dueDate = .now
+                        var physics=StudyTask(title:"物理练习册"); physics.subject = .physics; physics.dueDate = .now
+                        var english=StudyTask(title:"复习英语单词");english.subject = .english
+                        store.addTask(math);store.addTask(physics);store.addTask(english)
+                        try? await Task.sleep(for:.milliseconds(500))
+                        guard !Task.isCancelled else {return}
+                        store.toggle(physics.id)
+                        if store.tasks.first(where:{$0.id==physics.id})?.isDone == true {
+                            Logger(subsystem:"com.focushaven.study",category:"ImmersivePlanSmoke").notice("plan shared task checked")
+                        }
+                    }
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-motion-showcase"), !showcaseStarted {
                 showcaseStarted=true
                 Task { @MainActor in
@@ -98,12 +145,19 @@ struct ImmersiveView: View {
         } message: {Text(sound.errorMessage ?? "")}
     }
 
-    private var header: some View {
+    private func header(wide:Bool) -> some View {
         ZStack {
             HStack(spacing:10) {
                 Button { dismiss() } label: {
                     Image(systemName:"arrow.down.right.and.arrow.up.left").font(.headline).frame(width:42,height:42)
                 }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
+                if showChrome {
+                    Button {togglePlan(wide:wide)} label: {
+                        Image(systemName:"list.bullet.clipboard")
+                            .font(.headline).frame(width:42,height:42)
+                            .foregroundStyle((wide ? widePlanVisible:compactPlanVisible) ? scene.accent:.white)
+                    }.buttonStyle(.glass).accessibilityLabel((wide ? widePlanVisible:compactPlanVisible) ? "隐藏学习计划":"显示学习计划")
+                }
                 Spacer(minLength:2)
                 Button {
                     withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) {showChrome.toggle()}
@@ -128,6 +182,21 @@ struct ImmersiveView: View {
         }.frame(height:48)
     }
 
+    private func togglePlan(wide:Bool) {
+        withAnimation(elaborateMotion ? .spring(response:0.38,dampingFraction:0.92):nil) {
+            if wide {widePlanVisible.toggle()} else {compactPlanVisible.toggle()}
+        }
+    }
+    private var planPanel:some View {
+        ImmersivePlanPanel(store:store,accent:scene.accent,elaborate:elaborateMotion)
+    }
+    @ViewBuilder private func immersiveContent(size:CGSize)->some View {
+        let landscape=size.width>size.height*1.15
+        VStack(spacing:landscape ? 7:13) {
+            if let reference=online {onlineLayout(reference,size:size,landscape:landscape)}
+            else {nativeLayout(size:size,landscape:landscape)}
+        }
+    }
     private var sceneTitle: some View {
         Label(online == nil ? scene.title : "B 站雨声",
               systemImage: online == nil ? scene.symbol:"play.rectangle")
@@ -330,5 +399,101 @@ struct ImmersiveView: View {
     private func format(_ seconds:Int)->String {
         seconds>=3600 ? String(format:"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60):
             String(format:"%02d:%02d",seconds/60,seconds%60)
+    }
+}
+
+/// Shares the exact planner data with the dashboard; no duplicate task state.
+private struct ImmersivePlanPanel:View {
+    @Bindable var store:StudyStore
+    let accent:Color
+    let elaborate:Bool
+    @State private var filter:TaskFilter = .today
+    @AppStorage("tasks.sort") private var taskSortKey=StudyTaskSort.manual.rawValue
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private var tasks:[StudyTask] {
+        (StudyTaskSort(rawValue:taskSortKey) ?? .manual).ordered(store.visibleTasks(filter))
+    }
+    private var checked:Int {tasks.filter(\.isDone).count}
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:8) {
+                Image(systemName:"list.bullet.clipboard").foregroundStyle(accent)
+                Text("学习计划").font(.headline)
+                Spacer(minLength:0)
+                Text("\(checked)/\(tasks.count)").font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(accent)
+            }
+            ProgressView(value:tasks.isEmpty ? 0:Double(checked)/Double(tasks.count))
+                .tint(accent).accessibilityLabel("学习任务完成进度")
+                .accessibilityValue("\(checked)项，共\(tasks.count)项")
+            Picker("学习计划范围",selection:$filter) {
+                Text("今日").tag(TaskFilter.today)
+                Text("未来").tag(TaskFilter.upcoming)
+                Text("全部").tag(TaskFilter.all)
+            }.pickerStyle(.segmented)
+            if tasks.isEmpty {
+                VStack(spacing:8) {
+                    Image(systemName:"checklist").font(.title2).foregroundStyle(accent)
+                    Text("暂无\(filter.rawValue)任务").font(.subheadline.weight(.medium))
+                    Text("在首页添加作业，沉浸模式中即可快速完成。")
+                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if filter != .all {
+                        Button("查看全部") { filter = .all }
+                            .font(.caption.weight(.medium)).buttonStyle(.glass)
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing:4) {
+                        ForEach(tasks) {task in row(task)}
+                    }
+                }.scrollIndicators(.hidden)
+            }
+        }.padding(14)
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .foregroundStyle(.white)
+            .background {
+                RoundedRectangle(cornerRadius:26)
+                    .fill(reduceTransparency ? Color(white:0.10):Color.black.opacity(0.32))
+                    .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:26))
+            }
+            .overlay {RoundedRectangle(cornerRadius:26).strokeBorder(.white.opacity(0.13),lineWidth:0.7)}
+            .clipShape(RoundedRectangle(cornerRadius:26))
+            .accessibilityElement(children:.contain)
+    }
+    private func row(_ task:StudyTask)->some View {
+        Button {
+            withAnimation(elaborate ? .snappy(duration:0.26):nil) {
+                store.toggle(task.id)
+            }
+        } label: {
+            HStack(alignment:.center,spacing:8) {
+                Image(systemName:task.isDone ? "checkmark.circle.fill":"circle")
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(task.isDone ? accent:.white.opacity(0.64))
+                    .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
+                    .frame(width:32,height:44)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(task.title).font(.subheadline.weight(.medium))
+                        .strikethrough(task.isDone)
+                        .foregroundStyle(task.isDone ? .secondary:.primary).lineLimit(2)
+                    HStack(spacing:5) {
+                        if let subject=task.subject {Text(subject.rawValue)}
+                        if task.important == true && !task.isDone {
+                            Image(systemName:"flag.fill").foregroundStyle(.orange)
+                        }
+                        if task.id==store.session.selectedTaskID && !task.isDone {
+                            Image(systemName:"scope").foregroundStyle(accent)
+                        }
+                    }.font(.caption2).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                Spacer(minLength:0)
+            }.padding(.horizontal,5)
+                .frame(minHeight:44)
+                .background(.white.opacity(task.isDone ? 0.025:0.055),in:RoundedRectangle(cornerRadius:12))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel(task.title)
+            .accessibilityValue(task.isDone ? "已完成":"未完成")
+            .accessibilityHint(task.isDone ? "轻点撤销完成":"轻点标记完成")
     }
 }

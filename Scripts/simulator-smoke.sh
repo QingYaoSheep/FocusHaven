@@ -110,11 +110,17 @@ while IFS=$'\t' read -r family device state model; do
     immersive_args=(--preview-immersive)
     if [[ "$family" == iPhone && "${FOCUSHAVEN_SHOWCASE_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-motion-showcase); fi
     if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-scene-gallery); fi
+    if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-immersive-plan); fi
     if [[ "$family" == iPhone && "${FOCUSHAVEN_COMPLETION_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-completion); fi
     if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${immersive_args[@]}")"; then
-      if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true ]]; then sleep 8; else sleep 4; fi
+      if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true || "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then sleep 8; else sleep 4; fi
       if ! xcrun simctl io "$device" screenshot "$target"; then
         if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+      fi
+      if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then
+        xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "ImmersivePlanSmoke"' > "$OUT/$family-immersive-plan.log" 2>&1 || true
+        cat "$OUT/$family-immersive-plan.log"
+        if ! grep -F 'plan shared task checked' "$OUT/$family-immersive-plan.log"; then failures=$((failures+1)); fi
       fi
       scene_pid="${launch##*: }"
       if [[ ! -s "$target" ]] || ! ps -p "$scene_pid" -o comm= | grep -F FocusHaven; then failures=$((failures+1)); fi
