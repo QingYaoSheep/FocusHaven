@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Offline cinematic scenes, original dynamic-weather fallback and user-authorized video.
 /// Respect system Reduce Motion, app visibility and energy-saving preferences.
@@ -15,6 +16,11 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.sceneDim") private var sceneDim = 0.05
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.economyRendering") private var economy = false
+    @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
+    @State private var previousScene: AmbientScene?
+    @State private var transitionOpacity = 0.0
+    @State private var transitionScale = 1.0
+    @State private var transitionTask: Task<Void,Never>?
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -46,11 +52,92 @@ struct SceneBackdrop: View {
                 simpleBackdrop
             }
         }
+        // A single AV decoder remains active. The brief outgoing layer is a
+        // cached matching photographic frame, not a second video player.
+        .transaction { $0.animation = nil }
+        .overlay { sceneTransitionLayer }
         .overlay { Color.black.opacity(min(max(sceneDim,0),0.4)).ignoresSafeArea().allowsHitTesting(false) }
+        .onChange(of: scene) { oldScene, _ in beginTransition(from: oldScene) }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { clearTransition() } }
+        .onChange(of: reduceMotion) { _, reduced in if reduced { clearTransition() } }
+        .onChange(of: economy) { _, enabled in if enabled { clearTransition() } }
+        .onChange(of: cinematicMotion) { _, enabled in if !enabled { clearTransition() } }
+        .onDisappear { clearTransition() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            if lowPower { clearTransition() }
         }
         .ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
+    }
+    @ViewBuilder private var sceneTransitionLayer: some View {
+        if let old = previousScene {
+            GeometryReader { geometry in
+                let size = geometry.size
+                let portrait = size.height > size.width
+                let name = "photo-\(old.rawValue)-\(portrait ? "portrait":"landscape")"
+                let isCustomRain = old == .rain && (useRainVideo || useBilibili)
+                ZStack {
+                    if photoScenes && !isCustomRain, let image = PhotoBackplateCache.image(named: name) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: size.width, height: size.height).clipped()
+                            .overlay {
+                                LinearGradient(colors:[.black.opacity(0.12), .clear, .black.opacity(0.26)],
+                                               startPoint:.top,endPoint:.bottom)
+                            }
+                    } else {
+                        Color.black.opacity(0.22)
+                    }
+                    RadialGradient(colors: [old.accent.opacity(0.16), .clear], center: .center,
+                                   startRadius: 0, endRadius: max(size.width,size.height) * 0.7)
+                }.frame(width:size.width,height:size.height).clipped()
+                    .scaleEffect(transitionScale)
+                    .opacity(transitionOpacity)
+            }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+    private func beginTransition(from old: AmbientScene) {
+        transitionTask?.cancel()
+        guard animate, scenePhase == .active,
+              MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower) else {
+            clearTransition(); return
+        }
+        if previousScene != nil {
+            // A second tap must not queue a new long transition or jump to a
+            // different outgoing poster mid-fade. Reveal the latest choice.
+            transitionTask = Task { @MainActor in
+                withAnimation(.easeOut(duration:0.18)) { transitionOpacity=0 }
+                try? await Task.sleep(for:.milliseconds(200))
+                guard !Task.isCancelled else { return }
+                previousScene=nil
+            }
+            return
+        }
+        var immediate = Transaction(animation: nil)
+        immediate.disablesAnimations = true
+        withTransaction(immediate) {
+            previousScene = old
+            transitionOpacity = 1
+            transitionScale = 1
+        }
+        transitionTask = Task { @MainActor in
+            // Give the new AVPlayer and poster a render pass first.
+            try? await Task.sleep(for: .milliseconds(32))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration:0.52)) {
+                transitionOpacity = 0
+                transitionScale = 1.018
+            }
+            try? await Task.sleep(for:.milliseconds(560))
+            guard !Task.isCancelled else { return }
+            previousScene = nil
+        }
+    }
+    private func clearTransition() {
+        transitionTask?.cancel()
+        transitionTask = nil
+        previousScene = nil
+        transitionOpacity = 0
+        transitionScale = 1
     }
     private func cinematicBackdrop(url: URL) -> some View {
         let active = animate && !reduceMotion && scenePhase == .active

@@ -43,6 +43,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 12
         env:
+          FOCUSHAVEN_SHOWCASE_SMOKE: ${{ contains(github.event.head_commit.message, '[showcase]') }}
           FOCUSHAVEN_RUNNING_SMOKE: ${{ contains(github.event.head_commit.message, '[running]') }}
           FOCUSHAVEN_TIMER_SMOKE: ${{ contains(github.event.head_commit.message, '[timer]') }}
           FOCUSHAVEN_SLEEP_SMOKE: ${{ contains(github.event.head_commit.message, '[sleep]') }}

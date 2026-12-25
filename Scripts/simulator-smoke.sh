@@ -97,7 +97,9 @@ while IFS=$'\t' read -r family device state model; do
   # Capture real immersive views in both simulator families when the layout changes.
   if [[ "${FOCUSHAVEN_IMMERSIVE_SMOKE:-false}" == true ]]; then
     target="$OUT/FocusHaven-$family-immersive.png"
-    if launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-immersive)"; then
+    immersive_args=(--preview-immersive)
+    if [[ "$family" == iPhone && "${FOCUSHAVEN_SHOWCASE_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-motion-showcase); fi
+    if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${immersive_args[@]}")"; then
       sleep 4
       if ! xcrun simctl io "$device" screenshot "$target"; then
         if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
@@ -116,7 +118,7 @@ while IFS=$'\t' read -r family device state model; do
         motion="$OUT/FocusHaven-iPhone-motion.mp4"
         xcrun simctl io "$device" recordVideo --codec=h264 --force "$motion" &
         recorder=$!
-        sleep 6
+        if [[ "${FOCUSHAVEN_SHOWCASE_SMOKE:-false}" == true ]]; then sleep 13; else sleep 6; fi
         kill -INT "$recorder" 2>/dev/null || true
         wait "$recorder" || true
         if [[ -s "$motion" ]] && ffprobe -v error -select_streams v:0 -show_entries stream=duration -of csv=p=0 "$motion"; then

@@ -196,7 +196,7 @@ struct PhotographicSceneRenderer: View {
 }
 
 
-@MainActor private enum PhotoBackplateCache {
+@MainActor enum PhotoBackplateCache {
     private static let cache: NSCache<NSString,UIImage> = {
         let c=NSCache<NSString,UIImage>(); c.countLimit=3; c.totalCostLimit=56*1024*1024
         return c

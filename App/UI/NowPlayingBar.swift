@@ -48,6 +48,9 @@ struct NowPlayingBar: View {
     @State private var requestingAccess = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
+    @AppStorage("appearance.economyRendering") private var economyMotion = false
     @Environment(\.openURL) private var openURL
     private let player = SystemMusicPlayer.shared
 
@@ -63,6 +66,8 @@ struct NowPlayingBar: View {
                 } label: {
                     HStack(spacing: compact ? 10 : 13) {
                         MusicCover(artwork: entry?.artwork, size: coverSize)
+                            .id(entry?.id ?? "no-entry")
+                            .transition(.opacity)
                         VStack(alignment: .leading, spacing: 4) {
                             if !immersive {
                                 Text("APPLE MUSIC")
@@ -80,6 +85,7 @@ struct NowPlayingBar: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }.buttonStyle(.plain).disabled(authorization != .authorized)
+                    .animation(cinematicMotion && !reduceMotion && !economyMotion ? .easeOut(duration:0.22):nil,value:entry?.id)
                     .accessibilityHint(authorization == .authorized ? "打开完整播放界面" : "")
                 if authorization == .authorized, entry != nil {
                     if !compact && !immersive {

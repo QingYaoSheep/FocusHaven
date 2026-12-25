@@ -16,6 +16,12 @@ struct Dashboard: View {
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
+    @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
+    @AppStorage("appearance.economyRendering") private var economyMotion = false
+    @State private var lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var dashboardRevealed = false
+    @Namespace private var presetGlass
+    @Namespace private var sceneGlass
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @State private var showBilibiliPicker = false
     @State private var showVideoImporter = false
@@ -45,6 +51,7 @@ struct Dashboard: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var compact: Bool { horizontalSizeClass == .compact }
+    private var elaborateMotion: Bool { MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
     private var bilibiliReference: BilibiliVideoReference? { BilibiliVideoReference(bilibiliURL) }
     private var showingBilibili: Bool { scene == .rain && useBilibili && bilibiliReference != nil }
@@ -59,23 +66,25 @@ struct Dashboard: View {
                 VStack(spacing: 7) {
                 ScrollView {
                     VStack(spacing: wide ? 24 : 12) {
-                        header
+                        header.modifier(PanelReveal(visible:dashboardRevealed,order:0,elaborate:elaborateMotion))
                         if wide {
                             HStack(alignment: .top, spacing: 22) {
                                 VStack(spacing: 16) {
-                                    timerCard
-                                    environmentCard
+                                    timerCard.modifier(PanelReveal(visible:dashboardRevealed,order:1,elaborate:elaborateMotion))
+                                    environmentCard.modifier(PanelReveal(visible:dashboardRevealed,order:3,elaborate:elaborateMotion))
                                 }.frame(maxWidth: .infinity)
                                 VStack(spacing: 16) {
-                                    taskCard
+                                    taskCard.modifier(PanelReveal(visible:dashboardRevealed,order:2,elaborate:elaborateMotion))
                                     FocusStatsCard(session: store.session, tasks: store.tasks, goal: goalMinutes, accent: scene.accent)
+                                        .modifier(PanelReveal(visible:dashboardRevealed,order:4,elaborate:elaborateMotion))
                                 }.frame(width: min(390, geometry.size.width * 0.39))
                             }
                         } else {
-                            timerCard
-                            environmentCard
-                            taskCard
+                            timerCard.modifier(PanelReveal(visible:dashboardRevealed,order:1,elaborate:elaborateMotion))
+                            environmentCard.modifier(PanelReveal(visible:dashboardRevealed,order:2,elaborate:elaborateMotion))
+                            taskCard.modifier(PanelReveal(visible:dashboardRevealed,order:3,elaborate:elaborateMotion))
                             FocusStatsCard(session: store.session, tasks: store.tasks, goal: goalMinutes, accent: scene.accent)
+                                .modifier(PanelReveal(visible:dashboardRevealed,order:4,elaborate:elaborateMotion))
                         }
                     }
                     .padding(.horizontal, wide ? 34 : 16)
@@ -106,6 +115,12 @@ struct Dashboard: View {
             }
         }
         .onAppear {
+            if !dashboardRevealed {
+                Task { @MainActor in
+                    await Task.yield()
+                    dashboardRevealed = true
+                }
+            }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-immersive") { immersive = true }
             if ProcessInfo.processInfo.arguments.contains("--preview-running"), !store.session.isRunning {
@@ -155,6 +170,9 @@ struct Dashboard: View {
             #endif
             store.refreshLiveActivity()
             Task { await store.refreshNotificationSettings() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -291,7 +309,19 @@ struct Dashboard: View {
                                 .font(.caption.monospacedDigit().weight(.medium))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, compact ? 6 : 8)
-                                .background(selected ? scene.accent.opacity(0.18) : Color.white.opacity(0.05), in: Capsule())
+                                .background {
+                                    ZStack {
+                                    Capsule().fill(.white.opacity(0.05))
+                                    if selected {
+                                        if elaborateMotion {
+                                            Capsule().fill(scene.accent.opacity(0.20))
+                                                .matchedGeometryEffect(id:"active-preset",in:presetGlass)
+                                        } else {
+                                            Capsule().fill(scene.accent.opacity(0.20))
+                                        }
+                                    }
+                                    }
+                                }
                                 .foregroundStyle(selected ? scene.accent : Color.white.opacity(0.67))
                         }.buttonStyle(.plain)
                             .accessibilityLabel("\(minutes) 分钟")
@@ -310,23 +340,24 @@ struct Dashboard: View {
                     }.accessibilityLabel("更多计时预设")
                 }.disabled(store.session.isRunning).opacity(store.session.isRunning ? 0.55 : 1)
             }
-            TimelineView(.animation(minimumInterval: 0.1, paused: !store.session.isRunning || scenePhase != .active)) { timeline in
+            TimelineView(.animation(minimumInterval: elaborateMotion ? 1.0/30.0 : 0.15,
+                                    paused: !store.session.isRunning || scenePhase != .active)) { timeline in
                 let seconds = store.session.displaySeconds(at: timeline.date)
-                let progress = store.session.progress(at: timeline.date)
+                let progress = store.session.mode == .stopwatch
+                    ? store.session.elapsedAt(timeline.date).truncatingRemainder(dividingBy:60) / 60
+                    : store.session.progress(at: timeline.date)
                 ZStack {
-                    Circle().stroke(.white.opacity(0.09), lineWidth: 7)
-                    Circle().trim(from: 0, to: store.session.mode == .stopwatch ? (Double(seconds % 60) / 60) : progress)
-                        .stroke(scene.accent.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(reduceMotion ? nil : .linear(duration: 0.12), value: progress)
+                    FocusDial(progress:progress,accent:scene.accent,active:store.session.isRunning,elaborate:elaborateMotion)
                     VStack(spacing: 8) {
                         Text(timeString(seconds))
-                            .font(.system(size: seconds >= 3600 ? (compact ? 32 : 39) : (compact ? 44 : 52), weight: .light, design: .rounded))
+                            .font(.system(size: seconds >= 3600 ? (compact ? 31 : 39) : (compact ? 43 : 52), weight: .light, design: .rounded))
                             .monospacedDigit().contentTransition(.numericText()).minimumScaleFactor(0.6).lineLimit(1)
+                            .animation(elaborateMotion ? .easeOut(duration:0.22) : nil,value:seconds)
                         Text(store.session.isRunning ? "进行中" : (store.session.finishedCountdown ? "已完成" : "准备好时开始"))
                             .font(.caption).foregroundStyle(.secondary)
-                    }.padding(18)
-                }.frame(width: compact ? 151 : 198, height: compact ? 151 : 198)
+                            .contentTransition(.opacity)
+                    }.padding(22)
+                }.frame(width: compact ? 163 : 208, height: compact ? 163 : 208)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("计时器")
                     .accessibilityValue(timeString(seconds))
@@ -340,9 +371,9 @@ struct Dashboard: View {
             GlassEffectContainer(spacing: 15) {
                 HStack(spacing: 15) {
                     Button {
-                        store.toggleTimer()
+                        withAnimation(elaborateMotion ? .spring(response:0.28,dampingFraction:1.0) : nil) { store.toggleTimer() }
                     } label: {
-                        Label(store.session.isRunning ? "暂停" : "开始", systemImage: store.session.isRunning ? "pause.fill" : "play.fill")
+                        PolishedTimerButtonLabel(running:store.session.isRunning,elaborate:elaborateMotion)
                             .font(.headline).frame(maxWidth: .infinity).padding(.vertical, compact ? 6 : 10)
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                     Button { store.resetTimer() } label: {
@@ -369,7 +400,7 @@ struct Dashboard: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(AmbientScene.allCases) { item in
                     Button {
-                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) { sceneKey = item.rawValue }
+                        withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) { sceneKey = item.rawValue }
                         sound.changeScene(item)
                     } label: {
                         HStack(spacing: 8) {
@@ -378,7 +409,19 @@ struct Dashboard: View {
                             Spacer(minLength: 0)
 
                         }.padding(.horizontal, 10).padding(.vertical, 13)
-                            .background(scene == item ? item.accent.opacity(0.17) : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 17))
+                            .background {
+                                ZStack {
+                                RoundedRectangle(cornerRadius:17).fill(.white.opacity(0.06))
+                                if scene == item {
+                                    if elaborateMotion {
+                                        RoundedRectangle(cornerRadius:17).fill(item.accent.opacity(0.20))
+                                            .matchedGeometryEffect(id:"active-scene",in:sceneGlass)
+                                    } else {
+                                        RoundedRectangle(cornerRadius:17).fill(item.accent.opacity(0.20))
+                                    }
+                                }
+                                }
+                            }
                             .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(scene == item ? item.accent.opacity(0.4) : .clear, lineWidth: 1))
                     }.buttonStyle(.plain).accessibilityAddTraits(scene == item ? .isSelected : [])
                 }
@@ -497,6 +540,7 @@ struct Dashboard: View {
                                 withAnimation(reduceMotion ? nil : .snappy) { store.toggle(task.id) }
                             } label: {
                                 Image(systemName: task.isDone ? "checkmark.circle.fill" : "circle")
+                                    .contentTransition(elaborateMotion ? .symbolEffect(.replace) : .identity)
                                     .font(.title2).foregroundStyle(task.isDone ? scene.accent : .white.opacity(0.55))
                                     .frame(width: 34, height: 44)
                             }.buttonStyle(.plain).accessibilityLabel(task.isDone ? "标记未完成：\(task.title)" : "完成：\(task.title)")
@@ -622,9 +666,11 @@ struct Dashboard: View {
     }
     private func applyTimerConfiguration(_ change: PendingTimerConfiguration) {
         guard !store.session.isRunning else { return }
-        switch change {
-        case .mode(let mode): store.setMode(mode)
-        case .duration(let minutes): store.applyPreset(minutes: minutes)
+        withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) {
+            switch change {
+            case .mode(let mode): store.setMode(mode)
+            case .duration(let minutes): store.applyPreset(minutes: minutes)
+            }
         }
     }
     private func addTask() {
@@ -652,7 +698,14 @@ struct Panel: ViewModifier {
                     shape.fill(.ultraThinMaterial).opacity(opacity)
                 }
             }
-            .overlay(shape.strokeBorder(.white.opacity(contrast == .increased ? 0.23 : 0.10), lineWidth: 0.8))
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(.white.opacity(0.23),lineWidth:0.8)
+                } else {
+                    shape.strokeBorder(LinearGradient(colors:[.white.opacity(0.24),.white.opacity(0.055),.black.opacity(0.16),.white.opacity(0.10)],
+                                                      startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:0.85)
+                }
+            }
     }
 }
 struct TimerSettings: View {
@@ -670,6 +723,7 @@ struct TimerSettings: View {
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
     @AppStorage("appearance.economyRendering") private var economyRendering = false
+    @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     var body: some View {
         NavigationStack {
             Form {
@@ -698,6 +752,8 @@ struct TimerSettings: View {
                     Toggle("摄影质感背景",isOn:$photoScenes)
                     Text("六种场景均可离线播放真实实拍视频，也可切换匹配摄影图片及实时光影，关闭后为原生插画。").font(.caption).foregroundStyle(.secondary)
                     Toggle("其他场景使用实拍视频（雨林单独设置）",isOn:$liveSceneVideos).disabled(!photoScenes)
+                    Toggle("流光动效",isOn:$cinematicMotion)
+                    Text("更柔和的场景过渡、流光计时盘与卡片入场；减弱动态效果和节能优先。").font(.caption).foregroundStyle(.secondary)
                     Toggle("节能背景渲染",isOn:$economyRendering)
                     Text("节能或低电量时使用摄影底图和 15 FPS 动态光影，系统减弱动态效果时停止动画；切到后台暂停视频。").font(.caption).foregroundStyle(.secondary)
                 }

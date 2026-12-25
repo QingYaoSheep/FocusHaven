@@ -35,3 +35,15 @@ struct PlaybackIntent: Equatable {
     }
     mutating func reset() { requested = nil }
 }
+
+
+/// Single policy for optional cinematic effects; accessibility and power take precedence.
+enum MotionPolicy {
+    static func allowsElaborate(enabled: Bool, reduceMotion: Bool, economy: Bool, lowPower: Bool) -> Bool {
+        enabled && !reduceMotion && !economy && !lowPower
+    }
+    static func normalizedProgress(_ progress: Double) -> Double {
+        guard progress.isFinite else { return 0 }
+        return min(1, max(0, progress))
+    }
+}

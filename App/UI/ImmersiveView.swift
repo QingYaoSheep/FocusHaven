@@ -16,6 +16,14 @@ struct ImmersiveView: View {
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @AppStorage("rain.bundledVideo") private var bundledVideo=true
     @AppStorage("appearance.photoScenes") private var photoScenes=true
+    @AppStorage("appearance.cinematicMotion") private var cinematicMotion=true
+    @AppStorage("appearance.economyRendering") private var economyMotion=false
+    @State private var lowPowerMotion=ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var revealed=false
+    #if DEBUG
+    @State private var showcaseStarted=false
+    #endif
+    private var elaborateMotion:Bool { MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     @State private var showChrome = true
 
     private var online: BilibiliVideoReference? {
@@ -30,7 +38,7 @@ struct ImmersiveView: View {
             ZStack {
                 SceneBackdrop(scene: scene)
                 VStack(spacing:landscape ? 7:13) {
-                    header
+                    header.modifier(PanelReveal(visible:revealed,order:0,elaborate:elaborateMotion))
                     if let reference=online {
                         onlineLayout(reference,size:size,landscape:landscape)
                     } else {
@@ -39,6 +47,7 @@ struct ImmersiveView: View {
                     if showChrome {
                         NowPlayingBar(immersive:true)
                             .frame(maxWidth:landscape ? 580:500)
+                            .transition(elaborateMotion ? .opacity.combined(with:.offset(y:10)) : .identity)
                     }
                 }
                 .padding(.horizontal,landscape ? 21:18)
@@ -47,6 +56,31 @@ struct ImmersiveView: View {
             }
         }
         .statusBarHidden(true)
+        .onAppear {
+            if !revealed {
+                Task { @MainActor in
+                    await Task.yield()
+                    revealed=true
+                }
+            }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-motion-showcase"), !showcaseStarted {
+                showcaseStarted=true
+                Task { @MainActor in
+                    // Actual UI scene selection and independent running timer, only in CI Debug.
+                    try? await Task.sleep(for:.seconds(6))
+                    guard !Task.isCancelled else { return };selectScene(.window)
+                    try? await Task.sleep(for:.seconds(3))
+                    guard !Task.isCancelled else { return };selectScene(.snow)
+                    try? await Task.sleep(for:.seconds(3))
+                    guard !Task.isCancelled else { return };selectScene(.fireplace)
+                }
+            }
+            #endif
+        }
+        .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) { _ in
+            lowPowerMotion=ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
         .task(id:scenePhase == .active && store.session.isRunning) {
             guard scenePhase == .active && store.session.isRunning else { return }
             while !Task.isCancelled && store.session.isRunning {
@@ -61,30 +95,33 @@ struct ImmersiveView: View {
     }
 
     private var header: some View {
-        HStack(spacing:10) {
-            Button { dismiss() } label: {
-                Image(systemName:"arrow.down.right.and.arrow.up.left").font(.headline).frame(width:42,height:42)
-            }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
-            Spacer(minLength:2)
-            if showChrome {
-                scenePicker
-            } else {
-                sceneTitle
+        ZStack {
+            HStack(spacing:10) {
+                Button { dismiss() } label: {
+                    Image(systemName:"arrow.down.right.and.arrow.up.left").font(.headline).frame(width:42,height:42)
+                }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
+                Spacer(minLength:2)
+                Button {
+                    withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) {showChrome.toggle()}
+                } label: {
+                    Image(systemName:showChrome ? "eye.slash":"eye").font(.headline).frame(width:42,height:42)
+                        .contentTransition(elaborateMotion ? .symbolEffect(.replace) : .identity)
+                }.buttonStyle(.glass).accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
+                if showChrome {
+                    Button {sound.toggle(scene:scene)} label: {
+                        Image(systemName:sound.isAwaitingResume ? "speaker.badge.exclamationmark" :
+                                (sound.isPlaying ? "speaker.wave.2.fill":"speaker.slash.fill"))
+                            .font(.headline).frame(width:42,height:42)
+                            .contentTransition(elaborateMotion ? .symbolEffect(.replace) : .identity)
+                    }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
+                        .transition(elaborateMotion ? .scale(scale:0.75).combined(with:.opacity) : .identity)
+                }
             }
-            Spacer(minLength:2)
-            Button {
-                withAnimation(reduceMotion ? nil:.smooth(duration:0.25)) {showChrome.toggle()}
-            } label: {
-                Image(systemName:showChrome ? "eye.slash":"eye").font(.headline).frame(width:42,height:42)
-            }.buttonStyle(.glass).accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
-            if showChrome {
-                Button {sound.toggle(scene:scene)} label: {
-                    Image(systemName:sound.isAwaitingResume ? "speaker.badge.exclamationmark" :
-                            (sound.isPlaying ? "speaker.wave.2.fill":"speaker.slash.fill"))
-                        .font(.headline).frame(width:42,height:42)
-                }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
-            }
-        }
+            Group {
+                if showChrome { scenePicker }
+                else { sceneTitle }
+            }.frame(maxWidth:120)
+        }.frame(height:48)
     }
 
     private var sceneTitle: some View {
@@ -132,7 +169,7 @@ struct ImmersiveView: View {
         // Shared storage keeps the dashboard and cover in sync. Do not reset
         // either the focus timer or the sleep deadline when choosing a scene.
         guard item != scene else { return }
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.30)) {
+        withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) {
             sceneKey = item.rawValue
         }
         sound.changeScene(item)
@@ -218,7 +255,7 @@ struct ImmersiveView: View {
     }
 
     private func timerFace(maxFont:CGFloat) -> some View {
-        TimelineView(.animation(minimumInterval:0.25,paused:!store.session.isRunning || scenePhase != .active)) { timeline in
+        TimelineView(.animation(minimumInterval:elaborateMotion ? 1.0/30.0 : 0.20,paused:!store.session.isRunning || scenePhase != .active)) { timeline in
             let seconds=store.session.displaySeconds(at:timeline.date)
             VStack(spacing:9) {
                 if let task=store.selectedTask, showChrome {
@@ -232,15 +269,17 @@ struct ImmersiveView: View {
                     .font(.system(size:max(35,maxFont),weight:.light,design:.rounded))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.50)
                     .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil:.easeOut(duration:0.20),value:seconds)
+                    .animation(elaborateMotion ? .easeOut(duration:0.20):nil,value:seconds)
                     .shadow(color:.black.opacity(0.4),radius:12)
                 if store.session.mode != .stopwatch {
                     Capsule().fill(.white.opacity(0.13))
                         .overlay(alignment:.leading) {
                             GeometryReader { bar in
-                                Capsule().fill(scene.accent).frame(width:bar.size.width*store.session.progress(at:timeline.date))
+                                Capsule().fill(LinearGradient(colors:[scene.accent.opacity(0.66),scene.accent,.white.opacity(0.92)],startPoint:.leading,endPoint:.trailing))
+                                    .frame(width:bar.size.width*store.session.progress(at:timeline.date))
+                                    .shadow(color:elaborateMotion && store.session.isRunning ? scene.accent.opacity(0.48):.clear,radius:4)
                             }
-                        }.frame(maxWidth:260).frame(height:4)
+                        }.frame(maxWidth:260).frame(height:elaborateMotion ? 5:4)
                         .accessibilityHidden(true)
                 }
                 if showChrome {
@@ -250,7 +289,13 @@ struct ImmersiveView: View {
             }.frame(maxWidth:.infinity)
                 .padding(.horizontal,8).padding(.vertical,13)
                 .background {
-                    RadialGradient(colors:[.black.opacity(0.22),.black.opacity(0.11),.clear],center:.center,startRadius:8,endRadius:max(150,maxFont*1.60))
+                    ZStack {
+                        RadialGradient(colors:[.black.opacity(0.22),.black.opacity(0.11),.clear],center:.center,startRadius:8,endRadius:max(150,maxFont*1.60))
+                        if elaborateMotion && store.session.isRunning {
+                            // Static active-state glow; only time/progress moves repeatedly.
+                            RadialGradient(colors:[scene.accent.opacity(0.11),.clear],center:.center,startRadius:0,endRadius:max(150,maxFont*1.38))
+                        }
+                    }.modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
                         .allowsHitTesting(false)
                 }
                 .accessibilityElement(children:.combine)
@@ -260,8 +305,10 @@ struct ImmersiveView: View {
     private var timerControls: some View {
         GlassEffectContainer(spacing:10) {
             HStack(spacing:10) {
-                Button {store.toggleTimer()} label: {
-                    Label(store.session.isRunning ? "暂停":"开始",systemImage:store.session.isRunning ? "pause.fill":"play.fill")
+                Button {
+                    withAnimation(elaborateMotion ? .spring(response:0.28,dampingFraction:1.0) : nil) {store.toggleTimer()}
+                } label: {
+                    PolishedTimerButtonLabel(running:store.session.isRunning,elaborate:elaborateMotion)
                         .font(.headline).frame(maxWidth:168).frame(height:44)
                 }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                 Button {store.resetTimer()} label: {

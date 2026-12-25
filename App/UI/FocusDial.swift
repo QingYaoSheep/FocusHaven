@@ -1,0 +1,113 @@
+import SwiftUI
+
+/// The visible dial is drawn from actual elapsed time, not a separate animation clock.
+struct FocusDial: View {
+    let progress: Double
+    let accent: Color
+    let active: Bool
+    let elaborate: Bool
+    var body: some View {
+        GeometryReader { proxy in
+            let side = min(proxy.size.width, proxy.size.height)
+            let value = MotionPolicy.normalizedProgress(progress)
+            let radius = side * 0.426
+            let angle = value * 2 * Double.pi - Double.pi / 2
+            ZStack {
+                Circle().fill(
+                    RadialGradient(colors: [accent.opacity(active && elaborate ? 0.11 : 0.035), .clear],
+                                   center: .center, startRadius: side * 0.05, endRadius: side * 0.56)
+                )
+                if elaborate {
+                    DialTicks(accent: accent)
+                    Circle().strokeBorder(
+                        AngularGradient(colors: [.white.opacity(0.24), .clear, accent.opacity(0.17), .clear, .white.opacity(0.24)],
+                                        center: .center),
+                        lineWidth: 0.8
+                    )
+                    Circle().inset(by: side * 0.116).strokeBorder(.white.opacity(0.065), lineWidth: 0.65)
+                }
+                Circle().inset(by: side * 0.074)
+                    .stroke(.white.opacity(0.09), lineWidth: 6)
+                if value > 0 {
+                    if elaborate && active {
+                        Circle().inset(by: side * 0.074).trim(from: 0, to: value)
+                            .stroke(accent.opacity(0.30), style: StrokeStyle(lineWidth: 11, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    Circle().inset(by: side * 0.074).trim(from: 0, to: value)
+                        .stroke(AngularGradient(colors: [accent.opacity(0.62), accent, .white.opacity(0.92), accent],
+                                               center: .center, startAngle: .degrees(0), endAngle: .degrees(360)),
+                                style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    if elaborate && active {
+                        Circle().fill(.white.opacity(0.95)).frame(width: 6, height: 6)
+                            .shadow(color: accent, radius: 7).shadow(color: accent, radius: 13)
+                            .position(x: side / 2 + radius * CGFloat(cos(angle)),
+                                      y: side / 2 + radius * CGFloat(sin(angle)))
+                    }
+                }
+            }.frame(width: side, height: side)
+        }.accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+/// Draw the fixed divisions in two paths, not 60 separate SwiftUI views.
+private struct DialTicks: View {
+    let accent: Color
+    var body: some View {
+        Canvas { ctx, size in
+            let side = min(size.width, size.height), c = side / 2
+            var small = Path(), large = Path()
+            for i in 0..<60 {
+                let a = Double(i) * Double.pi / 30 - Double.pi / 2
+                let major = i % 5 == 0
+                let r1 = side * (major ? 0.463 : 0.481), r2 = side * 0.492
+                let p1 = CGPoint(x: c + r1 * CGFloat(cos(a)), y: c + r1 * CGFloat(sin(a)))
+                let p2 = CGPoint(x: c + r2 * CGFloat(cos(a)), y: c + r2 * CGFloat(sin(a)))
+                if major {
+                    large.move(to: p1); large.addLine(to: p2)
+                } else {
+                    small.move(to: p1); small.addLine(to: p2)
+                }
+            }
+            ctx.stroke(small, with: .color(.white.opacity(0.12)), lineWidth: 0.55)
+            ctx.stroke(large, with: .color(accent.opacity(0.54)), style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
+        }
+    }
+}
+
+struct PanelReveal: ViewModifier {
+    let visible: Bool
+    let order: Int
+    let elaborate: Bool
+    func body(content: Content) -> some View {
+        let shown = visible || !elaborate
+        // Lead with the timer, then overlap supporting surfaces. Avoid a
+        // uniform stagger or delaying repeated interactions.
+        let delays = [0.0, 0.025, 0.060, 0.095, 0.125]
+        let travel = [5.0, 12.0, 8.0, 6.0, 4.0]
+        let i = min(max(order,0),delays.count-1)
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : travel[i])
+            .scaleEffect(shown ? 1 : 0.99, anchor: .top)
+            .animation(elaborate ? .spring(response: 0.40, dampingFraction: 1.0)
+                .delay(delays[i]) : nil, value: shown)
+    }
+}
+
+struct PolishedTimerButtonLabel: View {
+    let running: Bool
+    let elaborate: Bool
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: running ? "pause.fill" : "play.fill")
+                .contentTransition(elaborate ? .symbolEffect(.replace) : .identity)
+            Text(running ? "暂停" : "开始")
+                .contentTransition(.opacity)
+        }
+        .animation(elaborate ? .spring(response:0.24,dampingFraction:1.0) : nil,value:running)
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel(running ? "暂停" : "开始")
+    }
+}
