@@ -151,6 +151,26 @@ import Foundation
         assertEqual(musicProgress.seekTime(fraction: .nan), nil, "invalid seek rejected")
         assertEqual(PlaybackProgress(current: 150, duration: 120)?.fraction, 1, "progress clamp")
         assertEqual(PlaybackProgress.label(125), "02:05", "music duration format")
-        print("FocusSession, SleepTimer, StudyTask and Music playback checks passed")
+        var running = FocusSession()
+        running.start(at: midnight)
+        let localTask = StudyTask(title: "物理作业")
+        let backup = StudyBackup(session: running, tasks: [localTask], dailyGoalMinutes: 120, at: midnight.addingTimeInterval(45))
+        assertEqual(running.isRunning, true, "export snapshot does not pause live timer")
+        assertEqual(backup.session.isRunning, false, "import snapshot cannot run")
+        assertEqual(backup.session.displaySeconds(at: midnight.addingTimeInterval(1000)), 1455, "backup records exact elapsed")
+        let restoredBackup = try StudyBackup.decode(backup.encoded())
+        assertEqual(restoredBackup, backup, "local backup roundtrip")
+        let csv = String(decoding: backup.studyCSV(now: midnight.addingTimeInterval(60), calendar: calendar), as: UTF8.self)
+        assertEqual(csv.contains("专注分钟"), true, "CSV header")
+        assertEqual(csv.contains("0.75"), true, "CSV actual study minutes")
+        let duplicate = StudyBackup(session: running, tasks: [localTask,localTask], dailyGoalMinutes: 120, at: midnight)
+        do { _ = try StudyBackup.decode(duplicate.encoded()); fatalError("duplicate task IDs accepted") }
+        catch StudyBackup.BackupError.invalid {}
+        var future = backup; future.schemaVersion = 99
+        do { _ = try StudyBackup.decode(future.encoded()); fatalError("future backup accepted") }
+        catch StudyBackup.BackupError.unsupported {}
+        do { _ = try StudyBackup.decode(Data("{".utf8)); fatalError("corrupt backup accepted") }
+        catch StudyBackup.BackupError.invalid {}
+        print("FocusSession, SleepTimer, StudyTask, Music playback and backup checks passed")
     }
 }

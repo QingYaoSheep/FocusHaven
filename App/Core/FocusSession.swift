@@ -64,6 +64,22 @@ struct FocusSession: Codable, Equatable {
 
     var isStudyPhase: Bool { mode != .pomodoro || phase == .focus }
 
+    var isValidForBackup: Bool {
+        guard (1...180).contains(focusMinutes), (1...60).contains(breakMinutes), (1...240).contains(countdownMinutes),
+              (1...120).contains(rules.longBreakMinutes), (2...12).contains(rules.roundsPerLongBreak),
+              elapsed.isFinite, elapsed >= 0, elapsed <= 366 * 86400,
+              completedFocusSessions >= 0, completedFocusSessions < 1000000,
+              (cycleCompletions ?? 0) >= 0,
+              (cycleCompletions ?? 0) <= rules.roundsPerLongBreak,
+              (startedAt?.timeIntervalSinceReferenceDate.isFinite ?? true),
+              (history?.count ?? 0) <= 100000,
+              (completedDates?.count ?? 0) <= 100000 else { return false }
+        return (history ?? []).allSatisfy {
+            $0.start.timeIntervalSinceReferenceDate.isFinite && $0.end.timeIntervalSinceReferenceDate.isFinite &&
+            $0.end > $0.start && $0.end.timeIntervalSince($0.start) <= 366 * 86400
+        } && (completedDates ?? []).allSatisfy { $0.timeIntervalSinceReferenceDate.isFinite }
+    }
+
     private func activeRecord(at now: Date) -> FocusRecord? {
         guard isStudyPhase, let start = startedAt else { return nil }
         let end = mode == .stopwatch ? now : min(now, start.addingTimeInterval(max(0, duration - elapsed)))

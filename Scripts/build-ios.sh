@@ -9,7 +9,7 @@ fi
 sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
 [[ "$sdk" == 27.* || "$sdk" == 27 ]] || { echo "ERROR: iOS 27 SDK required (found $sdk)" >&2; exit 1; }
 mkdir -p build
-swiftc -swift-version 5 App/Core/FocusSession.swift App/Core/SleepTimer.swift App/Core/PlaybackProgress.swift Tests/FocusSessionChecks.swift -o build/FocusSessionChecks
+swiftc -swift-version 5 App/Core/FocusSession.swift App/Core/SleepTimer.swift App/Core/PlaybackProgress.swift App/Core/StudyBackup.swift Tests/FocusSessionChecks.swift -o build/FocusSessionChecks
 build/FocusSessionChecks
 xcodebuild -project FocusHaven.xcodeproj -scheme FocusHaven -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData \

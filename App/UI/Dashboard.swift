@@ -476,6 +476,9 @@ struct TimerSettings: View {
                     }
                     if let notificationState { Text(notificationState).font(.caption) }
                 }
+                Section("数据管理") {
+                    NavigationLink("学习数据备份与导出") { DataToolsView(store: store) }
+                }
                 Section { Text("保存时会重置当前计时。").font(.caption).foregroundStyle(.secondary) }
             }.navigationTitle("计时设置")
                 .navigationBarTitleDisplayMode(.inline)

@@ -78,6 +78,15 @@ import UserNotifications
     func clearCompleted(identifiers: Set<UUID>) {
         tasks.removeAll { $0.isDone && identifiers.contains($0.id) }
     }
+    func restoreBackup(_ backup: StudyBackup) {
+        // User explicitly confirms this replacement in DataToolsView.
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+        session = backup.session
+        tasks = backup.tasks
+        defaults.set(backup.dailyGoalMinutes, forKey: "focus.dailyGoalMinutes")
+        if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
+        completionMessage = nil
+    }
     func visibleTasks(_ filter: TaskFilter, now: Date = .now) -> [StudyTask] {
         tasks.filter { filter.includes($0, on: now) }
     }
