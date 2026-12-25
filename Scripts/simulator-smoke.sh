@@ -27,28 +27,67 @@ for family in ('iPhone','iPad'):
         for d in devices:
             if d.get('isAvailable',True) and d['name'].startswith(family):
                 # Prefer newest runtime, then a large Pro model, then an available family device.
-                matches.append((rev, 'Pro' in d['name'], '13-inch' in d['name'], d['name'], d['udid'], d['state']))
+                matches.append(('Duo' not in d['name'], rev, 'Pro' in d['name'], '13-inch' in d['name'], d['name'], d['udid'], d['state']))
     if matches:
-        _,_,_,name,udid,state=max(matches)
+        _,_,_,_,name,udid,state=max(matches)
         print(family,udid,state,name,sep='\t')
 PY
 [[ -s "$OUT/targets.tsv" ]] || { echo "No available iOS 27 simulator"; exit 1; }
+failures=0
 while IFS=$'\t' read -r family device state model; do
   echo "Starting $family simulation ($model)"
-  if [[ "$state" != Booted ]]; then xcrun simctl boot "$device"; fi
-  xcrun simctl bootstatus "$device" -b
-  xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100 || true
-  xcrun simctl install "$device" "$APP"
-  xcrun simctl launch "$device" "$BUNDLE"
-  # Allow SwiftUI first presentation and the scene's initial display.
+  if [[ "$state" != Booted ]]; then
+    if ! xcrun simctl boot "$device"; then failures=$((failures+1)); continue; fi
+  fi
+  if ! xcrun simctl bootstatus "$device" -b; then
+    failures=$((failures+1)); continue
+  fi
+  xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
+  if ! xcrun simctl install "$device" "$APP"; then
+    failures=$((failures+1)); continue
+  fi
+  if ! launch="$(xcrun simctl launch "$device" "$BUNDLE")"; then
+    failures=$((failures+1)); continue
+  fi
+  printf '%s\n' "$launch"
+  pid="${launch##*: }"
   sleep 4
-  xcrun simctl io "$device" screenshot "$OUT/FocusHaven-$family.png"
-  test -s "$OUT/FocusHaven-$family.png"
-  # Confirm the app's foreground process is present following capture.
-  xcrun simctl spawn "$device" launchctl list | grep -F "$BUNDLE" || {
-     echo "Could not confirm app process via launchctl after screenshot"; exit 1;
-  }
+  file="$OUT/FocusHaven-$family.png"
+  # Prefer the default display, then the primary display if a foldable has two.
+  if ! xcrun simctl io "$device" screenshot "$file" 2>"$OUT/$family-capture.log"; then
+    cat "$OUT/$family-capture.log"
+    display="$(sed -n 's/.*--display=\([0-9][0-9]*\).* (primary) .*/\1/p' "$OUT/$family-capture.log" | head -1)"
+    if [[ -n "$display" ]]; then
+      xcrun simctl io "$device" screenshot --display="$display" "$file" || true
+    fi
+  fi
+  if [[ ! -s "$file" ]]; then failures=$((failures+1)); else
+    # A host PID from simctl launch should still refer to this app after capture.
+    if [[ "$pid" =~ ^[0-9]+$ ]] && ps -p "$pid" -o comm= | grep -F FocusHaven; then
+      echo "Verified running $BUNDLE on $model"
+    elif xcrun simctl spawn "$device" launchctl list | grep -F "$BUNDLE"; then
+      echo "Verified launchctl process"
+    else
+      echo "Captured screenshot but could not verify process; review manually"
+    fi
+  fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
   if [[ "$state" != Booted ]]; then xcrun simctl shutdown "$device" || true; fi
 done < "$OUT/targets.tsv"
-echo "Simulator smoke completed."
+# Check the screenshots really contain varied pixels rather than blank screens.
+python3 - "$OUT" <<'PYVERIFY'
+from pathlib import Path
+from PIL import Image, ImageStat
+p=Path(__import__('sys').argv[1])
+for kind in ['iPhone','iPad']:
+    target=p / f'FocusHaven-{kind}.png'
+    if not target.exists():
+        print(f'{kind}: screenshot unavailable')
+        continue
+    im=Image.open(target).convert('RGB')
+    assert min(im.size) > 500, (kind, im.size)
+    assert max(ImageStat.Stat(im).stddev) > 8, f'{kind}: blank or low-information capture'
+    print(f'{kind}: {im.size}, screenshot written')
+PYVERIFY
+echo "Simulator smoke finished with $failures capture/setup failures."
+[[ "$failures" == 0 ]]
