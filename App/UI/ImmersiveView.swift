@@ -72,8 +72,15 @@ struct ImmersiveView: View {
                             Image(systemName: "speaker.wave.3.fill").font(.caption)
                         }.foregroundStyle(.secondary).frame(maxWidth: 280).padding(.vertical, 8)
                     }
+                    SleepTimerControl(sound: sound, scene: scene)
                     Text("静屿 · 深呼吸").font(.caption).foregroundStyle(.secondary)
                 }.padding(.horizontal, 24).padding(.vertical, 20)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                store.tick()
+                try? await Task.sleep(for: .milliseconds(250))
             }
         }
         .alert("环境音", isPresented: Binding(get: { sound.errorMessage != nil }, set: { if !$0 { sound.errorMessage = nil } })) {

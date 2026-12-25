@@ -45,6 +45,15 @@ for ch in range(2):
     envelope = .66 + .20*np.sin(2*np.pi*t/SECONDS*2 + ch*.35) + .12*np.sin(2*np.pi*t/SECONDS*5+.6)
     snow.append(base*envelope + .018*band(70,1100,-.35))
 wav('snowwind',snow)
+# Slow surf swells, original stereo noise shaped over continuous circular cycles.
+surf_base = .064*band(35,1400,-.35)
+surf_air = .025*band(300,4600,-.15)
+ocean = []
+for ch in range(2):
+    swell = .23 + .77*(.5+.5*np.sin(2*np.pi*t/SECONDS*3 + ch*.12))**2
+    foam = (.5 + .5*np.sin(2*np.pi*t/SECONDS*3 - .9))**3
+    ocean.append(surf_base * swell + (surf_air + .035*band(450,3600)) * foam + .012*band(40,230))
+wav('oceanwaves',ocean)
 # Minimal icon: circular clock orbit and an illustrated water droplet.
 size = 2048
 im = Image.new('RGB',(size,size))

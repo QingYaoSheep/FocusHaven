@@ -13,7 +13,7 @@ all_ids=set(re.findall(r'\b[0-9A-F]{24}\b',project))
 assert all_ids == ids, f'Unresolved project refs {all_ids-ids}'
 for source in (root/'App').rglob('*.swift'):
     assert f'path = "{source.relative_to(root).as_posix()}";' in project, f'missing {source}'
-for asset in ('App/Resources/Assets.xcassets','App/Resources/rainforest.wav','App/Resources/snowwind.wav','App/Info.plist'):
+for asset in ('App/Resources/Assets.xcassets','App/Resources/rainforest.wav','App/Resources/snowwind.wav','App/Resources/oceanwaves.wav','App/Info.plist'):
     assert (root/asset).exists() and f'path = "{asset}";' in project
 scheme=ET.parse(root/'FocusHaven.xcodeproj/xcshareddata/xcschemes/FocusHaven.xcscheme')
 for ref in scheme.getroot().iter('BuildableReference'):
@@ -38,4 +38,4 @@ workflow=yaml.load((root/'.github/workflows/ios.yml').read_text(),Loader=yaml.Ba
 assert workflow['jobs']['build']['runs-on']=='xcode-27'
 assert 'workflow_dispatch' in workflow['on']
 subprocess.run(['bash','-n',str(root/'Scripts/build-ios.sh')],check=True)
-print(f'PASS: {len(ids)} project objects, source & asset references, plist, scheme, icon, both audio files, CI workflow and shell syntax.')
+print(f'PASS: {len(ids)} project objects, source & asset references, plist, scheme, icon, all audio files, CI workflow and shell syntax.')

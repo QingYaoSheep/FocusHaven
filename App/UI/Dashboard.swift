@@ -167,8 +167,8 @@ struct Dashboard: View {
                             Image(systemName: item.symbol)
                             Text(item.title).font(.subheadline.weight(.medium))
                             Spacer(minLength: 0)
-                            if scene == item { Image(systemName: "checkmark").font(.caption.bold()) }
-                        }.padding(.horizontal, 13).padding(.vertical, 13)
+
+                        }.padding(.horizontal, 10).padding(.vertical, 13)
                             .background(scene == item ? item.accent.opacity(0.17) : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 17))
                             .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(scene == item ? item.accent.opacity(0.4) : .clear, lineWidth: 1))
                     }.buttonStyle(.plain).accessibilityAddTraits(scene == item ? .isSelected : [])
@@ -178,6 +178,11 @@ struct Dashboard: View {
                 Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
                 Slider(value: $sound.volume, in: 0...1).tint(scene.accent).accessibilityLabel("环境音音量")
                 Text("\(Int(sound.volume * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            HStack {
+                SleepTimerControl(sound: sound, scene: scene)
+                Spacer()
+                Text("环境音到时渐弱停止").font(.caption2).foregroundStyle(.secondary)
             }
         }.padding(19).modifier(Panel())
     }

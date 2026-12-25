@@ -8,7 +8,7 @@ def q(s): return '"' + s.replace('"', '\\"') + '"'
 objects = []
 def obj(id, body): objects.append(f'\t\t{id} = {{ {body} }};')
 sources = sorted(p.relative_to(root).as_posix() for p in (root/'App').rglob('*.swift'))
-resources = ['App/Resources/Assets.xcassets', 'App/Resources/rainforest.wav', 'App/Resources/snowwind.wav']
+resources = ['App/Resources/Assets.xcassets', 'App/Resources/rainforest.wav', 'App/Resources/snowwind.wav', 'App/Resources/oceanwaves.wav']
 project, target, main, products, app = [uid(s) for s in ('project','target','main','products','app')]
 srcphase, resphase, framework = [uid(s) for s in ('sources','resources','frameworks')]
 refs, source_builds, resource_builds = [], [], []
@@ -45,7 +45,7 @@ for name in ('Debug','Release'):
     target_cfgs.append(config(name,'target',{
         'PRODUCT_NAME':'"$(TARGET_NAME)"',
         'PRODUCT_BUNDLE_IDENTIFIER':'com.focushaven.study',
-        'MARKETING_VERSION':'0.2.0','CURRENT_PROJECT_VERSION':'2',
+        'MARKETING_VERSION':'0.3.0','CURRENT_PROJECT_VERSION':'3',
         'TARGETED_DEVICE_FAMILY':q('1,2'),'SUPPORTED_PLATFORMS':q('iphoneos iphonesimulator'),
         'INFOPLIST_FILE':'App/Info.plist','GENERATE_INFOPLIST_FILE':'NO',
         'ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','CODE_SIGN_STYLE':'Automatic',

@@ -14,6 +14,9 @@ struct SceneBackdrop: View {
                 let w = size.width, h = size.height
                 let glow = CGRect(x: w * 0.04, y: -h * 0.16, width: w * 0.82, height: h * 0.72)
                 context.fill(Path(ellipseIn: glow), with: .radialGradient(Gradient(colors: [scene.accent.opacity(0.28), .clear]), center: CGPoint(x: glow.midX, y: glow.midY), startRadius: 0, endRadius: max(w, h) * 0.45))
+                if scene == .ocean {
+                    oceanHorizon(context, size: size)
+                } else {
                 for layer in 0..<3 {
                     let base = h * (0.69 + Double(layer) * 0.13)
                     let spacing = w / CGFloat(15 - layer * 3)
@@ -28,6 +31,7 @@ struct SceneBackdrop: View {
                         }
                     }
                 }
+                }
                 if scene == .snow {
                     // A warm cabin window silhouette frames the cold outdoors.
                     let frame = Color(red: 0.12, green: 0.10, blue: 0.12)
@@ -40,6 +44,10 @@ struct SceneBackdrop: View {
                 Canvas { ctx, size in
                     let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
                     let w = size.width, h = size.height
+                    if scene == .ocean {
+                        oceanRipples(ctx, size: size, time: time)
+                        return
+                    }
                     let count = scene == .rain ? 123 : 94
                     for i in 0..<count {
                         let speed = scene == .rain ? 0.45 + unit(i * 7 + 5) * 0.63 : 0.04 + unit(i * 7 + 5) * 0.14
@@ -66,8 +74,58 @@ struct SceneBackdrop: View {
         .allowsHitTesting(false)
     }
     private var palette: [Color] {
-        scene == .rain ? [Color(red: 0.13, green: 0.30, blue: 0.30), Color(red: 0.08, green: 0.20, blue: 0.19), Color(red: 0.015, green: 0.06, blue: 0.08)] :
-        [Color(red: 0.25, green: 0.31, blue: 0.44), Color(red: 0.13, green: 0.20, blue: 0.36), Color(red: 0.065, green: 0.08, blue: 0.17)]
+        switch scene {
+        case .rain: [Color(red: 0.13, green: 0.30, blue: 0.30), Color(red: 0.08, green: 0.20, blue: 0.19), Color(red: 0.015, green: 0.06, blue: 0.08)]
+        case .snow: [Color(red: 0.25, green: 0.31, blue: 0.44), Color(red: 0.13, green: 0.20, blue: 0.36), Color(red: 0.065, green: 0.08, blue: 0.17)]
+        case .ocean: [Color(red: 0.09, green: 0.15, blue: 0.27), Color(red: 0.14, green: 0.25, blue: 0.39), Color(red: 0.025, green: 0.09, blue: 0.17)]
+        }
+    }
+    private func oceanHorizon(_ ctx: GraphicsContext, size: CGSize) {
+        let w = size.width, h = size.height
+        let center = CGPoint(x: w * 0.57, y: h * 0.23)
+        let radius = min(w, h) * 0.070
+        let moonRect = CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
+        let halo = moonRect.insetBy(dx: -radius * 3, dy: -radius * 3)
+        ctx.fill(Path(ellipseIn: halo), with: .radialGradient(Gradient(colors: [Color.blue.opacity(0.19), .clear]), center: center, startRadius: radius, endRadius: radius * 4))
+        ctx.fill(Path(ellipseIn: moonRect), with: .color(Color(red: 0.79, green: 0.88, blue: 0.96)))
+        for i in 0..<50 {
+            let x = unit(i * 43 + 7) * w, y = unit(i * 71 + 19) * h * 0.43
+            if hypot(x - center.x, y - center.y) > radius * 1.28 {
+                let r = 0.6 + unit(i * 17) * 1.3
+                ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: r, height: r)), with: .color(.white.opacity(0.10 + unit(i * 11) * 0.35)))
+            }
+        }
+        let sea = CGRect(x: 0, y: h * 0.48, width: w, height: h * 0.52)
+        ctx.fill(Path(sea), with: .linearGradient(Gradient(colors: [Color(red: 0.14, green: 0.27, blue: 0.38), Color(red: 0.025, green: 0.10, blue: 0.19)]), startPoint: CGPoint(x: 0, y: sea.minY), endPoint: CGPoint(x: 0, y: h)))
+        var ridge = Path()
+        ridge.move(to: CGPoint(x: 0, y: h * 0.48))
+        ridge.addLine(to: CGPoint(x: w, y: h * 0.48))
+        ctx.stroke(ridge, with: .color(.white.opacity(0.09)), lineWidth: 1)
+    }
+    private func oceanRipples(_ ctx: GraphicsContext, size: CGSize, time: TimeInterval) {
+        let w = size.width, h = size.height
+        for i in 0..<22 {
+            let depth = CGFloat(i) / 21
+            let lineY = h * (0.49 + 0.49 * depth * depth)
+            let amp = 0.7 + depth * 6
+            let phase = time * (0.45 + depth * 0.7) + Double(i) * 0.83
+            let alpha = 0.035 + Double(depth) * 0.10
+            var path = Path()
+            for j in 0...44 {
+                let x = w * CGFloat(j) / 44
+                let y = lineY + sin(Double(j) * 0.27 + phase) * amp + sin(Double(j) * 0.61 - phase * 0.55) * amp * 0.35
+                if j == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+            }
+            ctx.stroke(path, with: .color(scene.accent.opacity(alpha)), lineWidth: 0.5 + depth)
+            // Small broken reflections under the moon, widened toward foreground.
+            let shift = (unit(i * 23 + 3) - 0.5) * w * 0.14
+            let x = w * 0.57 + shift + sin(phase) * w * 0.018
+            let width = w * (0.008 + depth * 0.055)
+            var reflection = Path()
+            reflection.move(to: CGPoint(x: x - width / 2, y: lineY))
+            reflection.addLine(to: CGPoint(x: x + width / 2, y: lineY + sin(phase) * 1.5))
+            ctx.stroke(reflection, with: .color(.white.opacity(0.12 + (1 - depth) * 0.12)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+        }
     }
     private func unit(_ value: Int) -> Double {
         let x = sin(Double(value) * 12.9898 + 78.233) * 43758.5453

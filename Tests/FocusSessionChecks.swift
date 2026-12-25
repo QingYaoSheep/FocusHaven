@@ -65,6 +65,16 @@ import Foundation
         let legacy = try JSONDecoder().decode(FocusSession.self, from: legacyData)
         assertEqual(legacy.completedFocusSessions, stats.completedFocusSessions, "v0.1 migration retains total rounds")
         assertEqual(legacy.focusSeconds(on: midnight, asOf: midnight.addingTimeInterval(360), calendar: calendar), 0, "no invented historical data")
-        print("FocusSession checks passed")
+        var sleep = SleepTimerState()
+        assertEqual(sleep.gain(at: midnight), 1, "inactive sleep timer has full gain")
+        sleep.start(minutes: 1, at: midnight)
+        assertEqual(sleep.remaining(at: midnight.addingTimeInterval(15)), 45, "sleep deadline")
+        assertEqual(sleep.gain(at: midnight.addingTimeInterval(30)), 1, "fade starts thirty seconds before end")
+        assertEqual(sleep.gain(at: midnight.addingTimeInterval(45)), 0.5, "smooth fade midpoint")
+        assertEqual(sleep.isExpired(at: midnight.addingTimeInterval(60)), true, "sleep expires")
+        assertEqual(sleep.gain(at: midnight.addingTimeInterval(61)), 0, "silence after expiry")
+        sleep.cancel()
+        assertEqual(sleep.gain(at: midnight.addingTimeInterval(61)), 1, "cancelling resets gain")
+        print("FocusSession and SleepTimer checks passed")
     }
 }
