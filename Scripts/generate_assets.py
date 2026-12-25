@@ -9,6 +9,7 @@ RES = ROOT / 'App' / 'Resources'
 subprocess.run([sys.executable, str(ROOT / 'Scripts' / 'generate_audio_assets.py')],check=True)
 subprocess.run([sys.executable, str(ROOT / 'Scripts' / 'assemble_rain_video.py')],check=True)
 subprocess.run([sys.executable, str(ROOT / 'Scripts' / 'generate_photo_assets.py')],check=True)
+subprocess.run([sys.executable, str(ROOT / 'Scripts' / 'generate_scene_thumbnails.py')],check=True)
 # Minimal icon: circular clock orbit and an illustrated water droplet.
 size = 2048
 im = Image.new('RGB',(size,size))

@@ -25,6 +25,10 @@ struct ImmersiveView: View {
     #endif
     private var elaborateMotion:Bool { MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     @State private var showChrome = true
+    @State private var showSceneGallery=false
+    #if DEBUG
+    @State private var galleryPreviewStarted=false
+    #endif
 
     private var online: BilibiliVideoReference? {
         guard useBilibili, scene == .rain else { return nil }
@@ -64,6 +68,14 @@ struct ImmersiveView: View {
                 }
             }
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-scene-gallery"), !galleryPreviewStarted {
+                galleryPreviewStarted=true
+                Task { @MainActor in
+                    try? await Task.sleep(for:.seconds(2))
+                    guard !Task.isCancelled else { return }
+                    showSceneGallery=true
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-motion-showcase"), !showcaseStarted {
                 showcaseStarted=true
                 Task { @MainActor in
@@ -130,40 +142,27 @@ struct ImmersiveView: View {
             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1)
     }
     private var scenePicker: some View {
-        Menu {
-            Section("沉浸背景") {
-                ForEach(AmbientScene.allCases) { item in
-                    Button {
-                        selectScene(item)
-                    } label: {
-                        Label(item.title, systemImage: scene == item ? "checkmark" : item.symbol)
-                    }
-                }
-            }
-            Section("雨林视频来源") {
-                Button("真实动态雨林 · 离线", systemImage: "leaf") {
-                    photoScenes=true; bundledVideo=true; useBilibili=false; useRainVideo=false
-                    selectScene(.rain)
-                }
-                if RainVideoStorage.url(for: rainVideoFilename) != nil {
-                    Button("已导入本地视频", systemImage: "play.rectangle") {
-                        useBilibili=false;useRainVideo=true;selectScene(.rain)
-                    }
-                }
-                if BilibiliVideoReference(bilibiliURL) != nil {
-                    Button("已添加 B 站视频", systemImage: "link") {
-                        useRainVideo=false;useBilibili=true;selectScene(.rain)
-                    }
-                }
-            }
+        Button {
+            showSceneGallery=true
         } label: {
             HStack(spacing: 4) {
                 sceneTitle
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(scene.accent)
-            }.padding(.horizontal, 8).frame(minHeight: 42)
+                Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(scene.accent)
+            }.padding(.horizontal,8).frame(minHeight:44)
         }.buttonStyle(.plain)
             .accessibilityLabel("切换沉浸背景")
             .accessibilityValue(online == nil ? scene.title : "B 站雨声")
+            .popover(isPresented:$showSceneGallery,arrowEdge:.top) {
+                SceneGalleryPicker(selected:scene,online:online != nil,
+                    hasLocal:RainVideoStorage.url(for:rainVideoFilename) != nil,
+                    hasBilibili:BilibiliVideoReference(bilibiliURL) != nil,motion:elaborateMotion,
+                    select:selectScene,
+                    offlineRain:{photoScenes=true;bundledVideo=true;useBilibili=false;useRainVideo=false;selectScene(.rain)},
+                    localRain:{useBilibili=false;useRainVideo=true;selectScene(.rain)},
+                    bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)})
+                    .presentationCompactAdaptation(.sheet)
+                    .presentationDetents([.medium,.large])
+            }
     }
     private func selectScene(_ item: AmbientScene) {
         // Shared storage keeps the dashboard and cover in sync. Do not reset

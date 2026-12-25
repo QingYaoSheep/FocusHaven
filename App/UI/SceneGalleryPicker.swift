@@ -1,0 +1,132 @@
+import SwiftUI
+import UIKit
+
+/// Small, verified photographic stills. Loading previews never starts a video decoder.
+@MainActor private enum SceneThumbnailCache {
+    private static let cache: NSCache<NSString,UIImage> = {
+        let c=NSCache<NSString,UIImage>()
+        c.countLimit=6; c.totalCostLimit=4*1024*1024
+        return c
+    }()
+    static func image(_ scene: AmbientScene) -> UIImage? {
+        let key=scene.rawValue as NSString
+        if let cached=cache.object(forKey:key) { return cached }
+        guard let url=Bundle.main.url(forResource:"preview-\(scene.rawValue)",withExtension:"jpg"),
+              let image=UIImage(contentsOfFile:url.path) else { return nil }
+        cache.setObject(image,forKey:key,cost:480*288*4)
+        return image
+    }
+}
+
+struct SceneThumbnailTile: View {
+    let scene: AmbientScene
+    let selected: Bool
+    var compact = false
+    var motion = true
+    var selectionNamespace: Namespace.ID?
+    
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            GeometryReader { geometry in
+                let size=geometry.size
+                if let photo=SceneThumbnailCache.image(scene) {
+                    Image(uiImage:photo).resizable().scaledToFill()
+                        .frame(width:size.width,height:size.height).clipped()
+                } else {
+                    LinearGradient(colors:[scene.accent.opacity(0.40),.black],startPoint:.top,endPoint:.bottom)
+                }
+            }
+            LinearGradient(colors:[.black.opacity(compact ? 0.43 : 0.12),.clear,.black.opacity(0.82)],
+                           startPoint:.top,endPoint:.bottom)
+            HStack(spacing:compact ? 5:8) {
+                Image(systemName:scene.symbol)
+                Text(scene.title).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength:0)
+                if selected {
+                    Image(systemName:"checkmark.circle.fill")
+                        .font(compact ? .caption2:.subheadline.weight(.semibold))
+                        .foregroundStyle(scene.accent)
+                        .contentTransition(motion ? .symbolEffect(.replace):.identity)
+                }
+            }.font(compact ? .caption.weight(.semibold):.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(compact ? 8:12)
+        }
+        .frame(height:compact ? 52:106)
+        .clipShape(RoundedRectangle(cornerRadius:compact ? 16:20))
+        .overlay {
+            let shape=RoundedRectangle(cornerRadius:compact ? 16:20)
+            if selected {
+                if motion,let selectionNamespace {
+                    shape.strokeBorder(scene.accent.opacity(0.95),lineWidth:1.6)
+                        .matchedGeometryEffect(id:"scene-selection-border",in:selectionNamespace)
+                } else {
+                    shape.strokeBorder(scene.accent.opacity(0.95),lineWidth:1.6)
+                }
+            } else {
+                shape.strokeBorder(.white.opacity(0.12),lineWidth:0.8)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct SceneGalleryPicker: View {
+    let selected: AmbientScene
+    let online: Bool
+    let hasLocal: Bool
+    let hasBilibili: Bool
+    let motion: Bool
+    let select: (AmbientScene)->Void
+    let offlineRain: ()->Void
+    let localRain: ()->Void
+    let bilibiliRain: ()->Void
+    @Environment(\.dismiss) private var dismiss
+    @Namespace private var selectionGlass
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    Text("实拍场景 · 离线循环")
+                        .font(.caption).foregroundStyle(.secondary)
+                    GlassEffectContainer(spacing:10) {
+                        LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
+                            ForEach(AmbientScene.allCases) { scene in
+                                Button {
+                                    withAnimation(motion ? .spring(response:0.40,dampingFraction:1) : nil) { select(scene) }
+                                } label: {
+                                    SceneThumbnailTile(scene:scene,selected:selected==scene,motion:motion,
+                                                       selectionNamespace:selectionGlass)
+                                }.buttonStyle(.plain).accessibilityLabel(scene.title)
+                                    .accessibilityAddTraits(selected==scene ? .isSelected:[])
+                            }
+                        }
+                    }
+                    VStack(alignment:.leading,spacing:9) {
+                        Text("雨林视频来源").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Button { offlineRain() } label: {
+                            Label("真实动态雨林 · 离线",systemImage:"leaf")
+                                .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
+                        }.buttonStyle(.glass)
+                        if hasLocal {
+                            Button { localRain() } label: {
+                                Label("已导入的本地视频",systemImage:"play.rectangle")
+                                    .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
+                            }.buttonStyle(.glass)
+                        }
+                        if hasBilibili {
+                            Button { bilibiliRain() } label: {
+                                Label("已添加的 B 站视频",systemImage:"link")
+                                    .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
+                            }.buttonStyle(.glass)
+                        }
+                        Text(online ? "当前使用B站官方播放器。计时与助眠截止不变。" : "切换背景保留当前专注计时和助眠截止。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }.padding(16)
+            }.scrollIndicators(.hidden)
+                .navigationTitle("沉浸场景").navigationBarTitleDisplayMode(.inline)
+                .toolbar {ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
+        }.frame(idealWidth:460,idealHeight:550)
+    }
+}

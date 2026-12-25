@@ -1,0 +1,32 @@
+{
+  "preview-rain.jpg": {
+    "sha256": "d14dbfc1aa860572c7de25c8e52f5f7ddc3fa431b4ee5e05c5edec94a51c34ee",
+    "bytes": 40168,
+    "source_sha256": "44c28df8735049435b3b3e813bdced023c70b97f7da8b314ad2981c9593293a7"
+  },
+  "preview-window.jpg": {
+    "sha256": "53e2fe4a74b631bcbe44d2fc530e49d6eecff7f750f04ea869069aa613aafdb8",
+    "bytes": 47658,
+    "source_sha256": "1d71ea29c83791d12e07b46117222df994b43f20418d58208fb52dca45132762"
+  },
+  "preview-snow.jpg": {
+    "sha256": "b0461e2fe90e2ffe268516dac5c192fc2703a1f35b076cce5f271176a19929fa",
+    "bytes": 28806,
+    "source_sha256": "ae66870d8bf0750a1060c6a805a145f8240b3d5e03aad6287e6a384441dd00f4"
+  },
+  "preview-ocean.jpg": {
+    "sha256": "6ea1031955fca00ff29331cc5859ae107438fd8eec198de5304f9605a095f110",
+    "bytes": 12234,
+    "source_sha256": "c36fa16e9aba3c3ebed289dd16410b18196b618f6ee41ccc3d19a29d3e5b6831"
+  },
+  "preview-creek.jpg": {
+    "sha256": "cbace2bd4d894f524564354525c450c569b807730712683a17fd5e65403513f4",
+    "bytes": 70990,
+    "source_sha256": "693c56768926b4dbca5aef1dedc7096a7ffb485303beae12617c2d6a312d3a37"
+  },
+  "preview-fireplace.jpg": {
+    "sha256": "87fd9578f2b1716a20c9213648562f336ce04aed12a557b3499c119e69868c0d",
+    "bytes": 30264,
+    "source_sha256": "378880b26fdf31bf339bf102d2c1981007242fd15f26a335a61111a0b1e6a45d"
+  }
+}

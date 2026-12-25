@@ -85,7 +85,7 @@ struct NowPlayingBar: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }.buttonStyle(.plain).disabled(authorization != .authorized)
-                    .animation(cinematicMotion && !reduceMotion && !economyMotion ? .easeOut(duration:0.22):nil,value:entry?.id)
+                    .animation(cinematicMotion && !reduceMotion && !economyMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled ? .easeOut(duration:0.22):nil,value:entry?.id)
                     .accessibilityHint(authorization == .authorized ? "打开完整播放界面" : "")
                 if authorization == .authorized, entry != nil {
                     if !compact && !immersive {

@@ -99,8 +99,9 @@ while IFS=$'\t' read -r family device state model; do
     target="$OUT/FocusHaven-$family-immersive.png"
     immersive_args=(--preview-immersive)
     if [[ "$family" == iPhone && "${FOCUSHAVEN_SHOWCASE_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-motion-showcase); fi
+    if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-scene-gallery); fi
     if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${immersive_args[@]}")"; then
-      sleep 4
+      if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true ]]; then sleep 8; else sleep 4; fi
       if ! xcrun simctl io "$device" screenshot "$target"; then
         if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
       fi

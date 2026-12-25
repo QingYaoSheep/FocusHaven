@@ -403,27 +403,9 @@ struct Dashboard: View {
                         withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) { sceneKey = item.rawValue }
                         sound.changeScene(item)
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: item.symbol)
-                            Text(item.title).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
-                            Spacer(minLength: 0)
-
-                        }.padding(.horizontal, 10).padding(.vertical, 13)
-                            .background {
-                                ZStack {
-                                RoundedRectangle(cornerRadius:17).fill(.white.opacity(0.06))
-                                if scene == item {
-                                    if elaborateMotion {
-                                        RoundedRectangle(cornerRadius:17).fill(item.accent.opacity(0.20))
-                                            .matchedGeometryEffect(id:"active-scene",in:sceneGlass)
-                                    } else {
-                                        RoundedRectangle(cornerRadius:17).fill(item.accent.opacity(0.20))
-                                    }
-                                }
-                                }
-                            }
-                            .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(scene == item ? item.accent.opacity(0.4) : .clear, lineWidth: 1))
-                    }.buttonStyle(.plain).accessibilityAddTraits(scene == item ? .isSelected : [])
+                        SceneThumbnailTile(scene:item,selected:scene==item,compact:true,motion:elaborateMotion,
+                                           selectionNamespace:sceneGlass)
+                    }.buttonStyle(.plain).accessibilityLabel(item.title).accessibilityAddTraits(scene == item ? .isSelected : [])
                 }
             }
             if scene == .rain {
