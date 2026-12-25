@@ -168,4 +168,5 @@ struct CompletionHalo: View {
             .onChange(of:enabled) { _, value in
                 if !value {visible=false}
             }
+    }
 }
