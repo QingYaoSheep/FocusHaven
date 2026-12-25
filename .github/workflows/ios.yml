@@ -32,12 +32,13 @@ jobs:
           if-no-files-found: error
 
       - name: iOS 27 simulator smoke and real screenshots
+        if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[preview]') }}
         id: simulator
         continue-on-error: true
         timeout-minutes: 12
         run: bash Scripts/simulator-smoke.sh
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ always() && steps.simulator.outcome != 'skipped' }}
         with:
           name: FocusHaven-simulator-previews
           path: build/simulator-shots/

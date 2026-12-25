@@ -35,7 +35,7 @@ struct ImmersiveView: View {
                             if let task = store.selectedTask {
                                 Label(task.title, systemImage: "scope").font(.caption).foregroundStyle(scene.accent).lineLimit(1)
                             }
-                            Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻" : "放松一下") : store.session.mode.title)
+                            Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻" : store.session.phase.title) : store.session.mode.title)
                                 .font(.system(.headline, design: .rounded)).tracking(3).foregroundStyle(scene.accent)
                             Text(format(seconds))
                                 .font(.system(size: min(148, min(geometry.size.width * 0.22, geometry.size.height * 0.27)), weight: .ultraLight, design: .rounded))
@@ -75,14 +75,18 @@ struct ImmersiveView: View {
                             Image(systemName: "speaker.wave.3.fill").font(.caption)
                         }.foregroundStyle(.secondary).frame(maxWidth: 280).padding(.vertical, 8)
                     }
+                    if store.session.mode == .pomodoro && store.session.phase != .focus {
+                        Button("跳过休息") { store.skipRest() }.font(.caption).foregroundStyle(scene.accent)
+                    }
                     SleepTimerControl(sound: sound, scene: scene)
                     Text("静屿 · 深呼吸").font(.caption).foregroundStyle(.secondary)
                 }.padding(.horizontal, 24).padding(.vertical, 20)
             }
         }
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             while !Task.isCancelled {
-                store.tick()
+                store.tick(allowAutoAdvance: true)
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }

@@ -45,7 +45,7 @@ for name in ('Debug','Release'):
     target_cfgs.append(config(name,'target',{
         'PRODUCT_NAME':'"$(TARGET_NAME)"',
         'PRODUCT_BUNDLE_IDENTIFIER':'com.focushaven.study',
-        'MARKETING_VERSION':'0.7.0','CURRENT_PROJECT_VERSION':'7',
+        'MARKETING_VERSION':'0.8.0','CURRENT_PROJECT_VERSION':'8',
         'TARGETED_DEVICE_FAMILY':q('1,2'),'SUPPORTED_PLATFORMS':q('iphoneos iphonesimulator'),
         'INFOPLIST_FILE':'App/Info.plist','GENERATE_INFOPLIST_FILE':'NO',
         'ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','CODE_SIGN_STYLE':'Automatic',

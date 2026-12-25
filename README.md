@@ -1,11 +1,11 @@
-# 静屿 · Focus Haven (v0.7.0)
+# 静屿 · Focus Haven (v0.8.0)
 
 面向高中生的 iOS 27 / iPadOS 27 原生沉浸式学习和休息空间。本工程持续迭代，名称与视觉方向均可后续调整。
 
 ## 已实现的源码
 - SwiftUI 自适应首页：iPad/宽屏双栏，手机紧凑纵向滚动，独立底部音乐栏不覆盖内容。可调卡片雾化透明感并尊重系统增强对比度。
 - 雨林、雪夜、夜海三种绘制场景；原生 2.5D 雨林五层景深，叶片摇摆、雾气、积水涟漪与三层雨滴，30 fps Canvas，低电量自动降至 15 fps，尊重“减弱动态效果”设置；原创立体声雨声/风声，音量可调，支持本地循环、场景切换交叉淡化与 Apple Music 混音。雨林中可以切换渲染雨量，或从设备「文件」导入 MP4/MOV/M4V（≤300 MB）作为静音循环背景；只复制选中的视频到本地 App 沙盒，不上传。助眠定时独立于学习计时，最后 30 秒渐弱并停止环境音。
-- 番茄钟（默认 25/5 分钟）、自定义倒计时、正计时；暂停、继续、重置、日期差计时、跨休眠恢复、本地通知授权。
+- 番茄钟（默认 25 分钟专注、5 分钟短休、每 4 轮 15 分钟长休）、自定义倒计时、正计时；自定义长休与组轮数，前台自动衔接可选，支持跳过休息；暂停、继续、重置、日期差计时、跨休眠恢复、本地通知授权。
 - 学习计划：添加、打勾/划线、撤销完成、编辑、置顶、删除，按今日/未来/全部筛选；科目、重要标记、截止日期、备注与完成日期本地持久化。可将一项任务设为当前专注，切换任务不会重置计时，统计独立投入时间。
 - 每日专注目标、累计时长与七日专注图，按日期统计，自动排除休息时间；全屏沉浸模式。
 - MusicKit SystemMusicPlayer：授权之后展示当前歌曲/艺术家/封面及播放状态、播放/暂停与下一首；没有音乐时明确显示空状态，不伪造歌曲。
@@ -18,7 +18,7 @@
 4. 下载的源码 ZIP 包含环境声和 App 图标；Git 仓库内的二进制资源会在 CI 中自动生成。若从 Git 仓库本地构建，先运行 `python3 -m pip install -r Scripts/requirements-assets.txt` 后运行 `python3 Scripts/generate_assets.py`。
 
 ## GitHub Actions
-工作流 `.github/workflows/ios.yml` 使用 GitHub 官方 `xcode-27` runner，构建脚本硬性验证 Xcode 主版本为 27，且 SDK 为 iOS 27。先运行核心状态机测试，再编译 Release app，打包未签名 IPA。之后尝试 iOS 27 模拟器启动 smoke test 与真实 iPhone/iPad 屏幕截图，预览产物独立于 IPA，失败如实记录而非虚构截图。
+工作流 `.github/workflows/ios.yml` 使用 GitHub 官方 `xcode-27` runner，构建脚本硬性验证 Xcode 主版本为 27，且 SDK 为 iOS 27。先运行核心状态机测试，再编译 Release app，打包未签名 IPA。含 `[preview]` 的视觉变更提交或手动运行时，额外尝试 iOS 27 模拟器启动 smoke test 与真实 iPhone/iPad 屏幕截图，预览产物独立于 IPA，失败如实记录而非虚构截图。
 - 仓库为 QingYaoSheep/FocusHaven，私有。每次 main 分支版本提交自动构建；生成资源、验证 SDK、运行核心检查再打包。
 - IPA 产物为 unsigned，仅构建产物，不可直接安装，安装前必须合法签名。
 - 使用 Apple Developer 账号和相应签名能力后可打包签名版；不得把密钥或证书提交到仓库。
@@ -27,7 +27,7 @@
 - [Apple SystemMusicPlayer](https://developer.apple.com/documentation/musickit/systemmusicplayer)
 
 ## 验证状态
-当前本地开发环境为 Linux，无 Xcode/iOS SDK/Swift 编译器。v0.1 已通过 GitHub Actions 的 Xcode 27.1 / iOS 27.1 SDK 编译及核心检查并生成未签名 IPA；v0.2 至 v0.5 均已编译通过并完成交付；v0.6 已通过两台真实 iOS 27 模拟器启动和截图验证；v0.7 根据截图改进界面，继续验证。真机画面、MusicKit 授权与后台音频仍待设备验证。
+当前本地开发环境为 Linux，无 Xcode/iOS SDK/Swift 编译器。v0.1 已通过 GitHub Actions 的 Xcode 27.1 / iOS 27.1 SDK 编译及核心检查并生成未签名 IPA；v0.2 至 v0.5 均已编译通过并完成交付；v0.6 已通过两台真实 iOS 27 模拟器启动和截图验证；v0.7 也已验证真实运行截图；v0.8 继续验证完整番茄钟循环。真机画面、MusicKit 授权与后台音频仍待设备验证。
 
 ## 开发原则
 - 本地、无广告、核心功能无需联网；用户任务文本不传输给第三方。

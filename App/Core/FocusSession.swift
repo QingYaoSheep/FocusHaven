@@ -7,7 +7,18 @@ enum TimerMode: String, Codable, CaseIterable, Identifiable {
         switch self { case .pomodoro: "番茄钟"; case .countdown: "倒计时"; case .stopwatch: "正计时" }
     }
 }
-enum FocusPhase: String, Codable { case focus, rest }
+enum FocusPhase: String, Codable {
+    case focus, rest, longRest
+    var title: String {
+        switch self { case .focus: "专注"; case .rest: "短休息"; case .longRest: "长休息" }
+    }
+}
+
+struct PomodoroRules: Codable, Equatable {
+    var longBreakMinutes = 15
+    var roundsPerLongBreak = 4
+    var autoAdvance = false
+}
 
 struct FocusRecord: Codable, Equatable {
     let start: Date
@@ -41,6 +52,15 @@ struct FocusSession: Codable, Equatable {
     private(set) var history: [FocusRecord]?
     private(set) var completedDates: [Date]?
     private(set) var selectedTaskID: UUID?
+    private(set) var pomodoroRules: PomodoroRules?
+    private(set) var cycleCompletions: Int?
+
+    var rules: PomodoroRules { pomodoroRules ?? PomodoroRules() }
+    var cycleProgress: Int { phase == .longRest ? rules.roundsPerLongBreak : min(cycleCompletions ?? 0, rules.roundsPerLongBreak) }
+    var deadline: Date? {
+        guard mode != .stopwatch, let startedAt else { return nil }
+        return startedAt.addingTimeInterval(max(0, duration - elapsed))
+    }
 
     var isStudyPhase: Bool { mode != .pomodoro || phase == .focus }
 
@@ -95,9 +115,14 @@ struct FocusSession: Codable, Equatable {
     var isRunning: Bool { startedAt != nil }
     var duration: TimeInterval {
         switch mode {
-        case .pomodoro: Double(phase == .focus ? focusMinutes : breakMinutes) * 60
-        case .countdown: Double(countdownMinutes) * 60
-        case .stopwatch: 0
+        case .pomodoro:
+            switch phase {
+            case .focus: return Double(focusMinutes) * 60
+            case .rest: return Double(breakMinutes) * 60
+            case .longRest: return Double(rules.longBreakMinutes) * 60
+            }
+        case .countdown: return Double(countdownMinutes) * 60
+        case .stopwatch: return 0
         }
     }
     func elapsedAt(_ now: Date) -> TimeInterval {
@@ -141,6 +166,25 @@ struct FocusSession: Codable, Equatable {
         breakMinutes = min(max(rest, 1), 60)
         countdownMinutes = min(max(countdown, 1), 240)
     }
+    mutating func configurePomodoro(longBreak: Int, rounds: Int, autoAdvance: Bool) {
+        pomodoroRules = PomodoroRules(longBreakMinutes: min(max(longBreak, 1), 120), roundsPerLongBreak: min(max(rounds, 2), 12), autoAdvance: autoAdvance)
+        if let progress = cycleCompletions { cycleCompletions = min(progress, rules.roundsPerLongBreak - 1) }
+    }
+    mutating func skipRest(at now: Date = .now) {
+        guard mode == .pomodoro, phase != .focus else { return }
+        reset(at: now)
+        phase = .focus
+    }
+    /// Never fabricate a chain of unattended focus sessions after a long suspension.
+    @discardableResult mutating func advanceIfDue(at now: Date, inForeground: Bool) -> Bool {
+        let scheduledEnd = deadline
+        guard reconcile(at: now) else { return false }
+        if mode == .pomodoro, rules.autoAdvance, inForeground, let scheduledEnd,
+           now.timeIntervalSince(scheduledEnd) <= 3 {
+            start(at: now)
+        }
+        return true
+    }
     /// End a phase only once, even after a suspended app resumes.
     @discardableResult mutating func reconcile(at now: Date) -> Bool {
         guard isRunning, mode != .stopwatch, elapsedAt(now) >= duration else { return false }
@@ -153,9 +197,15 @@ struct FocusSession: Codable, Equatable {
                 var dates = completedDates ?? []
                 dates.append(finishedAt)
                 completedDates = dates.filter { $0 >= now.addingTimeInterval(-366 * 86400) }
-                phase = .rest
-            }
-            else { phase = .focus }
+                let count = (cycleCompletions ?? 0) + 1
+                if count >= rules.roundsPerLongBreak {
+                    phase = .longRest
+                    cycleCompletions = 0
+                } else {
+                    phase = .rest
+                    cycleCompletions = count
+                }
+            } else { phase = .focus }
             elapsed = 0
         } else {
             elapsed = duration

@@ -71,9 +71,10 @@ struct Dashboard: View {
                 }
             }
         }
-        .task {
+        .task(id: scenePhase == .active && !immersive) {
+            guard scenePhase == .active && !immersive else { return }
             while !Task.isCancelled {
-                store.tick()
+                store.tick(allowAutoAdvance: true)
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -135,10 +136,21 @@ struct Dashboard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("专注时间").font(.headline)
-                    Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注 · 一次只做一件事" : "休息 · 恢复能量") : store.session.mode.title).font(.caption).foregroundStyle(.secondary)
+                    Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注 · 一次只做一件事" : store.session.phase.title + " · 恢复能量") : store.session.mode.title).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Text("今日 \(store.session.completedRounds(on: .now)) 轮").font(.caption.monospacedDigit()).foregroundStyle(scene.accent)
+            }
+            if store.session.mode == .pomodoro {
+                HStack(spacing: 7) {
+                    ForEach(0..<store.session.rules.roundsPerLongBreak, id: \.self) { i in
+                        Capsule()
+                            .fill(i < store.session.cycleProgress ? scene.accent : Color.white.opacity(0.12))
+                            .frame(height: 3)
+                    }
+                    Text("\(store.session.cycleProgress)/\(store.session.rules.roundsPerLongBreak)")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }.accessibilityLabel("当前番茄组进度")
             }
             if let task = store.selectedTask {
                 HStack(spacing: 7) {
@@ -154,7 +166,8 @@ struct Dashboard: View {
                 ForEach(TimerMode.allCases) { mode in Text(mode.title).tag(mode) }
             }.pickerStyle(.segmented)
             if store.session.mode != .stopwatch {
-                let quick = store.session.mode == .pomodoro && store.session.phase == .rest ? [3, 5, 10, 15] : [15, 25, 45, 60]
+                let quick = store.session.mode == .pomodoro && store.session.phase != .focus ?
+                    (store.session.phase == .longRest ? [10, 15, 20, 30] : [3, 5, 10, 15]) : [15, 25, 45, 60]
                 HStack(spacing: 8) {
                     ForEach(quick, id: \.self) { minutes in
                         let selected = Int(store.session.duration / 60) == minutes
@@ -196,6 +209,9 @@ struct Dashboard: View {
             }
             if let completion = store.completionMessage {
                 Text(completion).font(.subheadline).foregroundStyle(scene.accent)
+            }
+            if store.session.mode == .pomodoro && store.session.phase != .focus {
+                Button("跳过休息") { store.skipRest() }.font(.caption).foregroundStyle(scene.accent)
             }
             GlassEffectContainer(spacing: 15) {
                 HStack(spacing: 15) {
@@ -417,6 +433,9 @@ struct TimerSettings: View {
     @State private var focus = 25
     @State private var rest = 5
     @State private var countdown = 45
+    @State private var longRest = 15
+    @State private var rounds = 4
+    @State private var autoAdvance = false
     @State private var notificationState: String?
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("appearance.panelFrost") private var panelFrost = 0.42
@@ -425,7 +444,11 @@ struct TimerSettings: View {
             Form {
                 Section("番茄钟") {
                     Stepper("专注 \(focus) 分钟", value: $focus, in: 1...180)
-                    Stepper("休息 \(rest) 分钟", value: $rest, in: 1...60)
+                    Stepper("短休息 \(rest) 分钟", value: $rest, in: 1...60)
+                    Stepper("长休息 \(longRest) 分钟", value: $longRest, in: 1...120)
+                    Stepper("每 \(rounds) 轮进入长休息", value: $rounds, in: 2...12)
+                    Toggle("前台自动衔接下一阶段", isOn: $autoAdvance)
+                    Text("仅在应用前台到点时自动开始；长期离开 App 时不会虚增专注记录。").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("倒计时") { Stepper("\(countdown) 分钟", value: $countdown, in: 1...240) }
                 Section("目标") { Stepper("每日专注 \(goalMinutes) 分钟", value: $goalMinutes, in: 15...480, step: 15) }
@@ -450,7 +473,11 @@ struct TimerSettings: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") { store.configure(focus: focus, rest: rest, countdown: countdown); dismiss() }
+                        Button("保存") {
+                            store.configure(focus: focus, rest: rest, countdown: countdown)
+                            store.configureRules(longBreak: longRest, rounds: rounds, autoAdvance: autoAdvance)
+                            dismiss()
+                        }
                     }
                 }
                 .onAppear {

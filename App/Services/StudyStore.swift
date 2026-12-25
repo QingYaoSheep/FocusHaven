@@ -66,13 +66,15 @@ import UserNotifications
     func visibleTasks(_ filter: TaskFilter, now: Date = .now) -> [StudyTask] {
         tasks.filter { filter.includes($0, on: now) }
     }
-    func tick(now: Date = .now) {
+    func tick(now: Date = .now, allowAutoAdvance: Bool = false) {
         var next = session
         let previousPhase = next.phase
-        if next.reconcile(at: now) {
+        if next.advanceIfDue(at: now, inForeground: allowAutoAdvance) {
             session = next
-            completionMessage = next.mode == .countdown ? "倒计时结束" : (previousPhase == .focus ? "专注完成，休息一下吧" : "休息结束，准备下一轮")
+            completionMessage = next.mode == .countdown ? "倒计时结束" :
+                (previousPhase == .focus ? (next.phase == .longRest ? "完成一组番茄钟，准备长休息" : "专注完成，休息一下吧") : "休息结束，准备下一轮")
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+            if next.isRunning { scheduleCurrentTimer(at: now) }
         }
     }
     func toggleTimer(now: Date = .now) {
@@ -83,11 +85,7 @@ import UserNotifications
         } else {
             completionMessage = nil
             session.start(at: now)
-            if session.mode != .stopwatch {
-                let seconds = max(1, session.duration - session.elapsedAt(now))
-                let title = session.mode == .pomodoro && session.phase == .focus ? "专注完成" : "计时结束"
-                scheduleNotification(seconds: seconds, title: title)
-            }
+            scheduleCurrentTimer(at: now)
         }
     }
     func resetTimer() {
@@ -106,6 +104,14 @@ import UserNotifications
         resetTimer()
         session.configure(focus: focus, rest: rest, countdown: countdown)
     }
+    func configureRules(longBreak: Int, rounds: Int, autoAdvance: Bool) {
+        session.configurePomodoro(longBreak: longBreak, rounds: rounds, autoAdvance: autoAdvance)
+    }
+    func skipRest() {
+        session.skipRest()
+        completionMessage = "已跳过休息，准备下一轮"
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["session-complete"])
+    }
     func applyPreset(minutes: Int) {
         guard !session.isRunning, session.mode != .stopwatch else { return }
         var focus = session.focusMinutes
@@ -113,8 +119,19 @@ import UserNotifications
         var countdown = session.countdownMinutes
         if session.mode == .countdown { countdown = minutes }
         else if session.phase == .focus { focus = minutes }
+        else if session.phase == .longRest {
+            resetTimer()
+            configureRules(longBreak: minutes, rounds: session.rules.roundsPerLongBreak, autoAdvance: session.rules.autoAdvance)
+            return
+        }
         else { rest = minutes }
         configure(focus: focus, rest: rest, countdown: countdown)
+    }
+    private func scheduleCurrentTimer(at now: Date) {
+        guard session.mode != .stopwatch, session.isRunning else { return }
+        let seconds = max(1, session.duration - session.elapsedAt(now))
+        let title = session.mode == .pomodoro && session.phase == .focus ? "专注完成" : "计时结束"
+        scheduleNotification(seconds: seconds, title: title)
     }
     private func scheduleNotification(seconds: TimeInterval, title: String) {
         let content = UNMutableNotificationContent()
