@@ -112,6 +112,12 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     var overrideScene: AmbientScene? { sourceSelection.independentKey.flatMap(AmbientScene.init(rawValue:)) }
     @ObservationIgnored private var requestedScene: AmbientScene?
     @ObservationIgnored private var playbackOutput:AmbientOutputIdentity?
+    // Only this anonymous category is visible; identity checks remain private
+    // and unchanged. No output name, UID or route history reaches the view.
+    private var observedOutputCategory:AmbientOutputCategory = .unknown
+    var outputPresentation:AmbientOutputPresentation {
+        .resolve(playing:isPlaying,awaitingResume:isAwaitingResume,output:observedOutputCategory)
+    }
     @ObservationIgnored private var interruptedPrimary:AmbientLoopBookmark?
     @ObservationIgnored private var interruptedSecondary:AmbientLoopBookmark?
     private(set) var isPlaying = false
@@ -281,12 +287,21 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             (player?.volume ?? 0)>0 && (layerPlayer?.volume ?? 0)>0 && hasPlaybackRequest
         if playing {log.notice("both layers playing")}
         else {log.error("mixed playback did not start with both expected nonzero-gain players")}
+        // This runs only in the existing actual playback fixture. Unknown is
+        // truthful when a simulator cannot report an output; never log IDs.
+        let actualCategory=anonymousOutputCategory(AVAudioSession.sharedInstance().currentRoute.outputs)
+        let displayMatches=playing && outputPresentation == .playing(actualCategory)
+        if displayMatches {log.notice("generic output presentation matches actual route during playback")}
+        else {log.error("generic output presentation did not match actual playing route")}
         stop()
         let stopped=player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil &&
             !hasPlaybackRequest && !sleepTimer.isActive
         if stopped {log.notice("both layers stopped")}
         else {log.error("mixed playback retained a player or playback intent")}
-        return playing && stopped
+        let displayCleared=stopped && outputPresentation == .silent && observedOutputCategory == .unknown
+        if displayCleared {log.notice("generic output presentation cleared after playback stopped")}
+        else {log.error("generic output presentation retained stale route after stop")}
+        return playing && stopped && displayMatches && displayCleared
     }
     #endif
     func toggle(scene: AmbientScene) {
@@ -317,10 +332,34 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         if sleepCompletedAt == nil { stop() }
         return false
     }
-    private func currentOutputIdentity()->AmbientOutputIdentity? {
-        let outputs=AVAudioSession.sharedInstance().currentRoute.outputs
+    private func outputIdentity(_ outputs:[AVAudioSessionPortDescription])->AmbientOutputIdentity? {
         guard outputs.allSatisfy({!$0.uid.isEmpty}) else {return nil}
         return AmbientOutputIdentity(ports:outputs.map {"\($0.portType.rawValue)|\($0.uid)"})
+    }
+    private func currentOutputIdentity()->AmbientOutputIdentity? {
+        outputIdentity(AVAudioSession.sharedInstance().currentRoute.outputs)
+    }
+    private func anonymousOutputCategory(_ outputs:[AVAudioSessionPortDescription])->AmbientOutputCategory {
+        // AVAudioSession.Port reports transport; it does not establish whether
+        // a Bluetooth/AirPlay/USB device is headphones or an external speaker.
+        .resolve(outputs.map { port -> AmbientOutputCategory in
+            switch port.portType {
+            case .headphones:return .wiredHeadphones
+            case .builtInSpeaker:return .builtInSpeaker
+            case .builtInReceiver:return .builtInReceiver
+            case .airPlay,.bluetoothA2DP,.bluetoothLE,.bluetoothHFP,.HDMI,.lineOut,.usbAudio,.carAudio,.displayPort:
+                return .externalDevice
+            default:return .unknown
+            }
+        })
+    }
+    /// Read once at actual player startup, route-change or foreground refresh.
+    /// Never set the system route, activate the session or broaden authorization.
+    private func observePlayingOutput(replacePlaybackIdentity:Bool) {
+        let outputs=AVAudioSession.sharedInstance().currentRoute.outputs
+        if replacePlaybackIdentity {playbackOutput=outputIdentity(outputs)}
+        let category=anonymousOutputCategory(outputs)
+        if observedOutputCategory != category {observedOutputCategory=category}
     }
 
     private func allowPlaybackContinuation(deadline:Date?,expectedOutput:AmbientOutputIdentity?)->Bool {
@@ -376,7 +415,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             retiringPlayer = player
             player = newPlayer
             requestedScene = scene
-            playbackOutput=currentOutputIdentity()
+            observePlayingOutput(replacePlaybackIdentity:true)
             isPlaying = true
             errorMessage = nil
             retiringPlayer?.setVolume(0, fadeDuration: 0.8)
@@ -445,6 +484,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         player?.stop(); player = nil
         layerPlayer?.stop();layerPlayer=nil;playingLayerScene=nil
         playbackOutput=nil
+        if observedOutputCategory != .unknown {observedOutputCategory = .unknown}
         isPlaying = false
     }
     func stop() {
@@ -515,9 +555,10 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         if reason == .oldDeviceUnavailable {
             tickSleep()
             if requestedScene != nil || isAwaitingResume {stop()}
-        } else if reason == .newDeviceAvailable,isPlaying,player?.isPlaying == true,!isAwaitingResume {
-            // Remember a newly connected output only during real active playback.
-            playbackOutput=currentOutputIdentity()
+        } else if isPlaying,player?.isPlaying == true,!isAwaitingResume {
+            // Existing safety policy remembers a new output only for the original
+            // new-device event. Other reasons refresh the anonymous display only.
+            observePlayingOutput(replacePlaybackIdentity:reason == .newDeviceAvailable)
         }
     }
     /// Media services may have recreated their audio objects; next explicit play makes a new player.
@@ -528,7 +569,10 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     }
     func refresh() {
         tickSleep()
-        if isPlaying && player?.isPlaying != true {stop()}
+        if isPlaying {
+            if player?.isPlaying != true {stop()}
+            else if !isAwaitingResume {observePlayingOutput(replacePlaybackIdentity:false)}
+        }
     }
     private func applyGain(fade: TimeInterval = 0.12) {
         let duration = SleepRoutine.normalizedFade(sleepFadeSeconds)

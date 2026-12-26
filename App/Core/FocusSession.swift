@@ -26,9 +26,22 @@ struct FocusResetIntent:Equatable {
     enum Protection:Equatable {case none,interval,route}
     private let original:FocusSession
     let protection:Protection
+    // Read-only evidence for the dialog at the instant it opens. It is not
+    // the amount later saved on confirmation and never becomes history.
+    let observedFocusSeconds:Int?
+    private let deadlineReachedAtOpen:Bool
 
-    init(session:FocusSession) {
+    init(session:FocusSession,at now:Date = .now) {
         original=session
+        deadlineReachedAtOpen=session.deadline.map { now >= $0 } ?? false
+        let elapsed=session.elapsedAt(now)
+        let observed=session.mode == .stopwatch ? elapsed:min(session.duration,elapsed)
+        // Only the current study segment can be described exactly. Never
+        // reconstruct a route total from planned stations or rest duration.
+        if session.isStudyPhase,!session.finishedCountdown,(session.isRunning || session.elapsed>0),
+           !deadlineReachedAtOpen,observed.isFinite,(0...Double(366*86400)).contains(observed) {
+            observedFocusSeconds=Int(observed.rounded(.down))
+        } else {observedFocusSeconds=nil}
         if let route=session.activeRoute,route.isValid,
            !session.finishedCountdown || !route.isLast {
             protection = .route
@@ -41,11 +54,34 @@ struct FocusResetIntent:Equatable {
     var requiresConfirmation:Bool {protection != .none}
     var title:String {protection == .route ? "结束当前旅途？":"重置本段计时？"}
     var actionTitle:String {protection == .route ? "结束旅途":"重置本段"}
+    private var observedFocusDescription:String {
+        guard let seconds=observedFocusSeconds else {return ""}
+        let hours=seconds/3600,minutes=(seconds%3600)/60,remainder=seconds%60
+        let duration=hours>0 ? "\(hours) 小时 \(minutes) 分 \(remainder) 秒":
+            (minutes>0 ? "\(minutes) 分 \(remainder) 秒":(seconds>0 ? "\(seconds) 秒":"不足 1 秒"))
+        return "打开确认时，本段已专注\(duration)。"
+    }
     var message:String {
-        if protection == .route {
-            return "未完成的站点将结束，已实际记录的专注时间会保留。取消后仍可暂停或继续。"
+        if deadlineReachedAtOpen {
+            return "本段已到预定截止时刻。会先处理实际到期，不会用旧确认覆盖已变化的进度。"
         }
-        return "本段计时将清零，已实际记录的专注时间会保留。取消后可继续原计时。"
+        let retained="确认时保留截至当时的实际专注记录"
+        if protection == .route {
+            if original.finishedCountdown {
+                return "本站已完成，已记录的实际专注时间会保留。结束旅途不会将余下站点视为完成。"
+            }
+            if !original.isStudyPhase {
+                return "当前正在停靠，停靠时间不计入专注。此前实际专注记录保留，余下站点不会视为完成。"
+            }
+            return observedFocusDescription + retained + "，未完成的站点不会视为抵达。"
+        }
+        if !original.isStudyPhase {
+            return "本段休息计时将清零，休息时间不计入专注；此前实际专注记录不变。"
+        }
+        if original.mode == .stopwatch {
+            return observedFocusDescription + retained + "，正计时没有预设抵达时刻。"
+        }
+        return observedFocusDescription + retained + "，提前结束不会视为自然完成。"
     }
     func permitsReset(current:FocusSession,confirmed:Bool)->Bool {
         current == original && (!requiresConfirmation || confirmed)

@@ -322,7 +322,8 @@ batch_capture() {
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     if [[ "$name" == protected-shortcut ]] &&
-       ! wait_for_marker "$category" "$pid" "live activity return kept actual focus sleep and audio unchanged" "$logpath" 50; then
+       { ! wait_for_marker "$category" "$pid" "live activity return kept actual focus sleep and audio unchanged" "$logpath" 50 ||
+         ! wait_for_marker "$category" "$pid" "inactive sleep workspace actual deadline signal mounted after focus return" "$logpath" 15; }; then
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
@@ -390,7 +391,7 @@ batch_capture() {
       done
     fi
     if [[ "$category" == MixerSmoke ]]; then
-      for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped"; do
+      for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
@@ -417,7 +418,8 @@ batch_capture() {
           "live activity return mounted sleep cover matches original exact snapshot" \
           "live activity return navigated to focus after any actual cover dismissal" \
           "live activity return focus stage actually mounted with clear presenter" \
-          "live activity return kept actual focus sleep and audio unchanged"; do
+          "live activity return kept actual focus sleep and audio unchanged" \
+          "inactive sleep workspace actual deadline signal mounted after focus return"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
@@ -508,7 +510,7 @@ while IFS=$'\t' read -r family device state model; do
       failures=$((failures+1))
     fi
     cat "$OUT/$family-mixer-smoke.log"
-    for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "mixer sheet verified playback and remains mounted"; do
+    for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped" "mixer sheet verified playback and remains mounted"; do
       if ! grep -F "FocusHaven[$pid:" "$OUT/$family-mixer-smoke.log" | grep -F "$marker"; then
         echo "Two-layer mounted playback not verified: $marker"
         failures=$((failures+1))

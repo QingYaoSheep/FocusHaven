@@ -57,6 +57,7 @@ struct SleepSetupPanel:View {
                 Image(systemName:"moon.fill").foregroundStyle(.secondary)
             }
             SleepWindDownSettings(sound:sound,accent:scene.accent)
+            AmbientOutputStatusLine(status:sound.outputPresentation)
             if let deadline=sound.sleepTimer.deadline {
                 SleepCancellationControl(sound:sound,deadline:deadline,accent:scene.accent)
             }

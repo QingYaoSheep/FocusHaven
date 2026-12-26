@@ -59,10 +59,12 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 let window=CGRect(x:CGFloat(layout.x),y:CGFloat(layout.y),width:CGFloat(layout.width),height:CGFloat(layout.height))
                 let radius=CGFloat(layout.cornerRadius)
                 ZStack {
-                    LinearGradient(colors:[Color(red:0.20,green:0.23,blue:0.27),
-                                           Color(red:0.105,green:0.14,blue:0.17),
-                                           Color(red:0.15,green:0.17,blue:0.20),
-                                           Color(red:0.045,green:0.055,blue:0.075)],
+                    // A graphite carriage wall rather than a flat black
+                    // border: warm-grey molded ceiling, cooler side and floor.
+                    LinearGradient(colors:[Color(red:0.38,green:0.37,blue:0.35),
+                                           Color(red:0.27,green:0.30,blue:0.32),
+                                           Color(red:0.20,green:0.24,blue:0.28),
+                                           Color(red:0.075,green:0.09,blue:0.12)],
                                    startPoint:.topLeading,endPoint:.bottomTrailing)
                     // Below the window: a soft-panel wall, floor shadow and
                     // sill. The movie or photo sees the actual aperture size.
@@ -99,107 +101,268 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         Path {p in p.move(to:a);p.addLine(to:b)}
     }
 
+    private func pigment(_ r:Double,_ g:Double,_ b:Double)->Color {
+        Color(red:r,green:g,blue:b)
+    }
+
+    /// All trim rings have the original clear aperture cut out. Different
+    /// return depths suggest a recessed molded railway window, not a
+    /// uniform phone bezel. No painted trim covers the source rectangle.
+    private func trim(_ outer:CGRect,_ outerRadius:CGFloat,around inner:CGRect,_ innerRadius:CGFloat)->Path {
+        var ring=rounded(outer,outerRadius)
+        ring.addPath(rounded(inner,innerRadius))
+        return ring
+    }
+
     private func cabin(_ ctx:GraphicsContext,size:CGSize,window:CGRect,radius:CGFloat,portrait:Bool) {
         let w=size.width,h=size.height
         guard w>0,h>0 else {return}
         let rim=max(5,min(22,min(w,h)*0.033))
-        let wallBottom=min(h,window.maxY+rim*1.8)
-        // Horizontal shell joins and a softly lit window shelf, with the
-        // cool exterior reflecting against a subtle warm interior light.
+        let wallBottom=min(h,window.maxY+rim*1.45)
         let lower=CGRect(x:0,y:wallBottom,width:w,height:max(0,h-wallBottom))
-        ctx.fill(Path(lower),with:.linearGradient(Gradient(colors:[Color(red:0.18,green:0.20,blue:0.22),
-            Color(red:0.105,green:0.12,blue:0.15),Color(red:0.04,green:0.06,blue:0.09)]),
-            startPoint:CGPoint(x:0,y:wallBottom),endPoint:CGPoint(x:0,y:h)))
-        let seamY=min(h-1,wallBottom+max(6,rim*1.2))
-        ctx.stroke(line(CGPoint(x:0,y:seamY),CGPoint(x:w,y:seamY+rim*0.20)),with:.color(.black.opacity(0.72)),lineWidth:2.4)
-        ctx.stroke(line(CGPoint(x:0,y:seamY-2),CGPoint(x:w,y:seamY+rim*0.20-2)),with:.color(.white.opacity(0.13)),lineWidth:0.9)
-        let topY=max(rim*0.35,window.minY-rim*2.5)
-        ctx.stroke(line(CGPoint(x:0,y:topY),CGPoint(x:w,y:topY)),with:.color(.black.opacity(0.38)),lineWidth:1.6)
-        let warmShelf=CGRect(x:window.minX-rim*0.6,y:window.maxY+rim*0.7,width:window.width+rim*1.2,height:rim*0.42)
-        ctx.fill(rounded(warmShelf,rim*0.2),with:.linearGradient(Gradient(colors:[.clear,
-            Color(red:0.79,green:0.60,blue:0.35).opacity(0.35),.clear]),
-            startPoint:CGPoint(x:warmShelf.minX,y:warmShelf.midY),endPoint:CGPoint(x:warmShelf.maxX,y:warmShelf.midY)))
-        // Recessed rectangular window, shadow gasket, bevel and narrow
-        // metallic inner edge. The continuous corners match the true aperture.
-        let outer=window.insetBy(dx:-rim*1.44,dy:-rim*1.44)
-        ctx.stroke(rounded(outer,radius+rim*1.44),with:.color(.black.opacity(0.26)),lineWidth:rim*1.20)
-        let bevel=window.insetBy(dx:-rim*0.88,dy:-rim*0.88)
-        ctx.stroke(rounded(bevel,radius+rim*0.88),with:.linearGradient(Gradient(colors:[
-            Color(red:0.40,green:0.43,blue:0.46),Color(red:0.18,green:0.23,blue:0.27),
-            Color(red:0.07,green:0.10,blue:0.13),Color(red:0.31,green:0.32,blue:0.35)]),
-            startPoint:CGPoint(x:bevel.minX,y:bevel.minY),endPoint:CGPoint(x:bevel.maxX,y:bevel.maxY)),lineWidth:rim*1.26)
-        let inner=window.insetBy(dx:-rim*0.24,dy:-rim*0.24)
-        ctx.stroke(rounded(inner,radius+rim*0.24),with:.color(Color(red:0.045,green:0.065,blue:0.08)),lineWidth:rim*0.47)
-        ctx.stroke(rounded(window,radius),with:.linearGradient(Gradient(colors:[
-            .white.opacity(0.20),Color(red:0.50,green:0.68,blue:0.72).opacity(0.07),.black.opacity(0.53)]),
-            startPoint:CGPoint(x:window.minX,y:window.minY),endPoint:CGPoint(x:window.maxX,y:window.maxY)),lineWidth:1.5)
+        ctx.fill(Path(lower),with:.linearGradient(Gradient(colors:[
+            pigment(0.32,0.31,0.29),pigment(0.21,0.24,0.26),pigment(0.075,0.095,0.13)]),
+            startPoint:CGPoint(x:0,y:wallBottom),endPoint:CGPoint(x:w*0.22,y:h)))
 
-        // Only the actual window receives mild static glass reflections.
-        // Keep rain visible; the bands are low-opacity and never animated.
+        // Stepped molding with a shallow, perspective-angled window shelf.
+        // The upper lip and lower face are separate surfaces, with a warm
+        // reflected edge rather than an ornamental luminous bar.
+        let sillTop=window.maxY+rim*0.13
+        let sillLip=min(h,window.maxY+rim*1.12)
+        let sillBottom=min(h,window.maxY+rim*1.65)
+        let lx=window.minX-rim*1.05,rx=window.maxX+rim*1.20
+        let sill=Path {p in
+            p.move(to:CGPoint(x:window.minX+radius*0.38,y:sillTop))
+            p.addQuadCurve(to:CGPoint(x:lx,y:sillLip),control:CGPoint(x:lx+rim*0.12,y:sillTop+rim*0.34))
+            p.addQuadCurve(to:CGPoint(x:rx,y:sillLip-rim*0.06),control:CGPoint(x:window.midX,y:sillLip+rim*0.20))
+            p.addQuadCurve(to:CGPoint(x:window.maxX-radius*0.40,y:sillTop),control:CGPoint(x:rx-rim*0.10,y:sillTop+rim*0.30))
+            p.closeSubpath()
+        }
+        let sillFace=Path {p in
+            p.move(to:CGPoint(x:lx,y:sillLip))
+            p.addQuadCurve(to:CGPoint(x:rx,y:sillLip-rim*0.06),control:CGPoint(x:window.midX,y:sillLip+rim*0.20))
+            p.addLine(to:CGPoint(x:rx-rim*0.16,y:sillBottom))
+            p.addQuadCurve(to:CGPoint(x:lx+rim*0.16,y:sillBottom),control:CGPoint(x:window.midX,y:sillBottom+rim*0.14))
+            p.closeSubpath()
+        }
+        let seamsY=min(h-1,wallBottom+max(5,rim*0.96))
+        let lowerJoin=Path {p in
+            p.move(to:CGPoint(x:0,y:seamsY))
+            p.addQuadCurve(to:CGPoint(x:w,y:seamsY+rim*0.18),control:CGPoint(x:w*0.62,y:seamsY+rim*0.30))
+        }
+        ctx.stroke(lowerJoin,with:.color(.black.opacity(0.45)),lineWidth:1.6)
+        ctx.stroke(lowerJoin.applying(CGAffineTransform(translationX:0,y:-1.4)),with:.color(.white.opacity(0.15)),lineWidth:0.7)
+        let upperY=max(1,window.minY-rim*1.57)
+        let upperJoin=Path {p in
+            p.move(to:CGPoint(x:0,y:upperY+rim*0.17))
+            p.addQuadCurve(to:CGPoint(x:w,y:upperY+rim*0.08),control:CGPoint(x:w*0.53,y:upperY-rim*0.25))
+        }
+        ctx.stroke(upperJoin,with:.color(.black.opacity(0.30)),lineWidth:1.1)
+
+        // The shell is shallow on the top, deeper at the right/bottom.
+        // The original glass aperture and mask are never enlarged or moved.
+        let outer=CGRect(x:window.minX-rim*1.10,y:window.minY-rim*0.76,
+                         width:window.width+rim*2.35,height:window.height+rim*2.02)
+        let reveal=CGRect(x:window.minX-rim*0.66,y:window.minY-rim*0.37,
+                          width:window.width+rim*1.46,height:window.height+rim*1.20)
+        let seal=window.insetBy(dx:-rim*0.13,dy:-rim*0.13)
+        let even=FillStyle(eoFill:true)
+        ctx.fill(trim(outer,radius+rim*0.83,around:reveal,radius+rim*0.48),with:.linearGradient(Gradient(colors:[
+            pigment(0.58,0.56,0.52),pigment(0.40,0.41,0.40),
+            pigment(0.24,0.28,0.31),pigment(0.40,0.39,0.36)]),
+            startPoint:CGPoint(x:outer.minX,y:outer.minY),endPoint:CGPoint(x:outer.maxX,y:outer.maxY)),style:even)
+        ctx.stroke(rounded(outer,radius+rim*0.83),with:.color(.black.opacity(0.30)),lineWidth:0.9)
+        ctx.fill(trim(reveal,radius+rim*0.48,around:seal,radius+rim*0.13),with:.linearGradient(Gradient(colors:[
+            pigment(0.29,0.31,0.32),pigment(0.19,0.24,0.26),
+            pigment(0.10,0.14,0.16),pigment(0.40,0.37,0.33)]),
+            startPoint:CGPoint(x:reveal.minX,y:reveal.minY),endPoint:CGPoint(x:reveal.maxX,y:reveal.maxY)),style:even)
+        ctx.stroke(rounded(reveal,radius+rim*0.48),with:.linearGradient(Gradient(colors:[
+            .white.opacity(0.27),.clear,.black.opacity(0.42)]),
+            startPoint:CGPoint(x:reveal.minX,y:reveal.minY),endPoint:CGPoint(x:reveal.maxX,y:reveal.maxY)),lineWidth:0.8)
+        ctx.fill(trim(seal,radius+rim*0.13,around:window,radius),with:.color(pigment(0.045,0.065,0.075)),style:even)
+        ctx.stroke(rounded(window,radius),with:.linearGradient(Gradient(colors:[
+            .white.opacity(0.24),pigment(0.44,0.60,0.62).opacity(0.04),.black.opacity(0.48)]),
+            startPoint:CGPoint(x:window.minX,y:window.minY),endPoint:CGPoint(x:window.maxX,y:window.maxY)),lineWidth:0.9)
+
+        ctx.fill(sillFace,with:.linearGradient(Gradient(colors:[pigment(0.30,0.28,0.25),pigment(0.13,0.15,0.18)]),
+            startPoint:CGPoint(x:0,y:sillLip),endPoint:CGPoint(x:0,y:sillBottom)))
+        ctx.fill(sill,with:.linearGradient(Gradient(colors:[
+            pigment(0.23,0.27,0.29),pigment(0.43,0.42,0.38),pigment(0.52,0.47,0.39),pigment(0.31,0.31,0.30)]),
+            startPoint:CGPoint(x:window.minX,y:sillTop),endPoint:CGPoint(x:window.maxX,y:sillLip)))
+        let sillEdge=Path {p in
+            p.move(to:CGPoint(x:lx,y:sillLip))
+            p.addQuadCurve(to:CGPoint(x:rx,y:sillLip-rim*0.06),control:CGPoint(x:window.midX,y:sillLip+rim*0.20))
+        }
+        ctx.stroke(sillEdge,with:.linearGradient(Gradient(colors:[.clear,pigment(0.77,0.66,0.48).opacity(0.44),.clear]),
+            startPoint:CGPoint(x:lx,y:sillLip),endPoint:CGPoint(x:rx,y:sillLip)),lineWidth:1.0)
+
+        // Faint curved glass reflections have no independent motion source.
+        // Exteriors remain from the actual single movie or photograph/weather.
         var glass=ctx
         glass.clip(to:rounded(window,radius))
-        var reflected=Path()
-        reflected.move(to:CGPoint(x:window.minX+window.width*0.06,y:window.minY))
-        reflected.addLine(to:CGPoint(x:window.minX+window.width*0.20,y:window.minY))
-        reflected.addLine(to:CGPoint(x:window.minX+window.width*0.58,y:window.maxY))
-        reflected.addLine(to:CGPoint(x:window.minX+window.width*0.50,y:window.maxY))
-        reflected.closeSubpath()
-        glass.fill(reflected,with:.linearGradient(Gradient(colors:[.white.opacity(0.075),.clear]),
+        let reflected=Path {p in
+            p.move(to:CGPoint(x:window.minX+window.width*0.06,y:window.minY))
+            p.addLine(to:CGPoint(x:window.minX+window.width*0.15,y:window.minY))
+            p.addQuadCurve(to:CGPoint(x:window.minX+window.width*0.56,y:window.maxY),
+                control:CGPoint(x:window.minX+window.width*0.28,y:window.midY))
+            p.addLine(to:CGPoint(x:window.minX+window.width*0.49,y:window.maxY))
+            p.addQuadCurve(to:CGPoint(x:window.minX+window.width*0.06,y:window.minY),
+                control:CGPoint(x:window.minX+window.width*0.22,y:window.midY))
+            p.closeSubpath()
+        }
+        glass.fill(reflected,with:.linearGradient(Gradient(colors:[pigment(0.82,0.86,0.84).opacity(0.075),.clear]),
             startPoint:CGPoint(x:window.minX,y:window.minY),endPoint:CGPoint(x:window.midX,y:window.maxY)))
-        let edgeReflection=CGRect(x:window.minX+rim*0.42,y:window.minY+radius,
-                                  width:rim*0.12,height:max(0,window.height-radius*2))
-        glass.fill(rounded(edgeReflection,rim*0.06),with:.color(.white.opacity(0.11)))
+        let edgeReflection=CGRect(x:window.minX+rim*0.37,y:window.minY+radius,
+                                  width:max(0.5,rim*0.08),height:max(0,window.height-radius*2))
+        glass.fill(rounded(edgeReflection,rim*0.06),with:.linearGradient(Gradient(colors:[.clear,.white.opacity(0.10),.clear]),
+            startPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.minY),endPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.maxY)))
         seat(ctx,size:size,window:window,portrait:portrait)
     }
 
-    /// A partially seen adjacent seat, darker side bolster, lightly textured
-    /// woven upholstery and a separate cloth headrest. Perspective is biased
-    /// toward the lower-right edge, away from the left route rail and clock.
+    /// A seat photographed from beside its left rear quarter: separate
+    /// molded shell, rounded cushion and side wing, woven fabric, soft cloth
+    /// headrest, piping and armrest. Static paths, no extra media or particles.
     private func seat(_ ctx:GraphicsContext,size:CGSize,window:CGRect,portrait:Bool) {
         let w=size.width,h=size.height
-        let sw=w*(portrait ? 0.31:0.25)
-        let sh=h*(portrait ? 0.39:0.52)
+        let sw=w*(portrait ? 0.31:0.25),sh=h*(portrait ? 0.39:0.52)
         let x=w-sw*0.75
-        let y=max(h*0.46,window.maxY-sh*0.36)
-        var back=Path()
-        back.move(to:CGPoint(x:x+sw*0.02,y:y+sh*0.30))
-        back.addQuadCurve(to:CGPoint(x:x+sw*0.16,y:y+sh*0.04),control:CGPoint(x:x-sw*0.02,y:y+sh*0.10))
-        back.addQuadCurve(to:CGPoint(x:x+sw*0.72,y:y),control:CGPoint(x:x+sw*0.43,y:y-sh*0.025))
-        back.addQuadCurve(to:CGPoint(x:x+sw*0.99,y:y+sh*0.23),control:CGPoint(x:x+sw*0.97,y:y+sh*0.03))
-        back.addLine(to:CGPoint(x:x+sw*1.12,y:y+sh*1.20))
-        back.addLine(to:CGPoint(x:x-sw*0.11,y:y+sh*1.20))
-        back.addQuadCurve(to:CGPoint(x:x+sw*0.02,y:y+sh*0.30),control:CGPoint(x:x-sw*0.04,y:y+sh*0.64))
-        back.closeSubpath()
-        ctx.fill(back,with:.linearGradient(Gradient(colors:[
-            Color(red:0.30,green:0.36,blue:0.43),Color(red:0.13,green:0.19,blue:0.26),
-            Color(red:0.07,green:0.11,blue:0.17),Color(red:0.035,green:0.055,blue:0.085)]),
-            startPoint:CGPoint(x:x,y:y),endPoint:CGPoint(x:x+sw,y:y+sh)))
-        ctx.stroke(back,with:.color(.black.opacity(0.48)),lineWidth:2)
-        var fabric=ctx
-        fabric.clip(to:back)
-        for i in 0..<24 {
-            let px=x-sw*0.14+CGFloat(i)*sw/21
-            fabric.stroke(line(CGPoint(x:px,y:y+sh*0.26),CGPoint(x:px-sw*0.16,y:y+sh)),
-                          with:.color(.white.opacity(i%3 == 0 ? 0.055:0.025)),lineWidth:0.65)
+        // Portrait weather proof samples stay above 0.431h, so the seat must
+        // never enter them. Landscape stays to the right of the main clock.
+        let y=max(h*0.46,window.maxY-sh*(portrait ? 0.40:0.44))
+        func pt(_ u:CGFloat,_ v:CGFloat)->CGPoint {CGPoint(x:x+sw*u,y:y+sh*v)}
+
+        let shell=Path {p in
+            p.move(to:pt(0.01,0.27))
+            p.addCurve(to:pt(0.20,0.025),control1:pt(-0.035,0.11),control2:pt(0.055,0.035))
+            p.addQuadCurve(to:pt(0.78,0.015),control:pt(0.48,-0.02))
+            p.addQuadCurve(to:pt(1.035,0.25),control:pt(1.005,0.035))
+            p.addLine(to:pt(1.13,1.20))
+            p.addLine(to:pt(-0.10,1.20))
+            p.addCurve(to:pt(0.01,0.27),control1:pt(-0.09,0.74),control2:pt(0.055,0.52))
+            p.closeSubpath()
         }
-        // A continuous seam separates the side bolster from the darker centre.
-        var seam=Path()
-        seam.move(to:CGPoint(x:x+sw*0.13,y:y+sh*0.34))
-        seam.addQuadCurve(to:CGPoint(x:x+sw*0.26,y:y+sh*1.10),control:CGPoint(x:x+sw*0.07,y:y+sh*0.70))
-        fabric.stroke(seam,with:.color(Color(red:0.60,green:0.65,blue:0.70).opacity(0.27)),style:StrokeStyle(lineWidth:1.2,lineCap:.round))
-        var cover=Path()
-        cover.move(to:CGPoint(x:x+sw*0.16,y:y+sh*0.055))
-        cover.addQuadCurve(to:CGPoint(x:x+sw*0.77,y:y+sh*0.048),control:CGPoint(x:x+sw*0.46,y:y+sh*0.01))
-        cover.addQuadCurve(to:CGPoint(x:x+sw*0.83,y:y+sh*0.29),control:CGPoint(x:x+sw*0.86,y:y+sh*0.13))
-        cover.addQuadCurve(to:CGPoint(x:x+sw*0.12,y:y+sh*0.30),control:CGPoint(x:x+sw*0.44,y:y+sh*0.342))
-        cover.addQuadCurve(to:CGPoint(x:x+sw*0.16,y:y+sh*0.055),control:CGPoint(x:x+sw*0.10,y:y+sh*0.13))
-        cover.closeSubpath()
-        fabric.fill(cover,with:.linearGradient(Gradient(colors:[
-            Color(red:0.65,green:0.67,blue:0.69),Color(red:0.44,green:0.49,blue:0.54),Color(red:0.24,green:0.31,blue:0.39)]),
-            startPoint:CGPoint(x:x,y:y),endPoint:CGPoint(x:x+sw*0.5,y:y+sh*0.35)))
-        fabric.stroke(cover,with:.color(.white.opacity(0.16)),lineWidth:0.8)
-        let arm=CGRect(x:x-sw*0.13,y:min(h-sh*0.08,y+sh*0.78),width:sw*0.65,height:sh*0.10)
-        ctx.fill(rounded(arm,sh*0.05),with:.linearGradient(Gradient(colors:[Color(red:0.24,green:0.27,blue:0.30),.black]),
-            startPoint:CGPoint(x:arm.midX,y:arm.minY),endPoint:CGPoint(x:arm.midX,y:arm.maxY)))
+        ctx.fill(shell.applying(CGAffineTransform(translationX:-max(2,sw*0.037),y:sh*0.028)),
+            with:.linearGradient(Gradient(colors:[.black.opacity(0.27),.black.opacity(0.63)]),
+                startPoint:pt(0,0),endPoint:pt(0,1)))
+        ctx.fill(shell,with:.linearGradient(Gradient(colors:[
+            pigment(0.35,0.38,0.41),pigment(0.18,0.23,0.30),
+            pigment(0.11,0.15,0.21),pigment(0.045,0.065,0.095)]),
+            startPoint:pt(0,0),endPoint:pt(0.68,0.90)))
+        ctx.stroke(shell,with:.color(.black.opacity(0.36)),lineWidth:1.3)
+
+        let cushion=Path {p in
+            p.move(to:pt(0.12,0.27))
+            p.addCurve(to:pt(0.25,0.045),control1:pt(0.10,0.12),control2:pt(0.13,0.06))
+            p.addQuadCurve(to:pt(0.78,0.048),control:pt(0.50,0.025))
+            p.addQuadCurve(to:pt(0.94,0.27),control:pt(0.94,0.09))
+            p.addLine(to:pt(1.04,1.14))
+            p.addLine(to:pt(0.025,1.14))
+            p.addQuadCurve(to:pt(0.12,0.27),control:pt(0.13,0.64))
+            p.closeSubpath()
+        }
+        ctx.fill(cushion,with:.linearGradient(Gradient(colors:[
+            pigment(0.38,0.45,0.52),pigment(0.23,0.32,0.43),
+            pigment(0.13,0.22,0.34),pigment(0.075,0.13,0.22)]),
+            startPoint:pt(0.20,0.10),endPoint:pt(0.80,0.91)))
+        var fabric=ctx
+        fabric.clip(to:cushion)
+        // Short staggered threads, two batched paths instead of hundreds of
+        // render passes or the previous long pinstripes. Stable at every size.
+        var lightThreads=Path(),darkThreads=Path()
+        for row in 0..<28 {
+            let v=0.19+CGFloat(row)*0.036
+            for column in 0..<15 {
+                let u=0.065+CGFloat(column)*0.066+(row%2 == 0 ? 0:0.029)
+                lightThreads.move(to:pt(u,v))
+                lightThreads.addLine(to:pt(u+0.018,v+0.004))
+                darkThreads.move(to:pt(u+0.025,v+0.011))
+                darkThreads.addLine(to:pt(u+0.030,v+0.022))
+            }
+        }
+        fabric.stroke(lightThreads,with:.color(pigment(0.72,0.79,0.84).opacity(0.14)),style:StrokeStyle(lineWidth:0.58,lineCap:.round))
+        fabric.stroke(darkThreads,with:.color(.black.opacity(0.20)),style:StrokeStyle(lineWidth:0.62,lineCap:.round))
+
+        let sideWing=Path {p in
+            p.move(to:pt(0.12,0.29))
+            p.addQuadCurve(to:pt(0.23,0.23),control:pt(0.17,0.19))
+            p.addCurve(to:pt(0.32,1.15),control1:pt(0.18,0.44),control2:pt(0.24,0.78))
+            p.addLine(to:pt(0.025,1.15))
+            p.addQuadCurve(to:pt(0.12,0.29),control:pt(0.13,0.64))
+            p.closeSubpath()
+        }
+        fabric.fill(sideWing,with:.linearGradient(Gradient(colors:[
+            pigment(0.43,0.48,0.53),pigment(0.25,0.33,0.43),pigment(0.10,0.16,0.25)]),
+            startPoint:pt(0.10,0.44),endPoint:pt(0.34,0.48)))
+        let seam=Path {p in
+            p.move(to:pt(0.23,0.25))
+            p.addCurve(to:pt(0.32,1.14),control1:pt(0.18,0.47),control2:pt(0.25,0.73))
+        }
+        fabric.stroke(seam,with:.color(.black.opacity(0.42)),style:StrokeStyle(lineWidth:1.8,lineCap:.round))
+        fabric.stroke(seam.applying(CGAffineTransform(translationX:-1.6,y:0)),
+            with:.color(pigment(0.72,0.78,0.82).opacity(0.40)),style:StrokeStyle(lineWidth:0.7,lineCap:.round,dash:[2.0,2.8]))
+        let farWing=Path {p in
+            p.move(to:pt(0.84,0.25))
+            p.addQuadCurve(to:pt(0.78,0.50),control:pt(0.76,0.35))
+            p.addLine(to:pt(0.91,1.14))
+            p.addLine(to:pt(1.04,1.14))
+            p.addQuadCurve(to:pt(0.84,0.25),control:pt(0.97,0.47))
+            p.closeSubpath()
+        }
+        fabric.fill(farWing,with:.linearGradient(Gradient(colors:[pigment(0.12,0.18,0.27),pigment(0.27,0.34,0.43)]),
+            startPoint:pt(0.81,0.50),endPoint:pt(1.06,0.50)))
+        ctx.stroke(cushion,with:.linearGradient(Gradient(colors:[.white.opacity(0.24),.clear,.black.opacity(0.34)]),
+            startPoint:pt(0.15,0.05),endPoint:pt(0.80,0.95)),lineWidth:0.85)
+
+        // A separate padded headrest with its own contact shadow, curved cloth
+        // hem and faint folding highlights; the cushion beneath stays visible.
+        let headrest=Path {p in
+            p.move(to:pt(0.24,0.052))
+            p.addQuadCurve(to:pt(0.73,0.058),control:pt(0.51,0.026))
+            p.addQuadCurve(to:pt(0.84,0.19),control:pt(0.83,0.083))
+            p.addQuadCurve(to:pt(0.77,0.32),control:pt(0.85,0.28))
+            p.addQuadCurve(to:pt(0.24,0.31),control:pt(0.49,0.35))
+            p.addQuadCurve(to:pt(0.18,0.19),control:pt(0.17,0.28))
+            p.addQuadCurve(to:pt(0.24,0.052),control:pt(0.17,0.092))
+            p.closeSubpath()
+        }
+        ctx.fill(headrest.applying(CGAffineTransform(translationX:sw*0.012,y:sh*0.018)),
+            with:.color(.black.opacity(0.38)))
+        ctx.fill(headrest,with:.linearGradient(Gradient(colors:[
+            pigment(0.78,0.76,0.70),pigment(0.59,0.63,0.64),
+            pigment(0.38,0.45,0.51),pigment(0.23,0.31,0.39)]),
+            startPoint:pt(0.30,0.055),endPoint:pt(0.80,0.32)))
+        ctx.stroke(headrest,with:.linearGradient(Gradient(colors:[.white.opacity(0.32),.clear,.black.opacity(0.31)]),
+            startPoint:pt(0.24,0.05),endPoint:pt(0.75,0.31)),lineWidth:0.9)
+        let clothHem=Path {p in
+            p.move(to:pt(0.21,0.255))
+            p.addQuadCurve(to:pt(0.79,0.262),control:pt(0.49,0.306))
+        }
+        ctx.stroke(clothHem,with:.color(.black.opacity(0.17)),lineWidth:1.2)
+        ctx.stroke(clothHem.applying(CGAffineTransform(translationX:0,y:-1.4)),
+            with:.color(.white.opacity(0.23)),lineWidth:0.55)
+        let fold=Path {p in
+            p.move(to:pt(0.265,0.075))
+            p.addQuadCurve(to:pt(0.235,0.24),control:pt(0.21,0.15))
+        }
+        ctx.stroke(fold,with:.color(.white.opacity(0.15)),lineWidth:0.9)
+
+        // A curved armrest projects toward the viewer, with a rounded top
+        // and a darker underside instead of a flat horizontal capsule.
+        let arm=Path {p in
+            p.move(to:pt(-0.20,0.73))
+            p.addQuadCurve(to:pt(-0.10,0.69),control:pt(-0.21,0.69))
+            p.addLine(to:pt(0.36,0.66))
+            p.addQuadCurve(to:pt(0.48,0.72),control:pt(0.48,0.66))
+            p.addQuadCurve(to:pt(0.33,0.81),control:pt(0.47,0.79))
+            p.addLine(to:pt(-0.13,0.84))
+            p.addQuadCurve(to:pt(-0.20,0.73),control:pt(-0.235,0.82))
+            p.closeSubpath()
+        }
+        ctx.fill(arm.applying(CGAffineTransform(translationX:0,y:sh*0.018)),with:.color(.black.opacity(0.54)))
+        ctx.fill(arm,with:.linearGradient(Gradient(colors:[
+            pigment(0.45,0.43,0.40),pigment(0.28,0.31,0.34),
+            pigment(0.13,0.17,0.22),pigment(0.075,0.09,0.12)]),
+            startPoint:pt(-0.05,0.69),endPoint:pt(0.12,0.84)))
+        ctx.stroke(arm,with:.color(.black.opacity(0.28)),lineWidth:0.8)
     }
 }

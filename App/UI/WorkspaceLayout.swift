@@ -290,36 +290,40 @@ struct WindowlineModeSwitch:View {
     @Binding var mode:FocusWorkspaceMode
     let accent:Color
     let elaborate:Bool
-    let focusRunning:Bool
-    let sleepRunning:Bool
+    let focusSignal:WorkspaceActivitySignal?
+    let sleepSignal:WorkspaceActivitySignal?
+    let reference:Date
+    var onOtherActivityMounted:((FocusWorkspaceMode,WorkspaceActivitySignal)->Void)?=nil
     @Namespace private var selection
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body:some View {
         GlassEffectContainer(spacing:4) {
             HStack(spacing:4) {
                 ForEach(FocusWorkspaceMode.allCases) { item in
                     let selected=mode == item
-                    let running=item == .focus ? focusRunning:sleepRunning
+                    let activity=item == .focus ? focusSignal:sleepSignal
                     Button {
                         withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {mode=item}
                     } label: {
                         // Glass is applied to the label itself: a separate
                         // clear background effect obscured text in v0.47.
                         if selected && !reduceTransparency && elaborate {
-                            modeLabel(item,selected:selected,running:running)
+                            modeLabel(item,selected:selected,activity:activity)
                                 .glassEffect(.regular.tint(Color.black.opacity(0.28)).interactive(),in:Capsule())
                                 .glassEffectID("workspace-selection",in:selection)
                         } else if selected && !reduceTransparency {
-                            modeLabel(item,selected:selected,running:running)
+                            modeLabel(item,selected:selected,activity:activity)
                                 .glassEffect(.regular.tint(Color.black.opacity(0.28)),in:Capsule())
                         } else {
-                            modeLabel(item,selected:selected,running:running)
+                            modeLabel(item,selected:selected,activity:activity)
                                 .background(selected ? Color(white:0.23):Color.clear,in:Capsule())
                         }
                     }.buttonStyle(.plain)
                         .accessibilityLabel(item.title+"空间")
-                        .accessibilityValue(running ? "进行中":"未运行")
+                        .accessibilityValue(activity?.spoken(relativeTo:reference) ?? "未运行")
+                        .accessibilityHint(selected ? "当前空间":"切换空间，不改变正在运行的计时或环境音")
                         .accessibilityAddTraits(selected ? .isSelected:[])
                 }
             }.padding(.horizontal,3)
@@ -327,13 +331,31 @@ struct WindowlineModeSwitch:View {
         }
     }
 
-    private func modeLabel(_ item:FocusWorkspaceMode,selected:Bool,running:Bool)->some View {
+    private func modeLabel(_ item:FocusWorkspaceMode,selected:Bool,activity:WorkspaceActivitySignal?)->some View {
         HStack(spacing:5) {
             Image(systemName:item.symbol).font(.caption.weight(.semibold))
                 .foregroundStyle(selected ? accent:.white.opacity(0.80))
-            Text(item.title).font(.subheadline.weight(.semibold)).fixedSize()
-                .foregroundStyle(.white.opacity(selected ? 1:0.79))
-            if running {Circle().fill(accent).frame(width:5,height:5)}
+            VStack(alignment:.leading,spacing:1) {
+                HStack(spacing:4) {
+                    Text(item.title).font(.subheadline.weight(.semibold)).fixedSize()
+                        .foregroundStyle(.white.opacity(selected ? 1:0.79))
+                    if activity != nil {Circle().fill(accent).frame(width:5,height:5)}
+                }
+                // Reuse the existing selector, not another panel or ticker.
+                // Only the inactive running space displays extra text.
+                if !selected,let activity,!dynamicType.isAccessibilitySize {
+                    Text(activity.brief(relativeTo:reference))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.78))
+                        .lineLimit(1)
+                        .fixedSize(horizontal:true,vertical:false)
+                        #if DEBUG
+                        .onChange(of:activity,initial:true) { _, value in
+                            onOtherActivityMounted?(item,value)
+                        }
+                        #endif
+                }
+            }
         }.padding(.horizontal,11).frame(minHeight:44).contentShape(Capsule())
     }
 }

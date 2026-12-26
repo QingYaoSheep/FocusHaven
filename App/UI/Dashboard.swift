@@ -314,8 +314,21 @@ struct Dashboard: View {
     }
 
     private var windowlineWorkspaceSwitch:some View {
-        WindowlineModeSwitch(mode:workspaceBinding,accent:scene.accent,elaborate:elaborateMotion,
-                             focusRunning:store.session.isRunning,sleepRunning:sound.sleepTimer.isActive)
+        let reference=Date.now
+        return WindowlineModeSwitch(mode:workspaceBinding,accent:scene.accent,elaborate:elaborateMotion,
+            focusSignal:WorkspaceActivitySignal.focus(store.session,at:reference),
+            sleepSignal:WorkspaceActivitySignal.sleep(sound.sleepTimer,at:reference),
+            reference:reference,onOtherActivityMounted:{ item,signal in
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return"),
+                   store.previewLiveActivityReturnNavigated,workspace == .focus,!immersive,
+                   item == .sleep,signal == WorkspaceActivitySignal.sleep(sound.sleepTimer,at:.now),
+                   store.session.isRunning,sound.sleepTimer.isActive {
+                    Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke")
+                        .notice("inactive sleep workspace actual deadline signal mounted after focus return")
+                }
+                #endif
+            })
     }
 
     private var windowlineToolbarActions:some View {

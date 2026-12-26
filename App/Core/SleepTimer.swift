@@ -55,6 +55,42 @@ enum SleepScheduleChoice {
     }
 }
 
+/// Anonymous, display-only categories. A Bluetooth transport can connect
+/// speakers as well as headphones, so it is never called a headset.
+enum AmbientOutputCategory:Equatable {
+    case wiredHeadphones,builtInSpeaker,builtInReceiver,externalDevice,multiple,unknown
+
+    static func resolve(_ categories:[Self])->Self {
+        if categories.count>1 {return .multiple}
+        return categories.first ?? .unknown
+    }
+    var title:String {
+        switch self {
+        case .wiredHeadphones:return "有线耳机"
+        case .builtInSpeaker:return "设备扬声器"
+        case .builtInReceiver:return "设备听筒"
+        case .externalDevice:return "蓝牙或其他外部音频"
+        case .multiple:return "多路音频输出"
+        case .unknown:return "输出类型未知"
+        }
+    }
+}
+
+enum AmbientOutputPresentation:Equatable {
+    case silent,awaitingSystem,playing(AmbientOutputCategory)
+    static func resolve(playing:Bool,awaitingResume:Bool,output:AmbientOutputCategory)->Self {
+        if awaitingResume {return .awaitingSystem}
+        return playing ? .playing(output):.silent
+    }
+    var title:String {
+        switch self {
+        case .silent:return "静屿环境音 · 未播放"
+        case .awaitingSystem:return "静屿环境音 · 已暂停，等待系统恢复建议"
+        case .playing(let output):return "静屿环境音 · 播放中 · "+output.title
+        }
+    }
+}
+
 /// An ephemeral fingerprint of the actual output ports. Neither port
 /// identifiers nor playback bookmarks are persisted or logged.
 struct AmbientOutputIdentity:Equatable {
@@ -259,6 +295,53 @@ struct JourneyEndpoint:Equatable {
     }
     func label(relativeTo reference:Date)->String {
         kind.title+" "+Self.timeLabel(date,relativeTo:reference)
+    }
+}
+
+/// A truthful currently active endpoint for the other workspace's existing
+/// selector. It never owns or ticks a timer or predicts another segment.
+enum WorkspaceActivitySignal:Equatable {
+    case timed(JourneyEndpoint),stopwatch
+
+    static func focus(_ session:FocusSession,at now:Date)->Self? {
+        guard session.isRunning,!session.finishedCountdown else {return nil}
+        if session.mode == .stopwatch {return .stopwatch}
+        guard let endpoint=JourneyEndpoint.focus(session),endpoint.date>now else {return nil}
+        return .timed(endpoint)
+    }
+    static func sleep(_ timer:SleepTimerState,at now:Date)->Self? {
+        guard let endpoint=JourneyEndpoint.sleep(timer),endpoint.date>now else {return nil}
+        return .timed(endpoint)
+    }
+    func brief(relativeTo reference:Date)->String {
+        switch self {
+        case .stopwatch:return "正计时中"
+        case .timed(let endpoint):
+            let time:String
+            if JourneyEndpoint.hasDifferentDay(endpoint.date,relativeTo:reference) {
+                time=endpoint.date.formatted(.dateTime.month().day().hour().minute())
+            } else {
+                time=endpoint.date.formatted(.dateTime.hour().minute())
+            }
+            let statusLabel: String
+            switch endpoint.kind {
+            case .sleep: statusLabel = "定时停声"
+            case .stopover: statusLabel = "停靠至"
+            case .rest: statusLabel = "休息至"
+            case .focus, .station, .terminal: statusLabel = "专注至"
+            }
+            return "\(statusLabel) \(time)"
+        }
+    }
+    func spoken(relativeTo reference:Date)->String {
+        switch self {
+        case .stopwatch:return "正计时进行中，没有预定截止时间"
+        case .timed(let endpoint):
+            if endpoint.kind == .sleep {
+                return "助眠定时进行中，计划停止时间 "+JourneyEndpoint.timeLabel(endpoint.date,relativeTo:reference)
+            }
+            return "计时进行中，"+endpoint.label(relativeTo:reference)
+        }
     }
 }
 

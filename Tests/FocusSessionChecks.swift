@@ -57,6 +57,43 @@ import Foundation
         assertEqual(liveReturn.decision(for:pomodoro,now:base.addingTimeInterval(121)),nil,"stale navigation request expires")
     }
 
+    static func checkWorkspaceActivitySignal(at base:Date) {
+        var focus=FocusSession()
+        var sleep=SleepTimerState()
+        assertEqual(WorkspaceActivitySignal.focus(focus,at:base),nil,"idle focus no other workspace signal")
+        assertEqual(WorkspaceActivitySignal.sleep(sleep,at:base),nil,"idle sleep no signal")
+        focus.changeMode(.stopwatch,at:base)
+        focus.start(at:base)
+        assertEqual(WorkspaceActivitySignal.focus(focus,at:base),.stopwatch,"real stopwatch without invented endpoint")
+        focus.pause(at:base.addingTimeInterval(10))
+        assertEqual(WorkspaceActivitySignal.focus(focus,at:base.addingTimeInterval(11)),nil,"paused focus no active signal")
+        let plan=FocusRoutePlan(goal:"独立测试",studyMinutes:[1,2],stopMinutes:1)!
+        assertEqual(focus.startRoute(plan,at:base),true,"real route for workspace status")
+        sleep.start(minutes:15,at:base)
+        let focusBefore=focus,sleepBefore=sleep
+        let end=focus.deadline!,sleepEnd=sleep.deadline!
+        assertEqual(WorkspaceActivitySignal.focus(focus,at:base),.timed(JourneyEndpoint(kind:.station,date:end)),"real current station, not entire trip deadline")
+        assertEqual(WorkspaceActivitySignal.sleep(sleep,at:base),.timed(JourneyEndpoint(kind:.sleep,date:sleepEnd)),"independent exact sleep cutoff")
+        assertEqual(WorkspaceActivitySignal.focus(focus,at:end),nil,"unreconciled expired station is not active")
+        assertEqual(WorkspaceActivitySignal.sleep(sleep,at:sleepEnd),nil,"unreconciled expired sleep is not active")
+        assertEqual(focus,focusBefore,"reading focus signal cannot modify timer")
+        assertEqual(sleep,sleepBefore,"reading sleep signal cannot modify timer")
+        _=focus.reconcile(at:end)
+        assertEqual(WorkspaceActivitySignal.focus(focus,at:end),nil,"waiting route has no predicted future cutoff")
+        focus.start(at:end.addingTimeInterval(5))
+        assertEqual(WorkspaceActivitySignal.focus(focus,at:end.addingTimeInterval(6)),
+                    .timed(JourneyEndpoint(kind:.stopover,date:focus.deadline!)),"actual stopover not mislabeled as study")
+        var pomodoro=FocusSession()
+        pomodoro.configure(focus:1,rest:1,countdown:1,at:base)
+        pomodoro.start(at:base)
+        _=pomodoro.reconcile(at:base.addingTimeInterval(60))
+        pomodoro.start(at:base.addingTimeInterval(65))
+        assertEqual(WorkspaceActivitySignal.focus(pomodoro,at:base.addingTimeInterval(66)),
+                    .timed(JourneyEndpoint(kind:.rest,date:pomodoro.deadline!)),"Pomodoro rest separate from actual focus")
+        sleep.cancel()
+        assertEqual(WorkspaceActivitySignal.sleep(sleep,at:base),nil,"cancelled sleep is not an active cutoff")
+    }
+
     static func checkSleepCancellation(at base:Date) {
         var timer=SleepTimerState()
         assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:base,now:base),.unavailable,"no inactive cutoff to cancel")
@@ -136,6 +173,70 @@ import Foundation
         let beforeReset=free.history
         free.reset(at:base.addingTimeInterval(25))
         assertEqual(free.history,beforeReset,"reset keeps already recorded stopwatch time")
+
+        // Dialog evidence is fixed at opening, but the actual confirmed
+        // operation retains study until confirmation, not the displayed estimate.
+        var early=FocusSession()
+        early.changeMode(.countdown,at:base)
+        early.configure(focus:1,rest:1,countdown:1,at:base)
+        early.start(at:base)
+        early.pause(at:base.addingTimeInterval(10))
+        early.start(at:base.addingTimeInterval(30))
+        let earlyRequest=FocusResetIntent(session:early,at:base.addingTimeInterval(41))
+        assertEqual(earlyRequest.observedFocusSeconds,21,"only current actual study across pauses")
+        assertEqual(earlyRequest.message.contains("21 秒"),true,"opened dialog shows observed time")
+        assertEqual(earlyRequest.message.contains("提前结束不会视为自然完成"),true,"honest early-end wording")
+        assertEqual(earlyRequest.permitsReset(current:early,confirmed:true),true,"clock progress alone keeps exact intent")
+        early.reset(at:base.addingTimeInterval(45))
+        assertEqual(early.history?.reduce(0){$0+$1.end.timeIntervalSince($1.start)},25,"confirmed early end retains study through confirmation")
+        assertEqual(early.completedFocusSessions,0,"no completion fabricated")
+        assertEqual(early.finishedCountdown,false,"no fake terminal receipt")
+
+        var due=FocusSession()
+        due.changeMode(.countdown,at:base)
+        due.configure(focus:1,rest:1,countdown:1,at:base)
+        due.start(at:base)
+        let dueRequest=FocusResetIntent(session:due,at:base.addingTimeInterval(60))
+        assertEqual(dueRequest.observedFocusSeconds,nil,"expired unreconciled snapshot not called early")
+        assertEqual(dueRequest.message.contains("会先处理实际到期"),true,"deadline reconciliation clearly stated")
+        assertEqual(due.reconcile(at:base.addingTimeInterval(60)),true,"actual due boundary")
+        assertEqual(dueRequest.permitsReset(current:due,confirmed:true),false,"stale dialog cannot erase natural completion")
+
+        var staged=FocusSession()
+        assertEqual(staged.startRoute(plan,at:base),true,"actual route for end explanation")
+        let first=FocusResetIntent(session:staged,at:base.addingTimeInterval(17))
+        assertEqual(first.observedFocusSeconds,17,"actual current station only, never planned route total")
+        assertEqual(first.message.contains("未完成的站点不会视为抵达"),true,"partial route is not arrival")
+        _=staged.reconcile(at:base.addingTimeInterval(60))
+        let atStop=FocusResetIntent(session:staged,at:base.addingTimeInterval(63))
+        assertEqual(atStop.observedFocusSeconds,nil,"waiting is not another study segment")
+        assertEqual(atStop.message.contains("本站已完成"),true,"preserve actual intermediate arrival")
+        staged.start(at:base.addingTimeInterval(65))
+        let resting=FocusResetIntent(session:staged,at:base.addingTimeInterval(78))
+        assertEqual(resting.observedFocusSeconds,nil,"stopover seconds never shown as focus")
+        assertEqual(resting.message.contains("停靠时间不计入专注"),true,"stopover-specific wording")
+        let stagedHistory=staged.history
+        staged.reset(at:base.addingTimeInterval(80))
+        assertEqual(staged.history,stagedHistory,"ending actual stop keeps only previous study")
+
+        var stopwatch=FocusSession()
+        stopwatch.changeMode(.stopwatch,at:base)
+        stopwatch.start(at:base)
+        let watch=FocusResetIntent(session:stopwatch,at:base.addingTimeInterval(65))
+        assertEqual(watch.observedFocusSeconds,65,"real stopwatch elapsed")
+        assertEqual(watch.message.contains("1 分 5 秒"),true,"stopwatch duration")
+        assertEqual(watch.message.contains("没有预设抵达时刻"),true,"stopwatch has no fake endpoint")
+
+        var restTimer=FocusSession()
+        restTimer.configure(focus:1,rest:1,countdown:1,at:base)
+        restTimer.start(at:base)
+        _=restTimer.reconcile(at:base.addingTimeInterval(60))
+        restTimer.start(at:base.addingTimeInterval(65))
+        let restRequest=FocusResetIntent(session:restTimer,at:base.addingTimeInterval(80))
+        assertEqual(restRequest.observedFocusSeconds,nil,"Pomodoro rest never presented as study")
+        assertEqual(restRequest.message.contains("休息时间不计入专注"),true,"Pomodoro rest distinct")
+        restTimer.reset(at:base.addingTimeInterval(90))
+        assertEqual(restTimer.completedFocusSessions,1,"early rest reset cannot add a focus round")
     }
 
     static func checkTrainJourney(at base:Date) {
@@ -701,6 +802,7 @@ import Foundation
         try checkContinuationCue(at:base)
         checkTrainJourney(at:base)
         checkSleepCancellation(at:base)
+        checkWorkspaceActivitySignal(at:base)
         checkPrivateLiveActivity(at:base)
         let bv = "BV1B7411m7LV"
         let direct = BilibiliVideoReference(bv)
@@ -1010,6 +1112,15 @@ import Foundation
                     AmbientMixGains(primary:1,secondary:0),"invalid bounds cannot exceed master gain")
         assertEqual(AmbientMixGains.make(master:.nan,blend:.nan,sleepGain:1,hasDistinctSecondary:true),
                     AmbientMixGains(primary:0,secondary:0),"nonfinite levels are safe")
+        assertEqual(AmbientOutputCategory.resolve([]),.unknown,"no known current system port")
+        assertEqual(AmbientOutputCategory.resolve([.wiredHeadphones]),.wiredHeadphones,"explicit wired headphone type")
+        assertEqual(AmbientOutputCategory.resolve([.builtInSpeaker]),.builtInSpeaker,"actual device speaker")
+        assertEqual(AmbientOutputCategory.resolve([.externalDevice]),.externalDevice,"Bluetooth/external transport never assumes headphones")
+        assertEqual(AmbientOutputCategory.resolve([.builtInSpeaker,.externalDevice]),.multiple,"multiple actual ports do not imply a single output")
+        assertEqual(AmbientOutputPresentation.resolve(playing:false,awaitingResume:false,output:.externalDevice),.silent,"silent never displays last route")
+        assertEqual(AmbientOutputPresentation.resolve(playing:false,awaitingResume:true,output:.wiredHeadphones),.awaitingSystem,"interrupted playback has no promise of same output")
+        assertEqual(AmbientOutputPresentation.resolve(playing:true,awaitingResume:true,output:.builtInSpeaker),.awaitingSystem,"pending system intent is not actual playback")
+        assertEqual(AmbientOutputPresentation.resolve(playing:true,awaitingResume:false,output:.unknown),.playing(.unknown),"truthful unknown while actual player runs")
         let headphones=AmbientOutputIdentity(ports:["Headphones|original"])!
         let speaker=AmbientOutputIdentity(ports:["BuiltInSpeaker|phone"])!
         assertEqual(AmbientOutputIdentity(ports:[]),nil,"unknown route cannot authorise playback")

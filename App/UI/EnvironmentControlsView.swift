@@ -1,5 +1,19 @@
 import SwiftUI
 
+/// One unobtrusive line in expanded audio/night controls. It never provides an
+/// output-selection button and does not describe Apple Music or system audio.
+struct AmbientOutputStatusLine:View {
+    let status:AmbientOutputPresentation
+    var body:some View {
+        Text(status.title)
+            .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .fixedSize(horizontal:false,vertical:true)
+            .accessibilityLabel("静屿环境音输出状态")
+            .accessibilityValue(status.title)
+    }
+}
+
 /// The environment utility owns only display preferences and visual controls.
 /// Dashboard retains every presenter/importer and the shared audio owner.
 struct EnvironmentControlsView: View {
@@ -39,7 +53,7 @@ struct EnvironmentControlsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(quietWindow ? "静听环境":"沉浸环境").font(.headline)
-                    Text(sound.isAwaitingResume ? "声音已暂停 · 等待系统恢复" : (sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+" · "+$0.title+" 混合"} ?? (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title))).font(.caption).foregroundStyle(.secondary)
+                    Text(sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+" · "+$0.title+" 混合"} ?? (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                  if automaticSleepWindow && !manualSleepQuiet {
@@ -55,6 +69,7 @@ struct EnvironmentControlsView: View {
                         .font(.title3).frame(width: 44, height: 44)
                 }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
             }
+            AmbientOutputStatusLine(status:sound.outputPresentation)
             if quietWindow {
                 HStack {
                      Label(automaticSleepWindow ? "夜旅静听 · 无场景渲染":"纯音频 · 无场景渲染",systemImage:"headphones")
