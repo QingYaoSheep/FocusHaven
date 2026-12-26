@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-xcodebuild -version
-if ! xcodebuild -version | head -n 1 | grep -Eq '^Xcode 27([.]|$)'; then
-  echo 'ERROR: Xcode 27 is required; refusing to build with older SDK' >&2
-  exit 1
-fi
-sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
-[[ "$sdk" == 27.* || "$sdk" == 27 ]] || { echo "ERROR: iOS 27 SDK required (found $sdk)" >&2; exit 1; }
+bash Scripts/require-xcode27.sh iphoneos
 mkdir -p build
 bash Scripts/check-core.sh
 xcodebuild -project FocusHaven.xcodeproj -scheme FocusHaven -configuration Release \

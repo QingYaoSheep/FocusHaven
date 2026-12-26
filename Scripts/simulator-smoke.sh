@@ -5,10 +5,7 @@ cd "$(dirname "$0")/.."
 OUT="$PWD/build/simulator-shots"
 mkdir -p "$OUT"
 exec > >(tee "$OUT/smoke.log") 2>&1
-xcodebuild -version
-xcodebuild -version | head -1 | grep -Eq '^Xcode 27([.]|$)' || { echo "Xcode 27 required"; exit 1; }
-sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
-[[ "$sdk" == 27.* || "$sdk" == 27 ]] || { echo "iOS 27 simulator SDK required"; exit 1; }
+bash Scripts/require-xcode27.sh iphonesimulator
 xcodebuild -project FocusHaven.xcodeproj -scheme FocusHaven -configuration Debug \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath build/SimulatorDerivedData CODE_SIGNING_ALLOWED=NO build
