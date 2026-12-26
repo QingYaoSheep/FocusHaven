@@ -12,6 +12,8 @@ struct FocusRoutineSheet:View {
     @State private var intention=""
     @State private var ticketID: UUID?
     @State private var routeDraft: FocusRoutePlan?
+    // Only the reference at selection/edit, no ticking or future schedule.
+    @State private var routeReference=Date.now
     @State private var showRouteEditor = false
     @State private var editor: FocusTicketEditorRequest?
     @State private var pendingDeletion: FocusTicket?
@@ -72,6 +74,7 @@ struct FocusRoutineSheet:View {
                                  goal: intention.isEmpty ? (store.lastRoutePlan?.goal ?? "") : intention,
                                  accent: scene.accent) { route in
                     routeDraft = route
+                    routeReference = .now
                     ticketID = nil
                     intention = route.goal
                     store.rememberRoute(route)
@@ -106,9 +109,11 @@ struct FocusRoutineSheet:View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(routeDraft == nil ? "规划多站旅途" : "已选择多站旅途")
                         .font(.headline)
-                    if let route = routeDraft {
-                        Text("\(route.studyMinutes.count) 站 · 专注 \(route.studyMinutes.reduce(0,+)) 分钟 · 全程 \(route.totalMinutes) 分钟")
+                    if let route=routeDraft,let summary=FocusRoutePlanningSummary(plan:route,referenceDeparture:routeReference) {
+                        Text("\(route.studyMinutes.count) 站 · 专注 \(summary.studyMinutes) 分钟 · 停靠 \(summary.stopMinutes) 分钟")
                             .font(.caption).foregroundStyle(.secondary)
+                        Text(summary.conditionalArrivalLabel())
+                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     } else if let recent = store.lastRoutePlan {
                         Text("上次路线 · \(recent.studyMinutes.count) 站 · \(recent.totalMinutes) 分钟，可重新规划")
                             .font(.caption).foregroundStyle(.secondary)
@@ -327,6 +332,7 @@ private struct FocusRouteEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var stationMinutes: [Int]
     @State private var stopMinutes: Int
+    @State private var estimateReference=Date.now
 
     init(plan: FocusRoutePlan?, goal: String, accent: Color, onSave: @escaping (FocusRoutePlan) -> Void) {
         self.goal = goal
@@ -383,12 +389,24 @@ private struct FocusRouteEditor: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("旅途总览") {
-                    Label("专注 \(stationMinutes.reduce(0,+)) 分钟", systemImage: "clock")
-                    Label("全程 \(plan?.totalMinutes ?? 0) 分钟", systemImage: "tram.fill")
-                    Text("最后一站结束才抵达。本次设置不会立即开始计时。")
+                    if let plan,let summary=FocusRoutePlanningSummary(plan:plan,referenceDeparture:estimateReference) {
+                        Label("专注 \(summary.studyMinutes) 分钟",systemImage:"clock")
+                        Label("定时停靠 \(summary.stopMinutes) 分钟",systemImage:"pause.circle")
+                        Label("计划合计 \(summary.totalMinutes) 分钟",systemImage:"tram.fill")
+                        Text(summary.conditionalArrivalLabel())
+                            .font(.caption.weight(.medium)).foregroundStyle(accent)
+                            .fixedSize(horizontal:false,vertical:true)
+                        Text("按打开或最新编辑时刻估算；暂停、等待续程都会推迟抵达。停靠不计专注。这不是正在运行的截止时间。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("最后一站实际结束才抵达。本次设置不会立即开始计时。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }.navigationTitle("多站旅途")
+            }
+            .onAppear {estimateReference = .now}
+            .onChange(of:stationMinutes) {_,_ in estimateReference = .now}
+            .onChange(of:stopMinutes) {_,_ in estimateReference = .now}
+            .navigationTitle("多站旅途")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }

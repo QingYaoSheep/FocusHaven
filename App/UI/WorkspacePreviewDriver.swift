@@ -64,6 +64,7 @@ struct WorkspacePreviewFlags {
     var didApplyInitialWorkspacePreview = false
     var didOpenNightTimeline = false
     var didPrepareResetProtection = false
+    var didPrepareLocalMovieFit=false
     var resetProtectionDeadline:Date?
 }
 
@@ -84,6 +85,10 @@ struct WorkspacePreviewFlags {
     @Binding var focusRoutine:Bool
     @Binding var presetLibrary:Bool
     @Binding var customDurationPanel:Bool
+    @Binding var useRainVideo:Bool
+    @Binding var useBilibili:Bool
+    @Binding var rainVideoFilename:String
+    @Binding var localMoviePresentationKey:String
     let openPlanner:()->Void
     let openAmbience:()->Void
     let openNight:()->Void
@@ -99,7 +104,102 @@ struct WorkspacePreviewFlags {
         ProcessInfo.processInfo.arguments.contains("--preview-planner")
     }
 
+    /// Wait for the host to genuinely capture the complete full-screen fit
+    /// before switching its actual same movie into the actual cabin. The
+    /// random token and PID prevent old simulator files authorizing a phase.
+    private func waitForLocalMovieFitCapture() async ->Bool {
+        let args=ProcessInfo.processInfo.arguments
+        guard let index=args.firstIndex(of:"--local-movie-token"),index+1<args.count,
+              UUID(uuidString:args[index+1]) != nil else {return false}
+        let token=args[index+1]
+        let directory=FileManager.default.temporaryDirectory.appendingPathComponent("local-movie-"+token,isDirectory:true)
+        let ack=directory.appendingPathComponent("captured")
+        let expected="\(getpid()) \(token) captured\n"
+        for _ in 0..<900 {
+            if (try? String(contentsOf:ack,encoding:.utf8)) == expected {return true}
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return false}
+        }
+        return false
+    }
+
     func run() {
+        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),!flags.didPrepareLocalMovieFit {
+            flags.didPrepareLocalMovieFit=true
+            workspaceKey=FocusWorkspaceMode.focus.rawValue
+            immersive=false
+            sceneKey=AmbientScene.rain.rawValue
+            focusQuiet=false
+            Task { @MainActor in
+                let log=Logger(subsystem:"com.focushaven.study",category:"LocalMovieSmoke")
+                var activeWindow: UIWindowScene?
+                for _ in 0..<40 {
+                    guard !Task.isCancelled else {return}
+                    if let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                        .first(where:{$0.activationState == .foregroundActive}) {
+                        activeWindow=window;break
+                    }
+                    do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+                }
+                guard let activeWindow else {log.error("local movie fixture could not find active window");return}
+                activeWindow.windows.first(where:{$0.isKeyWindow})?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                activeWindow.requestGeometryUpdate(.iOS(interfaceOrientations:.portrait)) { error in
+                    log.error("local movie portrait geometry request denied: \(error.localizedDescription,privacy:.public)")
+                }
+                // Already bundled, verified licensed, completely silent
+                // landscape footage. Exercise the same real import path;
+                // the test adds no media or app resource and fetches nothing.
+                guard let source=Bundle.main.url(forResource:"rain-live-loop",withExtension:"mp4") else {
+                    log.error("local movie fixture source unavailable");return
+                }
+                do {
+                    let filename=try await RainVideoStorage.importMovie(from:source,replacing:"")
+                    guard !Task.isCancelled,RainVideoStorage.url(for:filename) != nil else {return}
+                    let probe=LocalMovieGeometrySmoke.shared
+                    probe.begin(filename:filename)
+                    store.resetTimer()
+                    store.setMode(.countdown)
+                    store.configure(focus:25,rest:5,countdown:25)
+                    store.toggleTimer()
+                    sound.startSleepTimer(minutes:30,scene:scene)
+                    let focusBefore=store.session,sleepBefore=sound.sleepTimer
+                    let requestedBefore=sound.hasPlaybackRequest,playingBefore=sound.isPlaying
+                    guard focusBefore.isRunning,sleepBefore.isActive,requestedBefore,playingBefore else {
+                        log.error("local movie fixture independent timers or sound not active");return
+                    }
+                    localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+                    rainVideoFilename=filename
+                    useBilibili=false
+                    useRainVideo=true
+                    guard await probe.wait(for:1) else {log.error("actual complete local movie frame not verified");return}
+                    localMoviePresentationKey=LocalMoviePresentation.fill.rawValue
+                    guard await probe.wait(for:2) else {log.error("actual local fill or player identity not verified");return}
+                    localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+                    guard await probe.wait(for:3) else {log.error("actual complete frame restoration not verified");return}
+                    guard store.session == focusBefore,sound.sleepTimer == sleepBefore,
+                          sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore,
+                          rainVideoFilename == filename,useRainVideo,!useBilibili,
+                          localMoviePresentationKey == LocalMoviePresentation.complete.rawValue else {
+                        log.error("local frame change mutated independent state");return
+                    }
+                    log.notice("actual local movie framing cycle kept focus sleep and audio unchanged")
+                    guard await waitForLocalMovieFitCapture() else {
+                        log.error("host did not capture actual complete local movie frame");return
+                    }
+                    localMoviePresentationKey=LocalMoviePresentation.cabinComplete.rawValue
+                    guard await probe.wait(for:4) else {log.error("actual cabin complete frame or player identity not verified");return}
+                    localMoviePresentationKey=LocalMoviePresentation.cabinFill.rawValue
+                    guard await probe.wait(for:5) else {log.error("actual cabin fill frame or player identity not verified");return}
+                    localMoviePresentationKey=LocalMoviePresentation.cabinComplete.rawValue
+                    guard await probe.wait(for:6) else {log.error("actual cabin restored fit or player identity not verified");return}
+                    if store.session == focusBefore,sound.sleepTimer == sleepBefore,
+                       sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore,
+                       rainVideoFilename == filename,useRainVideo,!useBilibili,
+                       localMoviePresentationKey == LocalMoviePresentation.cabinComplete.rawValue {
+                        log.notice("actual local movie cabin cycle kept focus sleep and audio unchanged")
+                    } else {log.error("local cabin frame change mutated independent state")}
+                } catch {log.error("local movie fixture import failed")}
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--preview-reset-protection"),!flags.didPrepareResetProtection {
             flags.didPrepareResetProtection=true
             workspaceKey=FocusWorkspaceMode.focus.rawValue
@@ -149,11 +249,35 @@ struct WorkspacePreviewFlags {
                       sound.prepareMixerPreview(scene:scene) else {
                     log.error("night control fixture could not establish real independent focus and distinct sound");return
                 }
-                sound.startSleepTimer(minutes:15,scene:scene)
-                guard let deadline=sound.sleepTimer.deadline,sound.sleepTimer.duration == 900,
-                      sound.isPlaying,store.session == focusBefore,sceneKey == sceneBefore else {
-                    log.error("night timeline failed to start real sleep with independent focus");return
+                // Reuse this real night case for the new concrete local
+                // cutoff. Pick an actual minute roughly 15–16 minutes away;
+                // the simulated sleep timer itself still uses the real clock.
+                let requestTime=Date.now
+                guard let chosen=Calendar.current.dateInterval(of:.minute,for:requestTime.addingTimeInterval(16*60))?.start else {
+                    log.error("exact sleep fixture could not create local minute");return
                 }
+                let idleBefore=sound.sleepTimer
+                let rejectedDraft=SleepExactCutoffDraft(revision:sound.sleepScheduleRevision,selected:requestTime.addingTimeInterval(-60))
+                guard !sound.startSleepTimer(exact:rejectedDraft,scene:scene),sound.sleepTimer == idleBefore,
+                      !sound.hasPlaybackRequest,store.session == focusBefore else {
+                    log.error("past exact sleep draft started audio or changed state");return
+                }
+                let draft=SleepExactCutoffDraft(revision:sound.sleepScheduleRevision,selected:chosen)
+                guard sound.startSleepTimer(exact:draft,scene:scene),
+                      let deadline=sound.sleepTimer.deadline,deadline == chosen,
+                      sound.sleepTimer.duration>=899,sound.sleepTimer.duration<=960,
+                      deadline.addingTimeInterval(-sound.sleepTimer.duration)>=requestTime,
+                      sound.isPlaying,store.session == focusBefore,sceneKey == sceneBefore else {
+                    log.error("night timeline failed to start exact real sleep with independent focus");return
+                }
+                let actualSleep=sound.sleepTimer
+                let freshButActive=SleepExactCutoffDraft(revision:sound.sleepScheduleRevision,selected:chosen.addingTimeInterval(60))
+                guard !sound.startSleepTimer(exact:draft,scene:scene),
+                      !sound.startSleepTimer(exact:freshButActive,scene:scene),sound.sleepTimer == actualSleep,
+                      sound.isPlaying,store.session == focusBefore,sceneKey == sceneBefore else {
+                    log.error("stale or active exact draft replaced the actual night schedule");return
+                }
+                log.notice("exact local sleep cutoff committed without rounding or replacing active timer")
                 openNight()
                 guard sound.sleepTimer.deadline == deadline,sound.isPlaying,store.session == focusBefore,sceneKey == sceneBefore else {
                     log.error("night settings unexpectedly changed timer or playback");return

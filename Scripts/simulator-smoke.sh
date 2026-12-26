@@ -209,7 +209,11 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token=""
+  local launch pid logpath stage night_controls_token="" local_movie_token=""
+  if [[ "$category" == LocalMovieSmoke ]]; then
+    if ! local_movie_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --local-movie-token "$local_movie_token"
+  fi
   if [[ "$category" == SleepTimelineSmoke && "$name" == night-timeline ]]; then
     if ! night_controls_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --night-controls-token "$night_controls_token"
@@ -266,6 +270,12 @@ batch_capture() {
   elif [[ "$category" == MixerSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
+  elif [[ "$category" == LocalMovieSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 85; then
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
@@ -334,6 +344,20 @@ batch_capture() {
     if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
+  if [[ "$category" == LocalMovieSmoke ]]; then
+    local movie_container movie_folder cabin_target="$OUT/FocusHaven-$family-local-movie-train.png"
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       movie_container="$(xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      movie_folder="$movie_container/tmp/local-movie-$local_movie_token"
+      if mkdir -p "$movie_folder" &&
+         printf '%s %s captured\n' "$pid" "$local_movie_token" > "$movie_folder/.captured.tmp" &&
+         mv "$movie_folder/.captured.tmp" "$movie_folder/captured" &&
+         wait_for_marker "$category" "$pid" "actual local movie cabin cycle kept focus sleep and audio unchanged" "$OUT/$family-$name.log" 85; then
+        if ! xcrun simctl io "$device" screenshot "$cabin_target" ||
+           ! python3 Scripts/verify_simulator_shots.py "$cabin_target" --single; then failures=$((failures+1)); fi
+      else failures=$((failures+1)); fi
+    else failures=$((failures+1)); fi
+  fi
   if [[ "$category" == SleepTimelineSmoke && "$name" == night-timeline ]]; then
     local night_container night_folder
     # Preserve the active real timeline image before the app invokes the same
@@ -390,6 +414,17 @@ batch_capture() {
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
+    if [[ "$category" == LocalMovieSmoke ]]; then
+      for marker in "imported movie actual portrait layer displays complete original landscape frame" \
+          "imported movie explicit fill covers actual viewport on the same player and layer" \
+          "imported movie complete frame restored on the same actual player and layer" \
+          "local movie actual cabin complete frame matches native aperture on original player and layer" \
+          "local movie cabin explicit fill covers actual aperture on original player and layer" \
+          "local movie cabin complete frame restored on original player and layer" \
+          "actual local movie cabin cycle kept focus sleep and audio unchanged"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
+    fi
     if [[ "$category" == MixerSmoke ]]; then
       for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
@@ -407,6 +442,7 @@ batch_capture() {
     fi
     if [[ "$category" == SleepTimelineSmoke ]]; then
       for marker in "night utility opened with real sleep while focus and scene unchanged" \
+          "exact local sleep cutoff committed without rounding or replacing active timer" \
           "night controls cancel-only removed cutoff and retained both original playing sources" \
           "night controls immediate stop released both players without false completion" \
           "night controls retained independent running focus and manual quiet preferences"; do
@@ -762,6 +798,10 @@ while IFS=$'\t' read -r family device state model; do
         -workspace.mode focus -scene.v1 rain -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -appearance.economyRendering NO -focus.quietWindow NO -appearance.trainJourney YES -appearance.immersiveDial journey
       batch_capture train-portrait 8 RainOrientationSmoke "rain portrait native photo and weather branch mounted" --preview-rain-portrait --preview-train-window \
         -workspace.mode focus -scene.v1 rain -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -appearance.economyRendering NO -focus.quietWindow NO -appearance.trainJourney YES -appearance.immersiveDial journey
+      # The real imported fixture uses the already authorized silent bundled
+      # landscape source locally, not a downloaded or substitute screenshot.
+      batch_capture local-movie-fit 8 LocalMovieSmoke "actual local movie framing cycle kept focus sleep and audio unchanged" --preview-local-movie-fit \
+        -workspace.mode focus -scene.v1 rain -rain.useBilibili NO -appearance.economyRendering NO -focus.quietWindow NO -appearance.trainJourney YES
     fi
   fi
   if [[ "$state" != Booted ]]; then xcrun simctl shutdown "$device" || true; fi

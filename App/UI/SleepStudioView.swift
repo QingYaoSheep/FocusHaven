@@ -48,9 +48,18 @@ struct SleepSetupPanel:View {
     let compact:Bool
     let elaborate:Bool
     @AppStorage("appearance.sleepDim") private var sleepDim=0.24
+    @State private var exactPanel=false
     var body:some View {
         VStack(spacing:14) {
             SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,showsPrimary:false)
+            if !sound.sleepTimer.isActive {
+                Button {exactPanel=true} label: {
+                    Label("按时刻停止…",systemImage:"clock")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                }.buttonStyle(.plain).foregroundStyle(scene.accent)
+                    .accessibilityHint("选择具体日期与时间，然后明确开始环境音助眠")
+            }
             HStack {
                 Image(systemName:"sun.min").foregroundStyle(.secondary)
                 Slider(value:$sleepDim,in:0...0.65).tint(scene.accent).accessibilityLabel("助眠背景暗度")
@@ -63,7 +72,7 @@ struct SleepSetupPanel:View {
             }
             Text("仅调暗应用内背景，到时停止环境音，不影响 Apple Music 或专注计时。")
                 .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
+        }.sheet(isPresented:$exactPanel) {SleepExactCutoffSheet(sound:sound,scene:scene)}
     }
 }
 

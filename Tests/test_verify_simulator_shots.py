@@ -179,6 +179,27 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "two distinct"):
             self.validate(batch=True)
 
+    def test_missing_local_movie_fit_fails(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-local-movie-fit.png").unlink()
+        with self.assertRaisesRegex(ValueError,"local-movie-fit"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_local_movie_cabin_fails(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-local-movie-train.png").unlink()
+        with self.assertRaisesRegex(ValueError,"local-movie-train"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_local_movie_orientation_fails(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-local-movie-fit.png",patterned=True)
+        image=Image.new("RGB",(800,600),(100,100,100))
+        ImageDraw.Draw(image).rectangle((0,0,300,800),fill=(160,160,160))
+        image.save(self.directory/"FocusHaven-iPhone-local-movie-fit.png")
+        with self.assertRaisesRegex(ValueError,"actual portrait"):
+            self.validate(batch=True,family="iPhone")
+
     def test_missing_train_landscape_fails(self):
         self.batch("iPhone")
         (self.directory/"FocusHaven-iPhone-train-landscape.png").unlink()

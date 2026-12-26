@@ -12,7 +12,7 @@ extension EnvironmentValues {
 }
 #endif
 private extension View {
-    @ViewBuilder func expectedTrainAperture(_ size:CGSize)->some View {
+    @ViewBuilder func expectedTrainAperture(_ size:CGSize?)->some View {
         #if DEBUG
         self.environment(\.trainApertureEvidence,size)
         #else
@@ -21,9 +21,9 @@ private extension View {
     }
 }
 
-/// Only the focus space can frame the existing offline rain exterior inside
-/// this original cabin. No video is downloaded, generated or duplicated.
-/// Other scenes, imported media, online controls and quiet mode stay intact.
+/// Only the focus space frames the existing offline rain, or an explicitly
+/// selected valid user-imported silent movie, inside this original cabin.
+/// Online controls, other scenes and quiet mode retain their original paths.
 struct FocusJourneyBackdrop:View {
     let scene:AmbientScene
     let quiet:Bool
@@ -31,10 +31,23 @@ struct FocusJourneyBackdrop:View {
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("rain.useVideo") private var useLocal=false
     @AppStorage("rain.useBilibili") private var useOnline=false
+    @AppStorage("rain.videoFilename") private var localFilename=""
+    @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
 
     var body:some View {
-        Group {
-            if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
+        let localMovie=LocalMoviePresentation(stored:localMoviePresentationKey)
+        let localAvailable=useLocal && !quiet && !useOnline && scene == .rain && RainVideoStorage.url(for:localFilename) != nil
+        let localCabin=TrainJourneyPolicy.framesLocalRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
+                localVideo:useLocal,localFileExists:localAvailable,onlineVideo:useOnline,presentation:localMovie)
+        return Group {
+            if localAvailable {
+                // Keep the SAME local host and exterior view in either framing.
+                // A user switching from whole screen to the window updates
+                // only its actual native aperture, not its player identity.
+                TrainCabinBackdrop(immersiveSurface:immersiveSurface,enabled:localCabin) {
+                    SceneBackdrop(scene:scene,quiet:quiet)
+                }
+            } else if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                                                     localVideo:useLocal,onlineVideo:useOnline) {
                 TrainCabinBackdrop(immersiveSurface:immersiveSurface) {SceneBackdrop(scene:scene,quiet:false)}
             } else {SceneBackdrop(scene:scene,quiet:quiet)}
@@ -47,50 +60,55 @@ struct FocusJourneyBackdrop:View {
 /// display-rate procedural train simulation.
 private struct TrainCabinBackdrop<Exterior:View>:View {
     let immersiveSurface:Bool
+    let enabled:Bool
     let exterior:Exterior
-    init(immersiveSurface:Bool,@ViewBuilder exterior:()->Exterior) {
-        self.immersiveSurface=immersiveSurface;self.exterior=exterior()
+    init(immersiveSurface:Bool,enabled:Bool=true,@ViewBuilder exterior:()->Exterior) {
+        self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.exterior=exterior()
     }
 
     var body:some View {
         GeometryReader {geometry in
             let size=geometry.size
-            if let layout=TrainJourneyPolicy.aperture(width:Double(size.width),height:Double(size.height)) {
-                let window=CGRect(x:CGFloat(layout.x),y:CGFloat(layout.y),width:CGFloat(layout.width),height:CGFloat(layout.height))
-                let radius=CGFloat(layout.cornerRadius)
-                ZStack {
-                    // A graphite carriage wall rather than a flat black
-                    // border: warm-grey molded ceiling, cooler side and floor.
+            let layout=enabled ? TrainJourneyPolicy.aperture(width:Double(size.width),height:Double(size.height)):nil
+            let window=layout.map {CGRect(x:CGFloat($0.x),y:CGFloat($0.y),width:CGFloat($0.width),height:CGFloat($0.height))}
+                ?? CGRect(origin:.zero,size:size)
+            let radius=CGFloat(layout?.cornerRadius ?? 0)
+            ZStack {
+                if layout != nil {
                     LinearGradient(colors:[Color(red:0.38,green:0.37,blue:0.35),
                                            Color(red:0.27,green:0.30,blue:0.32),
                                            Color(red:0.20,green:0.24,blue:0.28),
                                            Color(red:0.075,green:0.09,blue:0.12)],
                                    startPoint:.topLeading,endPoint:.bottomTrailing)
-                    // Below the window: a soft-panel wall, floor shadow and
-                    // sill. The movie or photo sees the actual aperture size.
-                    exterior.expectedTrainAperture(window.size)
-                        .frame(width:window.width,height:window.height)
-                        .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
-                        .position(x:window.midX,y:window.midY)
+                }
+                // Structural identity stays stable in both placements. The
+                // media gets the real window size rather than a raster crop
+                // of a second full-screen rendering.
+                exterior.expectedTrainAperture(layout == nil ? nil:window.size)
+                    .frame(width:window.width,height:window.height)
+                    .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
+                    .position(x:window.midX,y:window.midY)
+                if let layout {
                     Canvas {ctx,canvas in
                         cabin(ctx,size:canvas,window:window,radius:radius,portrait:layout.portrait)
                     }
-                }.frame(width:size.width,height:size.height).clipped()
-                #if DEBUG
-                .onChange(of:layout,initial:true) { _, value in
-                    let args=ProcessInfo.processInfo.arguments
-                    if args.contains("--preview-train-window") {
-                        let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
-                        if value.portrait {log.notice("train portrait aperture mounted with native window geometry")}
-                        else {log.notice("train landscape aperture mounted with native window geometry")}
-                    }
-                    if immersiveSurface,args.contains("--preview-clean-stage") {
-                        Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
-                            .notice("clean immersive train cabin mounted")
-                    }
                 }
-                #endif
+            }.frame(width:size.width,height:size.height).clipped()
+            #if DEBUG
+            .onChange(of:layout,initial:true) { _, value in
+                guard let value else {return}
+                let args=ProcessInfo.processInfo.arguments
+                if args.contains("--preview-train-window") {
+                    let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                    if value.portrait {log.notice("train portrait aperture mounted with native window geometry")}
+                    else {log.notice("train landscape aperture mounted with native window geometry")}
+                }
+                if immersiveSurface,args.contains("--preview-clean-stage") {
+                    Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
+                        .notice("clean immersive train cabin mounted")
+                }
             }
+            #endif
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
 

@@ -18,6 +18,7 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.rainLighting") private var rainLightKey=PhotographicRainLight.overcast.rawValue
     private var rainLight:PhotographicRainLight {PhotographicRainLight(rawValue:rainLightKey) ?? .overcast}
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
+    @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
     @AppStorage("appearance.sceneDim") private var sceneDim = 0.05
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.economyRendering") private var economy = false
@@ -256,7 +257,9 @@ struct SceneBackdrop: View {
             if useVideo {
                 // Each actual URL owns its own first-frame handoff. Changing
                 // orientation, scene or decoder budget cannot inherit readiness.
-                CinematicVideoSurface(url:url,scene:scene,imported:imported,rainLight:rainLight,poster:poster)
+                CinematicVideoSurface(url:url,scene:scene,imported:imported,
+                    presentation:imported ? LocalMoviePresentation(stored:localMoviePresentationKey):.fill,
+                    rainLight:rainLight,poster:poster)
                     .id(url)
             } else {
                 poster
@@ -434,13 +437,18 @@ private struct CinematicVideoSurface<Poster:View>:View {
     let url:URL
     let scene:AmbientScene
     let imported:Bool
+    let presentation:LocalMoviePresentation
     let rainLight:PhotographicRainLight
     let poster:Poster
     @State private var frameFullyPresented=false
+    private var completeLocalFrame:Bool {imported && presentation.fitsOriginal}
 
     var body:some View {
         ZStack {
-            if BackgroundRenderBudget.videoPosterRequired(bundledOpaque:!imported,frameFullyPresented:frameFullyPresented) {
+            // Legacy fill keeps the old photographic underlay for imported
+            // transparent movies. Complete mode explicitly uses a dark matte
+            // for the bars and alpha once the actual first frame is displayed.
+            if BackgroundRenderBudget.videoPosterRequired(bundledOpaque:!imported || completeLocalFrame,frameFullyPresented:frameFullyPresented) {
                 poster
                     .onDisappear {
                         #if DEBUG
@@ -452,10 +460,11 @@ private struct CinematicVideoSurface<Poster:View>:View {
                         #endif
                     }
             }
-            RainVideoBackdrop(url:url,playing:true,onFramePresentationChanged:{ presented in
-                if !imported,frameFullyPresented != presented {
-                    frameFullyPresented=presented
-                }
+            if completeLocalFrame && frameFullyPresented {
+                Color(red:0.025,green:0.035,blue:0.045)
+            }
+            RainVideoBackdrop(url:url,playing:true,presentation:presentation,onFramePresentationChanged:{ presented in
+                if frameFullyPresented != presented {frameFullyPresented=presented}
             })
             .overlay {
                 if scene == .rain && !imported {rainLight.videoOverlay.allowsHitTesting(false)}

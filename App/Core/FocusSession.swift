@@ -638,6 +638,36 @@ enum WindowlineLayoutPolicy {
     }
 }
 
+/// User-imported visual-only footage preserves its entire source by default.
+enum LocalMoviePresentation:String,CaseIterable,Identifiable {
+    case complete,fill,cabinComplete,cabinFill
+    var id:Self {self}
+    init(stored:String) {self=Self(rawValue:stored) ?? .complete}
+    var fitsOriginal:Bool {self == .complete || self == .cabinComplete}
+    var wantsCabin:Bool {self == .cabinComplete || self == .cabinFill}
+    var ordinary:Self {fitsOriginal ? .complete:.fill}
+    var inCabin:Self {fitsOriginal ? .cabinComplete:.cabinFill}
+    var title:String {
+        if wantsCabin {return fitsOriginal ? "车窗内 · 完整显示":"车窗内 · 填满（可能裁切）"}
+        return fitsOriginal ? "完整显示":"填满（可能裁切）"
+    }
+    func title(cabinAvailable:Bool)->String {cabinAvailable ? title:ordinary.title}
+    var explanation:String {
+        fitsOriginal ? "等比完整画面，留边及透明区域使用暗底。":"等比填满，纵横比例不同可能裁掉部分画面。"
+    }
+    /// Expected centered native media rect. Fit retains the full source;
+    /// fill may extend beyond the viewport. Never stretch either axis.
+    func frame(width:Double,height:Double,sourceWidth:Double,sourceHeight:Double)->CGRect? {
+        guard width.isFinite,height.isFinite,sourceWidth.isFinite,sourceHeight.isFinite,
+              width>0,height>0,sourceWidth>0,sourceHeight>0 else {return nil}
+        let scale=fitsOriginal ? min(width/sourceWidth,height/sourceHeight):
+            max(width/sourceWidth,height/sourceHeight)
+        let w=sourceWidth*scale,h=sourceHeight*scale
+        guard w.isFinite,h.isFinite,w>0,h>0 else {return nil}
+        return CGRect(x:CGFloat((width-w)/2),y:CGFloat((height-h)/2),width:CGFloat(w),height:CGFloat(h))
+    }
+}
+
 /// Select media using actual viewport geometry, not a device name or orientation flag.
 /// Never magnify a horizontal movie to fill a portrait viewport.
 enum RainViewportMediaPolicy {
@@ -680,6 +710,12 @@ enum TrainJourneyPolicy {
     }
     static func framesOfflineRain(enabled:Bool,quiet:Bool,sceneKey:String,localVideo:Bool,onlineVideo:Bool)->Bool {
         enabled && !quiet && sceneKey == "rain" && !localVideo && !onlineVideo
+    }
+    /// Only an explicitly selected, actually available user-owned local clip
+    /// can enter this focus cabin. The official online player stays separate.
+    static func framesLocalRain(enabled:Bool,quiet:Bool,sceneKey:String,localVideo:Bool,localFileExists:Bool,
+                                onlineVideo:Bool,presentation:LocalMoviePresentation)->Bool {
+        enabled && !quiet && sceneKey == "rain" && localVideo && localFileExists && !onlineVideo && presentation.wantsCabin
     }
     static func verticalRail(enabled:Bool,quiet:Bool,journeyStyle:Bool,hasProgress:Bool,largeAccessibility:Bool)->Bool {
         enabled && !quiet && journeyStyle && hasProgress && !largeAccessibility

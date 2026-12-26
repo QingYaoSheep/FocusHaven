@@ -10,6 +10,15 @@ struct SleepTimerState: Equatable {
         duration=Double(SleepRoutine.clampedMinutes(minutes)*60)
         deadline=now.addingTimeInterval(duration)
     }
+    /// Start only a valid, explicitly chosen absolute cutoff. The existing
+    /// deadline remains the sole authority, even across midnight or DST.
+    @discardableResult mutating func start(until cutoff:Date,at now:Date)->Bool {
+        let interval=cutoff.timeIntervalSince(now)
+        guard !isActive,interval.isFinite,(60...10800).contains(interval) else {return false}
+        duration=interval
+        deadline=cutoff
+        return true
+    }
     mutating func cancel() { deadline=nil;duration=0 }
     func remainingFraction(at now:Date = .now)->Double {
         guard isActive,duration>0 else {return 0}
@@ -43,6 +52,31 @@ struct SleepTimerState: Equatable {
     }
 }
 
+
+/// One nonpersistent editor draft; selecting a time never starts or replaces
+/// audio. A revision ties it to the actual schedule lifecycle at opening.
+struct SleepExactCutoffDraft:Equatable {
+    let revision:UInt64
+    var selected:Date
+
+    static func suggested(at now:Date,calendar:Calendar = .current)->Date {
+        let later=now.addingTimeInterval(30*60)
+        return calendar.dateInterval(of:.minute,for:later)?.start ?? later
+    }
+    func resolvedDeadline(currentRevision:UInt64,timer:SleepTimerState,now:Date,
+                          calendar:Calendar = .current)->Date? {
+        guard revision == currentRevision,!timer.isActive,selected.timeIntervalSinceReferenceDate.isFinite,
+              now.timeIntervalSinceReferenceDate.isFinite,
+              let minuteInterval=calendar.dateInterval(of:.minute,for:selected),
+              minuteInterval.contains(selected) else {return nil}
+        let minute=minuteInterval.start
+        // A DatePicker supplies a concrete date, not a recurring local-hour
+        // rule. Never silently move a passed selection to tomorrow.
+        let interval=minute.timeIntervalSince(now)
+        guard interval.isFinite,(60...10800).contains(interval) else {return nil}
+        return minute
+    }
+}
 
 /// Cancel a particular running sleep schedule without making a playback
 /// request. An already-due deadline wins; an old button cannot cancel a new one.

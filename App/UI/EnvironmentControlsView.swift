@@ -38,6 +38,30 @@ struct EnvironmentControlsView: View {
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
+    @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+    private var localMoviePresentation:LocalMoviePresentation {LocalMoviePresentation(stored:localMoviePresentationKey)}
+    private var localPresentationChoice:Binding<String> {
+        Binding(get:{(showsTrainChoice ? localMoviePresentation:localMoviePresentation.ordinary).rawValue},
+            set:{ raw in
+                let chosen=LocalMoviePresentation(stored:raw)
+                if showsTrainChoice {
+                    localMoviePresentationKey=chosen.rawValue
+                    // Choosing the cabin is the explicit user action, never
+                    // inherited from a newly imported film.
+                    if chosen.wantsCabin {trainJourney=true}
+                } else {
+                    // Sleep can set the shared image fitting without entering
+                    // a focus cabin or discarding the existing focus choice.
+                    localMoviePresentationKey=(localMoviePresentation.wantsCabin ? chosen.inCabin:chosen.ordinary).rawValue
+                }
+            })
+    }
+    private var localPresentationText:String {
+        if localMoviePresentation.wantsCabin && showsTrainChoice && !trainJourney {
+            return "列车窗景关闭，当前仍为全景。"+localMoviePresentation.explanation
+        }
+        return localMoviePresentation.explanation
+    }
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
     @AppStorage("appearance.hdScenes") private var hdScenes = true
@@ -101,7 +125,7 @@ struct EnvironmentControlsView: View {
             }
             if scene == .rain {
                 HStack {
-                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? (bundledVideo ? "自适应动态雨林 · 离线" : (hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气")) : "原生绘制 · 离线")), systemImage: "viewfinder")
+                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · "+localMoviePresentation.title(cabinAvailable:showsTrainChoice && trainJourney) : (photoScenes ? (bundledVideo ? "自适应动态雨林 · 离线" : (hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气")) : "原生绘制 · 离线")), systemImage: "viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     if importingVideo { ProgressView().scaleEffect(0.8) }
@@ -111,7 +135,14 @@ struct EnvironmentControlsView: View {
                         Button("阴雨摄影 · 标准天气",systemImage:"camera.aperture") {hdScenes=false;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
                         Button("原生绘制 · 实时雨林",systemImage:"leaf") { photoScenes=false;useRainVideo=false;useBilibili=false }
                         if RainVideoStorage.url(for: rainVideoFilename) != nil {
-                            Button("已导入视频", systemImage: "play.rectangle") { useBilibili = false; useRainVideo = true }
+                            Button("已导入静音视频", systemImage: "play.rectangle") { useBilibili = false; useRainVideo = true }
+                            if useRainVideo {
+                                Picker("本地视频画幅",selection:localPresentationChoice) {
+                                    ForEach(LocalMoviePresentation.allCases.filter{showsTrainChoice || !$0.wantsCabin}) { presentation in
+                                        Text(presentation.title).tag(presentation.rawValue)
+                                    }
+                                }
+                            }
                         }
                         Button("导入本地雨林视频", systemImage: "folder") { onImportVideo() }
                         if bilibiliReference != nil {
@@ -129,6 +160,9 @@ struct EnvironmentControlsView: View {
                         Spacer()
                         Button("恢复离线背景") { useBilibili=false;photoScenes=true;bundledVideo=true }.font(.caption)
                     }.foregroundStyle(scene.accent)
+                } else if useRainVideo && RainVideoStorage.url(for:rainVideoFilename) != nil {
+                    Text(localPresentationText+" 影片保持静音，环境音独立。")
+                        .font(.caption2).foregroundStyle(.secondary)
                 } else if !useRainVideo {
                     if photoScenes && bundledVideo {
                         Text("横屏实拍雨林，竖屏高清摄影与实时雨雾；视频静音，极端比例保留画面。").font(.caption2).foregroundStyle(.secondary)

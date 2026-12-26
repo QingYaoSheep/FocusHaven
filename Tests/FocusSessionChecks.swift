@@ -94,6 +94,48 @@ import Foundation
         assertEqual(WorkspaceActivitySignal.sleep(sleep,at:base),nil,"cancelled sleep is not an active cutoff")
     }
 
+    static func checkExactSleepCutoff() {
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=TimeZone(secondsFromGMT:8*3600)!
+        let late=calendar.date(from:DateComponents(year:2026,month:12,day:26,hour:23,minute:49,second:30))!
+        let nextMorning=calendar.date(from:DateComponents(year:2026,month:12,day:27,hour:0,minute:15))!
+        var idle=SleepTimerState()
+        let draft=SleepExactCutoffDraft(revision:7,selected:nextMorning)
+        assertEqual(draft.resolvedDeadline(currentRevision:7,timer:idle,now:late,calendar:calendar),nextMorning,"explicit next date crosses midnight")
+        assertEqual(draft.resolvedDeadline(currentRevision:8,timer:idle,now:late,calendar:calendar),nil,"intervening start/stop invalidates editor even if idle again")
+        assertEqual(draft.resolvedDeadline(currentRevision:7,timer:idle,now:nextMorning,calendar:calendar),nil,"passed draft never silently moves to tomorrow")
+        assertEqual(SleepExactCutoffDraft(revision:7,selected:late.addingTimeInterval(60)).resolvedDeadline(currentRevision:7,timer:idle,now:late,calendar:calendar),nil,"rounded selected minute under one minute rejected")
+        assertEqual(SleepExactCutoffDraft(revision:7,selected:late.addingTimeInterval(181*60)).resolvedDeadline(currentRevision:7,timer:idle,now:late,calendar:calendar),nil,"above three hours rejected")
+        let before=idle
+        assertEqual(idle.start(until:late.addingTimeInterval(59),at:late),false,"strict core lower boundary")
+        assertEqual(idle.start(until:late.addingTimeInterval(10801),at:late),false,"strict core upper boundary")
+        assertEqual(idle,before,"invalid absolute starts cannot change idle or create deadline")
+        assertEqual(idle.start(until:nextMorning,at:late),true,"real absolute cutoff start")
+        assertEqual(idle.deadline,nextMorning,"no rounding beyond user's selected concrete date")
+        assertEqual(idle.duration,nextMorning.timeIntervalSince(late),"exact duration derived from real absolute date")
+        let active=idle
+        assertEqual(idle.start(until:nextMorning.addingTimeInterval(60),at:late),false,"active schedule never replaced by exact start")
+        assertEqual(idle,active,"active exact request cannot change deadline")
+        assertEqual(draft.resolvedDeadline(currentRevision:7,timer:idle,now:late,calendar:calendar),nil,"active draft refused even with same revision")
+        assertEqual(idle.completionDeadline(at:nextMorning),nextMorning,"normal natural cutoff at exact selected date")
+        assertEqual(idle.gain(at:nextMorning,fadeSeconds:30),0,"normal gain stops exactly")
+        idle.cancel()
+        assertEqual(idle.start(until:late.addingTimeInterval(60),at:late),true,"one minute accepted")
+        idle.cancel()
+        assertEqual(idle.start(until:late.addingTimeInterval(10800),at:late),true,"180 minutes accepted")
+
+        // Repeated wall-clock hour is two distinct Dates. A native picker
+        // supplies the chosen Date, not an ambiguous string or recurrence.
+        calendar.timeZone=TimeZone(identifier:"America/New_York")!
+        let utc=ISO8601DateFormatter()
+        let first=utc.date(from:"2026-11-01T05:30:00Z")!
+        let repeated=utc.date(from:"2026-11-01T06:30:00Z")!
+        assertEqual(calendar.component(.hour,from:first),calendar.component(.hour,from:repeated),"actual repeated DST hour")
+        idle.cancel()
+        let repeatedDraft=SleepExactCutoffDraft(revision:9,selected:repeated)
+        assertEqual(repeatedDraft.resolvedDeadline(currentRevision:9,timer:idle,now:first,calendar:calendar),repeated,"explicit repeated-hour absolute choice preserved")
+    }
+
     static func checkSleepCancellation(at base:Date) {
         var timer=SleepTimerState()
         assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:base,now:base),.unavailable,"no inactive cutoff to cancel")
@@ -237,6 +279,64 @@ import Foundation
         assertEqual(restRequest.message.contains("休息时间不计入专注"),true,"Pomodoro rest distinct")
         restTimer.reset(at:base.addingTimeInterval(90))
         assertEqual(restTimer.completedFocusSessions,1,"early rest reset cannot add a focus round")
+    }
+
+    static func checkRoutePlanningPreview() {
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=TimeZone(secondsFromGMT:8*3600)!
+        let departure=calendar.date(from:DateComponents(year:2026,month:12,day:26,hour:23,minute:40))!
+        let plan=FocusRoutePlan(goal:"练习",studyMinutes:[25,20],stopMinutes:5)!
+        let savedPlan=plan
+        let summary=FocusRoutePlanningSummary(plan:plan,referenceDeparture:departure)!
+        assertEqual(summary.studyMinutes,45,"only actual planned study segments")
+        assertEqual(summary.stopMinutes,5,"actual planned non-study stop")
+        assertEqual(summary.totalMinutes,50,"plan total includes only finite scheduled segments")
+        assertEqual(summary.earliestArrival,departure.addingTimeInterval(3000),"conditional arithmetic only")
+        assertEqual(calendar.isDate(summary.earliestArrival,inSameDayAs:departure),false,"earliest estimate actually crosses midnight")
+        assertEqual(summary.conditionalArrivalLabel(calendar:calendar).contains("手动续程"),true,"conditional immediate continuation is explicit")
+        assertEqual(summary.conditionalArrivalLabel(calendar:calendar).contains("最早约"),true,"display labels estimate, not a running deadline")
+        assertEqual(plan,savedPlan,"planning summary cannot alter the draft")
+        let noStops=FocusRoutePlanningSummary(plan:FocusRoutePlan(goal:"",studyMinutes:[1,2],stopMinutes:0)!,referenceDeparture:departure)!
+        assertEqual(noStops.stopMinutes,0,"zero planned stop stays zero")
+        assertEqual(noStops.totalMinutes,3,"no invented stopover")
+        let maximum=FocusRoutePlanningSummary(plan:FocusRoutePlan(goal:"",studyMinutes:[180,180,180,180],stopMinutes:30)!,referenceDeparture:departure)!
+        assertEqual(maximum.studyMinutes,720,"maximum four valid study legs")
+        assertEqual(maximum.stopMinutes,90,"only three real intervening stops")
+        assertEqual(maximum.totalMinutes,810,"maximum plan budget")
+        assertEqual(FocusRoutePlanningSummary(plan:plan,referenceDeparture:Date(timeIntervalSinceReferenceDate:.infinity)),nil,"nonfinite departure cannot show estimate")
+        var live=FocusSession()
+        assertEqual(live.deadline,nil,"planning does not start a real session")
+        assertEqual(live.startRoute(plan,at:departure),true,"explicit start owns real session")
+        assertEqual(live.deadline,departure.addingTimeInterval(25*60),"only actual first leg installs cutoff")
+        assertEqual(live.deadline == summary.earliestArrival,false,"estimate never used as actual deadline")
+        _=live.reconcile(at:departure.addingTimeInterval(25*60))
+        assertEqual(live.deadline,nil,"actual waiting route has no additional predicted deadline")
+        assertEqual(live.completedFocusSessions,0,"planning creates no completion or history credit")
+    }
+
+    static func checkLocalMovieFraming() {
+        assertEqual(LocalMoviePresentation(stored:"invalid"),.complete,"unknown or old preference defaults to entire source")
+        assertEqual(LocalMoviePresentation(stored:"fill"),.fill,"explicit fill remains available")
+        assertEqual(LocalMoviePresentation.cabinComplete.fitsOriginal,true,"explicit cabin preserves complete source")
+        assertEqual(LocalMoviePresentation.cabinFill.fitsOriginal,false,"explicit cabin may fill by choice")
+        assertEqual(LocalMoviePresentation.cabinComplete.ordinary,.complete,"sleep ordinary fit can preserve intent")
+        assertEqual(LocalMoviePresentation.fill.inCabin,.cabinFill,"same single shared preference preserves cabin intent")
+        assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:true,localFileExists:true,onlineVideo:false,presentation:.cabinComplete),true,"explicit available local clip enters focus cabin")
+        assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:true,localFileExists:true,onlineVideo:false,presentation:.complete),false,"default local full scene never becomes cabin")
+        assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:false,quiet:false,sceneKey:"rain",localVideo:true,localFileExists:true,onlineVideo:false,presentation:.cabinFill),false,"global train off overrides local framing")
+        assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:true,quiet:true,sceneKey:"rain",localVideo:true,localFileExists:true,onlineVideo:false,presentation:.cabinComplete),false,"quiet never mounts train")
+        assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:true,localFileExists:false,onlineVideo:false,presentation:.cabinComplete),false,"missing local file never creates cabin")
+        assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:true,localFileExists:true,onlineVideo:true,presentation:.cabinComplete),false,"official online player not framed")
+        assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:true,quiet:false,sceneKey:"snow",localVideo:true,localFileExists:true,onlineVideo:false,presentation:.cabinComplete),false,"not another selected environment")
+        let complete=LocalMoviePresentation.complete.frame(width:400,height:800,sourceWidth:1920,sourceHeight:1080)!
+        assertEqual(complete,CGRect(x:0,y:287.5,width:400,height:225),"landscape original retained in tall viewport")
+        let reverse=LocalMoviePresentation.complete.frame(width:800,height:400,sourceWidth:1080,sourceHeight:1920)!
+        assertEqual(reverse,CGRect(x:287.5,y:0,width:225,height:400),"portrait original retained in wide viewport")
+        let filled=LocalMoviePresentation.fill.frame(width:400,height:800,sourceWidth:1920,sourceHeight:1080)!
+        assertEqual(abs(filled.width/filled.height-1920.0/1080.0)<0.0001,true,"explicit fill is never stretched")
+        assertEqual(filled.width>400 && abs(filled.midX-200)<0.0001,true,"explicit fill crops equally around center")
+        assertEqual(LocalMoviePresentation.complete.frame(width:0,height:800,sourceWidth:1920,sourceHeight:1080),nil,"invalid viewport rejected")
+        assertEqual(LocalMoviePresentation.complete.frame(width:400,height:800,sourceWidth:.nan,sourceHeight:1080),nil,"invalid media geometry rejected")
     }
 
     static func checkTrainJourney(at base:Date) {
@@ -801,7 +901,10 @@ import Foundation
         checkResetProtection(at:base)
         try checkContinuationCue(at:base)
         checkTrainJourney(at:base)
+        checkLocalMovieFraming()
+        checkRoutePlanningPreview()
         checkSleepCancellation(at:base)
+        checkExactSleepCutoff()
         checkWorkspaceActivitySignal(at:base)
         checkPrivateLiveActivity(at:base)
         let bv = "BV1B7411m7LV"

@@ -7,6 +7,7 @@ struct SleepTimerControl: View {
     @Bindable var sound: AmbientSound
     let scene: AmbientScene
     @State private var customPanel = false
+    @State private var exactPanel=false
     @AppStorage("ambient.customSleepMinutes") private var customMinutes = 30
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
@@ -16,6 +17,9 @@ struct SleepTimerControl: View {
                 Button("\(minutes) 分钟") { sound.startSleepTimer(minutes: minutes, scene: scene) }
             }
             Button("自定义时长…", systemImage: "slider.horizontal.3") { customPanel = true }
+            if !sound.sleepTimer.isActive {
+                Button("按时刻停止…",systemImage:"clock") {exactPanel=true}
+            }
             Picker("结束渐弱", selection: $sound.sleepFadeSeconds) {
                 ForEach(AmbientSound.supportedSleepFades, id: \.self) { seconds in
                     Text(seconds == 0 ? "到时立即停止" : "\(seconds) 秒").tag(seconds)
@@ -48,6 +52,7 @@ struct SleepTimerControl: View {
             if ProcessInfo.processInfo.arguments.contains("--preview-sleep-settings") { customPanel = true }
             #endif
         }
+        .sheet(isPresented:$exactPanel) {SleepExactCutoffSheet(sound:sound,scene:scene)}
         .sheet(isPresented: $customPanel) {
             NavigationStack {
                 Form {
@@ -96,6 +101,58 @@ struct SleepTimerControl: View {
             Image(systemName:"chevron.down").font(.caption2)
         }.font(.caption.weight(.medium)).padding(.horizontal,12).padding(.vertical,9)
             .foregroundStyle(sound.sleepTimer.isActive ? scene.accent:Color.white.opacity(0.8))
+    }
+}
+
+
+/// Shared explicit one-shot editor used by the existing audio menu and
+/// expanded night settings. Editing and cancelling do not affect any timer.
+struct SleepExactCutoffSheet:View {
+    @Bindable var sound:AmbientSound
+    let scene:AmbientScene
+    @State private var draft:SleepExactCutoffDraft
+    @State private var rejected=false
+    @Environment(\.dismiss) private var dismiss
+
+    init(sound:AmbientSound,scene:AmbientScene) {
+        self.sound=sound;self.scene=scene
+        _draft=State(initialValue:SleepExactCutoffDraft(revision:sound.sleepScheduleRevision,
+                                                        selected:SleepExactCutoffDraft.suggested(at:.now)))
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("环境音停止时刻") {
+                    DatePicker("当地日期与时间",selection:$draft.selected,
+                               displayedComponents:[.date,.hourAndMinute])
+                        .datePickerStyle(.compact)
+                    Text("只能选现在起 1–180 分钟内的具体时间。跨午夜请选次日，不会自动顺延或重复。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if rejected || sound.sleepTimer.isActive {
+                        Text(sound.sleepTimer.isActive ? "已有正在运行的定时，不会替换。" :
+                             "这个时间已不在有效范围，或定时已经变化。请重新选择；若已有其他操作，请关闭后重新打开。")
+                            .font(.caption).foregroundStyle(.red)
+                    }
+                }
+                Section("本次结束方式") {
+                    Text(sound.sleepFadeSeconds == 0 ? "在所选时刻立即停止环境音" : "按现有设置渐弱 \(sound.sleepFadeSeconds) 秒，并在所选时刻停止")
+                    Text("开始后仅控制静屿环境音，不影响 Apple Music、专注计时或系统闹钟。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("按时刻开始助眠").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("取消"){dismiss()}}
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("开始助眠") {
+                        if sound.startSleepTimer(exact:draft,scene:scene) {dismiss()}
+                        else {rejected=true}
+                    }.disabled(sound.sleepTimer.isActive)
+                }
+            }
+            .onChange(of:draft.selected) {_,_ in rejected=false}
+            .tint(scene.accent)
+        }.presentationDetents([.medium,.large])
     }
 }
 

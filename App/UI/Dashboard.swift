@@ -58,6 +58,7 @@ struct Dashboard: View {
     let presets:ScenePresetStore
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
+    @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     @AppStorage("appearance.economyRendering") private var economyMotion = false
@@ -154,6 +155,8 @@ struct Dashboard: View {
                 flags:$previewFlags,workspaceKey:$workspaceKey,immersive:$immersive,sceneKey:$sceneKey,
                 sleepQuiet:$sleepQuiet,focusQuiet:$focusQuiet,focusDialKey:$focusDialKey,
                 focusRoutine:$focusRoutine,presetLibrary:$presetLibrary,customDurationPanel:$customDurationPanel,
+                useRainVideo:$useRainVideo,useBilibili:$useBilibili,rainVideoFilename:$rainVideoFilename,
+                localMoviePresentationKey:$localMoviePresentationKey,
                 openPlanner:{utility = .plan},openAmbience:{selectUtility(.ambience)},openNight:{selectUtility(.night)},
                 selectPlanner:{selectUtility(.plan)},plannerIsOpen:{utility == .plan})
                 .run()
@@ -196,6 +199,8 @@ struct Dashboard: View {
                 Task {
                     do {
                         rainVideoFilename = try await RainVideoStorage.importMovie(from: url, replacing: previous)
+                        // A newly chosen film defaults to its full source image.
+                        localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
                         useBilibili = false
                         useRainVideo = true
                     } catch { videoImportError = error.localizedDescription }

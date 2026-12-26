@@ -55,10 +55,105 @@ enum RainVideoStorage {
     }
 }
 
+#if DEBUG
+/// One same-process proof for the actual imported movie's native AVPlayerLayer.
+/// Only the test driver requests transitions; the real mounted layer reports
+/// geometry after its real first-frame handoff. No video identities are logged.
+@MainActor final class LocalMovieGeometrySmoke {
+    static let shared=LocalMovieGeometrySmoke()
+    private var filename:String?
+    private var phase=0
+    private let sequence:[LocalMoviePresentation]=[.complete,.fill,.complete,.cabinComplete,.cabinFill,.cabinComplete]
+    private weak var firstPlayer:AVQueuePlayer?
+    private weak var firstLayer:AVPlayerLayer?
+    private var firstViewport:CGSize?
+
+    func begin(filename:String) {
+        self.filename=filename
+        phase=0;firstPlayer=nil;firstLayer=nil;firstViewport=nil
+    }
+    func needsObservation(filename:String,presentation:LocalMoviePresentation)->Bool {
+        guard filename == self.filename,sequence.indices.contains(phase) else {return false}
+        return presentation == sequence[phase]
+    }
+    func wait(for expected:Int) async ->Bool {
+        for _ in 0..<120 {
+            if phase>=expected {return true}
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return false}
+        }
+        return false
+    }
+    func observe(filename:String,presentation:LocalMoviePresentation,player:AVQueuePlayer,layer:AVPlayerLayer,
+                 expectedAperture:CGSize?)->Bool {
+        guard needsObservation(filename:filename,presentation:presentation),
+              layer.player === player,layer.isReadyForDisplay,player.isMuted,player.volume == 0,
+              let media=player.currentItem?.presentationSize,media.width>media.height else {return false}
+        let box=layer.bounds,actual=layer.videoRect
+        guard box.height>box.width,box.width>100,actual.width>0,actual.height>0,
+              actual.width.isFinite,actual.height.isFinite,
+              let expected=presentation.frame(width:Double(box.width),height:Double(box.height),
+                                                  sourceWidth:Double(media.width),sourceHeight:Double(media.height)) else {return false}
+        let tolerance:CGFloat=2.5
+        let log=Logger(subsystem:"com.focushaven.study",category:"LocalMovieSmoke")
+        if presentation.wantsCabin {
+            guard let expectedAperture,let firstViewport,
+                  abs(box.width-expectedAperture.width)<=tolerance,abs(box.height-expectedAperture.height)<=tolerance,
+                  box.width<firstViewport.width-tolerance,box.height<firstViewport.height-tolerance,
+                  firstPlayer === player,firstLayer === layer else {return false}
+        } else if expectedAperture != nil {return false}
+        if presentation.fitsOriginal {
+            guard layer.videoGravity == .resizeAspect,
+                  abs(actual.width-expected.width)<=tolerance,abs(actual.height-expected.height)<=tolerance,
+                  abs(actual.midX-box.midX)<=tolerance,abs(actual.midY-box.midY)<=tolerance,
+                  box.insetBy(dx:-tolerance,dy:-tolerance).contains(actual),
+                  box.height-actual.height>30 else {return false}
+            if phase == 0 {
+                firstPlayer=player;firstLayer=layer;firstViewport=box.size
+                log.notice("imported movie actual portrait layer displays complete original landscape frame")
+            } else {
+                guard firstPlayer === player,firstLayer === layer else {return false}
+                if presentation.wantsCabin {
+                    if phase == 3 {
+                        log.notice("local movie actual cabin complete frame matches native aperture on original player and layer")
+                    } else {
+                        log.notice("local movie cabin complete frame restored on original player and layer")
+                    }
+                } else {
+                    log.notice("imported movie complete frame restored on the same actual player and layer")
+                }
+            }
+        } else {
+            // Some AVPlayerLayer implementations expose the clipped filled
+            // rect while others report the overflowing image rect. Both must
+            // cover the real viewport and use actual aspect-fill gravity.
+            guard layer.videoGravity == .resizeAspectFill,firstPlayer === player,firstLayer === layer,
+                  expected.width>box.width+30,
+                  actual.width>=box.width-tolerance,actual.height>=box.height-tolerance,
+                  abs(actual.midX-box.midX)<=tolerance,abs(actual.midY-box.midY)<=tolerance else {return false}
+            if presentation.wantsCabin {
+                log.notice("local movie cabin explicit fill covers actual aperture on original player and layer")
+            } else {
+                log.notice("imported movie explicit fill covers actual viewport on the same player and layer")
+            }
+        }
+        log.notice("actual imported layer box \(Int(box.width))x\(Int(box.height)) video rect \(Int(actual.width))x\(Int(actual.height))")
+        phase+=1
+        return true
+    }
+}
+#endif
+
 struct RainVideoBackdrop: UIViewRepresentable {
     let url: URL
     var playing: Bool
+    // Bundled clips retain their original direction-sensitive fill policy.
+    // Only the selected local movie can choose the complete source frame.
+    var presentation:LocalMoviePresentation = .fill
     var onFramePresentationChanged: ((Bool)->Void)? = nil
+    private var videoGravity:AVLayerVideoGravity {presentation.fitsOriginal ? .resizeAspect:.resizeAspectFill}
+    #if DEBUG
+    @Environment(\.trainApertureEvidence) private var trainApertureEvidence
+    #endif
 
     final class PlayerContainer: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -72,7 +167,14 @@ struct RainVideoBackdrop: UIViewRepresentable {
         var playbackIntent = PlaybackIntent()
         var frameGeneration:UInt64=0
         var onFramePresentationChanged:((Bool)->Void)?
+        #if DEBUG
+        var geometrySmokeTask:Task<Void,Never>?
+        var geometryFramePresented=false
+        #endif
         func reset() {
+            #if DEBUG
+            geometrySmokeTask?.cancel();geometrySmokeTask=nil;geometryFramePresented=false
+            #endif
             frameGeneration &+= 1
             onFramePresentationChanged=nil
             readyObserver?.invalidate();readyObserver=nil
@@ -90,10 +192,18 @@ struct RainVideoBackdrop: UIViewRepresentable {
         let view = PlayerContainer()
         view.backgroundColor = .clear
         view.playerLayer.opacity=0
-        view.playerLayer.videoGravity = .resizeAspectFill
+        view.playerLayer.videoGravity = videoGravity
         return view
     }
     func updateUIView(_ view: PlayerContainer, context: Context) {
+        // Do not rebuild a same-URL queue/looper, reset playback, touch the
+        // audio session or use a new SwiftUI identity for a framing change.
+        if view.playerLayer.videoGravity != videoGravity {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            view.playerLayer.videoGravity=videoGravity
+            CATransaction.commit()
+        }
         if context.coordinator.url != url {
             context.coordinator.reset()
             let audioSession = AVAudioSession.sharedInstance()
@@ -123,6 +233,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
                     // Reinsert the poster before fading a lost frame out.
                     if !ready {coordinator.onFramePresentationChanged?(false)}
                     #if DEBUG
+                    if !ready {coordinator.geometryFramePresented=false}
                     if layer.isReadyForDisplay, ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape"),
                        ["rain-live-loop.mp4","rain-landscape-live-loop.mp4"].contains(url.lastPathComponent) {
                         Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
@@ -145,6 +256,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
                                 guard let layer,let player,let coordinator,
                                       layer.player === player,coordinator.player === player,
                                       coordinator.frameGeneration == generation,layer.isReadyForDisplay,layer.opacity == 1 else {return}
+                                #if DEBUG
+                                coordinator.geometryFramePresented=true
+                                #endif
                                 coordinator.onFramePresentationChanged?(true)
                             }
                         }
@@ -161,6 +275,33 @@ struct RainVideoBackdrop: UIViewRepresentable {
             if playing { context.coordinator.player?.play() }
             else { context.coordinator.player?.pause() }
         }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),
+           // AppStorage and native host geometry may publish on separate
+           // updates; wait until this real view has the matching placement.
+           (presentation.wantsCabin == (trainApertureEvidence != nil)),
+           LocalMovieGeometrySmoke.shared.needsObservation(filename:url.lastPathComponent,presentation:presentation),
+           context.coordinator.geometrySmokeTask == nil,let player=context.coordinator.player {
+            let coordinator=context.coordinator
+            let expected=presentation
+            let filename=url.lastPathComponent
+            let aperture=trainApertureEvidence
+            coordinator.geometrySmokeTask=Task { @MainActor [weak view,weak coordinator,weak player] in
+                defer {coordinator?.geometrySmokeTask=nil}
+                for _ in 0..<110 {
+                    guard !Task.isCancelled,let view,let coordinator,let player,
+                          coordinator.player === player,coordinator.url?.lastPathComponent == filename,
+                          LocalMovieGeometrySmoke.shared.needsObservation(filename:filename,presentation:expected) else {return}
+                    if view.window != nil,coordinator.geometryFramePresented,
+                       LocalMovieGeometrySmoke.shared.observe(filename:filename,presentation:expected,player:player,layer:view.playerLayer,
+                                                              expectedAperture:aperture) {
+                        return
+                    }
+                    do {try await Task.sleep(for:.milliseconds(200))} catch {return}
+                }
+            }
+        }
+        #endif
     }
     static func dismantleUIView(_ uiView: PlayerContainer, coordinator: Coordinator) {
         uiView.playerLayer.player = nil

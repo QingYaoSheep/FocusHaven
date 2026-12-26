@@ -21,7 +21,7 @@ def required_batch_shots(family=None):
             "night-window-home", "night-window-restored", "night-timeline", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
             "rain-landscape", "rain-portrait", "rain-portrait-second",
-            "train-landscape", "train-portrait", "train-portrait-second",
+            "train-landscape", "train-portrait", "train-portrait-second", "local-movie-fit", "local-movie-train",
         )
     }
     for scene in ("window", "creek", "rain"):
@@ -43,7 +43,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-local-movie-fit","-local-movie-train")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:

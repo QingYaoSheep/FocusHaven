@@ -101,6 +101,20 @@ struct SceneGalleryPicker: View {
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
     @AppStorage("appearance.hdScenes") private var hdScenes=true
+    @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+    private var localMoviePresentation:LocalMoviePresentation {LocalMoviePresentation(stored:localMoviePresentationKey)}
+    private var localPresentationChoice:Binding<String> {
+        Binding(get:{(showsTrainChoice ? localMoviePresentation:localMoviePresentation.ordinary).rawValue},
+            set:{ raw in
+                let chosen=LocalMoviePresentation(stored:raw)
+                if showsTrainChoice {
+                    localMoviePresentationKey=chosen.rawValue
+                    if chosen.wantsCabin {trainJourney=true}
+                } else {
+                    localMoviePresentationKey=(localMoviePresentation.wantsCabin ? chosen.inCabin:chosen.ordinary).rawValue
+                }
+            })
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -165,6 +179,13 @@ struct SceneGalleryPicker: View {
                                 Label("已导入的本地视频",systemImage:"play.rectangle")
                                     .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
                             }.buttonStyle(.glass)
+                            Picker("本地视频画幅",selection:localPresentationChoice) {
+                                ForEach(LocalMoviePresentation.allCases.filter{showsTrainChoice || !$0.wantsCabin}) { presentation in
+                                    Text(presentation.title).tag(presentation.rawValue)
+                                }
+                            }.pickerStyle(.menu)
+                            Text((localMoviePresentation.wantsCabin && showsTrainChoice && !trainJourney ? "列车窗景关闭，当前仍为全景。" : "")+localMoviePresentation.explanation)
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                         if hasBilibili {
                             Button { bilibiliRain() } label: {

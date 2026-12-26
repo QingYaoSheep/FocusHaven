@@ -162,6 +162,37 @@ struct FocusRoutePlan: Codable, Equatable {
 
 }
 
+/// Planning-only arithmetic, not a timer or predicted running deadline.
+/// No completed record is created by this estimate. Waiting or pausing may
+/// make the actual arrival later and every real leg still requires the
+/// original explicit continuation action.
+struct FocusRoutePlanningSummary:Equatable {
+    let studyMinutes:Int
+    let stopMinutes:Int
+    let totalMinutes:Int
+    let referenceDeparture:Date
+    let earliestArrival:Date
+
+    init?(plan:FocusRoutePlan,referenceDeparture:Date) {
+        guard plan.isValid,referenceDeparture.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        let segments=plan.segments
+        studyMinutes=segments.filter{!$0.isStop}.reduce(0){$0+$1.minutes}
+        stopMinutes=segments.filter{$0.isStop}.reduce(0){$0+$1.minutes}
+        totalMinutes=studyMinutes+stopMinutes
+        self.referenceDeparture=referenceDeparture
+        let arrival=referenceDeparture.addingTimeInterval(Double(totalMinutes*60))
+        guard arrival.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        earliestArrival=arrival
+    }
+    func conditionalArrivalLabel(calendar:Calendar = .current)->String {
+        let from=referenceDeparture.formatted(.dateTime.month().day().hour().minute())
+        let to=calendar.isDate(earliestArrival,inSameDayAs:referenceDeparture)
+            ? earliestArrival.formatted(.dateTime.hour().minute())
+            : earliestArrival.formatted(.dateTime.month().day().hour().minute())
+        return "若 \(from) 出发，且每段结束即手动续程，最早约 \(to) 抵达。"
+    }
+}
+
 struct FocusRouteState: Codable, Equatable {
     let plan: FocusRoutePlan
     private(set) var segmentIndex = 0

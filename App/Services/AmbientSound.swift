@@ -68,6 +68,9 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
     private(set) var sleepTimer = SleepTimerState()
+    // Ephemeral editor conflict token, not another clock or persisted state.
+    // Every real new schedule or explicit/natural clear invalidates old drafts.
+    @ObservationIgnored private(set) var sleepScheduleRevision:UInt64=0
     private(set) var sleepCompletedAt:Date?
     private(set) var dismissedSleepCurtainAt:Date?
     private var sleepNightWindow = SleepNightWindowState()
@@ -591,10 +594,37 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         sleepCompletedAt=nil
         sleepNightWindow.reset()
         sleepTimer.start(minutes: minutes)
+        sleepScheduleRevision &+= 1
         refreshSleepNightWindow()
         applyGain()
         rescheduleSleepWake()
     }
+    /// An explicit start from a concrete local-time editor, never a recurring
+    /// alarm. The original exact date wins during potentially slow player
+    /// preparation, and an old draft cannot replace an intervening schedule.
+    @discardableResult func startSleepTimer(exact draft:SleepExactCutoffDraft,scene:AmbientScene)->Bool {
+        let now=Date.now
+        guard let cutoff=draft.resolvedDeadline(currentRevision:sleepScheduleRevision,timer:sleepTimer,now:now) else {return false}
+        var next=SleepTimerState()
+        guard next.start(until:cutoff,at:now) else {return false}
+        sleepCompletedAt=nil
+        sleepNightWindow.reset()
+        sleepTimer=next
+        sleepScheduleRevision &+= 1
+        // Only this explicit user action can create an environment playback
+        // request. Existing interrupted playback stays waiting as before.
+        if !hasPlaybackRequest {play(resolvedSource(visual:scene),respectingSleepDeadline:true)}
+        // If synchronous preparation crossed the deadline, the ordinary
+        // natural completion path has already released players. Never extend it.
+        tickSleep()
+        guard sleepTimer.deadline == cutoff else {return false}
+        guard hasPlaybackRequest else {clearSleepSchedule();return false}
+        refreshSleepNightWindow()
+        applyGain()
+        rescheduleSleepWake()
+        return true
+    }
+
     /// A long, steady sleep session needs only occasional reconciliation until
     /// the fading interval; the final second still follows the absolute deadline.
     private func nextSleepDelay() -> TimeInterval? {
@@ -645,6 +675,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     private func clearSleepSchedule() {
         sleepTask?.cancel(); sleepTask = nil
         sleepTimer.cancel()
+        sleepScheduleRevision &+= 1
         sleepNightWindow.reset()
         applyGain(fade: 0.3)
     }
