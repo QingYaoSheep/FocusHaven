@@ -32,6 +32,7 @@ struct PhotographicSceneRenderer: View {
     var animate = true
     var highDefinition = false
     var forcedEfficient = false
+    var directionAwareRain = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @Environment(\.displayScale) private var displayScale
@@ -44,20 +45,26 @@ struct PhotographicSceneRenderer: View {
     var body: some View {
         GeometryReader { geometry in
             let size=geometry.size
-            let portrait=size.height>size.width
+            let portrait=RainViewportMediaPolicy.isPortrait(width:Double(size.width),height:Double(size.height))
             let playing=animate && !reduceMotion && phase == .active
             let efficient=lowPower || economy || forcedEfficient
             let maxPixel=PhotoDecodePolicy.maxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:efficient)
             let kind=portrait ? "portrait":"landscape"
             let ordinaryName="photo-\(scene.rawValue)-\(kind)"
             let name=highDefinition ? "photo-hd-\(scene.rawValue)-\(kind)":ordinaryName
+            let preferred=PhotoBackplateCache.image(named:name,maxPixel:maxPixel)
             ZStack {
-                if let picture=PhotoBackplateCache.image(named:name,maxPixel:maxPixel) ?? PhotoBackplateCache.image(named:ordinaryName,maxPixel:maxPixel) {
-                    // Rain uses an actual frame of the new rainy video, including in fallback mode.
-                    Image(uiImage:picture).resizable().scaledToFill()
+                if let picture=preferred ?? PhotoBackplateCache.image(named:ordinaryName,maxPixel:maxPixel) {
+                    // Use proportional fit with a subdued forest-colored surround
+                    // if filling an unusually narrow or square viewport would
+                    // discard over 30% of the native photograph.
+                    let fill = !directionAwareRain || RainViewportMediaPolicy.fillsWithoutHeavyCrop(
+                        width:Double(size.width),height:Double(size.height),sourceAspect:Double(picture.size.width/picture.size.height))
+                    Image(uiImage:picture).resizable().aspectRatio(contentMode:fill ? .fill:.fit)
                         .colorMultiply(scene == .rain ? light.tint:.white)
                         .brightness(scene == .rain ? light.fallbackBrightness:0)
-                        .frame(width:size.width,height:size.height).clipped()
+                        .frame(width:size.width,height:size.height)
+                        .background(Color(red:0.035,green:0.085,blue:0.065)).clipped()
                 } else {
                     // Keep the app usable even if an installation has a missing resource.
                     fallback
@@ -80,6 +87,15 @@ struct PhotographicSceneRenderer: View {
                 LinearGradient(colors:[.black.opacity(0.20),.clear,.black.opacity(0.41)],startPoint:.top,endPoint:.bottom)
                 RadialGradient(colors:[.clear,.black.opacity(0.22)],center:.center,startRadius:min(size.width,size.height)*0.22,endRadius:max(size.width,size.height)*0.70)
             }.frame(width:size.width,height:size.height).clipped()
+            #if DEBUG
+            .onChange(of:directionAwareRain && scene == .rain && highDefinition && portrait && playing &&
+                      name == "photo-hd-rain-portrait" && preferred != nil && size.width>0 && size.height>size.width,initial:true) { _, ready in
+                if ready && ProcessInfo.processInfo.arguments.contains("--preview-rain-portrait") {
+                    Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                        .notice("rain portrait native photo and weather branch mounted")
+                }
+            }
+            #endif
         }
         .onAppear {
             #if DEBUG

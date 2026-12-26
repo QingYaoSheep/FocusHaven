@@ -221,18 +221,39 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         rescheduleSleepWake()
     }
 
-    /// CI-only playback check; both real offline recordings must have a player.
-    func validateMixerPreview(scene:AmbientScene) async {
-        let log=Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
-        toggle(scene:scene)
-        do {try await Task.sleep(for:.milliseconds(1500))} catch {stop();return}
-        if player?.isPlaying == true && layerPlayer?.isPlaying == true {
-            log.notice("both layers playing")
-        } else {log.error("mixed playback did not start")}
+    /// CI-only setup: explicit quiet start and distinct offline sources.
+    /// Do not persist these fixture-only source/mix changes.
+    func prepareMixerPreview(scene:AmbientScene)->Bool {
         stop()
-        if player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil {
-            log.notice("both layers stopped")
+        sourceSelection.choose(nil)
+        layerScene=scene == .fireplace ? .rain:.fireplace
+        return !hasPlaybackRequest && !sleepTimer.isActive && distinctLayer(visual:scene) != nil
+    }
+    /// CI-only playback check; perform the same user toggle and stop against
+    /// real players after the actual mixer sheet has mounted.
+    func validateMixerPreview(scene:AmbientScene) async -> Bool {
+        let log=Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
+        guard !hasPlaybackRequest,!sleepTimer.isActive,player == nil,layerPlayer == nil,
+              let secondary=distinctLayer(visual:scene),volume>0,blendFraction>0,blendFraction<1 else {
+            log.error("mixer initial silent and distinct-source precondition failed")
+            return false
         }
+        let primary=resolvedSource(visual:scene)
+        toggle(scene:scene)
+        do {try await Task.sleep(for:.milliseconds(1500))} catch {
+            stop();log.error("mixer playback test cancelled before verification");return false
+        }
+        let playing=player?.isPlaying == true && layerPlayer?.isPlaying == true &&
+            requestedScene == primary && playingLayerScene == secondary &&
+            (player?.volume ?? 0)>0 && (layerPlayer?.volume ?? 0)>0 && hasPlaybackRequest
+        if playing {log.notice("both layers playing")}
+        else {log.error("mixed playback did not start with both expected nonzero-gain players")}
+        stop()
+        let stopped=player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil &&
+            !hasPlaybackRequest && !sleepTimer.isActive
+        if stopped {log.notice("both layers stopped")}
+        else {log.error("mixed playback retained a player or playback intent")}
+        return playing && stopped
     }
     #endif
     func toggle(scene: AmbientScene) {

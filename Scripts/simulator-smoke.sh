@@ -212,6 +212,24 @@ batch_capture() {
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
+  elif [[ "$category" == MixerSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
+  elif [[ "$category" == RainOrientationSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
+  elif [[ "$category" == HomewardSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
   elif [[ "$category" == FocusTicketSmoke || "$category" == ShortcutSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     local entered
@@ -228,17 +246,37 @@ batch_capture() {
     if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
+  if [[ "$category" == RainOrientationSmoke ]]; then
+    if ! python3 Scripts/verify_simulator_shots.py "$target" --single; then failures=$((failures+1)); fi
+    if [[ "$name" == rain-portrait ]]; then
+      sleep 2
+      local second="$OUT/FocusHaven-$family-rain-portrait-second.png"
+      if ! xcrun simctl io "$device" screenshot "$second" ||
+         ! python3 Scripts/verify_simulator_shots.py "$second" --single; then
+        failures=$((failures+1))
+      fi
+    fi
+  fi
   if [[ -n "$category" ]]; then
     xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$OUT/$family-$name.log" 2>&1 || true
     cat "$OUT/$family-$name.log"
     if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$expected"; then failures=$((failures+1)); fi
-    if [[ "$category" == MixerSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "both layers playing"); then failures=$((failures+1)); fi
+    if [[ "$category" == MixerSmoke ]]; then
+      for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
+    fi
     if [[ "$category" == QuietWindowSmoke ]]; then
       if [[ "$name" == quiet-focus ]]; then stage=focus; else stage=sleep; fi
       if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$stage scene render tree replaced by black window"; then failures=$((failures+1)); fi
     fi
     if [[ "$category" == FocusTicketSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "ticket saved without changing session or audio"); then
       failures=$((failures+1))
+    fi
+    if [[ "$category" == HomewardSmoke ]]; then
+      for marker in "terminal homeward action mounted in focus cover" "homeward requested by real terminal receipt; waiting for cover dismissal" "homeward focus cover dismissed before workspace switch"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
     fi
     if [[ "$category" == MultiRouteSmoke ]]; then
       for marker in "multi-route departed on real deadline" "multi-route deadline registered with foreground ticker" "multi-route waiting at first station; audio and sleep unchanged"; do
@@ -290,7 +328,7 @@ while IFS=$'\t' read -r family device state model; do
   elif [[ "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-workspace)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_MIXER_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-mixer)" || { failures=$((failures+1)); continue; }
+    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-mixer -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true ]]; then
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-settings)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_PLANNER_SMOKE:-false}" == true ]]; then
@@ -304,12 +342,16 @@ while IFS=$'\t' read -r family device state model; do
   pid="${launch##*: }"
   if [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true || "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true || "${FOCUSHAVEN_MIXER_SMOKE:-false}" == true || "${FOCUSHAVEN_SOUNDSCAPE_SMOKE:-false}" == true || "${FOCUSHAVEN_FOCUS_ROUTINE_SMOKE:-false}" == true ]]; then sleep 12; else sleep 4; fi
   if [[ "${FOCUSHAVEN_MIXER_SMOKE:-false}" == true ]]; then
-    xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "MixerSmoke"' > "$OUT/$family-mixer-smoke.log" 2>&1 || true
-    cat "$OUT/$family-mixer-smoke.log"
-    if ! grep -F 'both layers playing' "$OUT/$family-mixer-smoke.log" || ! grep -F 'both layers stopped' "$OUT/$family-mixer-smoke.log"; then
-      echo "Two-layer playback not verified"
+    if ! wait_for_marker MixerSmoke "$pid" "mixer sheet verified playback and remains mounted" "$OUT/$family-mixer-smoke.log" 60; then
       failures=$((failures+1))
     fi
+    cat "$OUT/$family-mixer-smoke.log"
+    for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "mixer sheet verified playback and remains mounted"; do
+      if ! grep -F "FocusHaven[$pid:" "$OUT/$family-mixer-smoke.log" | grep -F "$marker"; then
+        echo "Two-layer mounted playback not verified: $marker"
+        failures=$((failures+1))
+      fi
+    done
   fi
   if [[ "${FOCUSHAVEN_SOUNDSCAPE_SMOKE:-false}" == true ]]; then
     xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "SoundscapeSmoke"' > "$OUT/$family-soundscape.log" 2>&1 || true
@@ -400,11 +442,16 @@ while IFS=$'\t' read -r family device state model; do
         wait "$recorder" || true
         if [[ "${FOCUSHAVEN_COMPLETION_SMOKE:-false}" == true ]]; then
           after="$OUT/FocusHaven-iPhone-completion-final.png"
-          xcrun simctl io "$device" screenshot "$after" || true
-          xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "CompletionSmoke"' > "$OUT/completion-smoke.log" 2>&1 || true
+          if wait_for_marker CompletionSmoke "$scene_pid" "arrival receipt mounted; kind=countdown focusSeconds=60" "$OUT/completion-smoke.log" 45; then
+            xcrun simctl io "$device" screenshot "$after" || true
+          fi
           cat "$OUT/completion-smoke.log"
-          if [[ ! -s "$after" ]] || ! grep -F 'completion UI state committed' "$OUT/completion-smoke.log" || ! grep -F 'completion halo began' "$OUT/completion-smoke.log"; then
-            echo "Completion smoke did not verify deadline and halo"
+          if [[ ! -s "$after" ]] ||
+             ! grep -F "FocusHaven[$scene_pid:" "$OUT/completion-smoke.log" | grep -F 'completion UI state committed; seconds=0' ||
+             ! grep -F "FocusHaven[$scene_pid:" "$OUT/completion-smoke.log" | grep -F 'completion halo began' ||
+             ! grep -F "FocusHaven[$scene_pid:" "$OUT/completion-smoke.log" | grep -F 'arrival receipt committed; kind=countdown focusSeconds=60 deadlineMatches=true' ||
+             ! grep -F "FocusHaven[$scene_pid:" "$OUT/completion-smoke.log" | grep -F 'arrival receipt mounted; kind=countdown focusSeconds=60'; then
+            echo "Completion smoke did not verify same-process deadline, halo and receipt"
             # If the UI is blocked, capture host process stacks for diagnosis.
             if [[ "$scene_pid" =~ ^[0-9]+$ ]]; then
               /usr/bin/sample "$scene_pid" 1 1 -file "$OUT/completion-sample.txt" || true
@@ -497,24 +544,33 @@ while IFS=$'\t' read -r family device state model; do
       # a same-process state acknowledgement after its actual verified frame.
       if ! run_wind_down_case; then failures=$((failures+1)); fi
       batch_capture soundscapes 7 SoundscapeSmoke "preset applied without playback" --preview-soundscapes
-      batch_capture mixer 7 MixerSmoke "both layers stopped" --preview-mixer
+      batch_capture mixer 7 MixerSmoke "mixer sheet verified playback and remains mounted" --preview-mixer \
+        -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35
       batch_capture focus-routine 6 "" "" --preview-focus-routine
       # Actual deadline regression with short screen recording, never just a mock.
-      if xcrun simctl launch "$device" "$BUNDLE" -scene.v1 rain --preview-immersive --preview-completion; then
+      if completion_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -scene.v1 rain --preview-immersive --preview-completion)"; then
+        echo "$completion_launch"; completion_pid="${completion_launch##*: }"
         sleep 3
         xcrun simctl io "$device" recordVideo --codec=h264 --force "$OUT/FocusHaven-iPhone-batch-completion.mp4" &
         recorder=$!
         sleep 11
         kill -INT "$recorder" 2>/dev/null || true
         wait "$recorder" || true
-        xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-batch-completion-final.png" || true
-        xcrun simctl spawn "$device" log show --last 1m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "CompletionSmoke"' > "$OUT/batch-completion.log" 2>&1 || true
+        if wait_for_marker CompletionSmoke "$completion_pid" "arrival receipt mounted; kind=countdown focusSeconds=60" "$OUT/batch-completion.log" 45; then
+          xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-batch-completion-final.png" || true
+        fi
         cat "$OUT/batch-completion.log"
-        if [[ ! -s "$OUT/FocusHaven-iPhone-batch-completion.mp4" || ! -s "$OUT/FocusHaven-iPhone-batch-completion-final.png" ]] || ! grep -F "completion UI state committed; seconds=0" "$OUT/batch-completion.log" || ! grep -F "completion halo began" "$OUT/batch-completion.log"; then
+        if [[ ! -s "$OUT/FocusHaven-iPhone-batch-completion.mp4" || ! -s "$OUT/FocusHaven-iPhone-batch-completion-final.png" ]] ||
+           ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion.log" | grep -F "completion UI state committed; seconds=0" ||
+           ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion.log" | grep -F "completion halo began" ||
+           ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion.log" | grep -F "arrival receipt committed; kind=countdown focusSeconds=60 deadlineMatches=true" ||
+           ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion.log" | grep -F "arrival receipt mounted; kind=countdown focusSeconds=60"; then
           failures=$((failures+1))
         fi
         xcrun simctl terminate "$device" "$BUNDLE" || true
       else failures=$((failures+1)); fi
+      batch_capture homeward 8 HomewardSmoke "homeward sleep workspace mounted; focus, active sleep deadline, audio and scene unchanged" \
+        --preview-immersive --preview-completion --preview-homeward -focus.quietWindow NO -sleep.quietWindow NO -sleep.nightWindowLead 0
       batch_capture focus-routine-running 8 FocusRoutineSmoke "deep focus routine started; journey goal verified" --preview-focus-routine-run
       # Actual AVPlayer readiness for every newly encoded standard HEVC scene.
       for scene in window snow ocean fireplace; do
@@ -525,6 +581,12 @@ while IFS=$'\t' read -r family device state model; do
       batch_capture focus-ticket 10 FocusTicketSmoke "custom ticket started with real countdown and private goal" --preview-focus-ticket-run
       batch_capture quick-shortcut 10 ShortcutSmoke "shortcut started 25 minute focus without changing sound or sleep" --preview-quick-shortcut
       batch_capture protected-shortcut 10 ShortcutSmoke "shortcut kept existing journey and audio unchanged" --preview-protected-shortcut
+      # Ask UIKit to rotate the real window. Capture the resulting native
+      # pixels and actual selected media, never a rotated/postprocessed image.
+      batch_capture rain-landscape 8 RainOrientationSmoke "rain landscape video first frame ready" --preview-rain-landscape \
+        -workspace.mode focus -scene.v1 rain -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -appearance.economyRendering NO -focus.quietWindow NO
+      batch_capture rain-portrait 8 RainOrientationSmoke "rain portrait native photo and weather branch mounted" --preview-rain-portrait \
+        -workspace.mode focus -scene.v1 rain -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -appearance.economyRendering NO -focus.quietWindow NO
     fi
   fi
   if [[ "$state" != Booted ]]; then xcrun simctl shutdown "$device" || true; fi

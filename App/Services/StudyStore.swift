@@ -18,6 +18,7 @@ import OSLog
     }
     var session = FocusSession() {
         didSet {
+            if let arrivalSnapshot,!arrivalSnapshot.isCurrent(for:session) {clearCompletionPresentation()}
             #if DEBUG
             if session.finishedCountdown { completionLog.notice("finished session setter entered") }
             #endif
@@ -44,6 +45,8 @@ import OSLog
         }
     }
     var completionMessage: String?
+    // Current result only; never persisted, backed up, or counted a second time.
+    private(set) var arrivalSnapshot:FocusArrivalSnapshot?
     private(set) var focusIntention=UserDefaults.standard.string(forKey:"focus.intention").flatMap(FocusProgram.cleanedIntention) {
         didSet {defaults.set(focusIntention,forKey:"focus.intention")}
     }
@@ -138,8 +141,9 @@ import OSLog
            let plan = try? JSONDecoder().decode(FocusRoutePlan.self, from:data), plan.isValid {
             lastRoutePlan = plan
         }
-        tick()
-        if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
+        let now=Date.now
+        tick(now:now)
+        if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil,at:now) }
     }
     func refreshLiveActivity() {
         guard liveActivityEnabled else {return}
@@ -190,8 +194,9 @@ import OSLog
     }
     func selectTask(_ id: UUID?) {
         guard id == nil || tasks.contains(where: { $0.id == id && !$0.isDone }) else { return }
-        tick()
-        session.selectTask(id)
+        let now=Date.now
+        tick(now:now)
+        session.selectTask(id,at:now)
     }
     func toggle(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
@@ -212,27 +217,36 @@ import OSLog
         tasks = backup.tasks
         defaults.set(backup.dailyGoalMinutes, forKey: "focus.dailyGoalMinutes")
         if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
-        completionMessage = nil
-        completionPulseID = nil
-        completionPulseAt = nil
+        clearCompletionPresentation()
         focusIntention=nil
     }
     func visibleTasks(_ filter: TaskFilter, now: Date = .now) -> [StudyTask] {
         tasks.filter { filter.includes($0, on: now) }
     }
+    private func clearCompletionPresentation() {
+        completionMessage=nil;completionPulseID=nil;completionPulseAt=nil;arrivalSnapshot=nil
+    }
+
     func tick(now: Date = .now, allowAutoAdvance: Bool = false) {
-        var next = session
-        let previousPhase = next.phase
-        let previousDeadline = next.deadline
-        let previousWasStudy = next.isStudyPhase
+        let previous=session
+        var next=previous
+        let previousPhase=previous.phase
+        let previousDeadline=previous.deadline
+        let previousWasStudy=previous.isStudyPhase
 
         if next.advanceIfDue(at: now, inForeground: allowAutoAdvance) {
             #if DEBUG
             completionLog.notice("deadline reconciled; running=\(next.isRunning) foreground=\(allowAutoAdvance)")
             #endif
+            let arrival=FocusArrivalSnapshot(before:previous,after:next,at:now,
+                                             intention:focusIntention,taskTitle:selectedTask?.title)
             session = next
+            arrivalSnapshot=arrival
             #if DEBUG
             completionLog.notice("finished session published")
+            if let arrival {
+                completionLog.notice("arrival receipt committed; kind=\(arrival.kind.rawValue,privacy:.public) focusSeconds=\(arrival.focusSeconds) deadlineMatches=\(arrival.completedAt == previousDeadline)")
+            }
             #endif
             if previousWasStudy && (next.activeRoute == nil || next.activeRoute?.isLast == true) &&
                 CompletionFeedbackPolicy.shouldCelebrate(mode:next.mode,previousPhase:previousPhase,
@@ -303,7 +317,7 @@ import OSLog
         var next=session
         guard configure(&next) else {return false}
         focusIntention=FocusProgram.cleanedIntention(intention)
-        completionMessage=nil;completionPulseID=nil;completionPulseAt=nil
+        clearCompletionPresentation()
         session=next
         cancelTimerNotification()
         scheduleCurrentTimer(at:now)
@@ -316,9 +330,7 @@ import OSLog
             cancelTimerNotification()
         } else {
             if session.activeRoute == nil && (session.finishedCountdown || session.elapsedAt(now)==0 && session.phase == .focus) {focusIntention=nil}
-            completionMessage = nil
-            completionPulseID = nil
-            completionPulseAt = nil
+            clearCompletionPresentation()
             session.start(at: now)
             scheduleCurrentTimer(at: now)
         }
@@ -327,9 +339,7 @@ import OSLog
         tick()
         session.reset()
         focusIntention=nil
-        completionMessage = nil
-        completionPulseID = nil
-        completionPulseAt = nil
+        clearCompletionPresentation()
         cancelTimerNotification()
     }
     func setMode(_ mode: TimerMode) {
@@ -354,6 +364,7 @@ import OSLog
     }
     func skipRest() {
         session.skipRest()
+        arrivalSnapshot=nil
         completionMessage = "已跳过休息，准备下一轮"
         cancelTimerNotification()
     }

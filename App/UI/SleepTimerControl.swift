@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
 
 struct SleepTimerControl: View {
     @Bindable var sound: AmbientSound
@@ -119,11 +122,14 @@ struct AmbientSourceControl: View {
                 if ProcessInfo.processInfo.arguments.contains("--preview-mixer"), !didPreviewMixer {
                     didPreviewMixer=true
                     Task { @MainActor in
-                        try? await Task.sleep(for:.seconds(2))
+                        await Task.yield()
                         guard !Task.isCancelled else {return}
-                        sound.setLayer(.fireplace)
+                        let log=Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
+                        guard sound.prepareMixerPreview(scene:scene) else {
+                            log.error("mixer source control could not prepare distinct silent sources");return
+                        }
+                        log.notice("mixer source control prepared distinct silent sources")
                         mixerPresented=true
-                        await sound.validateMixerPreview(scene:scene)
                     }
                 }
                 #endif
@@ -138,6 +144,9 @@ private struct AmbientMixSheet:View {
     private var primary:AmbientScene {sound.resolvedSource(visual:scene)}
     private var layer:AmbientScene? {sound.distinctLayer(visual:scene)}
     private var share:Int {Int(AmbientMixGains.unit(sound.blendFraction)*100)}
+    #if DEBUG
+    @State private var didValidateMixer=false
+    #endif
     var body:some View {
         NavigationStack {
             Form {
@@ -186,6 +195,20 @@ private struct AmbientMixSheet:View {
             }.navigationTitle("双层音景").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {dismiss()}}}
         }.presentationDetents([.large])
+        #if DEBUG
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("--preview-mixer"),!didValidateMixer else {return}
+            didValidateMixer=true
+            let log=Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
+            guard layer != nil,!sound.hasPlaybackRequest else {
+                log.error("mixer sheet mounted without distinct silent sources");return
+            }
+            log.notice("mixer sheet mounted with distinct offline sources")
+            if await sound.validateMixerPreview(scene:scene),!Task.isCancelled {
+                log.notice("mixer sheet verified playback and remains mounted")
+            }
+        }
+        #endif
     }
     private func mixTile(_ item:AmbientScene,role:String)->some View {
         VStack(spacing:5) {

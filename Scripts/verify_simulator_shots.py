@@ -16,10 +16,11 @@ def required_batch_shots(family=None):
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
-            "batch-completion-final", "quiet-focus", "quiet-sleep",
+            "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
+            "rain-landscape", "rain-portrait", "rain-portrait-second",
         )
     }
     for scene in ("window", "creek", "rain"):
@@ -38,6 +39,11 @@ def verify_capture(path: Path):
         im = source.convert("RGB")
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
+    w, h = im.size
+    if path.stem.endswith("-rain-landscape") and w <= h:
+        raise ValueError(f"{path.name}: expected actual landscape screenshot")
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second")) and h <= w:
+        raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
             raise ValueError(f"{path.name}: expected intentionally dark completion curtain")
@@ -78,8 +84,9 @@ def verify(directory: Path, *, batch=False, family=None):
     if batch and family != "iPad":
         # Two actual frames must differ, not merely be two filenames. A tiny
         # difference is not asserted to prove good motion; inspect previews too.
-        for scene in ("window", "creek", "rain"):
-            stem = f"FocusHaven-iPhone-HD-{scene}"
+        stems = [f"FocusHaven-iPhone-HD-{scene}" for scene in ("window", "creek", "rain")]
+        stems.append("FocusHaven-iPhone-rain-portrait")
+        for stem in stems:
             with Image.open(captures[f"{stem}.png"]) as first, Image.open(captures[f"{stem}-second.png"]) as second:
                 a, b = first.convert("RGB"), second.convert("RGB")
                 if a.size != b.size or ImageChops.difference(a, b).getbbox() is None:

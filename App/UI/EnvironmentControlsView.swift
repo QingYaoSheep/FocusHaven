@@ -79,12 +79,12 @@ struct EnvironmentControlsView: View {
             }
             if scene == .rain {
                 HStack {
-                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? (bundledVideo ? "真实动态雨林 · 离线" : (hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气")) : "原生绘制 · 离线")), systemImage: "viewfinder")
+                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? (bundledVideo ? "自适应动态雨林 · 离线" : (hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气")) : "原生绘制 · 离线")), systemImage: "viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     if importingVideo { ProgressView().scaleEffect(0.8) }
                     Menu {
-                        Button("真实动态雨林 · 离线",systemImage:"play.rectangle.fill") { photoScenes=true;bundledVideo=true;useRainVideo=false;useBilibili=false }
+                        Button("自适应动态雨林 · 离线",systemImage:"play.rectangle.fill") { photoScenes=true;bundledVideo=true;useRainVideo=false;useBilibili=false }
                         Button("高清雾林 · 实时降雨",systemImage:"cloud.rain") {hdScenes=true;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
                         Button("阴雨摄影 · 标准天气",systemImage:"camera.aperture") {hdScenes=false;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
                         Button("原生绘制 · 实时雨林",systemImage:"leaf") { photoScenes=false;useRainVideo=false;useBilibili=false }
@@ -109,7 +109,7 @@ struct EnvironmentControlsView: View {
                     }.foregroundStyle(scene.accent)
                 } else if !useRainVideo {
                     if photoScenes && bundledVideo {
-                        Text("真实连续降雨实拍 · 画面循环 · 默认静音").font(.caption2).foregroundStyle(.secondary)
+                        Text("横屏实拍雨林，竖屏高清摄影与实时雨雾；视频静音，极端比例保留画面。").font(.caption2).foregroundStyle(.secondary)
                     } else {
                         Picker("雨量", selection: $rainIntensity) {
                         Text("细雨").tag(0); Text("稳雨").tag(1); Text("大雨").tag(2)

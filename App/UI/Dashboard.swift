@@ -33,6 +33,25 @@ private enum PendingTimerConfiguration {
     case mode(TimerMode), duration(Int)
 }
 
+#if DEBUG
+/// Test-only evidence; never used to drive or restore production navigation.
+private struct HomewardSmokeSnapshot:Equatable {
+    let focus:FocusSession
+    let sleep:SleepTimerState
+    let requested:Bool
+    let playing:Bool
+    let sceneKey:String
+    let independentSource:AmbientScene?
+    let layer:AmbientScene?
+    let volume:Double
+    let blend:Double
+    let fade:Int
+    let nightLead:Int
+    let sleepQuiet:Bool
+    let focusQuiet:Bool
+}
+#endif
+
 struct Dashboard: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
@@ -79,6 +98,11 @@ struct Dashboard: View {
     @State private var pendingCustomMinutes: Int?
     @State private var pendingTimerConfiguration: PendingTimerConfiguration?
     @State private var immersive = false
+    // This is only a pending user navigation choice, not an audio or timer state.
+    @State private var pendingHomeward:FocusArrivalSnapshot?
+    #if DEBUG
+    @State private var homewardSmokeBaseline:HomewardSmokeSnapshot?
+    #endif
     @State private var utility:WorkspaceUtility?
     @AppStorage("sleep.durationMinutes") private var sleepMinutes=30
     @State private var newTask = ""
@@ -119,14 +143,18 @@ struct Dashboard: View {
                 flags:$previewFlags,workspaceKey:$workspaceKey,immersive:$immersive,sceneKey:$sceneKey,
                 sleepQuiet:$sleepQuiet,focusQuiet:$focusQuiet,focusDialKey:$focusDialKey,
                 focusRoutine:$focusRoutine,presetLibrary:$presetLibrary,customDurationPanel:$customDurationPanel,
-                openPlanner:{utility = .plan},selectPlanner:{selectUtility(.plan)},plannerIsOpen:{utility == .plan})
+                openPlanner:{utility = .plan},openAmbience:{selectUtility(.ambience)},
+                selectPlanner:{selectUtility(.plan)},plannerIsOpen:{utility == .plan})
                 .run()
             #endif
             store.refreshLiveActivity()
             Task { await store.refreshNotificationSettings() }
             consumeShortcut()
         }
-        .onChange(of: workspaceKey) { _, _ in utility=nil }
+        .onChange(of: workspaceKey) { _, _ in
+            utility=nil
+            if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
+        }
         .onChange(of: shortcutBridge.pending?.id) { _, _ in consumeShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -136,7 +164,7 @@ struct Dashboard: View {
                 store.tick(); sound.refresh(); store.refreshLiveActivity()
                 Task { await store.refreshNotificationSettings() }
                 consumeShortcut()
-            }
+            } else if pendingHomeward != nil {cancelPendingHomeward()}
         }
         .fileImporter(isPresented: $showVideoImporter, allowedContentTypes: [.movie]) { result in
             switch result {
@@ -165,9 +193,9 @@ struct Dashboard: View {
             FocusRoutineSheet(store:store,sound:sound,scene:scene,elaborate:elaborateMotion,
                               onStarted:{enterFocusAfterRoutine=$0})
         }
-        .fullScreenCover(isPresented: $immersive) {
+        .fullScreenCover(isPresented:$immersive,onDismiss:finishHomewardAfterDismiss) {
             if workspace == .sleep {SleepImmersiveView(sound:sound,presets:presets)}
-            else {ImmersiveView(store:store,sound:sound,presets:presets)}
+            else {ImmersiveView(store:store,sound:sound,presets:presets,onPrepareSleep:requestHomeward)}
         }
         .sheet(isPresented: $showBilibiliPicker) {
             BilibiliVideoPicker(existing: bilibiliURL) { reference in
@@ -258,6 +286,91 @@ struct Dashboard: View {
         }
     }
 
+    private var homewardEditorOpen:Bool {
+        settings || presetLibrary || focusRoutine || editedTask != nil ||
+        customDurationPanel || showBilibiliPicker || showVideoImporter || pendingTimerConfiguration != nil
+    }
+    private func cancelPendingHomeward() {
+        pendingHomeward=nil
+        #if DEBUG
+        homewardSmokeBaseline=nil
+        #endif
+    }
+
+    /// The visible completion action requests navigation only. All time
+    /// and sound remain owned by their original stores.
+    private func requestHomeward(_ receipt:FocusArrivalSnapshot) {
+        guard !homewardEditorOpen else {return}
+        let decision=FocusHomewardNavigation.decision(requested:receipt,current:store.arrivalSnapshot,
+                       session:store.session,workspace:workspace,coverPresented:immersive,
+                       foreground:scenePhase == .active,awaitingDismissal:pendingHomeward != nil)
+        guard decision != .unavailable else {return}
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-homeward") {
+            let log=Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke")
+            guard decision == .dismissFocusCover,sound.sleepTimer.isActive,
+                  sound.sleepTimer.deadline != nil,sound.isPlaying,sound.hasPlaybackRequest else {
+                log.error("homeward active sleep and terminal cover preconditions failed");return
+            }
+            homewardSmokeBaseline=homewardSmokeState()
+            log.notice("homeward requested by real terminal receipt; waiting for cover dismissal")
+        }
+        #endif
+        switch decision {
+        case .unavailable: return
+        case .dismissFocusCover:
+            pendingHomeward=receipt
+            immersive=false
+        case .showSleepWorkspace:
+            showSleepPreparation()
+        }
+    }
+
+    /// Never replace an immersive view with a different workspace while it
+    /// is still presented. On actual dismissal, revalidate the current receipt.
+    private func finishHomewardAfterDismiss() {
+        guard let receipt=pendingHomeward else {return}
+        pendingHomeward=nil
+        guard !homewardEditorOpen,
+              FocusHomewardNavigation.decision(requested:receipt,current:store.arrivalSnapshot,
+                  session:store.session,workspace:workspace,coverPresented:immersive,
+                  foreground:scenePhase == .active,awaitingDismissal:false) == .showSleepWorkspace else {
+            cancelPendingHomeward();return
+        }
+        #if DEBUG
+        if homewardSmokeBaseline != nil {
+            Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke").notice("homeward focus cover dismissed before workspace switch")
+        }
+        #endif
+        showSleepPreparation()
+    }
+
+    private func showSleepPreparation() {
+        // No session/audio/scene/MusicKit mutations: this is the same ordinary
+        // sleep workspace users already reach from the mode switch.
+        utility=nil
+        workspaceKey=FocusWorkspaceMode.sleep.rawValue
+    }
+
+    #if DEBUG
+    private func homewardSmokeState()->HomewardSmokeSnapshot {
+        .init(focus:store.session,sleep:sound.sleepTimer,requested:sound.hasPlaybackRequest,
+              playing:sound.isPlaying,sceneKey:sceneKey,independentSource:sound.overrideScene,
+              layer:sound.layerScene,volume:sound.volume,blend:sound.blendFraction,
+              fade:sound.sleepFadeSeconds,nightLead:sound.sleepNightWindowMinutes,
+              sleepQuiet:sleepQuiet,focusQuiet:focusQuiet)
+    }
+    private func verifyHomewardSleepMounted() {
+        guard let before=homewardSmokeBaseline else {return}
+        homewardSmokeBaseline=nil
+        let log=Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke")
+        if workspace == .sleep,!immersive,pendingHomeward == nil,
+           before == homewardSmokeState(),sound.sleepTimer.isActive,sound.hasPlaybackRequest {
+            log.notice("homeward sleep workspace mounted; focus, active sleep deadline, audio and scene unchanged")
+        } else {log.error("homeward navigation changed original focus, sleep or audio state")}
+    }
+    #endif
+
     /// The shortcut is consumed on the active view only. No private goal is
     /// passed to Siri and no existing countdown, pause, or audio is replaced.
     private func consumeShortcut() {
@@ -278,6 +391,7 @@ struct Dashboard: View {
             #endif
             return
         }
+        if pendingHomeward != nil {cancelPendingHomeward()}
         store.tick()
         guard let decision = request.decision(for: store.session, now: .now) else {
             #if DEBUG
@@ -372,6 +486,11 @@ struct Dashboard: View {
         else {
             SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,
                 compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true})
+                .onAppear {
+                    #if DEBUG
+                    verifyHomewardSleepMounted()
+                    #endif
+                }
         }
     }
     private var utilityDock:some View {
@@ -431,6 +550,9 @@ struct Dashboard: View {
             if item == .plan,ProcessInfo.processInfo.arguments.contains("--preview-utility-plan") {
                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke").notice("plan utility visibly mounted")
             }
+            if item == .ambience,ProcessInfo.processInfo.arguments.contains("--preview-mixer") {
+                Logger(subsystem:"com.focushaven.study",category:"MixerSmoke").notice("mixer ambience utility mounted")
+            }
             #endif
         }
     }
@@ -451,7 +573,7 @@ struct Dashboard: View {
             : sound.sleepCompletedAt != nil ? 0:Double(SleepRoutine.clampedMinutes(sleepMinutes)*60)
         let seconds = workspace == .focus ? store.session.displaySeconds(at:now):SleepRoutine.displaySeconds(sleepSeconds)
         let label=WindowlineFocusReadout.label(seconds)
-        return Text(label).font(.title3.monospacedDigit().weight(.medium))
+        return Text(label).font(.system(.title3,design:.rounded).weight(.medium)).monospacedDigit()
             .foregroundStyle(scene.accent)
             .accessibilityLabel(workspace == .sleep ? "助眠计时器":(store.session.mode == .stopwatch ? "已计时":"剩余时间"))
             .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
@@ -472,7 +594,9 @@ struct Dashboard: View {
                                 taskTitle:store.selectedTask?.title,accent:scene.accent,wide:wide,
                                 quiet:quietWindow,elaborate:elaborateMotion && !immersive,
                                 style:ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey,
-                                completion:store.completionMessage,pulseID:store.completionPulseID,
+                                completion:store.completionMessage,arrival:store.arrivalSnapshot,
+                                sleepActive:sound.sleepTimer.isActive,onPrepareSleep:requestHomeward,
+                                pulseID:store.completionPulseID,
                                 pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},
                                 onReset:{store.resetTimer()},onSkipRest:{store.skipRest()})
         }

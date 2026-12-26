@@ -112,6 +112,11 @@ struct RainVideoBackdrop: UIViewRepresentable {
                 DispatchQueue.main.async {
                     guard let layer,let player,layer.player === player else {return}
                     #if DEBUG
+                    if layer.isReadyForDisplay, ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape"),
+                       ["rain-live-loop.mp4","rain-landscape-live-loop.mp4"].contains(url.lastPathComponent) {
+                        Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                            .notice("rain landscape video first frame ready")
+                    }
                     if layer.isReadyForDisplay, url.lastPathComponent.hasSuffix("-hd-loop.mp4") {
                         Logger(subsystem:"com.focushaven.study",category:"HDSceneSmoke").notice("HD ready: \(url.lastPathComponent,privacy:.public)")
                     } else if layer.isReadyForDisplay, url.lastPathComponent.hasSuffix("-live-loop.mp4") {

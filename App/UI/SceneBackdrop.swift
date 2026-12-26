@@ -68,9 +68,10 @@ struct SceneBackdrop: View {
                     // Imported video also relinquishes its decoder when inactive,
                     // in economy mode, or under thermal pressure.
                     cinematicBackdrop(url:url,imported:true)
-                } else if photoScenes && bundledVideo && !useBilibili,
-                          let url = Bundle.main.url(forResource:"rain-live-loop",withExtension:"mp4") {
-                    cinematicBackdrop(url: url)
+                } else if photoScenes && bundledVideo && !useBilibili {
+                    GeometryReader { geometry in
+                        bundledRainBackdrop(size:geometry.size)
+                    }
                 } else if photoScenes {
                     PhotographicSceneRenderer(scene:scene,animate:weatherAnimated,
                                               highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure)
@@ -136,20 +137,39 @@ struct SceneBackdrop: View {
            let hd=Bundle.main.url(forResource:"\(scene.rawValue)-hd-loop",withExtension:"mp4") {return hd}
         return Bundle.main.url(forResource:"\(scene.rawValue)-live-loop",withExtension:"mp4")
     }
+    @ViewBuilder private func bundledRainBackdrop(size:CGSize)->some View {
+        // The portrait video slot remains empty until suitable rights-cleared
+        // native footage is available. The existing photo is truly portrait.
+        let portraitURL=Bundle.main.url(forResource:"rain-portrait-live-loop",withExtension:"mp4")
+        let landscapeURL=Bundle.main.url(forResource:"rain-landscape-live-loop",withExtension:"mp4")
+            ?? Bundle.main.url(forResource:"rain-live-loop",withExtension:"mp4")
+        let selection=RainViewportMediaPolicy.select(width:Double(size.width),height:Double(size.height),
+            portraitVideoAvailable:portraitURL != nil,landscapeVideoAvailable:landscapeURL != nil)
+        let selectedURL=selection == .portraitVideo ? portraitURL:(selection == .landscapeVideo ? landscapeURL:nil)
+        if let selectedURL {
+            cinematicBackdrop(url:selectedURL,highDefinition:selection == .portraitVideo,directionAwareRain:true)
+        } else {
+            PhotographicSceneRenderer(scene:.rain,animate:weatherAnimated,highDefinition:true,
+                                      forcedEfficient:thermalPressure,directionAwareRain:true)
+        }
+    }
     @ViewBuilder private var sceneTransitionLayer: some View {
         if let old = previousScene {
             GeometryReader { geometry in
                 let size = geometry.size
-                let portrait = size.height > size.width
+                let portrait = RainViewportMediaPolicy.isPortrait(width:Double(size.width),height:Double(size.height))
                 let maxPixel=PhotoDecodePolicy.maxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:economy || lowPower || thermalPressure)
-                let hd=HDScenePolicy.photo(sceneKey:old.rawValue,enabled:hdScenes,rainVideo:bundledVideo)
+                let isCustomRain = old == .rain && (useRainVideo || useBilibili)
+                let hd=(old == .rain && portrait && bundledVideo && !isCustomRain) ||
+                    HDScenePolicy.photo(sceneKey:old.rawValue,enabled:hdScenes,rainVideo:bundledVideo)
                 let prefix=hd ? "photo-hd":"photo"
                 let name = "\(prefix)-\(old.rawValue)-\(portrait ? "portrait":"landscape")"
-                let isCustomRain = old == .rain && (useRainVideo || useBilibili)
                 ZStack {
                     if photoScenes && !isCustomRain, let image = PhotoBackplateCache.image(named: name,maxPixel:maxPixel) {
-                        Image(uiImage: image).resizable().scaledToFill()
-                            .frame(width: size.width, height: size.height).clipped()
+                        let fill=old != .rain || RainViewportMediaPolicy.fillsWithoutHeavyCrop(
+                            width:Double(size.width),height:Double(size.height),sourceAspect:Double(image.size.width/image.size.height))
+                        Image(uiImage: image).resizable().aspectRatio(contentMode:fill ? .fill:.fit)
+                            .frame(width: size.width, height: size.height).background(Color(red:0.035,green:0.085,blue:0.065)).clipped()
                             .overlay {
                                 LinearGradient(colors:[.black.opacity(0.12), .clear, .black.opacity(0.26)],
                                                startPoint:.top,endPoint:.bottom)
@@ -209,13 +229,13 @@ struct SceneBackdrop: View {
         transitionOpacity = 0
         transitionScale = 1
     }
-    private func cinematicBackdrop(url: URL,highDefinition:Bool = false,imported:Bool = false) -> some View {
+    private func cinematicBackdrop(url: URL,highDefinition:Bool = false,imported:Bool = false,directionAwareRain:Bool = false) -> some View {
         let useVideo = BackgroundRenderBudget.videoAllowed(active:animate && scenePhase == .active,
             reduceMotion:reduceMotion,economy:economy,lowPower:lowPower,thermalPressure:thermalPressure)
         return ZStack {
             // Matching frames remain visible while the decoder loads, or when video is paused.
             // The efficient optical fallback still animates in Low Power mode.
-            PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !useVideo,highDefinition:highDefinition,forcedEfficient:thermalPressure)
+            PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !useVideo,highDefinition:highDefinition,forcedEfficient:thermalPressure,directionAwareRain:directionAwareRain)
             if useVideo {
                 RainVideoBackdrop(url:url,playing:true)
                     .overlay {

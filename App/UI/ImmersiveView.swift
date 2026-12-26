@@ -9,6 +9,7 @@ struct ImmersiveView: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
     let presets:ScenePresetStore
+    let onPrepareSleep:(FocusArrivalSnapshot)->Void
     @State private var presetLibrary=false
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @AppStorage("rain.useVideo") private var useRainVideo = false
@@ -296,10 +297,11 @@ struct ImmersiveView: View {
     private func readout(size:CGSize,tight:Bool)->some View {
         WindowlineFocusReadout(session:store.session,intention:store.focusIntention,
             taskTitle:store.selectedTask?.title,accent:scene.accent,quiet:quiet,elaborate:elaborateMotion,
-            style:dialStyle,completion:store.completionMessage,pulseID:store.completionPulseID,
+            style:dialStyle,completion:store.completionMessage,arrival:store.arrivalSnapshot,
+            sleepActive:sound.sleepTimer.isActive,onPrepareSleep:onPrepareSleep,pulseID:store.completionPulseID,
             pulseAt:store.completionPulseAt,
             clockSize:max(39,min(146,size.width*(showChrome ? 0.23:0.28),size.height*0.35)),
-            tight:tight,contextVisible:showChrome)
+            tight:tight,contextVisible:showChrome,immersiveSurface:true)
         .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
     }
 

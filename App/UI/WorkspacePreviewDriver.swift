@@ -16,6 +16,8 @@ struct WorkspacePreviewFlags {
     var didPrepareMultiRoutePreview = false
     var didPrepareShortcutPreview = false
     var didPrepareQuietPreview = false
+    var didOpenMixerUtility = false
+    var didRequestRainOrientation = false
 }
 
 /// The debug scenarios manipulate the original stores and live UI bindings.
@@ -36,6 +38,7 @@ struct WorkspacePreviewFlags {
     @Binding var presetLibrary:Bool
     @Binding var customDurationPanel:Bool
     let openPlanner:()->Void
+    let openAmbience:()->Void
     let selectPlanner:()->Void
     let plannerIsOpen:()->Bool
 
@@ -49,6 +52,38 @@ struct WorkspacePreviewFlags {
     }
 
     func run() {
+        let rainLandscape=ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape")
+        let rainPortrait=ProcessInfo.processInfo.arguments.contains("--preview-rain-portrait")
+        if (rainLandscape || rainPortrait),!flags.didRequestRainOrientation {
+            flags.didRequestRainOrientation=true
+            Task { @MainActor in
+                let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                for _ in 0..<40 {
+                    guard !Task.isCancelled else {return}
+                    if let windowScene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                        .first(where:{$0.activationState == .foregroundActive}) {
+                        windowScene.windows.first(where:{$0.isKeyWindow})?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:rainLandscape ? .landscape:.portrait)) { error in
+                            log.error("rain geometry request denied: \(error.localizedDescription,privacy:.public)")
+                        }
+                        return
+                    }
+                    try? await Task.sleep(for:.milliseconds(250))
+                }
+                log.error("rain orientation fixture could not find an active window scene")
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-mixer"),!flags.didOpenMixerUtility {
+            flags.didOpenMixerUtility=true
+            workspaceKey=FocusWorkspaceMode.focus.rawValue
+            immersive=false
+            Task { @MainActor in
+                await Task.yield()
+                guard !Task.isCancelled,workspaceKey == FocusWorkspaceMode.focus.rawValue,!immersive else {return}
+                openAmbience()
+                Logger(subsystem:"com.focushaven.study",category:"MixerSmoke").notice("mixer ambience utility requested")
+            }
+        }
         if showPlannerInPreview {openPlanner()}
         if ProcessInfo.processInfo.arguments.contains("--preview-sleep-workspace") {
             workspaceKey=FocusWorkspaceMode.sleep.rawValue
@@ -338,6 +373,15 @@ struct WorkspacePreviewFlags {
             Task { @MainActor in
                 try? await Task.sleep(for:.seconds(2))
                 guard !Task.isCancelled else {return}
+                if ProcessInfo.processInfo.arguments.contains("--preview-homeward") {
+                    // Existing sleep session must survive the real completion
+                    // and navigation unchanged; do not start it in the handoff.
+                    sound.startSleepTimer(minutes:30,scene:scene)
+                    if !sound.sleepTimer.isActive || !sound.hasPlaybackRequest {
+                        Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke")
+                            .error("existing real sleep fixture failed to start")
+                    }
+                }
                 // Debug-only countdown with a real deadline seven seconds away.
                 let now=Date.now
                 var demo=FocusSession()

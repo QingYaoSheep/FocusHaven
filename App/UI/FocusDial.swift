@@ -182,8 +182,8 @@ struct CompletionHalo: View {
 }
 
 
-/// One quiet line and an actual time-driven waypoint. No map, location or
-/// autonomous moving animation; a paused session stays at exactly the same spot.
+/// A window-view route, not a map. Colored path length is the real timer
+/// fraction; labeled study stations and timed stopovers are actual plan legs.
 struct JourneyRoute: View {
     let journey: FocusJourney
     let accent: Color
@@ -191,53 +191,129 @@ struct JourneyRoute: View {
     var showsHeader = true
     var trackWidth: CGFloat = 340
     var elaborate=false
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    private var presentation:FocusRoutePresentation {journey.routePresentation}
+
     var body: some View {
         VStack(spacing:compact ? 7:10) {
             if showsHeader {
                 HStack(alignment:.firstTextBaseline,spacing:8) {
-                    Text(journey.stage.rawValue)
-                        .font(.caption.weight(.medium)).foregroundStyle(accent)
+                    Label(journey.statusTitle,systemImage:journey.statusSymbol)
+                        .font(.caption.weight(.semibold)).foregroundStyle(accent)
                     Spacer(minLength:8)
                     Text(journey.destination).font(.subheadline.weight(.medium))
-                        .lineLimit(1).foregroundStyle(.white.opacity(0.94))
+                        .lineLimit(dynamicType.isAccessibilitySize ? nil:1).foregroundStyle(.white.opacity(0.94))
                 }
             }
-            if let progress=journey.progress {
-                GeometryReader { geometry in
-                    let width=max(0,geometry.size.width-20)
-                    let x=10+width*CGFloat(progress)
-                    ZStack(alignment:.leading) {
-                        Capsule().fill(.white.opacity(0.20))
-                            .frame(width:width,height:2).offset(x:10)
-                        Capsule().fill(accent.opacity(0.9))
-                            .frame(width:width*CGFloat(progress),height:2).offset(x:10)
-                        ForEach(journey.checkpointPositions,id:\.self) { stop in
-                            Circle().fill(progress >= stop ? accent:.white.opacity(0.3))
-                                .frame(width:stop == 1 ? 9:5,height:stop == 1 ? 9:5)
-                                .position(x:10+width*CGFloat(stop),y:geometry.size.height/2)
-                        }
-                        Image(systemName:journey.stage == .arrived ? "checkmark.circle.fill":"tram.fill")
-                            .font(.system(size:13,weight:.semibold))
-                            .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
-                            .animation(FocusMomentMotion.change(enabled:elaborate),value:journey.stage)
-                            .foregroundStyle(journey.stage == .arrived ? accent:.black.opacity(0.84))
-                            .frame(width:22,height:22)
-                            .background(journey.stage == .arrived ? Color.black.opacity(0.5):accent,in:Circle())
-                            .position(x:min(max(x,11),max(11,geometry.size.width-11)),y:geometry.size.height/2)
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
-                }.frame(height:24)
-                HStack {
-                    Text(journey.stage == .stopover ? "停靠":"出发")
-                    Spacer()
-                    Text(journey.stage == .arrived ? "完成":"终点").foregroundStyle(accent)
-                }.font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.63))
+            if let raw=journey.progress {
+                let progress=MotionPolicy.normalizedProgress(raw)
+                rail(progress:progress)
+                HStack(alignment:.firstTextBaseline,spacing:5) {
+                    Text(presentation.startTitle)
+                    Spacer(minLength:2)
+                    Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                        .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(accent)
+                    Spacer(minLength:2)
+                    Text(presentation.endTitle).foregroundStyle(.white.opacity(0.92))
+                }.font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.76))
+                if presentation.hasStations {
+                    // Proportional markers can meet at a very short timed
+                    // stop. This separate quiet strip keeps the actual numbered
+                    // stages readable without stretching/reinventing progress.
+                    ViewThatFits(in:.horizontal) {
+                        itinerary.fixedSize(horizontal:true,vertical:false)
+                        ScrollView(.horizontal) {itinerary}.scrollIndicators(.hidden)
+                    }.frame(maxWidth:.infinity,alignment:.center)
+                }
             } else {
-                Text("不设终点，只专注此刻").font(.caption2).foregroundStyle(.white.opacity(0.66))
-                    .frame(maxWidth:.infinity,alignment:.leading)
+                Label("自由旅程 · 不设固定终点",systemImage:"infinity")
+                    .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.78))
+                    .frame(maxWidth:.infinity)
             }
         }.frame(maxWidth:trackWidth)
             .accessibilityElement(children:.ignore)
-            .accessibilityLabel(showsHeader ? journey.stage.rawValue+"，目的地："+journey.destination:"旅程进度")
-            .accessibilityValue(journey.progress.map { "\(Int($0*100))%" } ?? "不设固定终点")
+            .accessibilityLabel(showsHeader ? journey.statusTitle+"，目的地："+journey.destination:"旅程进度")
+            .accessibilityValue(accessibleProgress)
+    }
+
+    private var accessibleProgress:String {
+        guard let progress=journey.progress else {return "不设固定终点"}
+        let value=MotionPolicy.normalizedProgress(progress).formatted(.percent.precision(.fractionLength(0)))
+        let stops=presentation.accessibilityStops
+        return stops.isEmpty ? value:"\(value)，\(stops)"
+    }
+
+    private func rail(progress:Double)->some View {
+        GeometryReader { geometry in
+            let inset=min(15,geometry.size.width/2)
+            let width=max(0,geometry.size.width-2*inset)
+            let y=geometry.size.height/2
+            ZStack {
+                ForEach(presentation.legs) { leg in
+                    legLine(leg,inset:inset,width:width,y:y,progress:progress)
+                }
+                Circle().strokeBorder(.white.opacity(0.78),lineWidth:1.6)
+                    .frame(width:10,height:10).position(x:inset,y:y)
+                ForEach(presentation.legs) { leg in
+                    let final=leg.end >= 1
+                    Circle()
+                        .fill(leg.state == .completed ? accent:Color.black.opacity(0.22))
+                        .overlay {
+                            Circle().strokeBorder(leg.state == .completed ? accent:.white.opacity(0.60),
+                                                  lineWidth:1.4)
+                        }
+                        .frame(width:final ? 12:8,height:final ? 12:8)
+                        .position(x:inset+width*CGFloat(leg.end),y:y)
+                }
+                Image(systemName:journey.statusSymbol)
+                    .font(.system(size:13,weight:.semibold))
+                    .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
+                    .animation(FocusMomentMotion.change(enabled:elaborate),value:journey.statusSymbol)
+                    .foregroundStyle(.black.opacity(0.86))
+                    .frame(width:27,height:27)
+                    .background(accent,in:Circle())
+                    .overlay {Circle().strokeBorder(.white.opacity(0.40),lineWidth:0.8)}
+                    .position(x:inset+width*CGFloat(progress),y:y)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.frame(height:32).allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private func legLine(_ leg:FocusRoutePresentation.Leg,inset:CGFloat,width:CGFloat,y:CGFloat,
+                         progress:Double)->some View {
+        let start=inset+width*CGFloat(leg.start)
+        let end=inset+width*CGFloat(leg.end)
+        let filled=inset+width*CGFloat(min(leg.end,max(leg.start,progress)))
+        let style=StrokeStyle(lineWidth:leg.kind == .stop ? 3:4,lineCap:.round,
+                              dash:leg.kind == .stop ? [3,5]:[])
+        return ZStack {
+            Path {path in path.move(to:CGPoint(x:start,y:y));path.addLine(to:CGPoint(x:end,y:y))}
+                .stroke(.white.opacity(leg.kind == .stop ? 0.34:0.25),style:style)
+            if filled>start {
+                Path {path in path.move(to:CGPoint(x:start,y:y));path.addLine(to:CGPoint(x:filled,y:y))}
+                    .stroke(accent.opacity(leg.kind == .stop ? 0.72:0.97),style:style)
+            }
+        }
+    }
+
+    private var itinerary:some View {
+        HStack(spacing:compact ? 5:8) {
+            ForEach(presentation.legs) { leg in
+                let selected=leg.state == .current
+                let done=leg.state == .completed
+                HStack(spacing:3) {
+                    Image(systemName:done ? "checkmark.circle.fill":(leg.kind == .stop ? "cup.and.saucer.fill":"circle.fill"))
+                        .font(.system(size:leg.kind == .stop || done ? 9:6,weight:.semibold))
+                    Text(leg.title).font(.caption2.weight(selected ? .semibold:.medium)).monospacedDigit()
+                }
+                .foregroundStyle(done || selected ? accent:.white.opacity(0.72))
+                .padding(.horizontal,compact ? 5:7).padding(.vertical,5)
+                .background(selected ? accent.opacity(0.12):Color.clear,in:Capsule())
+                .overlay {
+                    if selected {Capsule().strokeBorder(accent.opacity(0.34),lineWidth:1)}
+                }
+                .fixedSize(horizontal:true,vertical:false)
+            }
+        }
     }
 }

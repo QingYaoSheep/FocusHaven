@@ -90,6 +90,196 @@ import Foundation
         assertEqual(transport.events().last, "remove", "failure still permits conservative cleanup")
     }
 
+    static func checkJourneyRoutePresentation(at base:Date) {
+        var single=FocusSession()
+        single.changeMode(.countdown,at:base)
+        single.configure(focus:25,rest:5,countdown:1,at:base)
+        let prepared=FocusJourney(session:single,intention:"阅读",taskTitle:nil,at:base)
+        assertEqual(prepared.routePresentation.legs.count,1,"single segment has no invented intermediate stations")
+        assertEqual(prepared.routePresentation.hasStations,false,"single segment only has endpoints")
+        assertEqual(prepared.routePresentation.legs.first?.start,0,"real origin")
+        assertEqual(prepared.routePresentation.legs.first?.end,1,"real endpoint")
+        single.start(at:base)
+        let zero=FocusJourney(session:single,intention:"阅读",taskTitle:nil,at:base.addingTimeInterval(60))
+        assertEqual(zero.progress,1,"actual elapsed fraction may reach endpoint")
+        assertEqual(zero.routePresentation.legs.first?.state,.current,"unreconciled zero is not a completed node")
+        assertEqual(zero.statusSymbol,"tram.fill","no terminal check before real reconciliation")
+        assertEqual(single.reconcile(at:base.addingTimeInterval(60)),true,"actual natural endpoint")
+        let complete=FocusJourney(session:single,intention:"阅读",taskTitle:nil,at:base.addingTimeInterval(60))
+        assertEqual(complete.routePresentation.legs.first?.state,.completed,"natural completion marks endpoint")
+        assertEqual(complete.statusSymbol,"checkmark.circle.fill","real arrival receives checkmark")
+
+        var multi=FocusSession()
+        let plan=FocusRoutePlan(goal:"数学",studyMinutes:[2,3,1],stopMinutes:1)!
+        assertEqual(multi.startRoute(plan,at:base),true,"real itinerary")
+        let ready=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base)
+        let legs=ready.routePresentation.legs
+        assertEqual(legs.count,5,"three actual study stations and two actual stops")
+        assertEqual(legs.map(\.kind),[.study,.stop,.study,.stop,.study],"real stage order")
+        assertEqual(legs.map(\.station),[1,1,2,2,3],"actual station indices")
+        assertEqual(legs.map(\.state),[.current,.future,.future,.future,.future],"only current first leg active")
+        assertEqual(legs.map(\.end),[0.25,0.375,0.75,0.875,1],"actual planned proportions, not evenly invented stations")
+        multi.pause(at:base.addingTimeInterval(60))
+        let pause=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(120))
+        let later=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(200))
+        assertEqual(pause.progress,0.125,"paused route matches actual elapsed")
+        assertEqual(pause.progress,later.progress,"paused route does not creep")
+        assertEqual(pause.statusSymbol,"pause.fill","paused visual semantics")
+        multi.start(at:base.addingTimeInterval(200))
+        assertEqual(multi.reconcile(at:base.addingTimeInterval(260)),true,"actual first station reached")
+        let station=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(260))
+        assertEqual(station.statusTitle,"本站已完成","intermediate station distinct from end")
+        assertEqual(station.routePresentation.legs.map(\.state),[.completed,.future,.future,.future,.future],"first station only complete")
+        multi.start(at:base.addingTimeInterval(270))
+        let stop=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(300))
+        assertEqual(stop.statusTitle,"停靠休息","actual timed stop")
+        assertEqual(stop.routePresentation.legs.map(\.state),[.completed,.current,.future,.future,.future],"rest segment marked current")
+        assertEqual(stop.routePresentation.accessibilityStops.contains("第1站后停靠当前"),true,"accessible stop identified")
+        multi.pause(at:base.addingTimeInterval(300))
+        let pausedStop=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(320))
+        assertEqual(pausedStop.statusTitle,"停靠暂停","pause on stop distinguished")
+        assertEqual(pausedStop.progress,stop.progress,"paused stop exact position")
+
+        var pomodoro=FocusSession()
+        pomodoro.configure(focus:1,rest:1,countdown:1,at:base)
+        pomodoro.start(at:base)
+        _=pomodoro.reconcile(at:base.addingTimeInterval(60))
+        let rest=FocusJourney(session:pomodoro,intention:nil,taskTitle:nil,at:base.addingTimeInterval(60))
+        assertEqual(rest.statusTitle,"准备休息","Pomodoro next phase not fabricated focus arrival")
+        assertEqual(rest.routePresentation.legs.first?.kind,.stop,"current break is not study segment")
+
+        var free=FocusSession()
+        free.changeMode(.stopwatch,at:base)
+        free.start(at:base)
+        let noEndpoint=FocusJourney(session:free,intention:nil,taskTitle:nil,at:base.addingTimeInterval(600))
+        assertEqual(noEndpoint.progress,nil,"stopwatch has no fabricated progress")
+        assertEqual(noEndpoint.routePresentation.legs.isEmpty,true,"stopwatch has no route endpoints")
+    }
+
+    static func checkRealArrivalReceipts(at base:Date) {
+        func receipt(_ session:inout FocusSession,at now:Date,foreground:Bool=false,
+                     intention:String?=nil,taskTitle:String?=nil)->FocusArrivalSnapshot? {
+            let before=session
+            guard session.advanceIfDue(at:now,inForeground:foreground) else {return nil}
+            let completed=session
+            let result=FocusArrivalSnapshot(before:before,after:session,at:now,intention:intention,taskTitle:taskTitle)
+            assertEqual(session,completed,"receipt projection cannot mutate real session/history")
+            return result
+        }
+        func recorded(_ session:FocusSession)->TimeInterval {
+            (session.history ?? []).reduce(0.0) {$0+$1.end.timeIntervalSince($1.start)}
+        }
+        var timer=FocusSession()
+        timer.changeMode(.countdown,at:base)
+        timer.configure(focus:25,rest:5,countdown:1,at:base)
+        let task=UUID()
+        timer.selectTask(task,at:base)
+        timer.start(at:base)
+        let running=timer
+        assertEqual(receipt(&timer,at:base.addingTimeInterval(20)),nil,"early elapsed timer has no receipt")
+        assertEqual(timer,running,"early reconciliation unchanged")
+        var reset=running
+        reset.reset(at:base.addingTimeInterval(20))
+        assertEqual(FocusArrivalSnapshot(before:running,after:reset,at:base.addingTimeInterval(61),intention:nil,taskTitle:nil),nil,"manual reset cannot be an arrival")
+        timer.pause(at:base.addingTimeInterval(20))
+        timer.start(at:base.addingTimeInterval(50))
+        let deadline=base.addingTimeInterval(90)
+        assertEqual(timer.deadline,deadline,"pause gap preserves actual countdown duration")
+        assertEqual(timer.displaySeconds(at:deadline),0,"zero display reached before reconciliation")
+        assertEqual(FocusArrivalSnapshot(before:timer,after:timer,at:deadline,intention:nil,taskTitle:nil),nil,"zero digits alone cannot create a receipt")
+        guard let arrived=receipt(&timer,at:base.addingTimeInterval(100),intention:"  复习数学  ",taskTitle:"其他任务") else {fatalError("real countdown receipt missing")}
+        assertEqual(arrived.kind,.countdown,"real terminal countdown")
+        assertEqual(arrived.completedAt,deadline,"late wake uses actual deadline rather than current time")
+        assertEqual(arrived.destination,"复习数学","receipt keeps the original goal")
+        assertEqual(arrived.durationSeconds,60,"actual completed interval excludes paused gap")
+        assertEqual(arrived.focusSeconds,60,"real study credit")
+        assertEqual(recorded(timer),60,"actual recorded study unchanged; no duplicate receipt history")
+        assertEqual(timer.history?.count,2,"only actual pre/post pause records")
+        assertEqual(timer.history?.allSatisfy{$0.taskID==task},true,"receipt does not change task attribution")
+        assertEqual(arrived.isCurrent(for:timer),true,"terminal checkpoint remains visible")
+        assertEqual(arrived.permitsHomeward(for:timer),true,"completed countdown can choose homeward")
+        func navigation(_ current:FocusArrivalSnapshot?,workspace:FocusWorkspaceMode = .focus,
+                        cover:Bool=false,foreground:Bool=true,pending:Bool=false)->FocusHomewardNavigation.Decision {
+            FocusHomewardNavigation.decision(requested:arrived,current:current,session:timer,
+                workspace:workspace,coverPresented:cover,foreground:foreground,awaitingDismissal:pending)
+        }
+        let navigationBefore=timer
+        assertEqual(navigation(arrived),.showSleepWorkspace,"home action only changes workspace")
+        assertEqual(navigation(arrived,cover:true),.dismissFocusCover,"cover must dismiss before workspace change")
+        assertEqual(navigation(arrived,cover:true,pending:true),.unavailable,"repeat action during dismissal is ignored")
+        assertEqual(navigation(arrived,cover:false),.showSleepWorkspace,"revalidated dismissal can show sleep")
+        assertEqual(navigation(nil),.unavailable,"replacement receipt blocks stale action")
+        assertEqual(navigation(arrived,workspace:.sleep),.unavailable,"never overrides newer workspace choice")
+        assertEqual(navigation(arrived,foreground:false),.unavailable,"background cannot trigger navigation")
+        assertEqual(timer,navigationBefore,"navigation decisions never mutate real session")
+        assertEqual(FocusHomewardNavigation.title(sleepActive:true),"回到当前夜旅","active sleep uses return wording")
+        assertEqual(FocusHomewardNavigation.title(sleepActive:false),"今晚收工 · 助眠准备","idle sleep uses preparation wording")
+        let completed=timer
+        assertEqual(receipt(&timer,at:base.addingTimeInterval(120)),nil,"same deadline cannot emit a second receipt")
+        assertEqual(timer,completed,"repeated tick does not change history")
+        timer.start(at:base.addingTimeInterval(121))
+        assertEqual(arrived.isCurrent(for:timer),false,"new departure invalidates old receipt")
+        assertEqual(navigation(arrived),.unavailable,"new timer protected from stale homeward request")
+        timer.pause(at:base.addingTimeInterval(125))
+        assertEqual(navigation(arrived),.unavailable,"paused timer protected from stale homeward request")
+
+        var pomodoro=FocusSession()
+        pomodoro.configure(focus:1,rest:1,countdown:1,at:base)
+        pomodoro.configurePomodoro(longBreak:1,rounds:2,autoAdvance:true)
+        pomodoro.start(at:base)
+        let study=receipt(&pomodoro,at:base.addingTimeInterval(60),foreground:true,taskTitle:"英语")
+        assertEqual(study?.kind,.pomodoroStudy,"actual focus transition into auto rest")
+        assertEqual(study?.focusSeconds,60,"focus receipt actual seconds")
+        assertEqual(study?.destination,"英语","task fallback preserved")
+        assertEqual(pomodoro.isRunning,true,"receipt does not alter auto-advance")
+        assertEqual(study?.isCurrent(for:pomodoro),true,"same actual auto-rest checkpoint")
+        assertEqual(study?.permitsHomeward(for:pomodoro),false,"nonterminal Pomodoro cannot offer homeward")
+        let rest=receipt(&pomodoro,at:base.addingTimeInterval(120),foreground:true)
+        assertEqual(rest?.kind,.pomodoroRest,"actual rest transition")
+        assertEqual(rest?.durationSeconds,60,"completed rest duration shown")
+        assertEqual(rest?.focusSeconds,0,"rest never credited to study")
+        assertEqual(recorded(pomodoro),60,"rest does not change real study history")
+        assertEqual(study?.isCurrent(for:pomodoro),false,"subsequent auto phase invalidates earlier receipt")
+
+        var route=FocusSession()
+        let plan=FocusRoutePlan(goal:"完成两组练习",studyMinutes:[1,1],stopMinutes:1)!
+        assertEqual(route.startRoute(plan,at:base),true,"real route setup")
+        let station=receipt(&route,at:base.addingTimeInterval(60))
+        assertEqual(station?.kind,.routeStudy,"intermediate real study arrival")
+        assertEqual(station?.displayTitle,"本站完成，准备停靠","preserve actual next route action")
+        assertEqual(station?.focusSeconds,60,"intermediate study credit")
+        assertEqual(station?.permitsHomeward(for:route),false,"unfinished route cannot be replaced")
+        route.start(at:base.addingTimeInterval(65))
+        assertEqual(station?.isCurrent(for:route),false,"explicit stop departure clears previous receipt")
+        let stop=receipt(&route,at:base.addingTimeInterval(125))
+        assertEqual(stop?.kind,.routeStop,"real route timed stop")
+        assertEqual(stop?.focusSeconds,0,"route stop is not study")
+        assertEqual(stop?.permitsHomeward(for:route),false,"route stop cannot offer homeward")
+        assertEqual(recorded(route),60,"route stop history unchanged")
+        route.start(at:base.addingTimeInterval(130))
+        let final=receipt(&route,at:base.addingTimeInterval(195))
+        assertEqual(final?.kind,.routeFinal,"actual final route arrival")
+        assertEqual(final?.destination,plan.goal,"original route target")
+        assertEqual(final?.completedAt,base.addingTimeInterval(190),"route late wake retains real final deadline")
+        assertEqual(final?.focusSeconds,60,"receipt shows this station, not fabricated total")
+        assertEqual(final?.permitsHomeward(for:route),true,"genuine final route may choose homeward")
+        assertEqual(recorded(route),120,"existing history is the only total credit")
+
+        var stopwatch=FocusSession()
+        stopwatch.changeMode(.stopwatch,at:base)
+        stopwatch.start(at:base)
+        assertEqual(receipt(&stopwatch,at:base.addingTimeInterval(3600)),nil,"stopwatch never invents an endpoint")
+        // Start a separate real rest with time left, then skip it intentionally.
+        var skip=FocusSession()
+        skip.configure(focus:1,rest:1,countdown:1,at:base)
+        skip.start(at:base)
+        _=skip.advanceIfDue(at:base.addingTimeInterval(60),inForeground:false)
+        skip.start(at:base.addingTimeInterval(60))
+        let runningRest=skip
+        skip.skipRest(at:base.addingTimeInterval(70))
+        assertEqual(FocusArrivalSnapshot(before:runningRest,after:skip,at:base.addingTimeInterval(70),intention:nil,taskTitle:nil),nil,"manual rest skip is never natural arrival")
+    }
+
     @MainActor static func main() throws {
         // Block the fake system IPC while submitting newer timer intents.
         // The caller must remain responsive and only the newest add is issued.
@@ -117,6 +307,8 @@ import Foundation
         assertEqual(added.wait(timeout:.now()+3),.success,"latest notification proceeds after blocked IPC")
         assertEqual(obsolete.wait(timeout:.now()),.timedOut,"obsolete notification never reached the transport")
         checkNotificationRaces(at: base)
+        checkRealArrivalReceipts(at: base)
+        checkJourneyRoutePresentation(at: base)
         let bv = "BV1B7411m7LV"
         let direct = BilibiliVideoReference(bv)
         assertEqual(direct?.bvid, bv, "Bilibili BV parsing")
@@ -625,6 +817,16 @@ import Foundation
         assertEqual(PhotoDecodePolicy.maxPixel(width:440,height:960,scale:3,efficient:true),2200,"economy photo decode limits memory")
         assertEqual(PhotoDecodePolicy.maxPixel(width:1800,height:1200,scale:3,efficient:false),4096,"high-resolution iPad decode bounded")
         assertEqual(PhotoDecodePolicy.maxPixel(width:.nan,height:800,scale:2,efficient:false),1200,"invalid size safe fallback")
+        assertEqual(RainViewportMediaPolicy.select(width:393,height:852,portraitVideoAvailable:false,landscapeVideoAvailable:true),.portraitPhoto,"phone portrait never crops horizontal rain movie")
+        assertEqual(RainViewportMediaPolicy.select(width:852,height:393,portraitVideoAvailable:false,landscapeVideoAvailable:true),.landscapeVideo,"phone landscape uses native footage")
+        assertEqual(RainViewportMediaPolicy.select(width:1366,height:1024,portraitVideoAvailable:false,landscapeVideoAvailable:true),.landscapeVideo,"4:3 iPad landscape keeps native video")
+        assertEqual(RainViewportMediaPolicy.select(width:500,height:900,portraitVideoAvailable:true,landscapeVideoAvailable:true),.portraitVideo,"future native portrait resource selected")
+        assertEqual(RainViewportMediaPolicy.select(width:900,height:500,portraitVideoAvailable:true,landscapeVideoAvailable:false),.landscapePhoto,"landscape never crops portrait footage")
+        assertEqual(RainViewportMediaPolicy.select(width:600,height:600,portraitVideoAvailable:true,landscapeVideoAvailable:true),.portraitPhoto,"square resizable window avoids heavy video crop")
+        assertEqual(RainViewportMediaPolicy.select(width:.nan,height:852,portraitVideoAvailable:true,landscapeVideoAvailable:true),.portraitPhoto,"invalid geometry safe photo")
+        assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:393,height:852,sourceAspect:9.0/16.0),true,"native portrait retains over 70 percent")
+        assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:200,height:1000,sourceAspect:9.0/16.0),false,"extreme portrait uses proportional fit")
+        assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:393,height:852,sourceAspect:2304.0/1214.0),false,"horizontal movie crop rejected")
         assertEqual(HDScenePolicy.video(sceneKey:"window",enabled:true),true,"native 4K window available")
         assertEqual(HDScenePolicy.video(sceneKey:"creek",enabled:true),true,"native 4K waterfall available")
         assertEqual(HDScenePolicy.video(sceneKey:"rain",enabled:true),false,"rain video retains its actual resolution")

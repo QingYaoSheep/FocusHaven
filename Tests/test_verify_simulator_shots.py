@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith("-rain-landscape.png") else (600, 800), color)
         if patterned:
             if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
@@ -77,6 +77,18 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"utility-plan"):
             self.validate(batch=True,family="iPhone")
 
+    def test_missing_homeward_rejected_even_with_other_iphone_images(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-homeward.png").unlink()
+        with self.assertRaisesRegex(ValueError, "homeward"):
+            self.validate(batch=True, family="iPhone")
+
+    def test_blank_homeward_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-homeward.png")
+        with self.assertRaisesRegex(ValueError, "blank"):
+            self.validate(batch=True, family="iPhone")
+
     def test_missing_route_rejected(self):
         self.batch("iPad")
         (self.directory / "FocusHaven-iPad-multi-route.png").unlink()
@@ -134,6 +146,35 @@ class ScreenshotGateTests(unittest.TestCase):
         (self.directory / "FocusHaven-iPhone-HD-window-second.png").write_bytes(first.read_bytes())
         with self.assertRaisesRegex(ValueError, "two distinct"):
             self.validate(batch=True)
+
+    def test_wrong_rain_landscape_orientation_fails(self):
+        self.batch("iPhone")
+        image = Image.new("RGB", (600, 800), (0, 0, 0))
+        ImageDraw.Draw(image).rectangle((0, 0, 300, 800), fill=(160, 160, 160))
+        image.save(self.directory / "FocusHaven-iPhone-rain-landscape.png")
+        with self.assertRaisesRegex(ValueError, "actual landscape"):
+            self.validate(batch=True, family="iPhone")
+
+    def test_wrong_rain_portrait_orientation_fails(self):
+        self.batch("iPhone")
+        image = Image.new("RGB", (800, 600), (0, 0, 0))
+        ImageDraw.Draw(image).rectangle((0, 0, 400, 600), fill=(160, 160, 160))
+        image.save(self.directory / "FocusHaven-iPhone-rain-portrait.png")
+        with self.assertRaisesRegex(ValueError, "actual portrait"):
+            self.validate(batch=True, family="iPhone")
+
+    def test_missing_rain_portrait_second_fails(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-rain-portrait-second.png").unlink()
+        with self.assertRaisesRegex(ValueError, "rain-portrait-second"):
+            self.validate(batch=True, family="iPhone")
+
+    def test_identical_rain_portrait_frames_fail(self):
+        self.batch("iPhone")
+        first = self.directory / "FocusHaven-iPhone-rain-portrait.png"
+        (self.directory / "FocusHaven-iPhone-rain-portrait-second.png").write_bytes(first.read_bytes())
+        with self.assertRaisesRegex(ValueError, "two distinct"):
+            self.validate(batch=True, family="iPhone")
 
     def test_blank_non_curtain_fails(self):
         self.fixture("FocusHaven-iPhone.png")

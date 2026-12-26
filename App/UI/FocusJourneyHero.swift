@@ -1,4 +1,15 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
+
+/// SF Pro Rounded is a system design, not a bundled font. A readable weight
+/// and tabular digits preserve a calm, stable timer on every surface.
+enum JourneyClockStyle {
+    static func font(size:CGFloat,compact:Bool)->Font {
+        .system(size:size,weight:compact ? .medium:.regular,design:.rounded)
+    }
+}
 
 /// The homepage composes the same pure readout and actions used in fullscreen.
 struct WindowlineFocusHero: View {
@@ -11,6 +22,9 @@ struct WindowlineFocusHero: View {
     let elaborate: Bool
     let style: ImmersiveDialStyle
     let completion: String?
+    let arrival: FocusArrivalSnapshot?
+    let sleepActive: Bool
+    let onPrepareSleep: (FocusArrivalSnapshot)->Void
     let pulseID: UUID?
     let pulseAt: Date?
     let onToggle: () -> Void
@@ -21,8 +35,9 @@ struct WindowlineFocusHero: View {
         VStack(alignment:.center,spacing:wide ? 25:18) {
             WindowlineFocusReadout(session:session,intention:intention,taskTitle:taskTitle,
                                    accent:accent,quiet:quiet,elaborate:elaborate,style:style,
-                                   completion:completion,pulseID:pulseID,pulseAt:pulseAt,
-                                   clockSize:wide ? 124:86,tight:false,contextVisible:true)
+                                   completion:completion,arrival:arrival,sleepActive:sleepActive,
+                                   onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
+                                   clockSize:wide ? 124:86,tight:false,contextVisible:true,immersiveSurface:false)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest)
         }
@@ -43,11 +58,15 @@ struct WindowlineFocusReadout: View {
     let elaborate: Bool
     let style: ImmersiveDialStyle
     let completion: String?
+    let arrival: FocusArrivalSnapshot?
+    let sleepActive: Bool
+    let onPrepareSleep: (FocusArrivalSnapshot)->Void
     let pulseID: UUID?
     let pulseAt: Date?
     let clockSize: CGFloat
     let tight: Bool
     let contextVisible: Bool
+    let immersiveSurface: Bool
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var dynamicType
     @ScaledMetric(relativeTo:.largeTitle) private var scale:CGFloat=1
@@ -67,20 +86,20 @@ struct WindowlineFocusReadout: View {
                 : session.progress(at:now)
             VStack(alignment:.center,spacing:tight ? 6:14) {
                 if (contextVisible && effectiveStyle != .minimal) || effectiveStyle == .journey {
-                    Text(journey.stage.rawValue)
-                        .font(.caption.weight(.semibold)).tracking(2)
-                        .foregroundStyle(accent)
+                    Label(journey.statusTitle,systemImage:journey.statusSymbol)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(accent)
                         .contentTransition(elaborate ? .opacity:.identity)
-                        .animation(elaborate ? .easeOut(duration:0.22):nil,value:journey.stage)
-                    Text(journey.destination)
+                        .animation(elaborate ? .easeOut(duration:0.22):nil,value:journey.statusTitle)
+                    Text(arrival?.kind.isTerminal == true && arrival?.isCurrent(for:session) == true
+                         ? (arrival?.destination ?? journey.destination):journey.destination)
                         .font(dynamicType.isAccessibilitySize
                               ? .system(.title2,design:.rounded).weight(.medium)
                               : .system(size:tight ? 17:(clockSize >= 94 ? 30:24),weight:.medium,design:.rounded))
                         .multilineTextAlignment(.center).lineLimit(dynamicType.isAccessibilitySize ? nil:(tight ? 1:2))
                         .accessibilityAddTraits(.isHeader)
                     if !tight,let route=session.activeRoute {
-                        Text(route.stationLabel).font(.caption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.70))
+                        Text(route.stationLabel).font(.caption.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.82))
                     }
                 }
                 clock(seconds:session.displaySeconds(at:now),progress:progress)
@@ -105,12 +124,67 @@ struct WindowlineFocusReadout: View {
                 case .orbit,.minimal:
                     EmptyView()
                 }
-                if contextVisible,let completion {
-                    Text(completion).font(.caption.weight(.medium)).foregroundStyle(accent)
-                        .lineLimit(tight ? 1:2)
+                if contextVisible {
+                    if let arrival,arrival.isCurrent(for:session) {
+                        arrivalReceipt(arrival)
+                        if arrival.permitsHomeward(for:session) {
+                            homewardAction(arrival)
+                        }
+                    } else if let completion {
+                        Text(completion).font(.caption.weight(.medium)).foregroundStyle(accent)
+                            .lineLimit(tight ? 1:2)
+                    }
                 }
             }.frame(maxWidth:.infinity,alignment:.center)
         }
+    }
+
+    /// Occupies the old completion text slot only. No new card or recurring motion.
+    private func arrivalReceipt(_ result:FocusArrivalSnapshot)->some View {
+        let time=result.completedAt.formatted(date:Calendar.current.isDateInToday(result.completedAt) ? .omitted:.abbreviated,
+                                              time:.shortened)
+        let credit=result.kind.isStudy ? "专注":"休息"
+        return Text("\(result.displayTitle) · \(credit) \(result.durationSeconds/60) 分钟 · \(time)")
+            .font(.caption.weight(.medium)).foregroundStyle(accent)
+            .multilineTextAlignment(.center)
+            .lineLimit(dynamicType.isAccessibilitySize ? nil:2)
+            .accessibilityLabel("\(result.displayTitle)，\(credit) \(TimerAccessibilityText.duration(seconds:result.durationSeconds))，完成于 \(time)")
+            .onAppear {
+                #if DEBUG
+                if immersiveSurface,ProcessInfo.processInfo.arguments.contains("--preview-completion"),
+                   result.kind == .countdown,result.isCurrent(for:session),session.finishedCountdown,
+                   result.focusSeconds == 60 {
+                    Logger(subsystem:"com.focushaven.study",category:"CompletionSmoke")
+                        .notice("arrival receipt mounted; kind=countdown focusSeconds=60")
+                }
+                #endif
+            }
+    }
+
+    /// A quiet secondary action only after a genuine terminal arrival.
+    private func homewardAction(_ result:FocusArrivalSnapshot)->some View {
+        Button {onPrepareSleep(result)} label: {
+            Label(FocusHomewardNavigation.title(sleepActive:sleepActive),systemImage:"moon.stars")
+                .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.78))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal,10).frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityHint(sleepActive ? "保留现有助眠截止":"只进入助眠准备，不会自动播放声音")
+            .onAppear {
+                #if DEBUG
+                if immersiveSurface,ProcessInfo.processInfo.arguments.contains("--preview-homeward"),
+                   result.permitsHomeward(for:session),sleepActive {
+                    // Invoke exactly the visible button's callback, after the
+                    // real terminal receipt and actual action have mounted.
+                    Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke")
+                        .notice("terminal homeward action mounted in focus cover")
+                    Task { @MainActor in
+                        await Task.yield()
+                        onPrepareSleep(result)
+                    }
+                }
+                #endif
+            }
     }
 
     private func clock(seconds:Int,progress:Double) -> some View {
@@ -126,8 +200,10 @@ struct WindowlineFocusReadout: View {
                     .accessibilityHidden(true)
             }
             Text(time)
-                .font(.system(size:fontSize,weight:.ultraLight,design:.rounded))
-                .monospacedDigit().contentTransition(.numericText())
+                .font(JourneyClockStyle.font(size:fontSize,compact:tight || orbit))
+                .monospacedDigit()
+                .contentTransition(elaborate ? .numericText(countsDown:session.mode != .stopwatch):.identity)
+                .animation(elaborate ? .easeOut(duration:0.14):nil,value:time)
                 // Numeric time must remain on one line even at the largest
                 // accessibility size or after a stopwatch passes an hour.
                 .lineLimit(1).minimumScaleFactor(dynamicType.isAccessibilitySize ? 0.22:(orbit ? 0.32:0.43))

@@ -200,6 +200,102 @@ struct FocusRouteState: Codable, Equatable {
     }
 }
 
+/// A truthful route diagram: planned segment proportions, and completed/
+/// current/future state from the existing route index and reconciliation.
+struct FocusRoutePresentation:Equatable {
+    enum LegKind:Equatable {case study,stop}
+    enum LegState:Equatable {
+        case completed,current,future
+        var accessibleTitle:String {
+            switch self {
+            case .completed: return "已完成"
+            case .current: return "当前"
+            case .future: return "未开始"
+            }
+        }
+    }
+    struct Leg:Identifiable,Equatable {
+        let id:Int
+        let station:Int?
+        let kind:LegKind
+        let state:LegState
+        let start:Double
+        let end:Double
+        var title:String {kind == .stop ? "停靠":station.map {"\($0)站"} ?? "专注"}
+    }
+    let legs:[Leg]
+    let hasStations:Bool
+    let isRest:Bool
+    let isRunning:Bool
+    let isFinished:Bool
+    let isPaused:Bool
+    let stationIndex:Int?
+
+    init(session:FocusSession) {
+        isRunning=session.isRunning
+        isFinished=session.finishedCountdown
+        isPaused = !session.isRunning && session.elapsed>0 && !session.finishedCountdown
+        isRest = !session.isStudyPhase
+        if let route=session.activeRoute,route.isValid,let current=route.current {
+            hasStations=true
+            stationIndex=current.station
+            let total=Double(route.plan.totalMinutes)
+            var elapsed=0.0
+            legs=route.plan.segments.enumerated().map { index, segment in
+                let start=elapsed/total
+                elapsed += Double(segment.minutes)
+                let state:LegState=index<route.segmentIndex || (index==route.segmentIndex && session.finishedCountdown)
+                    ? .completed:(index==route.segmentIndex ? .current:.future)
+                return Leg(id:index,station:segment.station,kind:segment.isStop ? .stop:.study,
+                           state:state,start:start,end:min(1,elapsed/total))
+            }
+        } else {
+            hasStations=false;stationIndex=nil
+            legs=session.mode == .stopwatch ? []:[
+                .init(id:0,station:nil,kind:session.isStudyPhase ? .study:.stop,
+                      state:session.finishedCountdown ? .completed:.current,start:0,end:1)
+            ]
+        }
+    }
+
+    func statusTitle(stage:FocusJourney.Stage)->String {
+        if hasStations {
+            if isRest {
+                if isFinished {return "停靠完成"}
+                if isPaused {return "停靠暂停"}
+                return isRunning ? "停靠休息":"准备停靠"
+            }
+            if isFinished && stage != .arrived {return "本站已完成"}
+        } else if isRest {
+            if isPaused {return "休息暂停"}
+            return isRunning ? "休息中":"准备休息"
+        }
+        return stage.rawValue
+    }
+    func statusSymbol(stage:FocusJourney.Stage)->String {
+        if stage == .arrived || (hasStations && isFinished) {return "checkmark.circle.fill"}
+        if isPaused {return "pause.fill"}
+        if isRest {return "cup.and.saucer.fill"}
+        switch stage {
+        case .ready: return "location.circle"
+        case .traveling: return "tram.fill"
+        case .paused: return "pause.fill"
+        case .free: return "infinity"
+        case .stopover: return "cup.and.saucer.fill"
+        case .arrived: return "checkmark.circle.fill"
+        }
+    }
+    var startTitle:String {hasStations || !isRest ? "起点":"休息开始"}
+    var endTitle:String {hasStations ? "终点":(isRest ? "下一轮":"本段终点")}
+    var accessibilityStops:String {
+        guard hasStations else {return ""}
+        return legs.map { leg in
+            let label=leg.kind == .stop ? "第\(leg.station ?? 0)站后停靠":leg.title
+            return label+leg.state.accessibleTitle
+        }.joined(separator:"，")
+    }
+}
+
 /// Read-only projection: the trip is the existing timer, not a second clock.
 struct FocusJourney: Equatable {
     enum Stage: String, Equatable {
@@ -215,7 +311,11 @@ struct FocusJourney: Equatable {
     let progress: Double?
     let remainingSeconds: Int?
     let checkpointPositions: [Double]
+    let routePresentation:FocusRoutePresentation
+    var statusTitle:String {routePresentation.statusTitle(stage:stage)}
+    var statusSymbol:String {routePresentation.statusSymbol(stage:stage)}
     init(session: FocusSession, intention: String?, taskTitle: String?, at now: Date) {
+        routePresentation=FocusRoutePresentation(session:session)
         checkpointPositions = session.activeRoute?.plan.checkpointPositions ?? [0,0.5,1]
         let goal = [intention,taskTitle].compactMap { $0.flatMap(FocusProgram.cleanedIntention) }.first
         if let route = session.activeRoute, let current = route.current, route.isValid {
@@ -246,6 +346,125 @@ struct FocusJourney: Equatable {
                 else { stage = .ready }
             }
         }
+    }
+}
+
+/// Ephemeral presentation of one actual, naturally reconciled phase.
+/// It never starts a clock, changes a task, or contributes to history.
+struct FocusArrivalSnapshot: Equatable {
+    enum Kind: String, Equatable {
+        case countdown, routeStudy, routeStop, routeFinal, pomodoroStudy, pomodoroRest
+        var title: String {
+            switch self {
+            case .countdown: return "本段抵达"
+            case .routeStudy: return "本站完成"
+            case .routeStop: return "停靠结束"
+            case .routeFinal: return "旅途抵达"
+            case .pomodoroStudy: return "专注完成"
+            case .pomodoroRest: return "休息结束"
+            }
+        }
+        var isStudy: Bool {self != .routeStop && self != .pomodoroRest}
+        var isTerminal: Bool {self == .countdown || self == .routeFinal}
+    }
+
+    let kind: Kind
+    let completedAt: Date
+    let durationSeconds: Int
+    let destination: String
+    var focusSeconds: Int {kind.isStudy ? durationSeconds:0}
+    var displayTitle:String {
+        switch kind {
+        case .routeStudy: return route?.next?.isStop == true ? "本站完成，准备停靠":"本站完成，准备下一站"
+        case .routeStop: return "停靠结束，准备下一站"
+        case .pomodoroStudy: return phase == .longRest ? "专注完成，准备长休息":"专注完成，休息一下"
+        case .pomodoroRest: return "休息结束，准备下一轮"
+        default: return kind.title
+        }
+    }
+
+    // Identifies the resulting timer presentation, not a new persisted state.
+    private let mode: TimerMode
+    private let phase: FocusPhase
+    private let route: FocusRouteState?
+    private let elapsed: TimeInterval
+    private let startedAt: Date?
+    private let finished: Bool
+    private let resultingDuration: TimeInterval
+
+    /// Called only after StudyStore's single real advanceIfDue succeeds.
+    /// The transition checks also reject an unadvanced zero, early reset,
+    /// manual skip, a corrupt route, or an unrelated replacement session.
+    init?(before: FocusSession, after: FocusSession, at now: Date,
+          intention: String?, taskTitle: String?) {
+        guard before.isRunning,!before.finishedCountdown,before.mode != .stopwatch,
+              let deadline=before.deadline,deadline <= now,
+              before.duration.isFinite,(1...Double(240*60)).contains(before.duration),
+              before.completedFocusSessions >= 0,before.completedFocusSessions < Int.max,
+              before.mode == after.mode,before.activeRoute == after.activeRoute else {return nil}
+        let resolved:Kind
+        if let route=before.activeRoute {
+            guard before.mode == .countdown,route.isValid,let current=route.current else {return nil}
+            resolved=current.isStop ? .routeStop:(route.isLast ? .routeFinal:.routeStudy)
+        } else if before.mode == .pomodoro {
+            resolved=before.phase == .focus ? .pomodoroStudy:.pomodoroRest
+        } else {resolved = .countdown}
+        if before.mode == .countdown {
+            guard !after.isRunning,after.finishedCountdown,after.phase == before.phase,
+                  after.elapsed == before.duration,after.duration == before.duration else {return nil}
+        } else {
+            // A completed focus phase advances exactly one round. A genuine
+            // rest advances to focus without changing study-round totals.
+            guard !after.finishedCountdown,after.elapsed == 0,
+                  !after.isRunning || after.startedAt == now else {return nil}
+            if resolved == .pomodoroStudy {
+                guard after.phase != .focus,
+                      after.completedFocusSessions == before.completedFocusSessions + 1 else {return nil}
+            } else {
+                guard after.phase == .focus,
+                      after.completedFocusSessions == before.completedFocusSessions else {return nil}
+            }
+        }
+        kind=resolved
+        completedAt=deadline
+        durationSeconds=Int(before.duration)
+        destination=resolved.isStudy
+            ? FocusJourney(session:before,intention:intention,taskTitle:taskTitle,at:deadline).destination
+            : (resolved == .routeStop ? "中途停靠":"番茄休息")
+        mode=after.mode;phase=after.phase;route=after.activeRoute
+        elapsed=after.elapsed;startedAt=after.startedAt;finished=after.finishedCountdown
+        resultingDuration=after.duration
+    }
+
+    func isCurrent(for session: FocusSession)->Bool {
+        session.mode == mode && session.phase == phase && session.activeRoute == route &&
+        session.elapsed == elapsed && session.startedAt == startedAt &&
+        session.finishedCountdown == finished && session.duration == resultingDuration
+    }
+
+    /// Only a real terminal countdown/route can offer a voluntary handoff.
+    /// Paused journeys, rests and intermediate route stations remain protected.
+    func permitsHomeward(for session:FocusSession)->Bool {
+        guard kind.isTerminal,isCurrent(for:session),session.mode == .countdown,
+              session.finishedCountdown,!session.isRunning else {return false}
+        if let route=session.activeRoute {return kind == .routeFinal && route.isValid && route.isLast}
+        return kind == .countdown
+    }
+}
+
+/// A navigation decision only. The Dashboard owns actual presentation, and
+/// must ask again after its cover dismisses. No timer or playback is changed.
+enum FocusHomewardNavigation {
+    enum Decision: Equatable {case unavailable,dismissFocusCover,showSleepWorkspace}
+    static func decision(requested:FocusArrivalSnapshot,current:FocusArrivalSnapshot?,session:FocusSession,
+                         workspace:FocusWorkspaceMode,coverPresented:Bool,foreground:Bool,
+                         awaitingDismissal:Bool)->Decision {
+        guard foreground,workspace == .focus,!awaitingDismissal,current == requested,
+              requested.permitsHomeward(for:session) else {return .unavailable}
+        return coverPresented ? .dismissFocusCover:.showSleepWorkspace
+    }
+    static func title(sleepActive:Bool)->String {
+        sleepActive ? "回到当前夜旅":"今晚收工 · 助眠准备"
     }
 }
 

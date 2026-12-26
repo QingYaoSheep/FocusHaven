@@ -513,6 +513,35 @@ enum CompletionFeedbackPolicy {
 }
 
 
+/// Select media using actual viewport geometry, not a device name or orientation flag.
+/// Never magnify a horizontal movie to fill a portrait viewport.
+enum RainViewportMediaPolicy {
+    enum Selection: Equatable {
+        case portraitVideo, landscapeVideo, portraitPhoto, landscapePhoto
+    }
+    static func isPortrait(width:Double,height:Double)->Bool {
+        !width.isFinite || !height.isFinite || width <= 0 || height <= 0 || width <= height
+    }
+    /// Fraction of the source retained along its cropped axis by aspect fill.
+    static func retainedFraction(width:Double,height:Double,sourceAspect:Double)->Double {
+        guard width.isFinite,height.isFinite,sourceAspect.isFinite,
+              width>0,height>0,sourceAspect>0 else {return 0}
+        let aspect=width/height
+        return min(aspect/sourceAspect,sourceAspect/aspect)
+    }
+    static func fillsWithoutHeavyCrop(width:Double,height:Double,sourceAspect:Double)->Bool {
+        retainedFraction(width:width,height:height,sourceAspect:sourceAspect) >= 0.70
+    }
+    static func select(width:Double,height:Double,portraitVideoAvailable:Bool,landscapeVideoAvailable:Bool)->Selection {
+        if isPortrait(width:width,height:height) {
+            return portraitVideoAvailable && fillsWithoutHeavyCrop(width:width,height:height,sourceAspect:9.0/16.0)
+                ? .portraitVideo:.portraitPhoto
+        }
+        return landscapeVideoAvailable && fillsWithoutHeavyCrop(width:width,height:height,sourceAspect:2304.0/1214.0)
+            ? .landscapeVideo:.landscapePhoto
+    }
+}
+
 /// Only scenes with true native high-resolution assets use the enhanced path.
 enum HDScenePolicy {
     static func video(sceneKey:String,enabled:Bool)->Bool {
