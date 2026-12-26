@@ -142,6 +142,7 @@ enum SleepRoutine {
     static let presets=[15,30,45,60,90]
     static let supportedFades=[0,15,30,60,120]
     static func clampedMinutes(_ minutes:Int)->Int { min(180,max(1,minutes)) }
+    static func normalizedFade(_ seconds:Int)->Int {supportedFades.contains(seconds) ? seconds:30}
     static func displaySeconds(_ seconds:TimeInterval)->Int {
         let safe=seconds.isFinite ? min(180*60,max(0,seconds)):0
         return Int(safe.rounded(.up))
@@ -204,6 +205,116 @@ struct SleepNightWindowState: Equatable {
     mutating func reset() { self = Self() }
 }
 
+/// Actual end of a currently running interval, not a prediction of unstarted
+/// route segments. Formatting is shared by focus and sleep. No new clock.
+struct JourneyEndpoint:Equatable {
+    enum Kind:Equatable {
+        case focus,rest,station,stopover,terminal,sleep
+        var title:String {
+            switch self {
+            case .focus:return "本段截止"
+            case .rest:return "休息结束"
+            case .station:return "本站截止"
+            case .stopover:return "停靠结束"
+            case .terminal:return "终点截止"
+            case .sleep:return "环境音停止"
+            }
+        }
+    }
+    let kind:Kind
+    let date:Date
+
+    static func focus(_ session:FocusSession)->Self? {
+        guard session.isRunning,!session.finishedCountdown,session.mode != .stopwatch,
+              let date=session.deadline,date.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        if let route=session.activeRoute {
+            guard route.isValid,let current=route.current else {return nil}
+            return Self(kind:current.isStop ? .stopover:(route.isLast ? .terminal:.station),date:date)
+        }
+        return Self(kind:session.isStudyPhase ? .focus:.rest,date:date)
+    }
+    static func sleep(_ timer:SleepTimerState)->Self? {
+        guard let date=timer.deadline,date.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        return Self(kind:.sleep,date:date)
+    }
+    static func hasDifferentDay(_ date:Date,relativeTo reference:Date,calendar:Calendar = .current)->Bool {
+        !calendar.isDate(date,inSameDayAs:reference)
+    }
+    static func timeLabel(_ date:Date,relativeTo reference:Date)->String {
+        if hasDifferentDay(date,relativeTo:reference) {
+            return date.formatted(.dateTime.month().day().hour().minute().second())
+        }
+        return date.formatted(.dateTime.hour().minute().second())
+    }
+    func label(relativeTo reference:Date)->String {
+        kind.title+" "+Self.timeLabel(date,relativeTo:reference)
+    }
+}
+
+/// A read-only schedule of boundaries in the existing sleep session.
+/// No dates are invented for a draft, no clocks are created, no actions occur.
+struct SleepTimelineProjection:Equatable {
+    enum Context:Equatable {case preview,active,nextPreview}
+    enum Event:Equatable {
+        case start,dim,quiet,fade,stop
+        var title:String {
+            switch self {
+            case .start:return "开始"
+            case .dim:return "渐暗"
+            case .quiet:return "自动静听"
+            case .fade:return "环境音渐弱"
+            case .stop:return "环境音停止"
+            }
+        }
+    }
+    struct Boundary:Equatable,Identifiable {
+        let offset:TimeInterval
+        let fraction:Double
+        let date:Date?
+        let events:[Event]
+        var id:TimeInterval {offset}
+        var title:String {events.map(\.title).joined(separator:" · ")}
+    }
+    let duration:TimeInterval
+    let context:Context
+    let start:Date?
+    let deadline:Date?
+    let boundaries:[Boundary]
+    let manualQuiet:Bool
+    let restored:Bool
+    let dimMayBeHidden:Bool
+
+    init(timer:SleepTimerState,completedAt:Date?,draftMinutes:Int,autoDim:Bool,dimLead:Int,
+         quietLead:Int,fadeSeconds:Int,manualQuiet:Bool,restored:Bool) {
+        let activeDeadline=timer.duration.isFinite && timer.duration>0 ? timer.deadline:nil
+        let span=activeDeadline != nil ? timer.duration:Double(SleepRoutine.clampedMinutes(draftMinutes)*60)
+        let origin=activeDeadline?.addingTimeInterval(-span)
+        duration=span
+        context=activeDeadline != nil ? .active:(completedAt != nil ? .nextPreview:.preview)
+        start=origin;deadline=activeDeadline
+        self.manualQuiet=manualQuiet
+        let restoredForSession=activeDeadline != nil && restored
+        self.restored=restoredForSession
+        let quiet=SleepNightWindowState.normalizedLead(quietLead)
+        let fade=SleepRoutine.normalizedFade(fadeSeconds)
+        let dimOffset=max(0,span-SleepWindDownPolicy.fadeDuration(dimLead))
+        let quietOffset=max(0,span-Double(quiet*60))
+        let quietScheduled=quiet>0 && !restoredForSession
+        dimMayBeHidden=autoDim && (manualQuiet || quietScheduled)
+
+        var ordered:[(offset:TimeInterval,event:Event)]=[(0,.start)]
+        if autoDim {ordered.append((dimOffset,.dim))}
+        if quietScheduled {ordered.append((quietOffset,.quiet))}
+        if fade>0 {ordered.append((max(0,span-Double(fade)),.fade))}
+        ordered.append((span,.stop))
+        let offsets=Set(ordered.map{$0.offset}).sorted()
+        boundaries=offsets.map { offset in
+            Boundary(offset:offset,fraction:offset/span,date:origin?.addingTimeInterval(offset),
+                     events:ordered.filter{$0.offset==offset}.map(\.event))
+        }
+    }
+}
+
 /// A low-motion summary of the actual sleep session, not a second countdown.
 enum SleepNightJourneyStage: Equatable {
     case ready, listening, dimming, quiet, fading, finished
@@ -215,6 +326,17 @@ enum SleepNightJourneyStage: Equatable {
         if fadeSeconds > 0, remaining <= Double(fadeSeconds) { return .fading }
         if quiet { return .quiet }
         return dimming ? .dimming : .listening
+    }
+
+    /// The actual cutoff is displayed separately, keeping the status compact
+    /// and truthful when audio is interrupted or the screen is already black.
+    func readoutStatus(quiet:Bool,awaitingResume:Bool)->String {
+        guard self != .ready,self != .finished else {return subtitle}
+        if awaitingResume {return quiet ? "静听 · 等待声音恢复":"等待声音恢复"}
+        if self == .fading && quiet {return "静听 · 环境音渐弱"}
+        if self == .listening {return "夜旅进行中"}
+        if self == .quiet {return "静听中"}
+        return subtitle
     }
 
     var subtitle: String {
@@ -240,7 +362,7 @@ struct SleepWindDownVisual:Equatable {
 }
 enum SleepWindDownPolicy {
     static let fadeOptions=[5,10,20,30]
-    private static func fadeDuration(_ minutes:Int)->TimeInterval {
+    static func fadeDuration(_ minutes:Int)->TimeInterval {
         Double((fadeOptions.contains(minutes) ? minutes:10)*60)
     }
     /// A rendering schedule, not another sleep timer. Opacity is constant

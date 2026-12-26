@@ -513,6 +513,14 @@ enum CompletionFeedbackPolicy {
 }
 
 
+/// Short wide windows keep their primary stage and auxiliary controls
+/// beside each other; a wide tall iPad continues the original layout.
+enum WindowlineLayoutPolicy {
+    static func usesSideDock(width:Double,height:Double)->Bool {
+        width.isFinite && height.isFinite && width>=520 && height>0 && height<540 && width>height*1.15
+    }
+}
+
 /// Select media using actual viewport geometry, not a device name or orientation flag.
 /// Never magnify a horizontal movie to fill a portrait viewport.
 enum RainViewportMediaPolicy {

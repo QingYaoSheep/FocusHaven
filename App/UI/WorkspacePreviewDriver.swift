@@ -18,6 +18,8 @@ struct WorkspacePreviewFlags {
     var didPrepareQuietPreview = false
     var didOpenMixerUtility = false
     var didRequestRainOrientation = false
+    var didApplyInitialWorkspacePreview = false
+    var didOpenNightTimeline = false
 }
 
 /// The debug scenarios manipulate the original stores and live UI bindings.
@@ -39,6 +41,7 @@ struct WorkspacePreviewFlags {
     @Binding var customDurationPanel:Bool
     let openPlanner:()->Void
     let openAmbience:()->Void
+    let openNight:()->Void
     let selectPlanner:()->Void
     let plannerIsOpen:()->Bool
 
@@ -52,6 +55,31 @@ struct WorkspacePreviewFlags {
     }
 
     func run() {
+        if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline"),!flags.didOpenNightTimeline {
+            flags.didOpenNightTimeline=true
+            workspaceKey=FocusWorkspaceMode.sleep.rawValue
+            immersive=false
+            Task { @MainActor in
+                await Task.yield()
+                let log=Logger(subsystem:"com.focushaven.study",category:"SleepTimelineSmoke")
+                guard !Task.isCancelled,workspaceKey == FocusWorkspaceMode.sleep.rawValue,!immersive,
+                      !sound.sleepTimer.isActive,sound.sleepNightWindowMinutes == 5,sound.sleepFadeSeconds == 30 else {
+                    log.error("night timeline fixture preconditions not met");return
+                }
+                let focusBefore=store.session
+                let sceneBefore=sceneKey
+                sound.startSleepTimer(minutes:15,scene:scene)
+                guard let deadline=sound.sleepTimer.deadline,sound.sleepTimer.duration == 900,
+                      sound.isPlaying,store.session == focusBefore,sceneKey == sceneBefore else {
+                    log.error("night timeline failed to start real sleep with independent focus");return
+                }
+                openNight()
+                guard sound.sleepTimer.deadline == deadline,sound.isPlaying,store.session == focusBefore,sceneKey == sceneBefore else {
+                    log.error("night settings unexpectedly changed timer or playback");return
+                }
+                log.notice("night utility opened with real sleep while focus and scene unchanged")
+            }
+        }
         let rainLandscape=ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape")
         let rainPortrait=ProcessInfo.processInfo.arguments.contains("--preview-rain-portrait")
         if (rainLandscape || rainPortrait),!flags.didRequestRainOrientation {
@@ -84,16 +112,21 @@ struct WorkspacePreviewFlags {
                 Logger(subsystem:"com.focushaven.study",category:"MixerSmoke").notice("mixer ambience utility requested")
             }
         }
-        if showPlannerInPreview {openPlanner()}
-        if ProcessInfo.processInfo.arguments.contains("--preview-sleep-workspace") {
-            workspaceKey=FocusWorkspaceMode.sleep.rawValue
-        } else if ProcessInfo.processInfo.arguments.contains("--preview-immersive") {
-            workspaceKey=FocusWorkspaceMode.focus.rawValue
-            immersive = true
-        }
-        if ProcessInfo.processInfo.arguments.contains("--preview-sleep-immersive") {
-            workspaceKey=FocusWorkspaceMode.sleep.rawValue
-            immersive=true
+        // Launch-only fixture intent must not reopen a cover when the real
+        // dashboard comes back from a user-visible dismissal.
+        if !flags.didApplyInitialWorkspacePreview {
+            flags.didApplyInitialWorkspacePreview=true
+            if showPlannerInPreview {openPlanner()}
+            if ProcessInfo.processInfo.arguments.contains("--preview-sleep-workspace") {
+                workspaceKey=FocusWorkspaceMode.sleep.rawValue
+            } else if ProcessInfo.processInfo.arguments.contains("--preview-immersive") {
+                workspaceKey=FocusWorkspaceMode.focus.rawValue
+                immersive = true
+            }
+            if ProcessInfo.processInfo.arguments.contains("--preview-sleep-immersive") {
+                workspaceKey=FocusWorkspaceMode.sleep.rawValue
+                immersive=true
+            }
         }
         if ProcessInfo.processInfo.arguments.contains("--preview-night-window"), !flags.didPrepareNightWindowPreview {
             flags.didPrepareNightWindowPreview = true

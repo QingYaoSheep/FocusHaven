@@ -73,6 +73,11 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     private var sleepNightWindow = SleepNightWindowState()
     private(set) var sleepNightWindowMinutes = 0
     var isSleepNightWindowVisible: Bool { sleepNightWindow.visible }
+    /// Read-only projection of a session-scoped restoration, not a preference.
+    var hasRestoredCurrentSleepWindow:Bool {
+        guard let deadline=sleepTimer.deadline else {return false}
+        return sleepNightWindow.restoredDeadline == deadline
+    }
 
     func setSleepNightWindowMinutes(_ minutes: Int) {
         let lead = SleepNightWindowState.normalizedLead(minutes)
@@ -498,7 +503,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         if isPlaying && player?.isPlaying != true {stop()}
     }
     private func applyGain(fade: TimeInterval = 0.12) {
-        let duration = Self.supportedSleepFades.contains(sleepFadeSeconds) ? sleepFadeSeconds : 30
+        let duration = SleepRoutine.normalizedFade(sleepFadeSeconds)
         let gains=AmbientMixGains.make(master:volume,blend:blendFraction,
                                       sleepGain:sleepTimer.gain(fadeSeconds:Double(duration)),
                                       hasDistinctSecondary:layerPlayer?.isPlaying == true)

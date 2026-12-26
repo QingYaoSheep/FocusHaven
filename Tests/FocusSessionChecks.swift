@@ -1,5 +1,99 @@
 import Foundation
 @main struct FocusSessionChecks {
+    static func checkActualEndpoints(at base:Date) {
+        var focus=FocusSession()
+        focus.changeMode(.countdown,at:base)
+        focus.configure(focus:25,rest:5,countdown:1,at:base)
+        assertEqual(JourneyEndpoint.focus(focus),nil,"unstarted focus has no fake arrival time")
+        focus.start(at:base)
+        assertEqual(JourneyEndpoint.focus(focus),JourneyEndpoint(kind:.focus,date:base.addingTimeInterval(60)),"single actual deadline")
+        focus.pause(at:base.addingTimeInterval(10))
+        assertEqual(JourneyEndpoint.focus(focus),nil,"paused deadline removed")
+        focus.start(at:base.addingTimeInterval(30))
+        assertEqual(JourneyEndpoint.focus(focus)?.date,base.addingTimeInterval(80),"resume shifts to actual remaining interval")
+        let before=focus
+        let near=FocusJourney(session:focus,intention:nil,taskTitle:nil,at:base.addingTimeInterval(80))
+        assertEqual(near.endpoint?.date,focus.deadline,"unreconciled zero still labels cutoff")
+        assertEqual(near.stage,.traveling,"no fake arrival")
+        assertEqual(focus,before,"readout does not mutate session")
+        _=focus.reconcile(at:base.addingTimeInterval(80))
+        assertEqual(JourneyEndpoint.focus(focus),nil,"completed endpoint no stale running label")
+        focus.changeMode(.stopwatch,at:base.addingTimeInterval(90))
+        focus.start(at:base.addingTimeInterval(90))
+        assertEqual(JourneyEndpoint.focus(focus),nil,"stopwatch has no fabricated end time")
+
+        var route=FocusSession()
+        let plan=FocusRoutePlan(goal:"物理",studyMinutes:[1,2],stopMinutes:1)!
+        assertEqual(route.startRoute(plan,at:base),true,"actual first route station")
+        assertEqual(JourneyEndpoint.focus(route)?.kind,.station,"only current station, not entire route ETA")
+        assertEqual(JourneyEndpoint.focus(route)?.date,base.addingTimeInterval(60),"first actual deadline")
+        _=route.reconcile(at:base.addingTimeInterval(60))
+        assertEqual(JourneyEndpoint.focus(route),nil,"waiting station no future estimated time")
+        route.start(at:base.addingTimeInterval(70))
+        assertEqual(JourneyEndpoint.focus(route),JourneyEndpoint(kind:.stopover,date:base.addingTimeInterval(130)),"actual stopover cutoff")
+        _=route.reconcile(at:base.addingTimeInterval(130))
+        assertEqual(JourneyEndpoint.focus(route),nil,"waiting after stop is not a clock")
+        route.start(at:base.addingTimeInterval(150))
+        assertEqual(JourneyEndpoint.focus(route),JourneyEndpoint(kind:.terminal,date:base.addingTimeInterval(270)),"only final running leg has actual terminal deadline")
+
+        var sleep=SleepTimerState()
+        assertEqual(JourneyEndpoint.sleep(sleep),nil,"unstarted sleep has no fabricated endpoint")
+        sleep.start(minutes:15,at:base)
+        assertEqual(JourneyEndpoint.sleep(sleep),JourneyEndpoint(kind:.sleep,date:base.addingTimeInterval(900)),"independent actual sleep cutoff")
+        let original=sleep
+        _=JourneyEndpoint.sleep(sleep)
+        assertEqual(sleep,original,"sleep projection is read only")
+        sleep.cancel()
+        assertEqual(JourneyEndpoint.sleep(sleep),nil,"stopped sleep does not show stale time")
+        assertEqual(SleepNightJourneyStage.fading.readoutStatus(quiet:true,awaitingResume:false),"静听 · 环境音渐弱","both true states remain visible")
+        assertEqual(SleepNightJourneyStage.fading.readoutStatus(quiet:true,awaitingResume:true),"静听 · 等待声音恢复","interrupted audio not described as playing")
+        assertEqual(SleepNightJourneyStage.finished.readoutStatus(quiet:true,awaitingResume:true),"夜旅已结束","completion supersedes interrupted state")
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=TimeZone(secondsFromGMT:0)!
+        let midnight=Date(timeIntervalSince1970:86400)
+        assertEqual(JourneyEndpoint.hasDifferentDay(midnight,relativeTo:midnight.addingTimeInterval(-1),calendar:calendar),true,"midnight includes date")
+        assertEqual(JourneyEndpoint.hasDifferentDay(midnight.addingTimeInterval(600),relativeTo:midnight,calendar:calendar),false,"same-day time remains compact")
+    }
+
+    static func checkSleepTimeline(at base:Date) {
+        let empty=SleepTimerState()
+        let draft=SleepTimelineProjection(timer:empty,completedAt:nil,draftMinutes:30,
+            autoDim:true,dimLead:10,quietLead:5,fadeSeconds:30,manualQuiet:false,restored:false)
+        assertEqual(draft.context,.preview,"draft is not an active sleep session")
+        assertEqual(draft.boundaries.map(\.offset),[0,1200,1500,1770,1800],"draft actual relative settings")
+        assertEqual(draft.boundaries.allSatisfy{$0.date==nil},true,"no invented draft time")
+        var live=SleepTimerState()
+        live.start(minutes:30,at:base)
+        let original=live
+        let projection=SleepTimelineProjection(timer:live,completedAt:nil,draftMinutes:1,
+            autoDim:true,dimLead:10,quietLead:5,fadeSeconds:30,manualQuiet:false,restored:false)
+        assertEqual(projection.context,.active,"existing real deadline is active")
+        assertEqual(projection.start,base,"actual timer duration, not current draft")
+        assertEqual(projection.deadline,live.deadline,"single actual cutoff")
+        assertEqual(projection.boundaries.map(\.date),[0,1200,1500,1770,1800].map{Optional(base.addingTimeInterval(Double($0)))},"actual boundary dates")
+        assertEqual(projection.boundaries.first?.fraction,0,"start fraction")
+        assertEqual(projection.boundaries.last?.fraction,1,"stop fraction")
+        assertEqual(live,original,"timeline is a pure projection")
+        let restored=SleepTimelineProjection(timer:live,completedAt:nil,draftMinutes:30,
+            autoDim:true,dimLead:10,quietLead:5,fadeSeconds:0,manualQuiet:true,restored:true)
+        assertEqual(restored.boundaries.flatMap(\.events),[.start,.dim,.stop],"restored quiet omitted, instant stop no phantom fade")
+        assertEqual(restored.restored,true,"current restoration preserved")
+        assertEqual(restored.dimMayBeHidden,true,"manual quiet may hide scheduled dim")
+        let overlap=SleepTimelineProjection(timer:empty,completedAt:nil,draftMinutes:1,
+            autoDim:true,dimLead:10,quietLead:15,fadeSeconds:120,manualQuiet:false,restored:false)
+        assertEqual(overlap.boundaries.map(\.offset),[0,60],"short session clamps lead to actual beginning")
+        assertEqual(overlap.boundaries.first?.events,[.start,.dim,.quiet,.fade],"simultaneous boundaries grouped")
+        assertEqual(overlap.dimMayBeHidden,true,"auto quiet at or before dim hides it")
+        let disabled=SleepTimelineProjection(timer:empty,completedAt:base,draftMinutes:15,
+            autoDim:false,dimLead:10,quietLead:0,fadeSeconds:0,manualQuiet:false,restored:true)
+        assertEqual(disabled.context,.nextPreview,"completed timer next preview, not fabricated history")
+        assertEqual(disabled.boundaries.flatMap(\.events),[.start,.stop],"disabled features create no markers")
+        assertEqual(disabled.restored,false,"past restore cannot affect next session")
+        let invalid=SleepTimelineProjection(timer:empty,completedAt:nil,draftMinutes:0,
+            autoDim:true,dimLead:999,quietLead:99,fadeSeconds:99,manualQuiet:false,restored:false)
+        assertEqual(invalid.boundaries.map(\.offset),[0,30,60],"same normalized preferences")
+    }
+
     static func assertEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String) {
         guard actual == expected else { fatalError("\(message): got \(actual), expected \(expected)") }
     }
@@ -97,6 +191,7 @@ import Foundation
         let prepared=FocusJourney(session:single,intention:"阅读",taskTitle:nil,at:base)
         assertEqual(prepared.routePresentation.legs.count,1,"single segment has no invented intermediate stations")
         assertEqual(prepared.routePresentation.hasStations,false,"single segment only has endpoints")
+        assertEqual(prepared.routePresentation.glance,nil,"single segment has no redundant glance")
         assertEqual(prepared.routePresentation.legs.first?.start,0,"real origin")
         assertEqual(prepared.routePresentation.legs.first?.end,1,"real endpoint")
         single.start(at:base)
@@ -118,6 +213,10 @@ import Foundation
         assertEqual(legs.map(\.kind),[.study,.stop,.study,.stop,.study],"real stage order")
         assertEqual(legs.map(\.station),[1,1,2,2,3],"actual station indices")
         assertEqual(legs.map(\.state),[.current,.future,.future,.future,.future],"only current first leg active")
+        assertEqual(ready.routePresentation.glance?.currentTitle,"第1站","first real current station")
+        assertEqual(ready.routePresentation.glance?.currentDetail,"计划 2 分钟","actual planned duration, not remaining")
+        assertEqual(ready.routePresentation.glance?.nextTitle,"接下来 · 第1站停靠","next real timed stop")
+        assertEqual(ready.routePresentation.glance?.nextDetail,"计划 1 分钟","actual stop duration")
         assertEqual(legs.map(\.end),[0.25,0.375,0.75,0.875,1],"actual planned proportions, not evenly invented stations")
         multi.pause(at:base.addingTimeInterval(60))
         let pause=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(120))
@@ -130,6 +229,8 @@ import Foundation
         let station=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(260))
         assertEqual(station.statusTitle,"本站已完成","intermediate station distinct from end")
         assertEqual(station.routePresentation.legs.map(\.state),[.completed,.future,.future,.future,.future],"first station only complete")
+        assertEqual(station.routePresentation.glance?.currentTitle,"第1站完成","finished current station does not disappear before explicit onward action")
+        assertEqual(station.routePresentation.glance?.nextTitle,"接下来 · 第1站停靠","waiting still points to actual next stage")
         multi.start(at:base.addingTimeInterval(270))
         let stop=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(300))
         assertEqual(stop.statusTitle,"停靠休息","actual timed stop")
@@ -139,6 +240,24 @@ import Foundation
         let pausedStop=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(320))
         assertEqual(pausedStop.statusTitle,"停靠暂停","pause on stop distinguished")
         assertEqual(pausedStop.progress,stop.progress,"paused stop exact position")
+        assertEqual(stop.routePresentation.glance?.currentTitle,"第1站停靠","current stop distinct from study")
+        assertEqual(stop.routePresentation.glance?.nextTitle,"接下来 · 第2站","next study station remains visible")
+        assertEqual(pausedStop.routePresentation.glance,stop.routePresentation.glance,"pause cannot change itinerary")
+        var finalRoute=FocusSession()
+        let direct=FocusRoutePlan(goal:"阅读",studyMinutes:[1,1],stopMinutes:0)!
+        assertEqual(finalRoute.startRoute(direct,at:base),true,"direct without stops")
+        assertEqual(finalRoute.reconcile(at:base.addingTimeInterval(60)),true,"first station completes")
+        var nextJourney=FocusJourney(session:finalRoute,intention:nil,taskTitle:nil,at:base.addingTimeInterval(60))
+        assertEqual(nextJourney.routePresentation.glance?.nextTitle,"接下来 · 第2站","no invented stop")
+        finalRoute.start(at:base.addingTimeInterval(70))
+        nextJourney=FocusJourney(session:finalRoute,intention:nil,taskTitle:nil,at:base.addingTimeInterval(130))
+        assertEqual(nextJourney.routePresentation.glance?.nextTitle,"本段完成即抵达","zero before reconcile is not arrival")
+        assertEqual(nextJourney.routePresentation.glance?.terminalArrived,false,"no fake terminal")
+        assertEqual(finalRoute.reconcile(at:base.addingTimeInterval(130)),true,"last station natural arrival")
+        nextJourney=FocusJourney(session:finalRoute,intention:nil,taskTitle:nil,at:base.addingTimeInterval(130))
+        assertEqual(nextJourney.routePresentation.glance?.currentTitle,"已抵达 · 第2站","terminal actual arrival")
+        assertEqual(nextJourney.routePresentation.glance?.currentDetail,"全程 2 站已完成","terminal actual route count")
+        assertEqual(nextJourney.routePresentation.glance?.nextTitle,nil,"no fake next destination")
 
         var pomodoro=FocusSession()
         pomodoro.configure(focus:1,rest:1,countdown:1,at:base)
@@ -208,6 +327,18 @@ import Foundation
         assertEqual(navigation(arrived,cover:true),.dismissFocusCover,"cover must dismiss before workspace change")
         assertEqual(navigation(arrived,cover:true,pending:true),.unavailable,"repeat action during dismissal is ignored")
         assertEqual(navigation(arrived,cover:false),.showSleepWorkspace,"revalidated dismissal can show sleep")
+        func afterDismiss(_ current:FocusArrivalSnapshot?, confirmed:Bool=true,cover:Bool=false,
+                          foreground:Bool=true,editor:Bool=false,workspace:FocusWorkspaceMode = .focus)->FocusHomewardNavigation.Decision {
+            FocusHomewardNavigation.afterDismissal(requested:arrived,current:current,session:timer,workspace:workspace,
+                coverPresented:cover,foreground:foreground,dismissalConfirmed:confirmed,editorOpen:editor)
+        }
+        assertEqual(afterDismiss(arrived,confirmed:false),.unavailable,"false presentation binding is not dismissal proof")
+        assertEqual(afterDismiss(arrived,cover:true),.unavailable,"still presented may not switch")
+        assertEqual(afterDismiss(arrived,foreground:false),.unavailable,"background pending intent may not switch")
+        assertEqual(afterDismiss(arrived,editor:true),.unavailable,"new editor protects navigation")
+        assertEqual(afterDismiss(nil),.unavailable,"stale receipt may not navigate")
+        assertEqual(afterDismiss(arrived,workspace:.sleep),.unavailable,"idempotent after workspace already switched")
+        assertEqual(afterDismiss(arrived),.showSleepWorkspace,"actual dismissal and same terminal receipt allow handoff")
         assertEqual(navigation(nil),.unavailable,"replacement receipt blocks stale action")
         assertEqual(navigation(arrived,workspace:.sleep),.unavailable,"never overrides newer workspace choice")
         assertEqual(navigation(arrived,foreground:false),.unavailable,"background cannot trigger navigation")
@@ -309,6 +440,8 @@ import Foundation
         checkNotificationRaces(at: base)
         checkRealArrivalReceipts(at: base)
         checkJourneyRoutePresentation(at: base)
+        checkSleepTimeline(at:base)
+        checkActualEndpoints(at:base)
         let bv = "BV1B7411m7LV"
         let direct = BilibiliVideoReference(bv)
         assertEqual(direct?.bvid, bv, "Bilibili BV parsing")
@@ -817,6 +950,11 @@ import Foundation
         assertEqual(PhotoDecodePolicy.maxPixel(width:440,height:960,scale:3,efficient:true),2200,"economy photo decode limits memory")
         assertEqual(PhotoDecodePolicy.maxPixel(width:1800,height:1200,scale:3,efficient:false),4096,"high-resolution iPad decode bounded")
         assertEqual(PhotoDecodePolicy.maxPixel(width:.nan,height:800,scale:2,efficient:false),1200,"invalid size safe fallback")
+        assertEqual(WindowlineLayoutPolicy.usesSideDock(width:852,height:393),true,"actual short landscape uses side dock")
+        assertEqual(WindowlineLayoutPolicy.usesSideDock(width:393,height:852),false,"phone portrait preserves existing layout")
+        assertEqual(WindowlineLayoutPolicy.usesSideDock(width:1366,height:1024),false,"wide tall iPad preserves layout")
+        assertEqual(WindowlineLayoutPolicy.usesSideDock(width:620,height:420),true,"short resized window uses side dock")
+        assertEqual(WindowlineLayoutPolicy.usesSideDock(width:.nan,height:420),false,"invalid geometry safe default")
         assertEqual(RainViewportMediaPolicy.select(width:393,height:852,portraitVideoAvailable:false,landscapeVideoAvailable:true),.portraitPhoto,"phone portrait never crops horizontal rain movie")
         assertEqual(RainViewportMediaPolicy.select(width:852,height:393,portraitVideoAvailable:false,landscapeVideoAvailable:true),.landscapeVideo,"phone landscape uses native footage")
         assertEqual(RainViewportMediaPolicy.select(width:1366,height:1024,portraitVideoAvailable:false,landscapeVideoAvailable:true),.landscapeVideo,"4:3 iPad landscape keeps native video")

@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
 
 /// The background gradually darkens from the one shared sound deadline.
 /// No UIScreen brightness change, system settings or separate wake timer.
@@ -44,9 +47,32 @@ struct SleepWindDownSettings:View {
     @AppStorage("sleep.dimFinal") private var final=0.78
     @AppStorage("sleep.dimLead") private var lead=10
     @AppStorage("sleep.blankOnComplete") private var blank=false
+    @AppStorage("sleep.durationMinutes") private var minutes=30
+    @AppStorage("sleep.quietWindow") private var manualQuiet=false
+    @State private var expanded=false
+
+    private var projection:SleepTimelineProjection {
+        SleepTimelineProjection(timer:sound.sleepTimer,completedAt:sound.sleepCompletedAt,draftMinutes:minutes,
+            autoDim:autoDim,dimLead:lead,quietLead:sound.sleepNightWindowMinutes,fadeSeconds:sound.sleepFadeSeconds,
+            manualQuiet:manualQuiet,restored:sound.hasRestoredCurrentSleepWindow)
+    }
+
     var body:some View {
-        DisclosureGroup {
+        DisclosureGroup(isExpanded:$expanded) {
             VStack(alignment:.leading,spacing:10) {
+                SleepTimelineReadout(projection:projection,accent:accent)
+                    #if DEBUG
+                    .onAppear {
+                        guard ProcessInfo.processInfo.arguments.contains("--preview-night-timeline"),
+                              projection.context == .active,let deadline=sound.sleepTimer.deadline,
+                              projection.deadline == deadline,projection.duration == sound.sleepTimer.duration,
+                              projection.boundaries.last?.date == deadline,
+                              projection.boundaries.flatMap(\.events) == [.start,.dim,.quiet,.fade,.stop],
+                              sound.isPlaying else {return}
+                        Logger(subsystem:"com.focushaven.study",category:"SleepTimelineSmoke")
+                            .notice("night timeline mounted with actual deadline and five ordered boundaries")
+                    }
+                    #endif
                 Toggle("助眠最后阶段自动渐暗",isOn:$autoDim).tint(accent)
                 if autoDim {
                     Picker("最后阶段",selection:$lead) {
@@ -59,16 +85,84 @@ struct SleepWindDownSettings:View {
                     }
                 }
                 SleepNightWindowPicker(sound:sound).tint(accent)
-                Text("夜旅静听只关闭背景渲染，继续播放环境音；可为本次恢复背景，不改变手动静听。")
-                    .font(.caption2).foregroundStyle(.secondary)
                 Toggle("结束时进入纯黑屏",isOn:$blank).tint(accent)
-                Text("结束黑屏仅在助眠全屏生效，轻触恢复。不会锁定设备，也不改系统亮度。")
+                Text("自动静听只关画面，声音继续；结束纯黑仅限助眠全屏，轻触恢复。")
                     .font(.caption2).foregroundStyle(.secondary)
             }.padding(.top,7)
         } label: {
             Label("渐暗与结束方式",systemImage:"moon.haze.fill")
                 .font(.subheadline.weight(.medium))
         }.tint(accent)
+        #if DEBUG
+        .onAppear {
+            if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {expanded=true}
+        }
+        #endif
+    }
+}
+
+/// A tiny schedule inside the expanded settings only. Absolute local times
+/// remain valid without another periodic timeline, timer or background wake.
+private struct SleepTimelineReadout:View {
+    let projection:SleepTimelineProjection
+    let accent:Color
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    private var heading:String {
+        switch projection.context {
+        case .preview:return "夜旅安排 · 设置预览"
+        case .nextPreview:return "上次已结束 · 下次设置预览"
+        case .active:return "本次夜旅 · 实际时间"
+        }
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:5) {
+            Text(heading).font(.caption.weight(.semibold)).foregroundStyle(accent)
+            GeometryReader {geometry in
+                let inset=min(5,geometry.size.width/2)
+                let span=max(0,geometry.size.width-2*inset)
+                ZStack {
+                    Capsule().fill(.white.opacity(0.15)).frame(height:2)
+                    ForEach(projection.boundaries) {point in
+                        Circle().fill(accent.opacity(point.events.contains(.stop) ? 1:0.65))
+                            .frame(width:point.events.contains(.stop) ? 8:6,height:point.events.contains(.stop) ? 8:6)
+                            .position(x:inset+span*CGFloat(point.fraction),y:geometry.size.height/2)
+                    }
+                }
+            }.frame(height:14).accessibilityHidden(true)
+            ForEach(projection.boundaries) {point in
+                let layout=dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)):
+                    AnyLayout(HStackLayout(alignment:.firstTextBaseline,spacing:6))
+                layout {
+                    Text(point.title).font(.caption.weight(.medium))
+                    if !dynamicType.isAccessibilitySize {Spacer(minLength:2)}
+                    Text(timeLabel(point)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }.accessibilityElement(children:.combine)
+            }
+            if projection.restored {
+                Text("已为本次恢复背景，自动静听不再发生。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            if projection.manualQuiet {
+                Text("手动静听已隐藏画面，自动安排仍独立。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if projection.dimMayBeHidden {
+                Text("自动静听后的渐暗不会显示；声音仍按原时间渐弱。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.bottom,4)
+        .accessibilityElement(children:.contain)
+        .accessibilityLabel("夜旅时间线")
+    }
+    private func timeLabel(_ point:SleepTimelineProjection.Boundary)->String {
+        if let date=point.date {
+            return JourneyEndpoint.timeLabel(date,relativeTo:projection.start ?? date)
+        }
+        if point.offset==0 {return "开始时"}
+        let seconds=Int(point.offset),minutes=seconds/60,remainder=seconds%60
+        if minutes==0 {return "开始后 \(remainder) 秒"}
+        return remainder==0 ? "开始后 \(minutes) 分钟":"开始后 \(minutes) 分 \(remainder) 秒"
     }
 }
 

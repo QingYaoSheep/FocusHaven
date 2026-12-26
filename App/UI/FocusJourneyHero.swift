@@ -30,19 +30,20 @@ struct WindowlineFocusHero: View {
     let onToggle: () -> Void
     let onReset: () -> Void
     let onSkipRest: () -> Void
+    var short=false
 
     var body: some View {
-        VStack(alignment:.center,spacing:wide ? 25:18) {
+        VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
             WindowlineFocusReadout(session:session,intention:intention,taskTitle:taskTitle,
                                    accent:accent,quiet:quiet,elaborate:elaborate,style:style,
                                    completion:completion,arrival:arrival,sleepActive:sleepActive,
                                    onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
-                                   clockSize:wide ? 124:86,tight:false,contextVisible:true,immersiveSurface:false)
+                                   clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest)
         }
-        .padding(.horizontal,wide ? 24:10)
-        .padding(.vertical,wide ? 24:12)
+        .padding(.horizontal,short ? 4:(wide ? 24:10))
+        .padding(.vertical,short ? 2:(wide ? 24:12))
         .frame(maxWidth:700)
     }
 }
@@ -70,6 +71,9 @@ struct WindowlineFocusReadout: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var dynamicType
     @ScaledMetric(relativeTo:.largeTitle) private var scale:CGFloat=1
+    #if DEBUG
+    @State private var didInvokeHomewardPreview=false
+    #endif
 
     private var effectiveStyle:ImmersiveDialStyle {
         if quiet || session.activeRoute != nil {return .journey}
@@ -173,7 +177,8 @@ struct WindowlineFocusReadout: View {
             .onAppear {
                 #if DEBUG
                 if immersiveSurface,ProcessInfo.processInfo.arguments.contains("--preview-homeward"),
-                   result.permitsHomeward(for:session),sleepActive {
+                   !didInvokeHomewardPreview,result.permitsHomeward(for:session),sleepActive {
+                    didInvokeHomewardPreview=true
                     // Invoke exactly the visible button's callback, after the
                     // real terminal receipt and actual action have mounted.
                     Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke")
@@ -208,6 +213,7 @@ struct WindowlineFocusReadout: View {
                 // accessibility size or after a stopwatch passes an hour.
                 .lineLimit(1).minimumScaleFactor(dynamicType.isAccessibilitySize ? 0.22:(orbit ? 0.32:0.43))
                 .frame(maxWidth:orbit ? ringSize*0.75:.infinity)
+                .landscapeEvidence(.clock)
                 .accessibilityLabel(session.mode == .stopwatch ? "已计时":(session.isStudyPhase ? "专注剩余时间":"休息剩余时间"))
                  .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
         }
@@ -261,6 +267,7 @@ struct WindowlineFocusActions:View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth:.infinity,minHeight:50)
         }.buttonStyle(.glassProminent).tint(accent).foregroundStyle(.black)
+            .landscapeEvidence(.primary)
     }
 
     @ViewBuilder private var secondaryActions:some View {

@@ -119,7 +119,8 @@ struct Dashboard: View {
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 760
-            WindowlineWorkspaceShell(wide:wide) {
+            let shortWide=WindowlineLayoutPolicy.usesSideDock(width:Double(geometry.size.width),height:Double(geometry.size.height))
+            WindowlineWorkspaceShell(wide:wide,shortWide:shortWide,hasSidePanel:shortWide && utility != nil) {
                 if !immersive {
                     SceneBackdrop(scene:scene,animate:workspace != .sleep || sound.sleepCompletedAt == nil,quiet:quietWindow)
                     if !quietWindow {
@@ -130,11 +131,13 @@ struct Dashboard: View {
             } toolbar: {
                 windowlineToolbar
             } content: {
-                stageLayout(wide:wide)
+                stageLayout(wide:wide,shortWide:shortWide)
             } dock: {
                 if !immersive {utilityDock}
             } player: {
                 if !immersive {NowPlayingBar(quiet:quietWindow)}
+            } sidePanel: { height in
+                if shortWide,let utility {utilityPanel(utility,availableHeight:height)}
             }
         }
         .onAppear {
@@ -143,13 +146,16 @@ struct Dashboard: View {
                 flags:$previewFlags,workspaceKey:$workspaceKey,immersive:$immersive,sceneKey:$sceneKey,
                 sleepQuiet:$sleepQuiet,focusQuiet:$focusQuiet,focusDialKey:$focusDialKey,
                 focusRoutine:$focusRoutine,presetLibrary:$presetLibrary,customDurationPanel:$customDurationPanel,
-                openPlanner:{utility = .plan},openAmbience:{selectUtility(.ambience)},
+                openPlanner:{utility = .plan},openAmbience:{selectUtility(.ambience)},openNight:{selectUtility(.night)},
                 selectPlanner:{selectUtility(.plan)},plannerIsOpen:{utility == .plan})
                 .run()
             #endif
             store.refreshLiveActivity()
             Task { await store.refreshNotificationSettings() }
             consumeShortcut()
+            // A returning dashboard is another genuine lifecycle signal,
+            // but UIKit must prove that its presenter has no cover.
+            if pendingHomeward != nil,!immersive {observeHomewardCoverDeparture()}
         }
         .onChange(of: workspaceKey) { _, _ in
             utility=nil
@@ -164,7 +170,13 @@ struct Dashboard: View {
                 store.tick(); sound.refresh(); store.refreshLiveActivity()
                 Task { await store.refreshNotificationSettings() }
                 consumeShortcut()
-            } else if pendingHomeward != nil {cancelPendingHomeward()}
+            } else if pendingHomeward != nil {
+                // Do not treat transient presentation-driven inactivity as
+                // leaving the app. Backgrounding always cancels the intent.
+                if phase == .background || UIApplication.shared.applicationState == .background {
+                    cancelPendingHomeward(reason:"backgrounded")
+                }
+            }
         }
         .fileImporter(isPresented: $showVideoImporter, allowedContentTypes: [.movie]) { result in
             switch result {
@@ -193,9 +205,20 @@ struct Dashboard: View {
             FocusRoutineSheet(store:store,sound:sound,scene:scene,elaborate:elaborateMotion,
                               onStarted:{enterFocusAfterRoutine=$0})
         }
-        .fullScreenCover(isPresented:$immersive,onDismiss:finishHomewardAfterDismiss) {
+        .fullScreenCover(isPresented:$immersive,onDismiss:{
+            homewardTrace("SwiftUI cover onDismiss received")
+            finishHomewardAfterDismiss(confirmed:true)
+        }) {
             if workspace == .sleep {SleepImmersiveView(sound:sound,presets:presets)}
-            else {ImmersiveView(store:store,sound:sound,presets:presets,onPrepareSleep:requestHomeward)}
+            else {
+                ImmersiveView(store:store,sound:sound,presets:presets,onPrepareSleep:requestHomeward)
+                    .onDisappear {
+                        if pendingHomeward != nil,!immersive {
+                            homewardTrace("focus cover content disappeared")
+                            observeHomewardCoverDeparture()
+                        }
+                    }
+            }
         }
         .sheet(isPresented: $showBilibiliPicker) {
             BilibiliVideoPicker(existing: bilibiliURL) { reference in
@@ -290,7 +313,15 @@ struct Dashboard: View {
         settings || presetLibrary || focusRoutine || editedTask != nil ||
         customDurationPanel || showBilibiliPicker || showVideoImporter || pendingTimerConfiguration != nil
     }
-    private func cancelPendingHomeward() {
+    private func homewardTrace(_ message:String) {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-homeward") {
+            Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke").notice("\(message,privacy:.public)")
+        }
+        #endif
+    }
+    private func cancelPendingHomeward(reason:String = "newer intent") {
+        if pendingHomeward != nil {homewardTrace("homeward cancelled: "+reason)}
         pendingHomeward=nil
         #if DEBUG
         homewardSmokeBaseline=nil
@@ -321,22 +352,61 @@ struct Dashboard: View {
         case .dismissFocusCover:
             pendingHomeward=receipt
             immersive=false
+            homewardTrace("homeward dismissal binding written")
         case .showSleepWorkspace:
             showSleepPreparation()
         }
     }
 
-    /// Never replace an immersive view with a different workspace while it
-    /// is still presented. On actual dismissal, revalidate the current receipt.
-    private func finishHomewardAfterDismiss() {
-        guard let receipt=pendingHomeward else {return}
-        pendingHomeward=nil
-        guard !homewardEditorOpen,
-              FocusHomewardNavigation.decision(requested:receipt,current:store.arrivalSnapshot,
-                  session:store.session,workspace:workspace,coverPresented:immersive,
-                  foreground:scenePhase == .active,awaitingDismissal:false) == .showSleepWorkspace else {
-            cancelPendingHomeward();return
+    /// UIKit is consulted only after the cover content disappears or the
+    /// dashboard returns; writing the presentation binding alone is not proof.
+    private var homewardPresenter:UIViewController? {
+        guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+            .first(where:{$0.activationState == .foregroundActive}) else {return nil}
+        return scene.windows.first(where:{$0.isKeyWindow})?.rootViewController
+    }
+
+    private func observeHomewardCoverDeparture() {
+        guard pendingHomeward != nil,!immersive else {return}
+        Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled,pendingHomeward != nil,!immersive,
+                  UIApplication.shared.applicationState == .active,
+                  let root=homewardPresenter else {return}
+            if root.presentedViewController == nil {
+                homewardTrace("UIKit presenter confirmed no focus cover")
+                finishHomewardAfterDismiss(confirmed:true)
+            } else if let transition=root.presentedViewController?.transitionCoordinator ?? root.transitionCoordinator {
+                // Use the real system transition completion, not a fixed delay
+                // or a guessed dismissal duration. Cancelled transitions cannot
+                // authorize navigation.
+                _=transition.animate(alongsideTransition:nil) { context in
+                    let cancelled=context.isCancelled
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard !cancelled,!Task.isCancelled,pendingHomeward != nil,!immersive,
+                              let root=homewardPresenter,root.presentedViewController == nil else {return}
+                        homewardTrace("UIKit dismissal transition completed; presenter clear")
+                        finishHomewardAfterDismiss(confirmed:true)
+                    }
+                }
+            }
         }
+    }
+
+    /// Both authoritative dismissal signals share one idempotent completion.
+    /// Revalidate the original receipt and foreground state before navigating.
+    private func finishHomewardAfterDismiss(confirmed:Bool) {
+        guard let receipt=pendingHomeward else {return}
+        let active=UIApplication.shared.applicationState == .active
+        let decision=FocusHomewardNavigation.afterDismissal(requested:receipt,current:store.arrivalSnapshot,
+            session:store.session,workspace:workspace,coverPresented:immersive,foreground:active,
+            dismissalConfirmed:confirmed,editorOpen:homewardEditorOpen)
+        guard decision == .showSleepWorkspace else {
+            homewardTrace("homeward dismissal rejected: cover=\(immersive) active=\(active) editor=\(homewardEditorOpen) workspace=\(workspace.rawValue) receiptCurrent=\(store.arrivalSnapshot == receipt)")
+            cancelPendingHomeward(reason:"dismissal revalidation");return
+        }
+        pendingHomeward=nil
         #if DEBUG
         if homewardSmokeBaseline != nil {
             Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke").notice("homeward focus cover dismissed before workspace switch")
@@ -463,9 +533,13 @@ struct Dashboard: View {
 
     // The first screen contains one goal, clock and primary action. The dock
     // opens one auxiliary workspace at a time; no competing permanent cards.
-    private func stageLayout(wide:Bool)->some View {
+    private func stageLayout(wide:Bool,shortWide:Bool)->some View {
         Group {
-            if let utility {
+            if shortWide {
+                // The side dock owns optional utilities in this window.
+                // The actual main clock and action never compete with them.
+                mainStage(wide:false,short:true).frame(maxWidth:540)
+            } else if let utility {
                 if wide {
                     HStack(alignment:.center,spacing:24) {
                         mainStage(wide:true).frame(maxWidth:.infinity)
@@ -481,11 +555,11 @@ struct Dashboard: View {
             }
         }.frame(maxWidth:.infinity)
     }
-    @ViewBuilder private func mainStage(wide:Bool)->some View {
-        if workspace == .focus {focusHero(wide:wide)}
+    @ViewBuilder private func mainStage(wide:Bool,short:Bool=false)->some View {
+        if workspace == .focus {focusHero(wide:wide,short:short)}
         else {
             SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,
-                compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true})
+                compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true},short:short)
                 .onAppear {
                     #if DEBUG
                     verifyHomewardSleepMounted()
@@ -517,7 +591,7 @@ struct Dashboard: View {
     private func selectUtility(_ item:WorkspaceUtility?) {
         withAnimation(elaborateMotion ? .spring(response:0.30,dampingFraction:0.94):nil) {utility=item}
     }
-    private func utilityPanel(_ item:WorkspaceUtility)->some View {
+    private func utilityPanel(_ item:WorkspaceUtility,availableHeight:CGFloat?=nil)->some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
                 Label(item.title,systemImage:item.symbol).font(.headline)
@@ -540,9 +614,9 @@ struct Dashboard: View {
                         SleepSetupPanel(sound:sound,scene:scene,compact:compact,elaborate:elaborateMotion)
                     }
                 }.frame(maxWidth:.infinity)
-            }.scrollIndicators(.hidden).frame(height:compact ? 420:460)
+            }.scrollIndicators(.hidden).frame(height:availableHeight.map{max(36,$0-76)} ?? (compact ? 420:460))
         }
-        .padding(14)
+        .padding(availableHeight != nil ? 8:14)
         .background(.black.opacity(0.48),in:RoundedRectangle(cornerRadius:24))
         .overlay {RoundedRectangle(cornerRadius:24).strokeBorder(.white.opacity(0.15),lineWidth:1).allowsHitTesting(false)}
         .onAppear {
@@ -579,7 +653,7 @@ struct Dashboard: View {
             .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
     }
 
-    private func focusHero(wide:Bool) -> some View {
+    private func focusHero(wide:Bool,short:Bool=false) -> some View {
         VStack(spacing:5) {
             if let notice=shortcutNotice {
                 HStack {
@@ -598,7 +672,7 @@ struct Dashboard: View {
                                 sleepActive:sound.sleepTimer.isActive,onPrepareSleep:requestHomeward,
                                 pulseID:store.completionPulseID,
                                 pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},
-                                onReset:{store.resetTimer()},onSkipRest:{store.skipRest()})
+                                onReset:{store.resetTimer()},onSkipRest:{store.skipRest()},short:short)
         }
     }
 

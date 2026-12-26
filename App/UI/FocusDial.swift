@@ -184,6 +184,32 @@ struct CompletionHalo: View {
 
 /// A window-view route, not a map. Colored path length is the real timer
 /// fraction; labeled study stations and timed stopovers are actual plan legs.
+/// A single small time label for the true active endpoint. It never
+/// schedules a refresh: the containing clock already renders real state.
+struct JourneyDeadlineLabel:View {
+    let endpoint:JourneyEndpoint
+    let accent:Color
+    var body:some View {
+        Text(endpoint.label(relativeTo:.now))
+            .font(.caption2.monospacedDigit().weight(.medium))
+            .foregroundStyle(accent.opacity(0.90))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal:false,vertical:true)
+            #if DEBUG
+            .onChange(of:endpoint,initial:true) { _, value in
+                let args=ProcessInfo.processInfo.arguments
+                if value.kind == .stopover && args.contains("--preview-multi-route") {
+                    Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                        .notice("actual stopover deadline label mounted")
+                } else if value.kind == .sleep && args.contains("--preview-sleep-running") {
+                    Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke")
+                        .notice("actual sleep cutoff label mounted")
+                }
+            }
+            #endif
+    }
+}
+
 struct JourneyRoute: View {
     let journey: FocusJourney
     let accent: Color
@@ -192,6 +218,7 @@ struct JourneyRoute: View {
     var trackWidth: CGFloat = 340
     var elaborate=false
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var presentation:FocusRoutePresentation {journey.routePresentation}
 
@@ -212,18 +239,29 @@ struct JourneyRoute: View {
                 HStack(alignment:.firstTextBaseline,spacing:5) {
                     Text(presentation.startTitle)
                     Spacer(minLength:2)
-                    Text(progress.formatted(.percent.precision(.fractionLength(0))))
-                        .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(accent)
+                    VStack(spacing:3) {
+                        Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                            .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(accent)
+                        if let endpoint=journey.endpoint {
+                            JourneyDeadlineLabel(endpoint:endpoint,accent:accent)
+                        }
+                    }
                     Spacer(minLength:2)
                     Text(presentation.endTitle).foregroundStyle(.white.opacity(0.92))
                 }.font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.76))
-                if presentation.hasStations {
-                    // Proportional markers can meet at a very short timed
-                    // stop. This separate quiet strip keeps the actual numbered
-                    // stages readable without stretching/reinventing progress.
-                    ViewThatFits(in:.horizontal) {
-                        itinerary.fixedSize(horizontal:true,vertical:false)
-                        ScrollView(.horizontal) {itinerary}.scrollIndicators(.hidden)
+                if let glance=presentation.glance {
+                    // Never require a horizontal swipe to find the current
+                    // station. Compact windows show the real current / next
+                    // stages; wide windows keep their whole itinerary.
+                    Group {
+                        if compact || horizontalSizeClass == .compact || dynamicType.isAccessibilitySize {
+                            itineraryGlance(glance)
+                        } else {
+                            ViewThatFits(in:.horizontal) {
+                                itinerary.fixedSize(horizontal:true,vertical:false)
+                                itineraryGlance(glance)
+                            }
+                        }
                     }.frame(maxWidth:.infinity,alignment:.center)
                 }
             } else {
@@ -241,7 +279,11 @@ struct JourneyRoute: View {
         guard let progress=journey.progress else {return "不设固定终点"}
         let value=MotionPolicy.normalizedProgress(progress).formatted(.percent.precision(.fractionLength(0)))
         let stops=presentation.accessibilityStops
-        return stops.isEmpty ? value:"\(value)，\(stops)"
+        let deadline=journey.endpoint?.label(relativeTo:.now)
+        guard let glance=presentation.glance else {
+            return [value,deadline].compactMap{$0}.joined(separator:"，")
+        }
+        return [value,deadline,glance.accessibleSummary,stops].compactMap{$0}.joined(separator:"，")
     }
 
     private func rail(progress:Double)->some View {
@@ -294,6 +336,42 @@ struct JourneyRoute: View {
                     .stroke(accent.opacity(leg.kind == .stop ? 0.72:0.97),style:style)
             }
         }
+    }
+
+    private func itineraryGlance(_ glance:FocusRoutePresentation.Glance)->some View {
+        let layout = dynamicType.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment:.leading,spacing:7))
+            : AnyLayout(HStackLayout(alignment:.center,spacing:9))
+        return layout {
+            VStack(alignment:.leading,spacing:2) {
+                Text(glance.currentTitle).font(.caption.weight(.semibold)).foregroundStyle(accent)
+                Text(glance.currentDetail).font(.caption2).foregroundStyle(.white.opacity(0.79))
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            if let nextTitle=glance.nextTitle {
+                if !dynamicType.isAccessibilitySize {
+                    Image(systemName:"arrow.right").font(.caption2).foregroundStyle(.white.opacity(0.48))
+                }
+                VStack(alignment:.leading,spacing:2) {
+                    Text(nextTitle).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.91))
+                    if let detail=glance.nextDetail {
+                        Text(detail).font(.caption2).foregroundStyle(.white.opacity(0.70))
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }
+        .padding(.horizontal,5)
+        .fixedSize(horizontal:false,vertical:true)
+        #if DEBUG
+        .onChange(of:glance,initial:true) { _, value in
+            if ProcessInfo.processInfo.arguments.contains("--preview-multi-route"),
+               value.current.kind == .stop,value.current.state == .current,
+               value.current.station == 1,value.current.plannedMinutes == 1,
+               value.next?.kind == .study,value.next?.station == 2,value.next?.plannedMinutes == 2 {
+                Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                    .notice("compact journey glance mounted for actual stop and next study station")
+            }
+        }
+        #endif
     }
 
     private var itinerary:some View {

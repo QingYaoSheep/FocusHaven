@@ -12,20 +12,24 @@ struct SleepStudioView:View {
     let compact:Bool
     let quiet:Bool
     let onPresets:()->Void
+    var short=false
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
     @AppStorage("appearance.sleepDim") private var sleepDim=0.24
     @AppStorage("sleep.quietWindow") private var manualQuiet=false
     var body:some View {
-        VStack(spacing:compact ? 15:20) {
+        VStack(spacing:short ? 5:(compact ? 15:20)) {
             Text(sound.sleepTimer.isActive ? "静夜旅程":"准备入夜")
                 .font(.caption.weight(.semibold)).tracking(2).foregroundStyle(scene.accent)
-            Text("让声音陪你慢慢入夜")
-                .font(.system(size:compact ? 24:30,weight:.medium,design:.rounded))
-                .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+                .accessibilityAddTraits(short ? .isHeader:[])
+            if !short {
+                Text("让声音陪你慢慢入夜")
+                    .font(.system(size:compact ? 24:30,weight:.medium,design:.rounded))
+                    .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+            }
             SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
                            breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,
-                           quiet:quiet,diameter:compact ? 226:338,windowline:true)
+                           quiet:quiet,diameter:short ? 152:(compact ? 226:338),windowline:true)
                 .frame(maxWidth:.infinity)
             if sound.isSleepNightWindowVisible && !manualQuiet {
                 Button("本次恢复背景",systemImage:"photo") {sound.restoreSleepNightWindow()}
@@ -33,7 +37,7 @@ struct SleepStudioView:View {
             }
             SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,showsOptions:false)
                 .frame(maxWidth:340)
-        }.padding(.vertical,16).frame(maxWidth:700)
+        }.padding(.vertical,short ? 2:16).frame(maxWidth:700)
     }
 }
 
@@ -98,9 +102,10 @@ struct SleepClockFace:View {
         let stage = SleepNightJourneyStage.resolve(active:sound.sleepTimer.isActive,
                                                    completed:sound.sleepCompletedAt != nil,
                                                    remaining:seconds,quiet:quiet,
-                                                   dimming:autoDim && seconds <= Double(lead)*60,
-                                                   fadeSeconds:sound.sleepFadeSeconds)
-        let status=sound.isAwaitingResume ? "等待声音恢复":stage.subtitle
+                                                   dimming:autoDim && seconds <= SleepWindDownPolicy.fadeDuration(lead),
+                                                   fadeSeconds:SleepRoutine.normalizedFade(sound.sleepFadeSeconds))
+        let status=stage.readoutStatus(quiet:quiet,awaitingResume:sound.isAwaitingResume)
+        let endpoint=JourneyEndpoint.sleep(sound.sleepTimer)
         return ZStack {
             if !quiet && !windowline {
             Circle().stroke(.white.opacity(0.09),lineWidth:1.5)
@@ -119,15 +124,25 @@ struct SleepClockFace:View {
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                     .contentTransition(elaborate && !quiet ? .numericText(countsDown:true):.identity)
                     .animation(elaborate && !quiet ? .easeOut(duration:0.14):nil,value:SleepRoutine.displaySeconds(seconds))
-                Text(status)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                // Very short landscape windows have room for one secondary
+                // line. Keep interruption status there; the spoken value still
+                // includes both status and the absolute cutoff.
+                let roomForBoth=diameter>=160 || dynamicType.isAccessibilitySize
+                if roomForBoth || endpoint == nil || sound.isAwaitingResume {
+                    Text(status)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                }
+                if let endpoint,roomForBoth || !sound.isAwaitingResume {
+                    JourneyDeadlineLabel(endpoint:endpoint,accent:scene.accent)
+                }
             }.padding(18)
         }.frame(width:diameter-24,height:dynamicType.isAccessibilitySize ? nil:diameter-24)
             .frame(minHeight:diameter-24)
             .accessibilityElement(children:.ignore)
             .accessibilityLabel("助眠计时器")
-            .accessibilityValue("\(TimerAccessibilityText.duration(seconds:SleepRoutine.displaySeconds(seconds)))，\(status)")
+            .accessibilityValue([TimerAccessibilityText.duration(seconds:SleepRoutine.displaySeconds(seconds)),status,
+                                 endpoint?.label(relativeTo:.now)].compactMap{$0}.joined(separator:"，"))
     }
 }
 

@@ -221,7 +221,37 @@ struct FocusRoutePresentation:Equatable {
         let state:LegState
         let start:Double
         let end:Double
+        let plannedMinutes:Int?
         var title:String {kind == .stop ? "停靠":station.map {"\($0)站"} ?? "专注"}
+        var fullTitle:String {
+            guard let station else {return title}
+            return kind == .stop ? "第\(station)站停靠":"第\(station)站"
+        }
+        var plannedLabel:String {plannedMinutes.map {"计划 \($0) 分钟"} ?? ""}
+    }
+    /// The compact reading is always anchored at the actual route index,
+    /// even when that station has ended and is waiting for an explicit action.
+    struct Glance:Equatable {
+        let current:Leg
+        let next:Leg?
+        let terminalArrived:Bool
+        let stationCount:Int
+        var currentTitle:String {
+            if terminalArrived {return "已抵达 · "+current.fullTitle}
+            if current.state == .completed {return current.fullTitle+"完成"}
+            return current.fullTitle
+        }
+        var currentDetail:String {
+            terminalArrived ? "全程 \(stationCount) 站已完成":current.plannedLabel
+        }
+        var nextTitle:String? {
+            if let next {return "接下来 · "+next.fullTitle}
+            return terminalArrived ? nil:"本段完成即抵达"
+        }
+        var nextDetail:String? {next?.plannedLabel}
+        var accessibleSummary:String {
+            [currentTitle,currentDetail,nextTitle,nextDetail].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:"，")
+        }
     }
     let legs:[Leg]
     let hasStations:Bool
@@ -230,6 +260,14 @@ struct FocusRoutePresentation:Equatable {
     let isFinished:Bool
     let isPaused:Bool
     let stationIndex:Int?
+    private let actualLegIndex:Int?
+    var glance:Glance? {
+        guard hasStations,let index=actualLegIndex,legs.indices.contains(index) else {return nil}
+        let current=legs[index]
+        let next=legs.indices.contains(index+1) ? legs[index+1]:nil
+        return Glance(current:current,next:next,terminalArrived:isFinished && next == nil,
+                      stationCount:legs.filter{$0.kind == .study}.count)
+    }
 
     init(session:FocusSession) {
         isRunning=session.isRunning
@@ -239,6 +277,7 @@ struct FocusRoutePresentation:Equatable {
         if let route=session.activeRoute,route.isValid,let current=route.current {
             hasStations=true
             stationIndex=current.station
+            actualLegIndex=route.segmentIndex
             let total=Double(route.plan.totalMinutes)
             var elapsed=0.0
             legs=route.plan.segments.enumerated().map { index, segment in
@@ -247,13 +286,13 @@ struct FocusRoutePresentation:Equatable {
                 let state:LegState=index<route.segmentIndex || (index==route.segmentIndex && session.finishedCountdown)
                     ? .completed:(index==route.segmentIndex ? .current:.future)
                 return Leg(id:index,station:segment.station,kind:segment.isStop ? .stop:.study,
-                           state:state,start:start,end:min(1,elapsed/total))
+                           state:state,start:start,end:min(1,elapsed/total),plannedMinutes:segment.minutes)
             }
         } else {
-            hasStations=false;stationIndex=nil
+            hasStations=false;stationIndex=nil;actualLegIndex=nil
             legs=session.mode == .stopwatch ? []:[
                 .init(id:0,station:nil,kind:session.isStudyPhase ? .study:.stop,
-                      state:session.finishedCountdown ? .completed:.current,start:0,end:1)
+                      state:session.finishedCountdown ? .completed:.current,start:0,end:1,plannedMinutes:nil)
             ]
         }
     }
@@ -310,12 +349,14 @@ struct FocusJourney: Equatable {
     let destination: String
     let progress: Double?
     let remainingSeconds: Int?
+    let endpoint:JourneyEndpoint?
     let checkpointPositions: [Double]
     let routePresentation:FocusRoutePresentation
     var statusTitle:String {routePresentation.statusTitle(stage:stage)}
     var statusSymbol:String {routePresentation.statusSymbol(stage:stage)}
     init(session: FocusSession, intention: String?, taskTitle: String?, at now: Date) {
         routePresentation=FocusRoutePresentation(session:session)
+        endpoint=JourneyEndpoint.focus(session)
         checkpointPositions = session.activeRoute?.plan.checkpointPositions ?? [0,0.5,1]
         let goal = [intention,taskTitle].compactMap { $0.flatMap(FocusProgram.cleanedIntention) }.first
         if let route = session.activeRoute, let current = route.current, route.isValid {
@@ -462,6 +503,15 @@ enum FocusHomewardNavigation {
         guard foreground,workspace == .focus,!awaitingDismissal,current == requested,
               requested.permitsHomeward(for:session) else {return .unavailable}
         return coverPresented ? .dismissFocusCover:.showSleepWorkspace
+    }
+    /// A pending request may only complete with an actual dismissal signal,
+    /// never just because a binding was written false.
+    static func afterDismissal(requested:FocusArrivalSnapshot,current:FocusArrivalSnapshot?,session:FocusSession,
+                               workspace:FocusWorkspaceMode,coverPresented:Bool,foreground:Bool,
+                               dismissalConfirmed:Bool,editorOpen:Bool)->Decision {
+        guard dismissalConfirmed,!editorOpen,!coverPresented else {return .unavailable}
+        return decision(requested:requested,current:current,session:session,workspace:workspace,
+                        coverPresented:false,foreground:foreground,awaitingDismissal:false)
     }
     static func title(sleepActive:Bool)->String {
         sleepActive ? "回到当前夜旅":"今晚收工 · 助眠准备"

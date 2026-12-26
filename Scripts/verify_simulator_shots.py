@@ -18,7 +18,7 @@ def required_batch_shots(family=None):
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
-            "night-window-home", "night-window-restored",
+            "night-window-home", "night-window-restored", "night-timeline",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
             "rain-landscape", "rain-portrait", "rain-portrait-second",
         )
@@ -67,6 +67,25 @@ def verify_capture(path: Path):
     print(f"{path.name}: {im.size}, screenshot verified")
 
 
+def verify_rain_portrait_weather(a, b):
+    # The v0.54 actual 1320×2868 captures changed ≥4 RGB levels in
+    # 0.73–2.03% of these side pixels. Comparing the whole image alone
+    # could pass on a changing central timer. Keep separated fixed scenic
+    # bands and require actual change on BOTH sides, away from UI text.
+    w, h = a.size
+    diff = ImageChops.difference(a, b)
+    red, green, blue = diff.split()
+    maximum = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    for left, right in ((.02,.14),(.86,.98)):
+        fractions = []
+        for top, bottom in ((.18,.43),(.70,.82)):
+            roi = maximum.crop((int(w*left),int(h*top),int(w*right),int(h*bottom)))
+            fractions.append(sum(roi.histogram()[4:])/(roi.width*roi.height))
+        if max(fractions) < .003:
+            raise ValueError("rain-portrait: expected real weather changes on both unobstructed background sides")
+        print(f"rain-portrait background {left:.2f}–{right:.2f}: {max(fractions):.3%} changed pixels")
+
+
 def verify(directory: Path, *, batch=False, family=None):
     captures = {p.name: p for p in directory.glob("FocusHaven-*.png")}
     if family is not None:
@@ -91,6 +110,8 @@ def verify(directory: Path, *, batch=False, family=None):
                 a, b = first.convert("RGB"), second.convert("RGB")
                 if a.size != b.size or ImageChops.difference(a, b).getbbox() is None:
                     raise ValueError(f"{stem}: expected two distinct same-size frames")
+                if stem == "FocusHaven-iPhone-rain-portrait":
+                    verify_rain_portrait_weather(a,b)
 
 
 if __name__ == "__main__":

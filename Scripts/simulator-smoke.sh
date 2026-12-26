@@ -223,6 +223,16 @@ batch_capture() {
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
+    if [[ "$name" == rain-landscape ]] &&
+       ! wait_for_marker "$category" "$pid" "rain landscape stage clock and primary action are within safe viewport" "$logpath" 25; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
+  elif [[ "$category" == SleepTimelineSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
     sleep 2
   elif [[ "$category" == HomewardSmoke ]]; then
     logpath="$OUT/$family-$name.log"
@@ -261,6 +271,10 @@ batch_capture() {
     xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$OUT/$family-$name.log" 2>&1 || true
     cat "$OUT/$family-$name.log"
     if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$expected"; then failures=$((failures+1)); fi
+    if [[ "$category" == RainOrientationSmoke && "$name" == rain-landscape ]] &&
+       ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "rain landscape stage clock and primary action are within safe viewport"); then
+      failures=$((failures+1))
+    fi
     if [[ "$category" == MixerSmoke ]]; then
       for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
@@ -273,10 +287,16 @@ batch_capture() {
     if [[ "$category" == FocusTicketSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "ticket saved without changing session or audio"); then
       failures=$((failures+1))
     fi
+    if [[ "$category" == SleepTimelineSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "night utility opened with real sleep while focus and scene unchanged"); then
+      failures=$((failures+1))
+    fi
     if [[ "$category" == HomewardSmoke ]]; then
-      for marker in "terminal homeward action mounted in focus cover" "homeward requested by real terminal receipt; waiting for cover dismissal" "homeward focus cover dismissed before workspace switch"; do
+      for marker in "terminal homeward action mounted in focus cover" "homeward requested by real terminal receipt; waiting for cover dismissal" "homeward dismissal binding written" "homeward focus cover dismissed before workspace switch"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
+      if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -E "SwiftUI cover onDismiss received|UIKit presenter confirmed no focus cover|UIKit dismissal transition completed; presenter clear"; then
+        failures=$((failures+1))
+      fi
     fi
     if [[ "$category" == MultiRouteSmoke ]]; then
       for marker in "multi-route departed on real deadline" "multi-route deadline registered with foreground ticker" "multi-route waiting at first station; audio and sleep unchanged"; do
@@ -284,6 +304,15 @@ batch_capture() {
           failures=$((failures+1))
         fi
       done
+      if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "actual stopover deadline label mounted"; then failures=$((failures+1)); fi
+      # The portrait phone's actual stage must show the current stop and
+      # following study station without depending on a hidden horizontal list.
+      if [[ "$family" == iPhone ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "compact journey glance mounted for actual stop and next study station"); then
+        failures=$((failures+1))
+      fi
+    fi
+    if [[ "$category" == SleepWorkspaceSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "actual sleep cutoff label mounted"); then
+      failures=$((failures+1))
     fi
     if [[ "$category" == NightWindowSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "night window scene render tree removed"); then
       failures=$((failures+1))
@@ -540,6 +569,8 @@ while IFS=$'\t' read -r family device state model; do
 
     if [[ "$family" == iPhone ]]; then
       batch_capture night-window-home 12 NightWindowSmoke "night window kept audio, deadlines and scene unchanged" --preview-night-window -sleep.quietWindow NO
+      batch_capture night-timeline 8 SleepTimelineSmoke "night timeline mounted with actual deadline and five ordered boundaries" --preview-night-timeline \
+        -workspace.mode sleep -sleep.durationMinutes 15 -sleep.nightWindowLead 5 -sleep.autoDim YES -sleep.dimLead 10 -ambient.sleepFadeSeconds 30 -sleep.quietWindow NO
       # Real cutoff, black completion curtain and recovery, each bound to
       # a same-process state acknowledgement after its actual verified frame.
       if ! run_wind_down_case; then failures=$((failures+1)); fi

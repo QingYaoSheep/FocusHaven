@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
 
 /// Shared shell for both workspaces. Only the layout knows about device width;
 /// timer/audio and planner domain state stay in their original stores.
@@ -97,18 +100,26 @@ struct QuietWindowButton:View {
 
 /// A continuous scene behind a genuine scroll area. The toolbar and music
 /// strip occupy their own safe-area space, so neither can cover controls.
-struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Dock:View,Player:View>:View {
+struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Dock:View,Player:View,SidePanel:View>:View {
     let wide:Bool
+    let shortWide:Bool
+    let hasSidePanel:Bool
     let backdrop:Backdrop
     let toolbar:Toolbar
     let content:Content
     let dock:Dock
     let player:Player
+    let sidePanel:(CGFloat)->SidePanel
+    #if DEBUG
+    @State private var landscapeVerified=false
+    #endif
 
-    init(wide:Bool,@ViewBuilder backdrop:()->Backdrop,@ViewBuilder toolbar:()->Toolbar,
-         @ViewBuilder content:()->Content,@ViewBuilder dock:()->Dock,@ViewBuilder player:()->Player) {
-        self.wide=wide; self.backdrop=backdrop(); self.toolbar=toolbar()
-        self.content=content(); self.dock=dock(); self.player=player()
+    init(wide:Bool,shortWide:Bool,hasSidePanel:Bool,@ViewBuilder backdrop:()->Backdrop,
+         @ViewBuilder toolbar:()->Toolbar,@ViewBuilder content:()->Content,@ViewBuilder dock:()->Dock,
+         @ViewBuilder player:()->Player,@ViewBuilder sidePanel:@escaping (CGFloat)->SidePanel) {
+        self.wide=wide;self.shortWide=shortWide;self.hasSidePanel=hasSidePanel
+        self.backdrop=backdrop();self.toolbar=toolbar();self.content=content()
+        self.dock=dock();self.player=player();self.sidePanel=sidePanel
     }
 
     var body:some View {
@@ -116,32 +127,106 @@ struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Dock:Vie
             ZStack {backdrop}
             VStack(spacing:0) {
                 toolbar
-                    .padding(.horizontal,wide ? 32:16)
-                    .padding(.top,7).padding(.bottom,9)
+                    .padding(.horizontal,shortWide ? 12:(wide ? 32:16))
+                    .padding(.top,shortWide ? 3:7).padding(.bottom,shortWide ? 5:9)
                     .frame(maxWidth:1240).frame(maxWidth:.infinity)
-                GeometryReader { space in
-                    ScrollView {
-                        content
-                            .padding(.horizontal,wide ? 32:16)
-                            .padding(.vertical,12)
-                            .frame(maxWidth:1100)
-                            .frame(minHeight:max(0,space.size.height),alignment:.center)
-                            .frame(maxWidth:.infinity)
+                if shortWide {
+                    GeometryReader { space in
+                        let sideWidth=min(360,max(220,space.size.width*0.38))
+                        HStack(alignment:.center,spacing:12) {
+                            stage(horizontalPadding:6,verticalPadding:4)
+                                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                                .landscapeEvidence(.stage)
+                            VStack(spacing:7) {
+                                if hasSidePanel {
+                                    GeometryReader { available in
+                                        sidePanel(available.size.height)
+                                            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+                                            .clipped()
+                                    }
+                                }
+                                dock
+                                player
+                            }
+                            .frame(width:sideWidth)
+                            .frame(maxHeight:.infinity,alignment:.center)
+                            .landscapeEvidence(.side)
+                        }
+                        .padding(.horizontal,12).padding(.vertical,4)
                     }
-                    .scrollDismissesKeyboard(.interactively)
-                    .scrollIndicators(.hidden)
-                    .clipped()
+                } else {
+                    stage(horizontalPadding:wide ? 32:16,verticalPadding:12)
+                    dock
+                        .padding(.horizontal,wide ? 32:12)
+                        .padding(.vertical,5)
+                        .frame(maxWidth:580).frame(maxWidth:.infinity)
+                    player
+                        .padding(.horizontal,wide ? 32:16)
+                        .padding(.top,3).padding(.bottom,4)
+                        .frame(maxWidth:540).frame(maxWidth:.infinity)
                 }
-                dock
-                    .padding(.horizontal,wide ? 32:12)
-                    .padding(.vertical,5)
-                    .frame(maxWidth:580).frame(maxWidth:.infinity)
-                player
-                    .padding(.horizontal,wide ? 32:16)
-                    .padding(.top,3).padding(.bottom,4)
-                    .frame(maxWidth:540).frame(maxWidth:.infinity)
             }
         }
+        .coordinateSpace(name:"windowline-landscape-viewport")
+        #if DEBUG
+        .onPreferenceChange(LandscapeEvidenceKey.self) { frames in
+            Task { @MainActor in
+                guard shortWide,!landscapeVerified,
+                      ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape"),
+                      let stage=frames[.stage],let side=frames[.side],
+                      let clock=frames[.clock],let primary=frames[.primary],
+                      clock.height>=40,primary.height>=44,
+                      stage.insetBy(dx:-1,dy:-1).contains(clock),
+                      stage.insetBy(dx:-1,dy:-1).contains(primary),
+                      !clock.intersects(primary),!side.intersects(clock),!side.intersects(primary) else {return}
+                landscapeVerified=true
+                Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                    .notice("rain landscape stage clock and primary action are within safe viewport: stageHeight=\(Int(stage.height)) clockHeight=\(Int(clock.height)) primaryHeight=\(Int(primary.height))")
+            }
+        }
+        #endif
+    }
+
+    private func stage(horizontalPadding:CGFloat,verticalPadding:CGFloat)->some View {
+        GeometryReader { space in
+            ScrollView {
+                content
+                    .padding(.horizontal,horizontalPadding)
+                    .padding(.vertical,verticalPadding)
+                    .frame(maxWidth:1100)
+                    .frame(minHeight:max(0,space.size.height),alignment:.center)
+                    .frame(maxWidth:.infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .scrollIndicators(.hidden)
+            .clipped()
+        }
+    }
+}
+
+enum LandscapeEvidencePart:Hashable,Sendable {case stage,side,clock,primary}
+#if DEBUG
+private struct LandscapeEvidenceKey:PreferenceKey {
+    static let defaultValue:[LandscapeEvidencePart:CGRect]=[:]
+    static func reduce(value:inout [LandscapeEvidencePart:CGRect],nextValue:()->[LandscapeEvidencePart:CGRect]) {
+        value.merge(nextValue(),uniquingKeysWith:{_,latest in latest})
+    }
+}
+#endif
+extension View {
+    @ViewBuilder func landscapeEvidence(_ part:LandscapeEvidencePart)->some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape") {
+            self.background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key:LandscapeEvidenceKey.self,
+                        value:[part:geometry.frame(in:.named("windowline-landscape-viewport"))])
+                }
+            }
+        } else {self}
+        #else
+        self
+        #endif
     }
 }
 
