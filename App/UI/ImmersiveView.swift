@@ -17,6 +17,7 @@ struct ImmersiveView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @AppStorage("focus.quietWindow") private var quiet=false
     @AppStorage("appearance.immersiveDial") private var dialStyleKey=ImmersiveDialStyle.journey.rawValue
     private var dialStyle:ImmersiveDialStyle {ImmersiveDialStyle(rawValue:dialStyleKey) ?? .journey}
@@ -235,7 +236,7 @@ struct ImmersiveView: View {
     }
 
     @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool,tight:Bool)->some View {
-        if landscape && tight && showChrome {
+        if landscape && tight && showChrome && !dynamicType.isAccessibilitySize {
             HStack(spacing:12) {
                 readout(size:CGSize(width:size.width*0.54,height:size.height),tight:true)
                     .frame(maxWidth:.infinity)
@@ -254,6 +255,10 @@ struct ImmersiveView: View {
                     }.frame(maxWidth:.infinity)
                 }.scrollIndicators(.hidden)
             }
+        } else if dynamicType.isAccessibilitySize {
+            ScrollView {
+                readout(size:size,tight:tight)
+            }.scrollIndicators(.hidden)
         } else {
             readout(size:size,tight:tight)
         }

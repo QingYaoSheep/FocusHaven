@@ -49,6 +49,7 @@ struct WindowlineFocusReadout: View {
     let tight: Bool
     let contextVisible: Bool
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @ScaledMetric(relativeTo:.largeTitle) private var scale:CGFloat=1
 
     private var effectiveStyle:ImmersiveDialStyle {
@@ -72,15 +73,17 @@ struct WindowlineFocusReadout: View {
                         .contentTransition(elaborate ? .opacity:.identity)
                         .animation(elaborate ? .easeOut(duration:0.22):nil,value:journey.stage)
                     Text(journey.destination)
-                        .font(.system(size:tight ? 17:(clockSize >= 94 ? 30:24),weight:.medium,design:.rounded))
-                        .multilineTextAlignment(.center).lineLimit(tight ? 1:2)
+                        .font(dynamicType.isAccessibilitySize
+                              ? .system(.title2,design:.rounded).weight(.medium)
+                              : .system(size:tight ? 17:(clockSize >= 94 ? 30:24),weight:.medium,design:.rounded))
+                        .multilineTextAlignment(.center).lineLimit(dynamicType.isAccessibilitySize ? nil:(tight ? 1:2))
                         .accessibilityAddTraits(.isHeader)
                     if !tight,let route=session.activeRoute {
                         Text(route.stationLabel).font(.caption.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.70))
                     }
                 }
-                clock(Self.label(session.displaySeconds(at:now)),progress:progress)
+                clock(seconds:session.displaySeconds(at:now),progress:progress)
                 switch effectiveStyle {
                 case .journey:
                     JourneyRoute(journey:journey,accent:accent,compact:tight || clockSize < 94,
@@ -110,7 +113,8 @@ struct WindowlineFocusReadout: View {
         }
     }
 
-    private func clock(_ time:String,progress:Double) -> some View {
+    private func clock(seconds:Int,progress:Double) -> some View {
+        let time=Self.label(seconds)
         let orbit=effectiveStyle == .orbit
         let ringSize=min(tight ? 106:202,max(82,clockSize*1.95))
         let requested=clockSize*scale
@@ -124,9 +128,12 @@ struct WindowlineFocusReadout: View {
             Text(time)
                 .font(.system(size:fontSize,weight:.ultraLight,design:.rounded))
                 .monospacedDigit().contentTransition(.numericText())
-                .lineLimit(1).minimumScaleFactor(orbit ? 0.32:0.43)
+                // Numeric time must remain on one line even at the largest
+                // accessibility size or after a stopwatch passes an hour.
+                .lineLimit(1).minimumScaleFactor(dynamicType.isAccessibilitySize ? 0.22:(orbit ? 0.32:0.43))
                 .frame(maxWidth:orbit ? ringSize*0.75:.infinity)
-                .accessibilityLabel("计时器").accessibilityValue(time)
+                .accessibilityLabel(session.mode == .stopwatch ? "已计时":(session.isStudyPhase ? "专注剩余时间":"休息剩余时间"))
+                 .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
         }
         .frame(maxWidth:.infinity,minHeight:orbit ? ringSize:max(40,clockSize*0.88))
         .overlay {
@@ -151,25 +158,44 @@ struct WindowlineFocusActions:View {
     let onToggle:()->Void
     let onReset:()->Void
     let onSkipRest:()->Void
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body:some View {
         GlassEffectContainer(spacing:10) {
-            HStack(spacing:10) {
-                Button(action:onToggle) {
-                    FocusMomentLabel(title:actionTitle,symbol:actionSymbol,elaborate:elaborate)
-                        .font(.headline).lineLimit(1).minimumScaleFactor(0.72)
-                        .frame(maxWidth:.infinity,minHeight:50)
-                }.buttonStyle(.glassProminent).tint(accent).foregroundStyle(.black)
-                Button(action:onReset) {
-                    Image(systemName:"arrow.counterclockwise").frame(width:46,height:46)
-                }.buttonStyle(.glass)
-                    .accessibilityLabel(session.activeRoute != nil ? "结束当前旅途":"重置")
-                if session.mode == .pomodoro && session.phase != .focus {
-                    Button(action:onSkipRest) {
-                        Image(systemName:"forward.end.fill").frame(width:44,height:44)
-                    }.buttonStyle(.glass).accessibilityLabel("跳过休息")
-                }
-            }.frame(maxWidth:380).frame(maxWidth:.infinity)
+            // Large text must not compete with two fixed-size icon buttons.
+            if dynamicType.isAccessibilitySize {
+                VStack(spacing:8) {
+                    primaryAction
+                    HStack(spacing:10) {secondaryActions}
+                }.frame(maxWidth:380).frame(maxWidth:.infinity)
+            } else {
+                HStack(spacing:10) {
+                    primaryAction
+                    secondaryActions
+                }.frame(maxWidth:380).frame(maxWidth:.infinity)
+            }
+        }
+    }
+
+    private var primaryAction:some View {
+        Button(action:onToggle) {
+            FocusMomentLabel(title:actionTitle,symbol:actionSymbol,elaborate:elaborate)
+                .font(.headline).lineLimit(dynamicType.isAccessibilitySize ? nil:1)
+                .minimumScaleFactor(dynamicType.isAccessibilitySize ? 1:0.72)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth:.infinity,minHeight:50)
+        }.buttonStyle(.glassProminent).tint(accent).foregroundStyle(.black)
+    }
+
+    @ViewBuilder private var secondaryActions:some View {
+        Button(action:onReset) {
+            Image(systemName:"arrow.counterclockwise").frame(width:46,height:46)
+        }.buttonStyle(.glass)
+            .accessibilityLabel(session.activeRoute != nil ? "结束当前旅途":"重置")
+        if session.mode == .pomodoro && session.phase != .focus {
+            Button(action:onSkipRest) {
+                Image(systemName:"forward.end.fill").frame(width:44,height:44)
+            }.buttonStyle(.glass).accessibilityLabel("跳过休息")
         }
     }
 
@@ -199,6 +225,7 @@ struct WindowlineFocusPreparation: View {
     let onCustom: () -> Void
     let onClearTask: () -> Void
     @Namespace private var presetSelection
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body: some View {
         WindowlineFold(title:"旅程准备",summary:session.activeRoute?.stationLabel ?? session.mode.title,
@@ -221,11 +248,15 @@ struct WindowlineFocusPreparation: View {
                     }
                 }
                 if session.activeRoute == nil {
-                    Picker("计时模式",selection:Binding(get:{session.mode},set:onMode)) {
-                        ForEach(TimerMode.allCases) {mode in Text(mode.title).tag(mode)}
-                    }.pickerStyle(.segmented).disabled(session.isRunning)
-                        .accessibilityHint(session.isRunning ? "暂停计时后可切换模式":"")
-                    if session.mode != .stopwatch { presetRow }
+                    if dynamicType.isAccessibilitySize {
+                        modePicker.pickerStyle(.menu)
+                    } else {
+                        modePicker.pickerStyle(.segmented)
+                    }
+                    if session.mode != .stopwatch {
+                        if dynamicType.isAccessibilitySize { accessiblePresetMenu }
+                        else {presetRow}
+                    }
                     if session.mode == .pomodoro { pomodoroProgress }
                 } else {
                     Text("每一站结束后，由你决定何时继续。重置可结束当前路线。")
@@ -233,6 +264,26 @@ struct WindowlineFocusPreparation: View {
                 }
             }
         }
+    }
+
+    private var modePicker:some View {
+        Picker("计时模式",selection:Binding(get:{session.mode},set:onMode)) {
+            ForEach(TimerMode.allCases) {mode in Text(mode.title).tag(mode)}
+        }.disabled(session.isRunning)
+            .accessibilityHint(session.isRunning ? "暂停计时后可切换模式":"")
+    }
+
+    private var accessiblePresetMenu:some View {
+        Menu {
+            ForEach(Array(Set(session.quickPresetMinutes+session.additionalPresetMinutes)).sorted(),id:\.self) { minutes in
+                Button("\(minutes) 分钟") {onPreset(minutes)}
+            }
+            Button("自定义分钟数…",systemImage:"slider.horizontal.3",action:onCustom)
+        } label: {
+            Label("\(Int(session.duration/60)) 分钟",systemImage:"timer")
+                .font(.body).frame(maxWidth:.infinity,minHeight:44)
+        }.buttonStyle(.glass).disabled(session.isRunning)
+            .accessibilityLabel("计时时长").accessibilityValue("\(Int(session.duration/60)) 分钟")
     }
 
     private var presetRow: some View {

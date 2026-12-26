@@ -9,16 +9,21 @@ struct SleepDimmingLayer:View {
     @AppStorage("sleep.dimFinal") private var final=0.78
     @AppStorage("sleep.dimLead") private var lead=10
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
     @AppStorage("appearance.economyRendering") private var economy=false
     @AppStorage("appearance.cinematicMotion") private var cinematic=true
     var body:some View {
         Group {
-            if sound.sleepTimer.isActive {
-                TimelineView(.periodic(from:.now,by:1)) {time in
+            if let start=SleepWindDownPolicy.firstDimmingUpdate(deadline:sound.sleepTimer.deadline,now:.now,
+                           enabled:autoDim,foreground:phase == .active,fadeMinutes:lead) {
+                // A future periodic schedule draws once now and starts regular
+                // updates only at the actual visual fade boundary.
+                TimelineView(.periodic(from:start,by:1)) {time in
                     shade(remaining:sound.sleepTimer.remaining(at:time.date),completed:false)
                 }
             } else {
-                shade(remaining:nil,completed:sound.sleepCompletedAt != nil)
+                shade(remaining:sound.sleepTimer.isActive ? sound.sleepTimer.remaining(at:.now):nil,
+                      completed:sound.sleepCompletedAt != nil)
             }
         }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -123,7 +128,8 @@ struct SleepCompletionCurtain:View {
                 Text("轻触恢复").font(.caption2).foregroundStyle(.white.opacity(0.15))
             }
         }.buttonStyle(.plain).ignoresSafeArea()
-            .accessibilityLabel("助眠已结束，轻触恢复界面")
-            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("助眠已结束，恢复界面")
+            .accessibilityHint("仅恢复显示，不会重新播放环境音")
+            .accessibilityAddTraits([.isButton,.isModal])
     }
 }

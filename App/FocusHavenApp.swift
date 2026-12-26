@@ -22,8 +22,13 @@ import Observation
                     store.reconcileClockChange()
                     sound.reconcileClockChange()
                 }
-                .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main)) { note in
-                    sound.handleInterruption(note)
+                // Lifecycle notifications are posted on the main queue on iOS 27.
+                // A merely active session does not grant permission to resume.
+                .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.didBecomeInactiveNotification,object:AVAudioSession.sharedInstance())) { note in
+                    sound.handleAudioDeactivation(note)
+                }
+                .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.resumptionRecommendationNotification,object:AVAudioSession.sharedInstance())) { note in
+                    sound.handleAudioResumption(note)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { note in
                     sound.handleRouteChange(note)

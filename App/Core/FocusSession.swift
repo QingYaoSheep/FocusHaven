@@ -549,6 +549,10 @@ enum BackgroundRenderBudget {
     static func weatherAnimated(active:Bool,reduceMotion:Bool,criticalThermal:Bool)->Bool {
         active && !reduceMotion && !criticalThermal
     }
+    /// Serious as well as critical pressure makes procedural fallback static.
+    static func nativeWeatherAnimated(active:Bool,reduceMotion:Bool,thermalPressure:Bool)->Bool {
+        weatherAnimated(active:active,reduceMotion:reduceMotion,criticalThermal:thermalPressure)
+    }
 }
 
 

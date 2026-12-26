@@ -44,22 +44,59 @@ struct SleepTimerState: Equatable {
 }
 
 
-/// Interruption resume is permission from the system, not a new playback request.
-/// Cancelling or disconnecting headphones clears the pending request explicitly.
+/// An ephemeral fingerprint of the actual output ports. Neither port
+/// identifiers nor playback bookmarks are persisted or logged.
+struct AmbientOutputIdentity:Equatable {
+    private let ports:[String]
+    init?(ports:[String]) {
+        guard !ports.isEmpty,ports.allSatisfy({!$0.isEmpty}) else {return nil}
+        self.ports=ports.sorted()
+    }
+    /// The final, post-activation check must have an observed identical route.
+    func permitsPlayback(on observed:AmbientOutputIdentity?)->Bool {
+        observed == self
+    }
+}
+
+/// Preserve an interrupted recording's position only for that same recording.
+struct AmbientLoopBookmark:Equatable {
+    let sceneKey:String
+    let seconds:TimeInterval
+    func position(for key:String,duration:TimeInterval)->TimeInterval? {
+        guard key==sceneKey,seconds.isFinite,seconds>=0,
+              duration.isFinite,duration>0 else {return nil}
+        return seconds.truncatingRemainder(dividingBy:duration)
+    }
+}
+
+/// A system resumption recommendation is permission to attempt reactivation,
+/// never a fresh playback intent. The actual output is checked again before sound.
 struct AmbientInterruptionState: Equatable {
     enum Resolution: Equatable { case ignore, resume, stop }
     private(set) var isAwaitingResume = false
+    private(set) var interruptedOutput:AmbientOutputIdentity?
 
-    mutating func begin(wasRequested: Bool) {
-        if wasRequested { isAwaitingResume = true }
+    mutating func begin(wasRequested: Bool,output:AmbientOutputIdentity?) {
+        // Duplicate deactivation cannot replace the original safe route.
+        guard wasRequested,!isAwaitingResume else {return}
+        isAwaitingResume=true
+        interruptedOutput=output
     }
 
-    mutating func cancel() { isAwaitingResume = false }
+    mutating func cancel() {
+        isAwaitingResume=false
+        interruptedOutput=nil
+    }
 
-    mutating func end(shouldResume: Bool, sleepExpired: Bool) -> Resolution {
-        guard isAwaitingResume else { return .ignore }
+    mutating func end(shouldResume:Bool,sleepExpired:Bool,observedOutput:AmbientOutputIdentity?)->Resolution {
+        guard isAwaitingResume else {return .ignore}
+        let expected=interruptedOutput
         cancel()
-        return shouldResume && !sleepExpired ? .resume : .stop
+        guard shouldResume,!sleepExpired,let expected else {return .stop}
+        // An inactive session can temporarily have no reported output. It
+        // may activate, but must prove the expected route before any playback.
+        if let observedOutput,!expected.permitsPlayback(on:observedOutput) {return .stop}
+        return .resume
     }
 }
 
@@ -87,15 +124,30 @@ struct AmbientMixGains: Equatable {
     }
 }
 
+/// A readout's spoken duration uses the same displayed seconds; colons
+/// can be interpreted as a time of day by assistive technologies.
+enum TimerAccessibilityText {
+    static func duration(seconds:Int)->String {
+        let count=max(0,seconds)
+        let hours=count/3600, minutes=count/60%60, remainder=count%60
+        if hours>0 {return "\(hours) 小时 \(minutes) 分钟 \(remainder) 秒"}
+        if minutes>0 {return "\(minutes) 分钟 \(remainder) 秒"}
+        return "\(remainder) 秒"
+    }
+}
+
 /// A sleep session is independent of the focus workspace. Drafts are bounded
 /// before being applied by an explicit start action.
 enum SleepRoutine {
     static let presets=[15,30,45,60,90]
     static let supportedFades=[0,15,30,60,120]
     static func clampedMinutes(_ minutes:Int)->Int { min(180,max(1,minutes)) }
-    static func label(seconds:TimeInterval)->String {
+    static func displaySeconds(_ seconds:TimeInterval)->Int {
         let safe=seconds.isFinite ? min(180*60,max(0,seconds)):0
-        let count=Int(safe.rounded(.up))
+        return Int(safe.rounded(.up))
+    }
+    static func label(seconds:TimeInterval)->String {
+        let count=displaySeconds(seconds)
         return count>=3600 ? String(format:"%d:%02d:%02d",count/3600,count/60%60,count%60):
             String(format:"%02d:%02d",count/60,count%60)
     }
@@ -188,6 +240,16 @@ struct SleepWindDownVisual:Equatable {
 }
 enum SleepWindDownPolicy {
     static let fadeOptions=[5,10,20,30]
+    private static func fadeDuration(_ minutes:Int)->TimeInterval {
+        Double((fadeOptions.contains(minutes) ? minutes:10)*60)
+    }
+    /// A rendering schedule, not another sleep timer. Opacity is constant
+    /// until the actual deadline's fade boundary.
+    static func firstDimmingUpdate(deadline:Date?,now:Date,enabled:Bool,
+                                   foreground:Bool,fadeMinutes:Int)->Date? {
+        guard enabled,foreground,let deadline,deadline>now else {return nil}
+        return max(now,deadline.addingTimeInterval(-fadeDuration(fadeMinutes)))
+    }
     static func visual(base:Double,final:Double,enabled:Bool,fadeMinutes:Int,
                        remaining:TimeInterval?,completed:Bool)->SleepWindDownVisual {
         let initial=min(0.65,max(0,base.isFinite ? base:0))
@@ -195,7 +257,7 @@ enum SleepWindDownPolicy {
         if completed {return SleepWindDownVisual(stage:.finished,dim:enabled ? end:initial)}
         guard let remaining,remaining.isFinite else {return SleepWindDownVisual(stage:.ready,dim:initial)}
         guard enabled else {return SleepWindDownVisual(stage:.resting,dim:initial)}
-        let duration=Double((fadeOptions.contains(fadeMinutes) ? fadeMinutes:10)*60)
+        let duration=fadeDuration(fadeMinutes)
         if remaining>duration {return SleepWindDownVisual(stage:.resting,dim:initial)}
         let x=min(1,max(0,1-remaining/duration))
         let eased=x*x*(3-2*x)

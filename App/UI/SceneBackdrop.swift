@@ -36,6 +36,10 @@ struct SceneBackdrop: View {
         BackgroundRenderBudget.weatherAnimated(active:animate && scenePhase == .active,
                                                reduceMotion:reduceMotion,criticalThermal:thermalState == .critical)
     }
+    private var nativeWeatherAnimated:Bool {
+        BackgroundRenderBudget.nativeWeatherAnimated(active:animate && scenePhase == .active,
+                                                     reduceMotion:reduceMotion,thermalPressure:thermalPressure)
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
@@ -71,7 +75,7 @@ struct SceneBackdrop: View {
                     PhotographicSceneRenderer(scene:scene,animate:weatherAnimated,
                                               highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure)
                 } else {
-                    RainforestRenderer(animate: weatherAnimated && !thermalPressure)
+                    RainforestRenderer(animate:nativeWeatherAnimated)
                 }
             } else if photoScenes && liveSceneVideos,
                       let url = sceneVideoURL {
@@ -80,7 +84,7 @@ struct SceneBackdrop: View {
                 PhotographicSceneRenderer(scene:scene,animate:weatherAnimated,
                                           highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure)
             } else if scene == .window || scene == .creek || scene == .fireplace {
-                ExtendedSceneRenderer(scene: scene, animate: weatherAnimated && !thermalPressure)
+                ExtendedSceneRenderer(scene:scene,animate:nativeWeatherAnimated)
                 } else {
                     simpleBackdrop
                 }
@@ -257,38 +261,44 @@ struct SceneBackdrop: View {
                     context.fill(Path(CGRect(x: 0, y: h * 0.81, width: w, height: 13)), with: .color(frame.opacity(0.62)))
                 }
             }
-            TimelineView(.animation(minimumInterval: (lowPower || economy) ? 1.0 / 15.0 : 1.0 / 30.0, paused: reduceMotion || !animate || scenePhase != .active)) { timeline in
-                Canvas { ctx, size in
-                    let time = (reduceMotion || !animate) ? 0 : timeline.date.timeIntervalSinceReferenceDate
-                    let w = size.width, h = size.height
-                    if scene == .ocean {
-                        oceanRipples(ctx, size: size, time: time)
-                        return
-                    }
-                    let count = (lowPower || economy) ? 56 : (scene == .rain ? 123 : 94)
-                    for i in 0..<count {
-                        let speed = scene == .rain ? 0.45 + unit(i * 7 + 5) * 0.63 : 0.04 + unit(i * 7 + 5) * 0.14
-                        let v = (unit(i * 19 + 7) + time * speed).truncatingRemainder(dividingBy: 1)
-                        let phase = (unit(i * 31 + 1) + time * (scene == .rain ? 0.07 : 0.016)).truncatingRemainder(dividingBy: 1)
-                        let x = phase * w, y = v * h
-                        let alpha = 0.10 + unit(i * 37 + 9) * 0.29
-                        if scene == .rain {
-                            var line = Path()
-                            line.move(to: CGPoint(x: x, y: y))
-                            line.addLine(to: CGPoint(x: x - 4, y: y + 11 + unit(i * 5) * 21))
-                            ctx.stroke(line, with: .color(.white.opacity(alpha)), style: StrokeStyle(lineWidth: 0.7, lineCap: .round))
-                        } else {
-                            let r = 1 + unit(i * 17) * 2.8
-                            ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: r, height: r)), with: .color(.white.opacity(alpha + 0.14)))
-                        }
-                    }
+            if nativeWeatherAnimated {
+                TimelineView(.animation(minimumInterval:(lowPower || economy) ? 1.0/15.0:1.0/30.0)) {timeline in
+                    simpleWeather(time:timeline.date.timeIntervalSinceReferenceDate)
                 }
+            } else {
+                simpleWeather(time:0)
             }
             LinearGradient(colors: [.black.opacity(0.12), .black.opacity(0.25), .black.opacity(0.67)], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
         .allowsHitTesting(false)
+    }
+    private func simpleWeather(time:TimeInterval)->some View {
+        Canvas {ctx,size in
+            let w = size.width, h = size.height
+            if scene == .ocean {
+                oceanRipples(ctx, size: size, time: time)
+                return
+            }
+            let count = (lowPower || economy) ? 56 : (scene == .rain ? 123 : 94)
+            for i in 0..<count {
+                let speed = scene == .rain ? 0.45 + unit(i * 7 + 5) * 0.63 : 0.04 + unit(i * 7 + 5) * 0.14
+                let v = (unit(i * 19 + 7) + time * speed).truncatingRemainder(dividingBy: 1)
+                let phase = (unit(i * 31 + 1) + time * (scene == .rain ? 0.07 : 0.016)).truncatingRemainder(dividingBy: 1)
+                let x = phase * w, y = v * h
+                let alpha = 0.10 + unit(i * 37 + 9) * 0.29
+                if scene == .rain {
+                    var line = Path()
+                    line.move(to: CGPoint(x: x, y: y))
+                    line.addLine(to: CGPoint(x: x - 4, y: y + 11 + unit(i * 5) * 21))
+                    ctx.stroke(line, with: .color(.white.opacity(alpha)), style: StrokeStyle(lineWidth: 0.7, lineCap: .round))
+                } else {
+                    let r = 1 + unit(i * 17) * 2.8
+                    ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: r, height: r)), with: .color(.white.opacity(alpha + 0.14)))
+                }
+            }
+        }
     }
     private var palette: [Color] {
         switch scene {

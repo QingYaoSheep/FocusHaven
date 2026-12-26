@@ -3,6 +3,93 @@ import Foundation
     static func assertEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String) {
         guard actual == expected else { fatalError("\(message): got \(actual), expected \(expected)") }
     }
+    /// Callback-controlled transport: notification work is asynchronous, so
+    /// tests explicitly interleave generation changes and late add completions.
+    final class ControlledNotificationTransport: @unchecked Sendable {
+        private let lock = NSLock()
+        private var log: [String] = []
+        private var callbacks: [String: @Sendable (String?) -> Void] = [:]
+        private var instant: Date
+        init(now: Date) { instant = now }
+        func now() -> Date { lock.lock(); defer { lock.unlock() }; return instant }
+        func advance(to date: Date) { lock.lock(); instant = date; lock.unlock() }
+        func remove() { lock.lock(); log.append("remove"); lock.unlock() }
+        func add(_ title: String, _ seconds: TimeInterval, _ callback: @escaping @Sendable (String?) -> Void) {
+            lock.lock(); defer { lock.unlock() }
+            log.append("add:\(title):\(Int(seconds))")
+            callbacks[title] = callback
+        }
+        func finish(_ title: String, error: String? = nil) {
+            lock.lock()
+            let callback = callbacks.removeValue(forKey: title)
+            lock.unlock()
+            guard let callback else { fatalError("missing fake notification callback: \(title)") }
+            callback(error)
+        }
+        func record(_ title: String, _ result: TimerNotificationResult) {
+            lock.lock(); defer { lock.unlock() }
+            switch result {
+            case .scheduled: log.append("scheduled:\(title)")
+            case .expired: log.append("expired:\(title)")
+            case .failed(let message): log.append("failed:\(title):\(message)")
+            }
+        }
+        func events() -> [String] { lock.lock(); defer { lock.unlock() }; return log }
+    }
+
+    static func flush(_ worker: TimerNotificationWorker) {
+        let drained = DispatchSemaphore(value: 0)
+        worker.perform { drained.signal() }
+        assertEqual(drained.wait(timeout: .now() + 3), .success, "notification test queue drained")
+    }
+
+    static func checkNotificationRaces(at base: Date) {
+        let transport = ControlledNotificationTransport(now: base)
+        let worker = TimerNotificationWorker(now: { transport.now() },
+            remove: { transport.remove() }, add: { transport.add($0, $1, $2) })
+        func schedule(_ generation: Int, _ title: String, _ offset: TimeInterval) {
+            worker.schedule(.init(generation: generation, deadline: base.addingTimeInterval(offset), title: title)) {
+                transport.record(title, $0)
+            }
+        }
+        // First process reconciliation clears a possible legacy request even
+        // with no local tracked deadline. Known-empty repeated cancels skip IPC.
+        worker.cancel(generation: 1); flush(worker)
+        worker.cancel(generation: 2); flush(worker)
+        assertEqual(transport.events(), ["remove"], "idle repeated cancel coalesced")
+
+        schedule(3, "old", 20); flush(worker)
+        worker.cancel(generation: 4); flush(worker)
+        schedule(5, "expires", 30); flush(worker)
+        assertEqual(transport.events(), ["remove", "add:old:20", "remove"],
+                    "cancel promptly; newer add waits for actual older callback")
+        transport.advance(to: base.addingTimeInterval(40))
+        transport.finish("old"); flush(worker)
+        assertEqual(transport.events(), ["remove", "add:old:20", "remove", "remove", "expired:expires"],
+                    "late old successful add cleared; no expired replacement or stale success")
+
+        schedule(6, "old-fails", 70); flush(worker)
+        schedule(7, "new", 90); flush(worker)
+        transport.advance(to: base.addingTimeInterval(50))
+        transport.finish("old-fails", error: "late"); flush(worker)
+        assertEqual(Array(transport.events().suffix(4)),
+                    ["add:old-fails:30", "remove", "remove", "add:new:40"],
+                    "old failure does not escape; newest request uses actual remaining time")
+        transport.finish("new"); flush(worker)
+        assertEqual(transport.events().last, "scheduled:new", "current success only")
+        worker.cancel(generation: 6); flush(worker)
+        assertEqual(transport.events().last, "scheduled:new", "older generation cannot cancel newest")
+        worker.cancel(generation: 8); flush(worker)
+        worker.cancel(generation: 9); flush(worker)
+        assertEqual(Array(transport.events().suffix(2)), ["scheduled:new", "remove"], "remove latest once")
+
+        schedule(10, "current-fails", 100); flush(worker)
+        transport.finish("current-fails", error: "denied"); flush(worker)
+        assertEqual(transport.events().last, "failed:current-fails:denied", "current failure remains visible")
+        worker.cancel(generation: 11); flush(worker)
+        assertEqual(transport.events().last, "remove", "failure still permits conservative cleanup")
+    }
+
     @MainActor static func main() throws {
         // Block the fake system IPC while submitting newer timer intents.
         // The caller must remain responsive and only the newest add is issued.
@@ -25,10 +112,11 @@ import Foundation
         worker.cancel(generation:3)
         worker.schedule(.init(generation:4,deadline:base.addingTimeInterval(40),title:"new")) {_ in }
         release.signal()
-        // The current schedule clears the old fixed identifier once more.
+        // Accept either a conservative second clear or known-empty reuse.
         release.signal()
         assertEqual(added.wait(timeout:.now()+3),.success,"latest notification proceeds after blocked IPC")
         assertEqual(obsolete.wait(timeout:.now()),.timedOut,"obsolete notification never reached the transport")
+        checkNotificationRaces(at: base)
         let bv = "BV1B7411m7LV"
         let direct = BilibiliVideoReference(bv)
         assertEqual(direct?.bvid, bv, "Bilibili BV parsing")
@@ -186,6 +274,14 @@ import Foundation
         assertEqual(SleepRoutine.clampedMinutes(999),180,"sleep maximum")
         assertEqual(SleepRoutine.label(seconds:1799.1),"30:00","round remaining sleep seconds up")
         assertEqual(SleepRoutine.label(seconds:.nan),"00:00","nonfinite remains safe")
+        assertEqual(SleepRoutine.displaySeconds(1799.1),1800,"spoken and visual sleep timer use identical rounded seconds")
+        assertEqual(SleepRoutine.displaySeconds(.nan),0,"spoken sleep time rejects nonfinite values")
+        assertEqual(SleepRoutine.displaySeconds(100_000),10_800,"spoken sleep time shares existing maximum")
+        assertEqual(TimerAccessibilityText.duration(seconds:0),"0 秒","VoiceOver zero duration")
+        assertEqual(TimerAccessibilityText.duration(seconds:59),"59 秒","VoiceOver seconds without colon ambiguity")
+        assertEqual(TimerAccessibilityText.duration(seconds:60),"1 分钟 0 秒","VoiceOver whole minute")
+        assertEqual(TimerAccessibilityText.duration(seconds:3661),"1 小时 1 分钟 1 秒","VoiceOver hour boundary")
+        assertEqual(TimerAccessibilityText.duration(seconds:-1),"0 秒","VoiceOver invalid negative duration")
         assertEqual(FocusWorkspaceMode(rawValue:"sleep"),.sleep,"explicit independent sleep workspace")
         var scenePreset=ScenePreset(name:"  雨夜  ",workspace:.sleep,sceneKey:"rain",independentKey:"external",layerKey:"fireplace",
                                     master:1.5,blend:-0.4,sleepMinutes:999,fadeSeconds:99,dim:2)
@@ -250,6 +346,14 @@ import Foundation
         assertEqual(sprintFocus.displaySeconds(at:midnight),900,"15 minute sprint")
         assertEqual(FocusProgram.cleanedIntention("  复习错题  "),"复习错题","intention is trimmed")
         assertEqual(FocusProgram.cleanedIntention("  "),nil,"blank intention omitted")
+        let dimDeadline=midnight.addingTimeInterval(1800)
+        assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:dimDeadline,now:midnight,enabled:true,foreground:true,fadeMinutes:10),midnight.addingTimeInterval(1200),"no periodic dim wake during steady sleep")
+        assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:dimDeadline,now:midnight.addingTimeInterval(1300),enabled:true,foreground:true,fadeMinutes:10),midnight.addingTimeInterval(1300),"inside fade follows actual time")
+        assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:dimDeadline,now:midnight,enabled:true,foreground:true,fadeMinutes:999),midnight.addingTimeInterval(1200),"invalid preference retains 10 minute fallback")
+        assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:dimDeadline,now:midnight,enabled:false,foreground:true,fadeMinutes:10),nil,"disabled dimming has no rendering schedule")
+        assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:dimDeadline,now:midnight,enabled:true,foreground:false,fadeMinutes:10),nil,"inactive app has no dim rendering schedule")
+        assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:dimDeadline,now:dimDeadline,enabled:true,foreground:true,fadeMinutes:10),nil,"expired dim rendering never reschedules")
+        assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:nil,now:midnight,enabled:true,foreground:true,fadeMinutes:10),nil,"no sleep deadline has no dim schedule")
         let dimReady=SleepWindDownPolicy.visual(base:0.2,final:0.8,enabled:true,fadeMinutes:10,remaining:nil,completed:false)
         assertEqual(dimReady,SleepWindDownVisual(stage:.ready,dim:0.2),"opening sleep space does not auto-darken")
         let dimEarly=SleepWindDownPolicy.visual(base:0.2,final:0.8,enabled:true,fadeMinutes:10,remaining:900,completed:false)
@@ -321,21 +425,39 @@ import Foundation
                     AmbientMixGains(primary:1,secondary:0),"invalid bounds cannot exceed master gain")
         assertEqual(AmbientMixGains.make(master:.nan,blend:.nan,sleepGain:1,hasDistinctSecondary:true),
                     AmbientMixGains(primary:0,secondary:0),"nonfinite levels are safe")
+        let headphones=AmbientOutputIdentity(ports:["Headphones|original"])!
+        let speaker=AmbientOutputIdentity(ports:["BuiltInSpeaker|phone"])!
+        assertEqual(AmbientOutputIdentity(ports:[]),nil,"unknown route cannot authorise playback")
+        assertEqual(AmbientOutputIdentity(ports:["b","a"]),AmbientOutputIdentity(ports:["a","b"]),"output ordering is not identity")
+        assertEqual(headphones.permitsPlayback(on:speaker),false,"no automatic speaker fallback")
+        assertEqual(headphones.permitsPlayback(on:nil),false,"unverified post-activation route cannot play")
+        assertEqual(headphones.permitsPlayback(on:headphones),true,"same original output may play")
         var interruption = AmbientInterruptionState()
-        assertEqual(interruption.end(shouldResume: true, sleepExpired: false), .ignore, "no unsolicited resume")
-        interruption.begin(wasRequested: false)
-        assertEqual(interruption.isAwaitingResume, false, "inactive audio stays inactive")
-        interruption.begin(wasRequested: true)
-        interruption.begin(wasRequested: false)
-        assertEqual(interruption.end(shouldResume: true, sleepExpired: false), .resume, "permitted interruption end")
-        assertEqual(interruption.end(shouldResume: true, sleepExpired: false), .ignore, "resume once")
-        interruption.begin(wasRequested: true)
-        assertEqual(interruption.end(shouldResume: false, sleepExpired: false), .stop, "system denies resume")
-        interruption.begin(wasRequested: true)
-        assertEqual(interruption.end(shouldResume: true, sleepExpired: true), .stop, "expired sleep never resumes")
-        interruption.begin(wasRequested: true)
+        assertEqual(interruption.end(shouldResume:true,sleepExpired:false,observedOutput:headphones),.ignore,"no unsolicited resume")
+        interruption.begin(wasRequested:false,output:headphones)
+        assertEqual(interruption.isAwaitingResume,false,"inactive audio stays inactive")
+        interruption.begin(wasRequested:true,output:headphones)
+        interruption.begin(wasRequested:true,output:speaker)
+        assertEqual(interruption.interruptedOutput,headphones,"duplicate deactivation never replaces safe original output")
+        assertEqual(interruption.end(shouldResume:true,sleepExpired:false,observedOutput:headphones),.resume,"permitted interruption end")
+        assertEqual(interruption.end(shouldResume:true,sleepExpired:false,observedOutput:headphones),.ignore,"resume once")
+        interruption.begin(wasRequested:true,output:headphones)
+        assertEqual(interruption.end(shouldResume:false,sleepExpired:false,observedOutput:headphones),.stop,"system denies resume")
+        interruption.begin(wasRequested:true,output:headphones)
+        assertEqual(interruption.end(shouldResume:true,sleepExpired:true,observedOutput:headphones),.stop,"expired sleep never resumes")
+        interruption.begin(wasRequested:true,output:headphones)
+        assertEqual(interruption.end(shouldResume:true,sleepExpired:false,observedOutput:speaker),.stop,"route loss before recommendation fails closed")
+        interruption.begin(wasRequested:true,output:nil)
+        assertEqual(interruption.end(shouldResume:true,sleepExpired:false,observedOutput:headphones),.stop,"unknown original route denies automatic playback")
+        interruption.begin(wasRequested:true,output:headphones)
+        assertEqual(interruption.end(shouldResume:true,sleepExpired:false,observedOutput:nil),.resume,"inactive unknown route may attempt activation; post-activation must match")
+        interruption.begin(wasRequested:true,output:headphones)
         interruption.cancel()
-        assertEqual(interruption.end(shouldResume: true, sleepExpired: false), .ignore, "user stop and route loss cancel pending resume")
+        assertEqual(interruption.end(shouldResume:true,sleepExpired:false,observedOutput:headphones),.ignore,"user stop and route loss cancel pending resume")
+        let loop=AmbientLoopBookmark(sceneKey:"rain",seconds:17)
+        assertEqual(loop.position(for:"rain",duration:10),7,"same loop resumes at original position modulo duration")
+        assertEqual(loop.position(for:"snow",duration:10),nil,"newly selected scene never reuses another loop position")
+        assertEqual(loop.position(for:"rain",duration:0),nil,"invalid duration cannot seek")
         var customizableSleep = SleepTimerState()
         customizableSleep.start(minutes: 1, at: midnight)
         let sleepDeadlineSnapshot = customizableSleep.deadline
@@ -496,6 +618,9 @@ import Foundation
         assertEqual(BackgroundRenderBudget.videoAllowed(active:true,reduceMotion:false,economy:false,lowPower:false,thermalPressure:true),false,"thermal pressure decoder released")
         assertEqual(BackgroundRenderBudget.weatherAnimated(active:true,reduceMotion:false,criticalThermal:true),false,"critical pressure stops weather")
         assertEqual(BackgroundRenderBudget.weatherAnimated(active:true,reduceMotion:true,criticalThermal:false),false,"reduce motion stops weather")
+        assertEqual(BackgroundRenderBudget.nativeWeatherAnimated(active:true,reduceMotion:false,thermalPressure:true),false,"serious/critical pressure stops all native procedural weather")
+        assertEqual(BackgroundRenderBudget.nativeWeatherAnimated(active:false,reduceMotion:false,thermalPressure:false),false,"inactive native weather has no animated schedule")
+        assertEqual(BackgroundRenderBudget.nativeWeatherAnimated(active:true,reduceMotion:false,thermalPressure:false),true,"normal native weather remains dynamic")
         assertEqual(PhotoDecodePolicy.maxPixel(width:440,height:960,scale:3,efficient:false),3111,"phone photographic decode targets actual device pixels")
         assertEqual(PhotoDecodePolicy.maxPixel(width:440,height:960,scale:3,efficient:true),2200,"economy photo decode limits memory")
         assertEqual(PhotoDecodePolicy.maxPixel(width:1800,height:1200,scale:3,efficient:false),4096,"high-resolution iPad decode bounded")

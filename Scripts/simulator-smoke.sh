@@ -78,6 +78,97 @@ wait_for_marker() {
     sleep 2
   done
 }
+# Wind-down is time-sensitive: poll per-launch app-sandbox acknowledgements
+# instead of blocking the critical capture window on a unified-log query.
+wind_wait_phase() {
+  local dir="$1" pid="$2" token="$3" phase="$4" seconds="$5"
+  local until=$((SECONDS+seconds))
+  while (( SECONDS < until )); do
+    if [[ -s "$dir/failure" ]] && [[ "$(cat "$dir/failure")" == "$pid $token failure" ]]; then
+      echo "Wind-down app rejected phase $phase (PID $pid)" >&2
+      return 1
+    fi
+    if [[ -s "$dir/$phase" ]] && [[ "$(cat "$dir/$phase")" == "$pid $token $phase" ]]; then
+      echo "Wind-down app verified $phase (PID $pid)"
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "Wind-down phase timeout: $phase (PID $pid)" >&2
+  return 1
+}
+wind_send_phase() {
+  local dir="$1" pid="$2" token="$3" phase="$4"
+  printf '%s %s %s\n' "$pid" "$token" "$phase" > "$dir/.$phase.tmp" &&
+    mv "$dir/.$phase.tmp" "$dir/$phase"
+}
+wind_capture_phase() {
+  local dir="$1" pid="$2" token="$3" name="$4" wait_seconds="$5"
+  local target="$OUT/FocusHaven-iPhone-wind-down-$name.png"
+  local attempt
+  if ! wind_wait_phase "$dir" "$pid" "$token" "$name-ready" "$wait_seconds"; then return 1; fi
+  for attempt in 1 2 3; do
+    if [[ -s "$dir/failure" ]]; then return 1; fi
+    if xcrun simctl io "$device" screenshot "$target" &&
+       python3 Scripts/verify_simulator_shots.py "$target" --single; then
+      # The app, not just the screenshot heuristic, checks the real state
+      # again AFTER the host has captured and verified the image.
+      wind_send_phase "$dir" "$pid" "$token" "$name-ack"
+      return $?
+    fi
+    sleep 1
+  done
+  echo "Wind-down screenshot failed strict single-image validation: $name" >&2
+  return 1
+}
+run_wind_down_case() {
+  local wind_token wind_launch wind_pid wind_container dir marker
+  wind_token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  wind_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
+    --preview-sleep-immersive --preview-wind-down --wind-down-token "$wind_token" \
+    -sleep.quietWindow NO -sleep.nightWindowLead 0 -ambient.sleepFadeSeconds 30)" || return 1
+  echo "$wind_launch"; wind_pid="${wind_launch##*: }"
+  [[ "$wind_pid" =~ ^[0-9]+$ ]] || return 1
+  wind_container="$(xcrun simctl get_app_container "$device" "$BUNDLE" data)" || return 1
+  dir="$wind_container/tmp/wind-down-$wind_token"
+  local passed=true
+  if ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" ready 90 ||
+     ! wind_send_phase "$dir" "$wind_pid" "$wind_token" start ||
+     ! wind_capture_phase "$dir" "$wind_pid" "$wind_token" active 45 ||
+     ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" active-accepted 20 ||
+     ! wind_capture_phase "$dir" "$wind_pid" "$wind_token" curtain 105 ||
+     ! wind_capture_phase "$dir" "$wind_pid" "$wind_token" dismissed 45 ||
+     ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" complete 20; then
+    passed=false
+  fi
+  # Preserve the original real state log gate in addition to the handshake.
+  # Query once after captures: no historic log marker can authorize a frame.
+  if ! xcrun simctl spawn "$device" log show --last 8m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "WindDownSmoke"' > "$OUT/wind-down.log" 2>&1; then
+    passed=false
+  fi
+  cat "$OUT/wind-down.log"
+  for marker in "precise sleep deadline started" \
+                "active screenshot acknowledged while both players and original deadline active" \
+                "sleep expired and both players stopped" "sleep curtain appeared" \
+                "curtain screenshot acknowledged while original deadline completed" \
+                "sleep curtain dismissed" \
+                "dismissed screenshot acknowledged with completed timer and stopped players"; do
+    if ! grep -F "FocusHaven[$wind_pid:" "$OUT/wind-down.log" | grep -F "$marker"; then
+      echo "Missing same-PID wind-down marker: $marker" >&2
+      passed=false
+    fi
+  done
+  if [[ "$passed" != true ]]; then
+    # Keep suspect images for diagnostics, but never as accepted phase frames.
+    local name target
+    for name in active curtain dismissed; do
+      target="$OUT/FocusHaven-iPhone-wind-down-$name.png"
+      if [[ -s "$target" ]]; then mv "$target" "$OUT/wind-down-unverified-$name.png"; fi
+    done
+  fi
+  xcrun simctl terminate "$device" "$BUNDLE" || true
+  [[ "$passed" == true ]]
+}
 batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
@@ -402,41 +493,9 @@ while IFS=$'\t' read -r family device state model; do
 
     if [[ "$family" == iPhone ]]; then
       batch_capture night-window-home 12 NightWindowSmoke "night window kept audio, deadlines and scene unchanged" --preview-night-window -sleep.quietWindow NO
-      # Sleep cutoff and opt-in dark screen, verified against actual audio state.
-      if wind_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" --preview-sleep-immersive --preview-wind-down)"; then
-        echo "$wind_launch"; wind_pid="${wind_launch##*: }"
-        # Do not guess when a cold app has started its real countdown.
-        # Capture and verify the active screen before observing natural expiry.
-        active="$OUT/FocusHaven-iPhone-wind-down-active.png"
-        active_verified=false
-        if wait_for_marker WindDownSmoke "$wind_pid" "precise sleep deadline started" "$OUT/wind-down.log" 35; then
-          for attempt in 1 2 3; do
-            if xcrun simctl io "$device" screenshot "$active" &&
-               python3 Scripts/verify_simulator_shots.py "$active" --single; then
-              active_verified=true; break
-            fi
-            sleep 1
-          done
-        fi
-        if [[ "$active_verified" != true ]]; then
-          echo "Real pre-cutoff sleep screenshot not verified"
-          failures=$((failures+1))
-        fi
-        if wait_for_marker WindDownSmoke "$wind_pid" "sleep curtain appeared" "$OUT/wind-down.log" 45; then
-          sleep 2
-          xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-curtain.png" || true
-        else failures=$((failures+1)); fi
-        if wait_for_marker WindDownSmoke "$wind_pid" "sleep curtain dismissed" "$OUT/wind-down.log" 40; then
-          sleep 2
-          xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-dismissed.png" || true
-        else failures=$((failures+1)); fi
-        cat "$OUT/wind-down.log"
-        if ! grep -F "FocusHaven[$wind_pid:" "$OUT/wind-down.log" | grep -F "sleep expired and both players stopped" ||
-           [[ ! -s "$OUT/FocusHaven-iPhone-wind-down-curtain.png" ]]; then
-          failures=$((failures+1))
-        fi
-        xcrun simctl terminate "$device" "$BUNDLE" || true
-      else failures=$((failures+1)); fi
+      # Real cutoff, black completion curtain and recovery, each bound to
+      # a same-process state acknowledgement after its actual verified frame.
+      if ! run_wind_down_case; then failures=$((failures+1)); fi
       batch_capture soundscapes 7 SoundscapeSmoke "preset applied without playback" --preview-soundscapes
       batch_capture mixer 7 MixerSmoke "both layers stopped" --preview-mixer
       batch_capture focus-routine 6 "" "" --preview-focus-routine

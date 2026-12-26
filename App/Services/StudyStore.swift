@@ -115,6 +115,7 @@ import OSLog
     @ObservationIgnored private var notificationGeneration = 0
     @ObservationIgnored private var scheduledNotificationDeadline: Date?
     @ObservationIgnored private var notificationSettingsGeneration = 0
+    @ObservationIgnored private var notificationAuthorizationGeneration = 0
     @ObservationIgnored private let notificationWorker = SystemTimerNotifications.makeWorker()
     var foregroundHapticsEnabled = UserDefaults.standard.object(forKey: "focus.foregroundHaptics") as? Bool ?? true {
         didSet { defaults.set(foregroundHapticsEnabled, forKey: "focus.foregroundHaptics") }
@@ -250,7 +251,7 @@ import OSLog
             completionLog.notice("completion UI state committed; seconds=\(next.displaySeconds(at:now)) pulse=\(self.completionPulseID != nil)")
             #endif
             // Notification calls are not part of the UI-state transaction.
-            cancelTimerNotification(onlyIfTracked:true)
+            cancelTimerNotification()
             if next.isRunning { scheduleCurrentTimer(at:now) }
             if foregroundHapticsEnabled, allowAutoAdvance, let deadline = previousDeadline,
                (0...3).contains(now.timeIntervalSince(deadline)) {
@@ -375,11 +376,11 @@ import OSLog
         guard let status = notificationStatus else { return false }
         return status == .authorized || status == .provisional || status == .ephemeral
     }
-    private func cancelTimerNotification(onlyIfTracked: Bool = false) {
+    private func cancelTimerNotification() {
         notificationGeneration += 1
         scheduledNotificationDeadline = nil
-        // Always publish the latest cancellation to invalidate queued adds.
-        // The worker may coalesce it with a later replacement using the same ID.
+        // Always invalidate queued adds. The worker owns whether the fixed
+        // identifier can still be pending; known-empty repeated cancels do no IPC.
         notificationWorker.cancel(generation:notificationGeneration)
         notificationError = nil
     }
@@ -429,12 +430,25 @@ import OSLog
         case .provisional: notificationDetail = "已授权静默通知 · 可在系统设置开启声音与横幅"
         @unknown default: notificationDetail = "系统通知权限未知"
         }
-        if notificationsAuthorized { scheduleCurrentTimer(at: .now) }
-        else { cancelTimerNotification() }
+        let now = Date.now
+        if notificationsAuthorized, let deadline = session.deadline, deadline > now {
+            scheduleCurrentTimer(at: now)
+        } else {
+            // Includes an authorized idle restore: clear any legacy reminder
+            // once rather than leaving a previous process's request pending.
+            cancelTimerNotification()
+        }
     }
     func requestNotifications() async {
+        notificationAuthorizationGeneration += 1
+        let generation = notificationAuthorizationGeneration
         let error=await SystemTimerNotifications.requestAuthorization(using:notificationWorker)
+        guard generation == notificationAuthorizationGeneration else { return }
+        let expectedSettingsGeneration = notificationSettingsGeneration + 1
         await refreshNotificationSettings()
+        guard generation == notificationAuthorizationGeneration,
+              notificationSettingsGeneration == expectedSettingsGeneration,
+              !notificationsAuthorized else { return }
         if let error {notificationError="无法请求通知权限：\(error)"}
     }
 }

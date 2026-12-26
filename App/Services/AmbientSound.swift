@@ -106,6 +106,9 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     private var sourceSelection = AmbientSourceSelection()
     var overrideScene: AmbientScene? { sourceSelection.independentKey.flatMap(AmbientScene.init(rawValue:)) }
     @ObservationIgnored private var requestedScene: AmbientScene?
+    @ObservationIgnored private var playbackOutput:AmbientOutputIdentity?
+    @ObservationIgnored private var interruptedPrimary:AmbientLoopBookmark?
+    @ObservationIgnored private var interruptedSecondary:AmbientLoopBookmark?
     private(set) var isPlaying = false
     var isAwaitingResume: Bool { interruption.isAwaitingResume }
     var hasPlaybackRequest: Bool { isPlaying || isAwaitingResume }
@@ -187,15 +190,24 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         syncLayer(for:source)
     }
     #if DEBUG
-    /// CI-only: reconcile a real one-minute sleep timer thirty seconds from its
-    /// deadline. The production scheduler and audio stopping path do the work.
-    func previewWindDown(scene:AmbientScene) {
+    /// DEBUG simulator only: both real players and the full one-minute
+    /// production timer start after the capture harness is ready.
+    func previewWindDown(scene:AmbientScene)->Date? {
+        stop()
+        let primary=resolvedSource(visual:scene)
+        layerScene=primary == .creek ? .rain:.creek
         startSleepTimer(minutes:1,scene:scene)
-        guard hasPlaybackRequest else {return}
-        sleepTimer.start(minutes:1,at:Date.now.addingTimeInterval(-30))
-        tickSleep()
-        rescheduleSleepWake()
+        guard let deadline=sleepTimer.deadline,previewWindDownActive(deadline:deadline) else {return nil}
         Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("precise sleep deadline started")
+        return deadline
+    }
+    func previewWindDownActive(deadline:Date)->Bool {
+        sleepTimer.deadline == deadline && sleepTimer.isActive && Date.now < deadline &&
+        hasPlaybackRequest && player?.isPlaying == true && layerPlayer?.isPlaying == true
+    }
+    func previewWindDownCompleted(deadline:Date)->Bool {
+        sleepCompletedAt == deadline && !sleepTimer.isActive && !hasPlaybackRequest &&
+        player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil
     }
     /// Simulator preview: cross the actual 2-minute boundary after five seconds.
     /// Nothing here is persisted, and the sleep loop follows the normal path.
@@ -251,12 +263,32 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         if sleepCompletedAt == nil { stop() }
         return false
     }
-    private func play(_ scene: AmbientScene, respectingSleepDeadline: Bool = false) {
+    private func currentOutputIdentity()->AmbientOutputIdentity? {
+        let outputs=AVAudioSession.sharedInstance().currentRoute.outputs
+        guard outputs.allSatisfy({!$0.uid.isEmpty}) else {return nil}
+        return AmbientOutputIdentity(ports:outputs.map {"\($0.portType.rawValue)|\($0.uid)"})
+    }
+
+    private func allowPlaybackContinuation(deadline:Date?,expectedOutput:AmbientOutputIdentity?)->Bool {
+        guard allowContinuation(deadline:deadline),!interruption.isAwaitingResume else {return false}
+        if let expectedOutput,!expectedOutput.permitsPlayback(on:currentOutputIdentity()) {
+            // The user never authorised automatic playback on a different route.
+            stop()
+            return false
+        }
+        return true
+    }
+
+    private func play(_ scene: AmbientScene, respectingSleepDeadline: Bool = false,
+                      expectedOutput:AmbientOutputIdentity? = nil,
+                      primaryBookmark:AmbientLoopBookmark? = nil,
+                      secondaryBookmark:AmbientLoopBookmark? = nil) {
         let continuationDeadline = respectingSleepDeadline ? sleepTimer.deadline : nil
         do {
             guard allowContinuation(deadline: continuationDeadline) else { return }
             tickSleep()
             interruption.cancel()
+            interruptedPrimary=nil;interruptedSecondary=nil
             guard let url = Bundle.main.url(forResource: scene.soundResource, withExtension: "m4a") else {
                 if player?.isPlaying != true { stop() }
                 errorMessage = "环境音资源缺失"
@@ -265,27 +297,36 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
+            // Activation alone isn't consent; verify the actual route after it.
+            guard allowPlaybackContinuation(deadline:continuationDeadline,expectedOutput:expectedOutput) else {return}
             let newPlayer = try AVAudioPlayer(contentsOf: url)
             newPlayer.numberOfLoops = -1
             newPlayer.volume = 0
             newPlayer.prepareToPlay()
-            guard allowContinuation(deadline: continuationDeadline) else { return }
+            if let position=primaryBookmark?.position(for:scene.rawValue,duration:newPlayer.duration) {
+                newPlayer.currentTime=position
+            }
+            guard allowPlaybackContinuation(deadline:continuationDeadline,expectedOutput:expectedOutput) else {return}
             guard newPlayer.play() else {
                 guard allowContinuation(deadline: continuationDeadline) else { return }
                 if player?.isPlaying != true { stop() }
                 errorMessage = "暂时无法播放环境音"
                 return
             }
-            guard allowContinuation(deadline: continuationDeadline) else { newPlayer.stop(); return }
+            // Still muted: reject an output change or a deadline reached during setup.
+            guard allowPlaybackContinuation(deadline:continuationDeadline,expectedOutput:expectedOutput) else {
+                newPlayer.stop();return
+            }
             fadeTask?.cancel()
             retiringPlayer?.stop()
             retiringPlayer = player
             player = newPlayer
             requestedScene = scene
+            playbackOutput=currentOutputIdentity()
             isPlaying = true
             errorMessage = nil
             retiringPlayer?.setVolume(0, fadeDuration: 0.8)
-            syncLayer(for:scene)
+            syncLayer(for:scene,expectedOutput:expectedOutput,bookmark:secondaryBookmark)
             guard isPlaying else {return}
             applyGain(fade: 0.8)
             fadeTask = Task { [weak self] in
@@ -302,10 +343,11 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     }
     /// The secondary layer never changes the shared audio session or restarts
     /// the primary recording. Both players share the sleep deadline and master gain.
-    private func syncLayer(for primary:AmbientScene) {
+    private func syncLayer(for primary:AmbientScene,expectedOutput:AmbientOutputIdentity? = nil,
+                           bookmark:AmbientLoopBookmark? = nil) {
         let wanted=(layerScene == primary ? nil:layerScene)
         let deadline=sleepTimer.deadline
-        guard allowContinuation(deadline:deadline) else {return}
+        guard allowPlaybackContinuation(deadline:deadline,expectedOutput:expectedOutput) else {return}
         if wanted == playingLayerScene, wanted == nil || layerPlayer?.isPlaying == true {
             applyGain(fade:0.8);return
         }
@@ -316,7 +358,10 @@ enum AmbientScene: String, CaseIterable, Identifiable {
                     let new=try AVAudioPlayer(contentsOf:url)
                     new.numberOfLoops = -1;new.volume=0
                     new.prepareToPlay()
-                    guard allowContinuation(deadline:deadline) else {return}
+                    if let position=bookmark?.position(for:wanted.rawValue,duration:new.duration) {
+                        new.currentTime=position
+                    }
+                    guard allowPlaybackContinuation(deadline:deadline,expectedOutput:expectedOutput) else {return}
                     if new.play() {replacement=new}
                     else {errorMessage="暂时无法播放混合音景"}
                 } else {errorMessage="混合音景资源缺失"}
@@ -324,7 +369,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
                 errorMessage="混合音景播放失败：\(error.localizedDescription)"
             }
         }
-        guard allowContinuation(deadline:deadline) else { replacement?.stop();return }
+        guard allowPlaybackContinuation(deadline:deadline,expectedOutput:expectedOutput) else {replacement?.stop();return}
         layerFadeTask?.cancel()
         retiringLayer?.stop()
         retiringLayer=layerPlayer
@@ -345,50 +390,88 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         retiringLayer?.stop(); retiringLayer=nil
         player?.stop(); player = nil
         layerPlayer?.stop();layerPlayer=nil;playingLayerScene=nil
+        playbackOutput=nil
         isPlaying = false
     }
     func stop() {
         sleepCompletedAt=nil;dismissedSleepCurtainAt=nil
         interruption.cancel()
+        interruptedPrimary=nil;interruptedSecondary=nil
         requestedScene = nil
         releasePlayers()
         cancelSleepTimer()
     }
-    /// Call and Siri interruptions suspend playback but leave the sleep deadline intact.
-    func handleInterruption(_ notification: Notification) {
-        guard let typeValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
-        switch type {
-        case .began:
-            interruption.begin(wasRequested: requestedScene != nil)
-            if interruption.isAwaitingResume { releasePlayers() }
+    /// iOS 27 lifecycle events replace the legacy begin/end notifications.
+    /// The system may recommend resumption; activation alone grants nothing.
+    func handleAudioDeactivation(_ notification:Notification) {
+        guard let context=notification.userInfo?[AVAudioSession.deactivationContextKey]
+                as? AVAudioSession.DeactivationContext else {return}
+        switch context.source {
+        case .app: return
+        case .system:
+            // The original deadline wins even if this event reaches us late.
             tickSleep()
-        case .ended:
-            // Expiry takes precedence over system resume/stop. In particular,
-            // a late interruption-ended event must preserve the natural curtain.
-            let now = Date.now
-            tickSleep(now: now)
-            let raw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
-            switch interruption.end(shouldResume: shouldResume, sleepExpired: sleepTimer.isExpired(at: now)) {
-            case .ignore: return
-            case .stop: stop()
-            case .resume:
-                guard let scene = requestedScene else { stop(); return }
-                play(scene, respectingSleepDeadline: true)
-                if !isPlaying && sleepCompletedAt == nil { stop() }
+            guard let requestedScene else {return}
+            if !interruption.isAwaitingResume {
+                if let player {
+                    interruptedPrimary=AmbientLoopBookmark(sceneKey:requestedScene.rawValue,seconds:player.currentTime)
+                }
+                if let playingLayerScene,let layerPlayer {
+                    interruptedSecondary=AmbientLoopBookmark(sceneKey:playingLayerScene.rawValue,seconds:layerPlayer.currentTime)
+                }
             }
-        @unknown default: break
+            interruption.begin(wasRequested:true,output:playbackOutput)
+            if interruption.isAwaitingResume {releasePlayers()}
+        @unknown default: return
         }
     }
+
+    func handleAudioResumption(_ notification:Notification) {
+        guard let context=notification.userInfo?[AVAudioSession.resumptionContextKey]
+                as? AVAudioSession.ResumptionContext else {return}
+        let now=Date.now
+        tickSleep(now:now)
+        // Ignore unsolicited or late recommendations without inspecting/activating
+        // the route. Expiry already cleared the pending intent naturally.
+        guard interruption.isAwaitingResume else {return}
+        let expectedOutput=interruption.interruptedOutput
+        let shouldResume:Bool
+        switch context.recommendation {
+        case .shouldResume: shouldResume=true
+        case .shouldNotResume: shouldResume=false
+        @unknown default: shouldResume=false
+        }
+        switch interruption.end(shouldResume:shouldResume,sleepExpired:sleepTimer.isExpired(at:now),
+                                observedOutput:currentOutputIdentity()) {
+        case .ignore: return
+        case .stop: stop()
+        case .resume:
+            guard let scene=requestedScene,let expectedOutput else {stop();return}
+            let primary=interruptedPrimary,secondary=interruptedSecondary
+            play(scene,respectingSleepDeadline:true,expectedOutput:expectedOutput,
+                 primaryBookmark:primary,secondaryBookmark:secondary)
+            if !isPlaying && sleepCompletedAt == nil {stop()}
+        }
+    }
+
     /// An unplugged or disconnected output must not unexpectedly continue on speakers.
     func handleRouteChange(_ notification: Notification) {
-        guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
-        if requestedScene != nil || isAwaitingResume { stop() }
+        guard let raw=notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason=AVAudioSession.RouteChangeReason(rawValue:raw) else {return}
+        if reason == .oldDeviceUnavailable {
+            tickSleep()
+            if requestedScene != nil || isAwaitingResume {stop()}
+        } else if reason == .newDeviceAvailable,isPlaying,player?.isPlaying == true,!isAwaitingResume {
+            // Remember a newly connected output only during real active playback.
+            playbackOutput=currentOutputIdentity()
+        }
     }
     /// Media services may have recreated their audio objects; next explicit play makes a new player.
-    func handleMediaServicesReset() { stop() }
+    func handleMediaServicesReset() {
+        tickSleep()
+        if requestedScene != nil || hasPlaybackRequest {stop()}
+        else {releasePlayers()}
+    }
     func refresh() {
         tickSleep()
         if isPlaying && player?.isPlaying != true {stop()}

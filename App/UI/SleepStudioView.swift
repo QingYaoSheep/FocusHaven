@@ -71,23 +71,28 @@ struct SleepClockFace:View {
     var windowline=false
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimLead") private var lead=10
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var dynamicType
     var body:some View {
         ZStack {
             if !quiet && (!windowline || breathing) {
                 RestOrbit(accent:scene.accent,enabled:breathing,elaborate:elaborate)
                     .frame(width:diameter,height:diameter)
             }
-            if sound.sleepTimer.isActive {
+            if sound.sleepTimer.isActive && phase == .active {
                 TimelineView(.periodic(from:.now,by:1)) {time in
                     face(seconds:sound.sleepTimer.remaining(at:time.date),
                          remaining:sound.sleepTimer.remainingFraction(at:time.date))
                 }
+            } else if sound.sleepTimer.isActive {
+                face(seconds:sound.sleepTimer.remaining(at:.now),
+                     remaining:sound.sleepTimer.remainingFraction(at:.now))
             } else {
                 face(seconds:sound.sleepCompletedAt != nil ? 0:Double(minutes*60),
                      remaining:sound.sleepCompletedAt != nil ? 0:1)
             }
-        }.frame(width:diameter,height:diameter)
-            .accessibilityElement(children:.combine)
+        }.frame(width:diameter,height:dynamicType.isAccessibilitySize ? nil:diameter)
+            .frame(minHeight:diameter)
     }
     private func face(seconds:Double,remaining:Double)->some View {
         let stage = SleepNightJourneyStage.resolve(active:sound.sleepTimer.isActive,
@@ -95,6 +100,7 @@ struct SleepClockFace:View {
                                                    remaining:seconds,quiet:quiet,
                                                    dimming:autoDim && seconds <= Double(lead)*60,
                                                    fadeSeconds:sound.sleepFadeSeconds)
+        let status=sound.isAwaitingResume ? "等待声音恢复":stage.subtitle
         return ZStack {
             if !quiet && !windowline {
             Circle().stroke(.white.opacity(0.09),lineWidth:1.5)
@@ -113,10 +119,15 @@ struct SleepClockFace:View {
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                     .contentTransition(.numericText())
                     .animation(elaborate ? .easeOut(duration:0.22):nil,value:Int(seconds.rounded(.up)))
-                Text(sound.isAwaitingResume ? "等待声音恢复":stage.subtitle)
+                Text(status)
                     .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
             }.padding(18)
-        }.frame(width:diameter-24,height:diameter-24)
+        }.frame(width:diameter-24,height:dynamicType.isAccessibilitySize ? nil:diameter-24)
+            .frame(minHeight:diameter-24)
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel("助眠计时器")
+            .accessibilityValue("\(TimerAccessibilityText.duration(seconds:SleepRoutine.displaySeconds(seconds)))，\(status)")
     }
 }
 
@@ -165,16 +176,30 @@ struct SleepSessionControls:View {
     @AppStorage("sleep.breathing") private var breathing=false
     @Namespace private var durationSelection
     @State private var custom=false
+    @Environment(\.dynamicTypeSize) private var dynamicType
     var body:some View {
         VStack(spacing:11) {
             if showsOptions {
+            if dynamicType.isAccessibilitySize {
+                Menu {
+                    ForEach(SleepRoutine.presets,id:\.self) {value in
+                        Button("\(value) 分钟") {minutes=value}
+                    }
+                    Button("自定义助眠时长…") {custom=true}
+                } label: {
+                    Label("\(SleepRoutine.clampedMinutes(minutes)) 分钟",systemImage:"timer")
+                        .font(.body).frame(maxWidth:.infinity,minHeight:44)
+                }.buttonStyle(.glass).disabled(sound.sleepTimer.isActive)
+                    .accessibilityLabel("助眠时长")
+                    .accessibilityValue("\(SleepRoutine.clampedMinutes(minutes)) 分钟")
+            } else {
             HStack(spacing:5) {
                 ForEach(SleepRoutine.presets,id:\.self) {value in
                     Button {
                         withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.92):nil) {minutes=value}
                     } label: {
                         Text("\(value)m").font(.caption.weight(.medium)).monospacedDigit()
-                            .frame(maxWidth:.infinity,minHeight:34)
+                            .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
                             .foregroundStyle(minutes==value ? scene.accent:.white.opacity(0.8))
                             .background {
                                 if value==minutes {
@@ -187,11 +212,14 @@ struct SleepSessionControls:View {
                         .accessibilityAddTraits(minutes==value ? .isSelected:[])
                 }
                 Button {custom=true} label: {
-                    Image(systemName:"ellipsis").frame(width:32,height:34)
+                    Image(systemName:"ellipsis").frame(width:44,height:44)
                 }.buttonStyle(.glass).accessibilityLabel("自定义助眠时长")
             }.padding(4).background(.white.opacity(0.055),in:Capsule())
                 .disabled(sound.sleepTimer.isActive)
-            HStack {
+            }
+            let arrangement = dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing:8)):AnyLayout(HStackLayout(spacing:3))
+            arrangement {
                 Menu {
                     Picker("结束渐弱",selection:$sound.sleepFadeSeconds) {
                         ForEach(AmbientSound.supportedSleepFades,id:\.self) {v in
@@ -200,16 +228,17 @@ struct SleepSessionControls:View {
                     }
                 } label: {
                     Label(sound.sleepFadeSeconds==0 ? "立即停止":"渐弱 \(sound.sleepFadeSeconds)s",systemImage:"waveform.path")
-                        .font(.caption).padding(.horizontal,9).padding(.vertical,7)
+                        .font(.caption).padding(.horizontal,9).frame(minHeight:44)
                 }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
-                Spacer(minLength:3)
+                if !dynamicType.isAccessibilitySize {Spacer(minLength:3)}
                 Button {
                     withAnimation(elaborate ? .spring(response:0.32,dampingFraction:0.9):nil) {breathing.toggle()}
                 } label: {
                     Label(breathing ? "呼吸光环开启":"呼吸光环",systemImage:"wind")
                         .font(.caption).foregroundStyle(breathing ? scene.accent:.white.opacity(0.8))
-                        .padding(.horizontal,9).padding(.vertical,7)
+                        .padding(.horizontal,9).frame(minHeight:44)
                 }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
+                    .accessibilityLabel("呼吸光环")
                     .accessibilityValue(breathing ? "开启":"关闭")
             }
             }
@@ -239,6 +268,48 @@ struct SleepSessionControls:View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+/// A per-launch token and actual process ID bind host acknowledgements to the
+/// real simulator UI session. These files never exist in a Release build.
+@MainActor private struct WindDownCaptureBridge {
+    let token:String
+    let directory:URL
+    let pid:Int32
+    init?() {
+        let args=ProcessInfo.processInfo.arguments
+        guard let i=args.firstIndex(of:"--wind-down-token"),args.indices.contains(i+1),
+              let uuid=UUID(uuidString:args[i+1]),uuid.uuidString.lowercased()==args[i+1] else {return nil}
+        token=args[i+1]
+        pid=ProcessInfo.processInfo.processIdentifier
+        directory=FileManager.default.temporaryDirectory.appendingPathComponent("wind-down-\(token)",isDirectory:true)
+        do {try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)}
+        catch {return nil}
+    }
+    private func payload(_ phase:String)->String {"\(pid) \(token) \(phase)\n"}
+    func publish(_ phase:String)->Bool {
+        do {
+            try Data(payload(phase).utf8).write(to:directory.appendingPathComponent(phase),options:.atomic)
+            return true
+        } catch {return false}
+    }
+    func received(_ phase:String)->Bool {
+        (try? String(contentsOf:directory.appendingPathComponent(phase),encoding:.utf8)) == payload(phase)
+    }
+    func wait(seconds:TimeInterval,condition:()->Bool) async -> Bool {
+        let end=Date.now.addingTimeInterval(seconds)
+        while !Task.isCancelled && Date.now < end {
+            if condition() {return true}
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return false}
+        }
+        return false
+    }
+    func fail(_ message:String) {
+        Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").error("capture handshake failed: \(message,privacy:.public)")
+        _ = publish("failure")
+    }
+}
+#endif
+
 /// The full-screen sleep sanctuary shows only sleep state and optional controls.
 /// No changes to system brightness, device settings or the focus timer.
 struct SleepImmersiveView:View {
@@ -247,6 +318,7 @@ struct SleepImmersiveView:View {
     @State private var presetLibrary=false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @AppStorage("scene.v1") private var sceneKey=AmbientScene.rain.rawValue
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
@@ -263,8 +335,9 @@ struct SleepImmersiveView:View {
     @State private var lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var chrome=true
     @State private var nightDetails=false
-    #if DEBUG
-    @State private var windDownPreview=false
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var windDownCurtainMounted=false
+    @State private var windDownActiveReadoutMounted=false
     #endif
     private var scene:AmbientScene {AmbientScene(rawValue:sceneKey) ?? .rain}
     private var elaborate:Bool {!quiet && MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower)}
@@ -283,49 +356,48 @@ struct SleepImmersiveView:View {
                     sleepToolbar
                     sleepContent(size:size,wideAndShort:horizontal && short)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if ProcessInfo.processInfo.arguments.contains("--preview-wind-down"),sound.sleepTimer.isActive {
+                                Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                                    .onAppear {windDownActiveReadoutMounted=true}
+                                    .onDisappear {windDownActiveReadoutMounted=false}
+                            }
+                        }
+                        #endif
                     NowPlayingBar(immersive:true,quiet:quiet,summaryOnly:!chrome)
                         .frame(maxWidth:500)
                 }.padding(.horizontal,short ? 12:18).padding(.vertical,short ? 4:11)
                     .frame(maxWidth:1100,maxHeight:.infinity)
             }
         }.statusBarHidden(true)
+            // The actual black curtain is modal to touch and assistive navigation.
+            // Underlying sleep/music controls must not be activated through it.
+            .accessibilityHidden(curtainVisible).allowsHitTesting(!curtainVisible)
             .overlay {
                 if curtainVisible {
                     SleepCompletionCurtain {
                         withAnimation(elaborate ? .easeOut(duration:0.35):nil) {sound.dismissSleepCurtain()}
                     }.transition(.opacity)
                         .onAppear {
-                            #if DEBUG
+                            #if DEBUG && targetEnvironment(simulator)
                             if ProcessInfo.processInfo.arguments.contains("--preview-wind-down") {
-                                let log=Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke")
-                                log.notice("sleep curtain appeared")
-                                // DEBUG only: keep the real, naturally completed curtain
-                                // visible long enough for a loaded simulator to capture it.
-                                Task { @MainActor in
-                                    try? await Task.sleep(for:.seconds(30))
-                                    guard !Task.isCancelled,curtainVisible else {return}
-                                    sound.dismissSleepCurtain()
-                                    if !curtainVisible {log.notice("sleep curtain dismissed")}
-                                }
+                                windDownCurtainMounted=true
+                                Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("sleep curtain appeared")
                             }
+                            #endif
+                        }
+                        .onDisappear {
+                            #if DEBUG && targetEnvironment(simulator)
+                            windDownCurtainMounted=false
                             #endif
                         }
                 }
             }
             .animation(elaborate ? .easeInOut(duration:0.8):nil,value:curtainVisible)
-            .onAppear {
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--preview-wind-down"),!windDownPreview {
-                    windDownPreview=true
-                    Task { @MainActor in
-                        try? await Task.sleep(for:.seconds(2))
-                        guard !Task.isCancelled else {return}
-                        blankOnComplete=true
-                        sound.previewWindDown(scene:scene)
-                    }
-                }
-                #endif
-            }
+            #if DEBUG && targetEnvironment(simulator)
+            .task {await runWindDownCapture()}
+            #endif
             .sheet(isPresented:$presetLibrary) {
                 ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.sleep)
             }
@@ -336,6 +408,61 @@ struct SleepImmersiveView:View {
                 Button("好",role:.cancel) {sound.errorMessage=nil}
             } message: {Text(sound.errorMessage ?? "")}
     }
+    #if DEBUG && targetEnvironment(simulator)
+    /// The fixture changes only when the host confirms a verified capture.
+    /// Time and audio still finish naturally on the existing SleepTimer.
+    @MainActor private func runWindDownCapture() async {
+        guard ProcessInfo.processInfo.arguments.contains("--preview-wind-down"),
+              let bridge=WindDownCaptureBridge() else {return}
+        let log=Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke")
+        guard bridge.publish("ready"),
+              await bridge.wait(seconds:90,condition:{bridge.received("start")}) else {
+            bridge.fail("harness start missing");return
+        }
+        blankOnComplete=true
+        guard let deadline=sound.previewWindDown(scene:scene),
+              await bridge.wait(seconds:15,condition:{
+                  windDownActiveReadoutMounted && sound.previewWindDownActive(deadline:deadline)
+              }),
+              bridge.publish("active-ready"),
+              await bridge.wait(seconds:65,condition:{bridge.received("active-ack")}),
+              windDownActiveReadoutMounted,sound.previewWindDownActive(deadline:deadline),!curtainVisible else {
+            bridge.fail("active capture not acknowledged before real deadline");return
+        }
+        log.notice("active screenshot acknowledged while both players and original deadline active")
+        guard bridge.publish("active-accepted"),
+              await bridge.wait(seconds:90,condition:{
+                  curtainVisible && windDownCurtainMounted && sound.previewWindDownCompleted(deadline:deadline)
+              }),
+              bridge.publish("curtain-ready") else {
+            bridge.fail("real deadline or curtain state missing");return
+        }
+        guard await bridge.wait(seconds:120,condition:{bridge.received("curtain-ack")}),
+              curtainVisible,windDownCurtainMounted,sound.previewWindDownCompleted(deadline:deadline) else {
+            // A bounded failed fixture can still be dismissed, never accepted.
+            bridge.fail("curtain capture not acknowledged in real completed state")
+            if curtainVisible {sound.dismissSleepCurtain()}
+            return
+        }
+        log.notice("curtain screenshot acknowledged while original deadline completed")
+        sound.dismissSleepCurtain()
+        guard await bridge.wait(seconds:30,condition:{
+            !curtainVisible && !windDownCurtainMounted && sound.dismissedSleepCurtainAt == deadline
+                && sound.previewWindDownCompleted(deadline:deadline)
+        }),bridge.publish("dismissed-ready") else {
+            bridge.fail("real curtain dismissal missing");return
+        }
+        log.notice("sleep curtain dismissed")
+        guard await bridge.wait(seconds:120,condition:{bridge.received("dismissed-ack")}),
+              !curtainVisible,sound.dismissedSleepCurtainAt == deadline,
+              sound.previewWindDownCompleted(deadline:deadline) else {
+            bridge.fail("restored screen capture not acknowledged");return
+        }
+        log.notice("dismissed screenshot acknowledged with completed timer and stopped players")
+        _ = bridge.publish("complete")
+    }
+    #endif
+
     private var sleepToolbar:some View {
         WindowlineImmersiveToolbar {
             Button {dismiss()} label: {
@@ -389,14 +516,14 @@ struct SleepImmersiveView:View {
     }
 
     @ViewBuilder private func sleepContent(size:CGSize,wideAndShort:Bool)->some View {
-        if wideAndShort && chrome {
+        if wideAndShort && chrome && !dynamicType.isAccessibilitySize {
             HStack(spacing:12) {
                 sleepReadout(diameter:min(248,size.height*0.52,size.width*0.48))
                     .frame(maxWidth:.infinity)
                 sleepDock(maxHeight:size.height*0.67).frame(width:min(400,size.width*0.54))
             }
         } else if chrome {
-            let diameter=min(308,size.width*0.79,size.height*0.40)
+            let diameter=dynamicType.isAccessibilitySize ? min(308,size.width*0.79):min(308,size.width*0.79,size.height*0.40)
             ViewThatFits(in:.vertical) {
                 VStack(spacing:8) {
                     sleepReadout(diameter:diameter)
@@ -409,6 +536,10 @@ struct SleepImmersiveView:View {
                     }.frame(maxWidth:.infinity)
                 }.scrollIndicators(.hidden)
             }
+        } else if dynamicType.isAccessibilitySize {
+            ScrollView {
+                sleepReadout(diameter:min(364,size.width*0.84))
+            }.scrollIndicators(.hidden)
         } else {
             sleepReadout(diameter:min(364,size.width*0.84,size.height*0.64))
         }

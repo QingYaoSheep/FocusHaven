@@ -25,6 +25,22 @@ final class TimerNotificationWorker: @unchecked Sendable {
     private let remove: @Sendable () -> Void
     private let add: Add
 
+    // Queue-confined transport state, not a second timer. A previous process
+    // may have left the fixed identifier pending until the first reconciliation.
+    private enum Command: Sendable {
+        case cancel(Int)
+        case schedule(TimerNotificationIntent, @Sendable (TimerNotificationResult) -> Void)
+        var generation: Int {
+            switch self {
+            case .cancel(let generation): return generation
+            case .schedule(let intent, _): return intent.generation
+            }
+        }
+    }
+    private var pending: Command?
+    private var inFlightGeneration: Int?
+    private var mayHavePendingAlert = true
+
     init(now: @escaping @Sendable () -> Date = { Date.now },
          remove: @escaping @Sendable () -> Void, add: @escaping Add) {
         self.now = now; self.remove = remove; self.add = add
@@ -45,29 +61,61 @@ final class TimerNotificationWorker: @unchecked Sendable {
     }
 
     func cancel(generation: Int) {
-        publish(generation)
-        perform { [self] in
-            guard isLatest(generation) else { return }
-            remove()
-        }
+        submit(.cancel(generation))
     }
 
     func schedule(_ intent: TimerNotificationIntent,
                   completion: @escaping @Sendable (TimerNotificationResult) -> Void) {
-        publish(intent.generation)
+        submit(.schedule(intent, completion))
+    }
+
+    private func submit(_ command: Command) {
+        publish(command.generation)
         perform { [self] in
-            guard isLatest(intent.generation) else { return }
-            // Clear a previous reminder before replacement, even if its
-            // cancellation was coalesced. A failed add must not retain it.
-            // The center processes calls in issuance order on this worker.
-            remove()
-            guard isLatest(intent.generation) else { return }
-            guard let seconds = intent.seconds(at: now()) else {
-                completion(.expired)
-                return
+            guard isLatest(command.generation) else { return }
+            pending = command
+            if inFlightGeneration != nil {
+                // Stop a possibly pending old alert now. Its add callback may
+                // still arrive later; that callback will require a second clear
+                // before issuing the latest replacement, never afterward.
+                clearIfNeeded()
+            } else {
+                drain()
             }
-            add(intent.title, seconds) { error in
-                completion(error.map(TimerNotificationResult.failed) ?? .scheduled)
+        }
+    }
+
+    private func clearIfNeeded() {
+        guard mayHavePendingAlert else { return }
+        remove()
+        mayHavePendingAlert = false
+    }
+
+    private func drain() {
+        guard inFlightGeneration == nil, let command = pending else { return }
+        pending = nil
+        guard isLatest(command.generation) else { return }
+        clearIfNeeded()
+        guard isLatest(command.generation) else { return }
+        guard case .schedule(let intent, let completion) = command else { return }
+        // A delayed previous add or removal must never extend a real session.
+        guard let seconds = intent.seconds(at: now()) else {
+            completion(.expired)
+            return
+        }
+        inFlightGeneration = intent.generation
+        mayHavePendingAlert = true
+        add(intent.title, seconds) { [self] error in
+            perform { [self] in
+                guard inFlightGeneration == intent.generation else { return }
+                inFlightGeneration = nil
+                // An add could have become pending after the early removal.
+                // Even a failure is treated conservatively until cleared.
+                mayHavePendingAlert = true
+                if isLatest(intent.generation) {
+                    completion(error.map(TimerNotificationResult.failed) ?? .scheduled)
+                }
+                drain()
             }
         }
     }

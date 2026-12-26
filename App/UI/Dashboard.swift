@@ -436,15 +436,25 @@ struct Dashboard: View {
     }
 
     private var utilityClock:some View {
-        TimelineView(.periodic(from:.now,by:1)) {time in
-            let label = workspace == .focus
-                ? WindowlineFocusReadout.label(store.session.displaySeconds(at:time.date))
-                : SleepRoutine.label(seconds:sound.sleepTimer.isActive
-                    ? sound.sleepTimer.remaining(at:time.date)
-                    : sound.sleepCompletedAt != nil ? 0:Double(SleepRoutine.clampedMinutes(sleepMinutes)*60))
-            Text(label).font(.title3.monospacedDigit().weight(.medium))
-                .foregroundStyle(scene.accent).accessibilityLabel("计时器").accessibilityValue(label)
+        let running=workspace == .focus ? store.session.isRunning:sound.sleepTimer.isActive
+        return Group {
+            if running && scenePhase == .active {
+                TimelineView(.periodic(from:.now,by:1)) {time in utilityClockLabel(at:time.date)}
+            } else {
+                utilityClockLabel(at:.now)
+            }
         }
+    }
+
+    private func utilityClockLabel(at now:Date)->some View {
+        let sleepSeconds = sound.sleepTimer.isActive ? sound.sleepTimer.remaining(at:now)
+            : sound.sleepCompletedAt != nil ? 0:Double(SleepRoutine.clampedMinutes(sleepMinutes)*60)
+        let seconds = workspace == .focus ? store.session.displaySeconds(at:now):SleepRoutine.displaySeconds(sleepSeconds)
+        let label=WindowlineFocusReadout.label(seconds)
+        return Text(label).font(.title3.monospacedDigit().weight(.medium))
+            .foregroundStyle(scene.accent)
+            .accessibilityLabel(workspace == .sleep ? "助眠计时器":(store.session.mode == .stopwatch ? "已计时":"剩余时间"))
+            .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
     }
 
     private func focusHero(wide:Bool) -> some View {
