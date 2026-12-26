@@ -94,6 +94,8 @@ enum RainVideoStorage {
               let expected=presentation.frame(width:Double(box.width),height:Double(box.height),
                                                   sourceWidth:Double(media.width),sourceHeight:Double(media.height)) else {return false}
         let tolerance:CGFloat=2.5
+        let expectedWidth: CGFloat = CGFloat(expected.width)
+        let expectedHeight: CGFloat = CGFloat(expected.height)
         let log=Logger(subsystem:"com.focushaven.study",category:"LocalMovieSmoke")
         if presentation.wantsCabin {
             guard let expectedAperture,let firstViewport,
@@ -103,7 +105,7 @@ enum RainVideoStorage {
         } else if expectedAperture != nil {return false}
         if presentation.fitsOriginal {
             guard layer.videoGravity == .resizeAspect,
-                  abs(actual.width-expected.width)<=tolerance,abs(actual.height-expected.height)<=tolerance,
+                  abs(actual.width-expectedWidth)<=tolerance,abs(actual.height-expectedHeight)<=tolerance,
                   abs(actual.midX-box.midX)<=tolerance,abs(actual.midY-box.midY)<=tolerance,
                   box.insetBy(dx:-tolerance,dy:-tolerance).contains(actual),
                   box.height-actual.height>30 else {return false}
@@ -127,7 +129,7 @@ enum RainVideoStorage {
             // rect while others report the overflowing image rect. Both must
             // cover the real viewport and use actual aspect-fill gravity.
             guard layer.videoGravity == .resizeAspectFill,firstPlayer === player,firstLayer === layer,
-                  expected.width>box.width+30,
+                  expectedWidth>box.width+30,
                   actual.width>=box.width-tolerance,actual.height>=box.height-tolerance,
                   abs(actual.midX-box.midX)<=tolerance,abs(actual.midY-box.midY)<=tolerance else {return false}
             if presentation.wantsCabin {

@@ -329,9 +329,9 @@ import Foundation
         assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:true,localFileExists:true,onlineVideo:true,presentation:.cabinComplete),false,"official online player not framed")
         assertEqual(TrainJourneyPolicy.framesLocalRain(enabled:true,quiet:false,sceneKey:"snow",localVideo:true,localFileExists:true,onlineVideo:false,presentation:.cabinComplete),false,"not another selected environment")
         let complete=LocalMoviePresentation.complete.frame(width:400,height:800,sourceWidth:1920,sourceHeight:1080)!
-        assertEqual(complete,CGRect(x:0,y:287.5,width:400,height:225),"landscape original retained in tall viewport")
+        assertEqual(complete,LocalMovieFrame(x:0,y:287.5,width:400,height:225),"landscape original retained in tall viewport")
         let reverse=LocalMoviePresentation.complete.frame(width:800,height:400,sourceWidth:1080,sourceHeight:1920)!
-        assertEqual(reverse,CGRect(x:287.5,y:0,width:225,height:400),"portrait original retained in wide viewport")
+        assertEqual(reverse,LocalMovieFrame(x:287.5,y:0,width:225,height:400),"portrait original retained in wide viewport")
         let filled=LocalMoviePresentation.fill.frame(width:400,height:800,sourceWidth:1920,sourceHeight:1080)!
         assertEqual(abs(filled.width/filled.height-1920.0/1080.0)<0.0001,true,"explicit fill is never stretched")
         assertEqual(filled.width>400 && abs(filled.midX-200)<0.0001,true,"explicit fill crops equally around center")

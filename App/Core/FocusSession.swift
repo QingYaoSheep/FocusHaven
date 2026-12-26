@@ -638,6 +638,16 @@ enum WindowlineLayoutPolicy {
     }
 }
 
+/// Pure expected media geometry, independent of an SDK rectangle overlay.
+/// The UI probe converts only measured comparisons to native CGFloat.
+struct LocalMovieFrame: Equatable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    var midX: Double { x + width / 2.0 }
+}
+
 /// User-imported visual-only footage preserves its entire source by default.
 enum LocalMoviePresentation:String,CaseIterable,Identifiable {
     case complete,fill,cabinComplete,cabinFill
@@ -657,7 +667,7 @@ enum LocalMoviePresentation:String,CaseIterable,Identifiable {
     }
     /// Expected centered native media rect. Fit retains the full source;
     /// fill may extend beyond the viewport. Never stretch either axis.
-    func frame(width:Double,height:Double,sourceWidth:Double,sourceHeight:Double)->CGRect? {
+    func frame(width:Double,height:Double,sourceWidth:Double,sourceHeight:Double)->LocalMovieFrame? {
         guard width.isFinite,height.isFinite,sourceWidth.isFinite,sourceHeight.isFinite,
               width>0,height>0,sourceWidth>0,sourceHeight>0 else {return nil}
         let horizontalScale: Double = width / sourceWidth
@@ -668,11 +678,7 @@ enum LocalMoviePresentation:String,CaseIterable,Identifiable {
         guard w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
         let originX: Double = (width - w) / 2.0
         let originY: Double = (height - h) / 2.0
-        let x: CGFloat = CGFloat(originX)
-        let y: CGFloat = CGFloat(originY)
-        let renderedWidth: CGFloat = CGFloat(w)
-        let renderedHeight: CGFloat = CGFloat(h)
-        return CGRect(x: x, y: y, width: renderedWidth, height: renderedHeight)
+        return LocalMovieFrame(x: originX, y: originY, width: w, height: h)
     }
 }
 

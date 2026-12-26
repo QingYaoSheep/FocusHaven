@@ -1,8 +1,12 @@
 # Changelog
 
+## 0.73.2 — 2026-12-27（纯几何值类型编译修复）
+
+- v0.73.1（build 57，run 51974207420，Release job 160695755810）拆分类型检查后，实际 Core 编译在 App/Core/FocusSession.swift:675 进一步报告 CGRect 初始化器不接受参数，仍未产生 Release、IPA 或模拟器验收。v0.73.2（build 58）将纯预期等比几何改为自有 Double 值类型，仅在真正 AVPlayerLayer 比较时转换 CGFloat；四个几何值、真实原生层测量、同一播放器/层身份、全部原门禁与资源不变。真实 Xcode/Core、IPA 与双设备仍待本次验收。
+
 ## 0.73.1 — 2026-12-27（真实构建编译修复）
 
-- v0.73.0（build 56，run 51973330234，Release job 160692994173）实际进入 Xcode 27.1，Core Swift 编译在 App/Core/FocusSession.swift:667 的 CGRect 组合表达式触发类型检查超时，未完成 Release、IPA 或模拟器验收；模拟器未执行。v0.73.1（build 57）仅将原等比几何计算拆为显式 Double 与 CGFloat 独立步骤，公式、状态、资源与所有验收门禁不变；真实编译与双设备仍待本次验收。
+- v0.73.0（build 56，run 51973330234，Release job 160692994173）实际进入 Xcode 27.1，Core Swift 编译在 App/Core/FocusSession.swift:667 的 CGRect 组合表达式触发类型检查超时，未完成 Release、IPA 或模拟器验收；模拟器未执行。v0.73.1（build 57，run 51974207420，Release job 160695755810）拆分类型检查后，实际 Core 编译在 App/Core/FocusSession.swift:675 进一步报告 CGRect 初始化器不接受参数，仍未产生 Release、IPA 或模拟器验收。v0.73.2（build 58）将纯预期等比几何改为自有 Double 值类型，仅在真正 AVPlayerLayer 比较时转换 CGFloat；四个几何值、真实原生层测量、同一播放器/层身份、全部原门禁与资源不变。真实 Xcode/Core、IPA 与双设备仍待本次验收。
 
 ## 0.73.0 — 2026-12-27（自己的窗外，明确的时刻；合并 v0.70–v0.73）
 
@@ -11,7 +15,7 @@
 - v0.72：既有助眠夜旅与音景菜单原生日历+时间picker，只在有效1–180分钟内明确开始并安装原单一绝对截止；非未来或旧revision、活动会话不能重置，跨午夜明确日期不自动顺延。慢速播放准备尊重原真实截止，原音频/渐弱/自动静听/取消/立即停声及专注、MusicKit 独立保持。无系统闹钟、持久新键或后台时钟。
 - v0.73：同一多站准备页明确计划学习/停靠/合计及参考出发时刻、每段立即手动续程才可能最早预计抵达；跨日、暂停等待则更晚，不虚构实际未来截止，不新增永久界面、计时或记录。
 - 本批真实局部验收安排：同一 iPhone 实际本地导入用已有许可静音雨林源，原全景fit/fill/fit与实际列车窗洞fit/fill/fit必须同一实际AVPlayer和layer、native videoRect/viewport，先前原图经随机 token/PID确认才进入第二原图，严格保留全部旧检查；原夜旅真 case 添加实际具体 cutoff 与拒绝过期/旧/active草稿，同时保原真实两播放器、五实际边界及取消/停止握手。
-- v0.69.0（build 55，run 51968701859）首个 GitHub Actions Release job 160678372371 从 queued 直接 canceled；原授权免费 Actions 同一提交重试 build job 160684992046 也从 queued 直接 canceled，模拟器 job 160690596363 skipped。两次均未实际进入 Xcode，无 v0.69 IPA、验证日志或新车厢原图，不是已证实代码错误，也没有实际新编译成功。停止重复重试，后续 v0.73 合批包含全部 v0.69–v0.73 源码；最后可验证交付仍为 v0.65。 本批 build 56，15个修改 Swift 文件语法、shell、39图片验证器固定用例、4宿主命令固定测试已实际通过；v0.73.0（build 56，run 51973330234，Release job 160692994173）实际进入 Xcode 27.1，Core Swift 编译在 App/Core/FocusSession.swift:667 的 CGRect 组合表达式触发类型检查超时，未完成 Release、IPA 或模拟器验收；模拟器未执行。v0.73.1（build 57）仅将原等比几何计算拆为显式 Double 与 CGFloat 独立步骤，公式、状态、资源与所有验收门禁不变；真实编译与双设备仍待本次验收。 45资源与原源文件名册不变，无新增素材或真机硬件结论。
+- v0.69.0（build 55，run 51968701859）首个 GitHub Actions Release job 160678372371 从 queued 直接 canceled；原授权免费 Actions 同一提交重试 build job 160684992046 也从 queued 直接 canceled，模拟器 job 160690596363 skipped。两次均未实际进入 Xcode，无 v0.69 IPA、验证日志或新车厢原图，不是已证实代码错误，也没有实际新编译成功。停止重复重试，后续 v0.73 合批包含全部 v0.69–v0.73 源码；最后可验证交付仍为 v0.65。 本批 build 56，15个修改 Swift 文件语法、shell、39图片验证器固定用例、4宿主命令固定测试已实际通过；v0.73.0（build 56，run 51973330234，Release job 160692994173）实际进入 Xcode 27.1，Core Swift 编译在 App/Core/FocusSession.swift:667 的 CGRect 组合表达式触发类型检查超时，未完成 Release、IPA 或模拟器验收；模拟器未执行。v0.73.1（build 57，run 51974207420，Release job 160695755810）拆分类型检查后，实际 Core 编译在 App/Core/FocusSession.swift:675 进一步报告 CGRect 初始化器不接受参数，仍未产生 Release、IPA 或模拟器验收。v0.73.2（build 58）将纯预期等比几何改为自有 Double 值类型，仅在真正 AVPlayerLayer 比较时转换 CGFloat；四个几何值、真实原生层测量、同一播放器/层身份、全部原门禁与资源不变。真实 Xcode/Core、IPA 与双设备仍待本次验收。 45资源与原源文件名册不变，无新增素材或真机硬件结论。
 
 ## 0.69.0 — 2026-12-26（列车质感与诚实收工，合并 v0.66–v0.69）
 
