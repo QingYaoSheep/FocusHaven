@@ -39,12 +39,37 @@ jobs:
           path: build/FocusHaven-unsigned.ipa
           if-no-files-found: error
 
+  # Independent device jobs: a slow launch on one cannot cancel or hide
+  # the results from the other. Release/core must succeed before simulator QA.
+  simulator:
+    needs: build
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[preview]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPhone, iPad]
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore verified offline audio assets
+        uses: actions/cache@v4
+        with:
+          path: App/Resources/*.m4a
+          key: focushaven-alac-v1-${{ hashFiles('Scripts/generate_audio_assets.py', 'App/Resources/AUDIO_CREDITS.txt') }}
+      - name: Generate verified local assets
+        run: |
+          python -m pip install -r Scripts/requirements-assets.txt
+          command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || brew install ffmpeg
+          python Scripts/generate_assets.py
       - name: iOS 27 simulator smoke and real screenshots
-        if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[preview]') }}
         id: simulator
-        # A combined two-device suite must not silently turn a timeout into success.
-        timeout-minutes: 28
+        timeout-minutes: 32
         env:
+          FOCUSHAVEN_DEVICE_FAMILY: ${{ matrix.family }}
           FOCUSHAVEN_BATCH_SMOKE: ${{ contains(github.event.head_commit.message, '[batch-smoke]') }}
           FOCUSHAVEN_COMPLETION_SMOKE: ${{ contains(github.event.head_commit.message, '[completion]') }}
           FOCUSHAVEN_GALLERY_SMOKE: ${{ contains(github.event.head_commit.message, '[gallery]') }}
@@ -66,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ always() && steps.simulator.outcome != 'skipped' }}
         with:
-          name: FocusHaven-simulator-previews
+          name: FocusHaven-simulator-previews-${{ matrix.family }}
           path: build/simulator-shots/
           # PNG and MP4 are already compressed; avoid additional runner CPU.
           compression-level: 0

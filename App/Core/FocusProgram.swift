@@ -22,7 +22,10 @@ enum FocusProgram:String,CaseIterable,Identifiable,Codable {
     var shortRest:Int {self == .deep ? 10:5}
     var mode:TimerMode {self == .classic || self == .deep ? .pomodoro:.countdown}
     func requiresConfirmation(_ session:FocusSession,at now:Date = .now)->Bool {
-        !session.isRunning && !session.finishedCountdown && session.elapsedAt(now)>0
+        if let route = session.activeRoute, !(session.finishedCountdown && route.isLast) {
+            return !session.isRunning
+        }
+        return !session.isRunning && !session.finishedCountdown && session.elapsedAt(now)>0
     }
     /// Running focus is never replaced. The caller must confirm any paused
     /// progress before invoking this method. Preserve history, attribution and
@@ -50,6 +53,153 @@ enum FocusProgram:String,CaseIterable,Identifiable,Codable {
     }
 }
 
+/// A reusable, local departure ticket. Saving a ticket never starts time or sound.
+struct FocusTicket: Codable, Equatable, Identifiable {
+    static let maximumCount = 6
+    let id: UUID
+    let title: String
+    let minutes: Int
+    let goal: String
+
+    init?(id: UUID = UUID(), title: String, minutes: Int, goal: String) {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, (1...240).contains(minutes) else { return nil }
+        self.id = id
+        self.title = String(name.prefix(24))
+        self.minutes = minutes
+        self.goal = FocusProgram.cleanedIntention(goal) ?? ""
+    }
+
+    var normalized: FocusTicket? {
+        FocusTicket(id: id, title: title, minutes: minutes, goal: goal)
+    }
+
+    /// Decode older/corrupt local records defensively, retaining at most six
+    /// distinct valid tickets in the original order.
+    static func cleaned(_ tickets: [FocusTicket]) -> [FocusTicket] {
+        var seen = Set<UUID>()
+        return Array(tickets.compactMap { $0.normalized }
+            .filter { seen.insert($0.id).inserted }.prefix(maximumCount))
+    }
+
+    static func upsert(_ ticket: FocusTicket, into tickets: inout [FocusTicket]) -> Bool {
+        guard let valid = ticket.normalized else { return false }
+        if let index = tickets.firstIndex(where: { $0.id == valid.id }) {
+            tickets[index] = valid
+        } else {
+            guard tickets.count < maximumCount else { return false }
+            tickets.append(valid)
+        }
+        return true
+    }
+
+    /// One ticket represents one finite countdown, not an independent clock.
+    /// Existing task selection and past records stay on the same FocusSession.
+    @discardableResult func start(_ session: inout FocusSession, at now: Date) -> Bool {
+        guard let valid = normalized, !session.isRunning else { return false }
+        session.changeMode(.countdown, at: now)
+        session.configure(focus: session.focusMinutes, rest: session.breakMinutes,
+                          countdown: valid.minutes, at: now)
+        session.start(at: now)
+        return true
+    }
+}
+
+/// A finite itinerary, not a second timer. Each study station is followed by
+/// an optional timed stop, except the final destination.
+struct FocusRoutePlan: Codable, Equatable {
+    let goal: String
+    let studyMinutes: [Int]
+    let stopMinutes: Int
+
+    init?(goal: String, studyMinutes: [Int], stopMinutes: Int) {
+        guard (2...4).contains(studyMinutes.count),
+              studyMinutes.allSatisfy({ (1...180).contains($0) }),
+              (0...30).contains(stopMinutes) else { return nil }
+        self.goal = FocusProgram.cleanedIntention(goal) ?? ""
+        self.studyMinutes = studyMinutes
+        self.stopMinutes = stopMinutes
+    }
+
+    var isValid: Bool {
+        guard let checked = FocusRoutePlan(goal: goal, studyMinutes: studyMinutes, stopMinutes: stopMinutes) else { return false }
+        return checked == self
+    }
+
+    struct Segment: Equatable {
+        let station: Int
+        let minutes: Int
+        let isStop: Bool
+    }
+
+    var segments: [Segment] {
+        // Decoded external data is validated before being used.
+        guard (2...4).contains(studyMinutes.count),
+              studyMinutes.allSatisfy({ (1...180).contains($0) }),
+              (0...30).contains(stopMinutes) else { return [] }
+        return studyMinutes.enumerated().flatMap { index, minutes -> [Segment] in
+            let study = Segment(station: index + 1, minutes: minutes, isStop: false)
+            if index < studyMinutes.count - 1, stopMinutes > 0 {
+                return [study, Segment(station: index + 1, minutes: stopMinutes, isStop: true)]
+            }
+            return [study]
+        }
+    }
+
+    var totalMinutes: Int { segments.reduce(0) { $0 + $1.minutes } }
+    /// Actual chronological positions of the study-station ends, including
+    /// the time allocated to earlier stopovers.
+    var checkpointPositions: [Double] {
+        guard totalMinutes > 0 else { return [0,1] }
+        var result: [Double] = [0]
+        var elapsed = 0
+        for segment in segments {
+            elapsed += segment.minutes
+            if !segment.isStop { result.append(Double(elapsed) / Double(totalMinutes)) }
+        }
+        return result
+    }
+
+}
+
+struct FocusRouteState: Codable, Equatable {
+    let plan: FocusRoutePlan
+    private(set) var segmentIndex = 0
+
+    init(plan: FocusRoutePlan) { self.plan = plan }
+
+    var current: FocusRoutePlan.Segment? {
+        let segments = plan.segments
+        guard segments.indices.contains(segmentIndex) else { return nil }
+        return segments[segmentIndex]
+    }
+    var next: FocusRoutePlan.Segment? {
+        let segments = plan.segments
+        guard segmentIndex >= 0, segmentIndex < segments.count - 1 else { return nil }
+        return segments[segmentIndex + 1]
+    }
+    var isValid: Bool { plan.isValid && current != nil }
+    var isLast: Bool { current != nil && next == nil }
+    var stationLabel: String {
+        guard let current else { return "" }
+        return current.isStop ? "第 \(current.station) 站 · 中途停靠" :
+            "第 \(current.station) / \(plan.studyMinutes.count) 站"
+    }
+    var nextLabel: String {
+        guard let next else { return "再次出发" }
+        return next.isStop ? "开始停靠" : "驶向下一站"
+    }
+    mutating func advanceOrRestart() {
+        if next != nil { segmentIndex += 1 } else { segmentIndex = 0 }
+    }
+    func progress(elapsed: TimeInterval) -> Double {
+        let parts = plan.segments
+        guard let current, parts.indices.contains(segmentIndex), plan.totalMinutes > 0 else { return 0 }
+        let completed = parts.prefix(segmentIndex).reduce(0) { $0 + $1.minutes * 60 }
+        return min(1, (Double(completed) + min(max(0, elapsed), Double(current.minutes * 60))) / Double(plan.totalMinutes * 60))
+    }
+}
+
 /// Read-only projection: the trip is the existing timer, not a second clock.
 struct FocusJourney: Equatable {
     enum Stage: String, Equatable {
@@ -64,9 +214,20 @@ struct FocusJourney: Equatable {
     let destination: String
     let progress: Double?
     let remainingSeconds: Int?
+    let checkpointPositions: [Double]
     init(session: FocusSession, intention: String?, taskTitle: String?, at now: Date) {
+        checkpointPositions = session.activeRoute?.plan.checkpointPositions ?? [0,0.5,1]
         let goal = [intention,taskTitle].compactMap { $0.flatMap(FocusProgram.cleanedIntention) }.first
-        if session.mode == .stopwatch {
+        if let route = session.activeRoute, let current = route.current, route.isValid {
+            progress = route.progress(elapsed: session.elapsedAt(now))
+            remainingSeconds = session.displaySeconds(at: now)
+            destination = FocusProgram.cleanedIntention(route.plan.goal) ?? goal ?? "完成本次旅途"
+            if session.finishedCountdown && route.isLast { stage = .arrived }
+            else if current.isStop || session.finishedCountdown { stage = .stopover }
+            else if session.isRunning { stage = .traveling }
+            else if session.elapsedAt(now) > 0 { stage = .paused }
+            else { stage = .ready }
+        } else if session.mode == .stopwatch {
             stage = session.isRunning || session.elapsedAt(now) == 0 ? .free : .paused
             destination = goal ?? "随心专注"
             progress = nil
@@ -84,6 +245,27 @@ struct FocusJourney: Equatable {
                 else if session.elapsedAt(now) > 0 { stage = .paused }
                 else { stage = .ready }
             }
+        }
+    }
+}
+
+/// System shortcuts contain only generic actions, never a student's goal.
+enum FocusShortcutAction: Equatable { case plan, startClassic, showJourney }
+enum FocusShortcutDecision: Equatable { case plan, startClassic, keepCurrent }
+
+struct FocusShortcutRequest: Identifiable, Equatable {
+    let id = UUID()
+    let action: FocusShortcutAction
+    let issuedAt: Date
+
+    func decision(for session: FocusSession, now: Date) -> FocusShortcutDecision? {
+        // A delayed launch or clock jump must not trigger a stale departure.
+        guard (0...120).contains(now.timeIntervalSince(issuedAt)) else { return nil }
+        let unfinished = session.isRunning || FocusProgram.classic.requiresConfirmation(session,at:now)
+        switch action {
+        case .plan: return .plan
+        case .showJourney: return unfinished ? .keepCurrent : .plan
+        case .startClassic: return unfinished ? .keepCurrent : .startClassic
         }
     }
 }

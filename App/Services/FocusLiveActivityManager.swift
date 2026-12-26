@@ -19,7 +19,8 @@ import UIKit
         supported = ActivityAuthorizationInfo().areActivitiesEnabled
         let activeOrPaused = session.isRunning || (session.elapsedAt(now) > 0 && !session.finishedCountdown)
         let state: FocusActivityAttributes.ContentState? = activeOrPaused ? .init(
-            phaseTitle: session.mode == .pomodoro ? session.phase.title : session.mode.title,
+            phaseTitle: session.activeRoute != nil ? (session.isStudyPhase ? "专注旅途" : "中途停靠") :
+                (session.mode == .pomodoro ? session.phase.title : session.mode.title),
             rangeStart: session.deadline.map { $0.addingTimeInterval(-session.duration) },
             deadline: session.deadline,
             countUpOrigin: session.mode == .stopwatch && session.isRunning ? now.addingTimeInterval(-session.elapsedAt(now)) : nil,

@@ -348,7 +348,7 @@ struct ImmersiveView: View {
     }
 
     private func timerFace(maxFont:CGFloat) -> some View {
-        let style=quiet ? ImmersiveDialStyle.journey:dialStyle
+        let style=(quiet || store.session.activeRoute != nil) ? ImmersiveDialStyle.journey:dialStyle
         return TimelineView(.animation(minimumInterval:quiet ? 1:(style == .journey ? 0.5:(elaborateMotion ? 1.0/30.0 : 0.20)),paused:!store.session.isRunning || scenePhase != .active)) { timeline in
             let seconds=store.session.displaySeconds(at:timeline.date)
             let orbit=showChrome && !quiet && style == .orbit
@@ -369,6 +369,10 @@ struct ImmersiveView: View {
                 Text(style == .journey ? "静 屿 旅 途" : (store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻":store.session.phase.title):store.session.mode.title))
                     .font(.system(.headline,design:.rounded).weight(.semibold)).tracking(2.6).foregroundStyle(.white)
                     .shadow(color:.black.opacity(0.8),radius:4)
+                if let route = store.session.activeRoute {
+                    Text(route.stationLabel).font(.caption.weight(.medium))
+                        .foregroundStyle(scene.accent)
+                }
                 Text(format(seconds))
                     .font(.system(size:max(35,orbit ? min(maxFont,diameter*0.32):maxFont),weight:.light,design:.rounded))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.50)
@@ -424,12 +428,17 @@ struct ImmersiveView: View {
                 Button {
                     withAnimation(elaborateMotion ? .spring(response:0.28,dampingFraction:1.0) : nil) {store.toggleTimer()}
                 } label: {
-                    PolishedTimerButtonLabel(running:store.session.isRunning,elaborate:elaborateMotion)
-                        .font(.headline).frame(maxWidth:168).frame(height:44)
+                    Group {
+                        if let action = store.session.routeActionTitle {
+                            Label(action, systemImage: "tram.fill")
+                        } else {
+                            PolishedTimerButtonLabel(running:store.session.isRunning,elaborate:elaborateMotion)
+                        }
+                    }.font(.headline).frame(maxWidth:168).frame(height:44)
                 }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                 Button {store.resetTimer()} label: {
                     Image(systemName:"arrow.counterclockwise").frame(width:44,height:44)
-                }.buttonStyle(.glass).accessibilityLabel("重置计时")
+                }.buttonStyle(.glass).accessibilityLabel(store.session.activeRoute != nil ? "结束当前旅途" : "重置计时")
                 if store.session.mode == .pomodoro && store.session.phase != .focus {
                     Button {store.skipRest()} label: {
                         Image(systemName:"forward.end.fill").frame(width:44,height:44)

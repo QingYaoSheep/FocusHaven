@@ -76,6 +76,10 @@ struct FocusSession: Codable, Equatable {
     private(set) var selectedTaskID: UUID?
     private(set) var pomodoroRules: PomodoroRules?
     private(set) var cycleCompletions: Int?
+    // Optional persisted state preserves older JSON sessions and keeps the
+    // route and current deadline in the same atomic encoded snapshot.
+    private(set) var activeRoute: FocusRouteState?
+
 
     var rules: PomodoroRules { pomodoroRules ?? PomodoroRules() }
     var cycleProgress: Int { phase == .longRest ? rules.roundsPerLongBreak : min(cycleCompletions ?? 0, rules.roundsPerLongBreak) }
@@ -84,9 +88,22 @@ struct FocusSession: Codable, Equatable {
         return startedAt.addingTimeInterval(max(0, duration - elapsed))
     }
 
-    var isStudyPhase: Bool { mode != .pomodoro || phase == .focus }
+    var isStudyPhase: Bool {
+        if let current = activeRoute?.current { return !current.isStop }
+        return mode != .pomodoro || phase == .focus
+    }
+    var routeActionTitle: String? {
+        guard let route = activeRoute, route.isValid, finishedCountdown else { return nil }
+        return route.nextLabel
+    }
 
     var isValidForBackup: Bool {
+        if let route = activeRoute {
+            guard route.isValid, mode == .countdown, let current = route.current,
+                  phase == .focus, countdownMinutes == current.minutes,
+                  elapsed <= Double(current.minutes * 60),
+                  !finishedCountdown || (startedAt == nil && elapsed == Double(current.minutes * 60)) else { return false }
+        }
         guard (1...180).contains(focusMinutes), (1...60).contains(breakMinutes), (1...240).contains(countdownMinutes),
               (1...120).contains(rules.longBreakMinutes), (2...12).contains(rules.roundsPerLongBreak),
               elapsed.isFinite, elapsed >= 0, elapsed <= 366 * 86400,
@@ -100,6 +117,25 @@ struct FocusSession: Codable, Equatable {
             $0.start.timeIntervalSinceReferenceDate.isFinite && $0.end.timeIntervalSinceReferenceDate.isFinite &&
             $0.end > $0.start && $0.end.timeIntervalSince($0.start) <= 366 * 86400
         } && (completedDates ?? []).allSatisfy { $0.timeIntervalSinceReferenceDate.isFinite }
+    }
+
+    /// Corrupted route metadata may not fabricate new study history or resume.
+    mutating func discardInvalidRoute() {
+        guard let route = activeRoute else { return }
+        guard route.isValid, mode == .countdown, phase == .focus,
+              let current = route.current, countdownMinutes == current.minutes,
+              elapsed.isFinite, elapsed >= 0, elapsed <= Double(current.minutes * 60),
+              (startedAt?.timeIntervalSinceReferenceDate.isFinite ?? true),
+              !finishedCountdown || (startedAt == nil && elapsed == Double(current.minutes * 60)) else {
+            activeRoute = nil
+            mode = .countdown
+            phase = .focus
+            countdownMinutes = min(240,max(1,countdownMinutes))
+            elapsed = 0
+            startedAt = nil
+            finishedCountdown = false
+            return
+        }
     }
 
     private func activeRecord(at now: Date) -> FocusRecord? {
@@ -227,7 +263,7 @@ struct FocusSession: Codable, Equatable {
         }
     }
     func acceptsPreset(_ minutes: Int) -> Bool {
-        !isRunning && (allowedPresetMinutes?.contains(minutes) ?? false) &&
+        activeRoute == nil && !isRunning && (allowedPresetMinutes?.contains(minutes) ?? false) &&
             Int(duration / 60) != minutes
     }
     var duration: TimeInterval {
@@ -253,9 +289,31 @@ struct FocusSession: Codable, Equatable {
         guard duration > 0 else { return 0 }
         return min(1, elapsedAt(now) / duration)
     }
+    /// Start a route only from an explicit departure. A stopped, unfinished
+    /// segment resumes as usual; a completed segment waits for another tap.
+    @discardableResult mutating func startRoute(_ plan: FocusRoutePlan, at now: Date) -> Bool {
+        guard !isRunning, plan.isValid, let first = plan.segments.first else { return false }
+        reset(at: now)
+        mode = .countdown
+        phase = .focus
+        countdownMinutes = first.minutes
+        activeRoute = FocusRouteState(plan: plan)
+        start(at: now)
+        return true
+    }
     mutating func start(at now: Date) {
         guard !isRunning else { return }
-        if mode == .countdown && finishedCountdown { reset(at: now) }
+        if mode == .countdown && finishedCountdown {
+            if var route = activeRoute, route.isValid {
+                route.advanceOrRestart()
+                if let segment = route.current {
+                    activeRoute = route
+                    countdownMinutes = segment.minutes
+                    elapsed = 0
+                    finishedCountdown = false
+                } else { reset(at: now) }
+            } else { reset(at: now) }
+        }
         startedAt = now
     }
     mutating func pause(at now: Date) {
@@ -270,6 +328,7 @@ struct FocusSession: Codable, Equatable {
         elapsed = 0
         startedAt = nil
         finishedCountdown = false
+        activeRoute = nil
     }
     mutating func changeMode(_ newMode: TimerMode, at now: Date = .now) {
         guard newMode != mode else { return }

@@ -28,17 +28,36 @@ class ScreenshotGateTests(unittest.TestCase):
             ImageDraw.Draw(image).rectangle((450, 450, 550, 550), fill=(220, 100, 30))
         image.save(self.directory / name)
 
-    def batch(self):
-        for name in required_batch_shots():
+    def batch(self, family=None):
+        for name in required_batch_shots(family):
             self.fixture(name, patterned=not name.endswith("wind-down-curtain.png"))
 
-    def validate(self, *, batch=False):
+    def validate(self, *, batch=False, family=None):
         with redirect_stdout(StringIO()):
-            verify(self.directory, batch=batch)
+            verify(self.directory, batch=batch, family=family)
 
     def test_batch_contract(self):
         self.batch()
         self.validate(batch=True)
+
+    def test_iphone_matrix_contract(self):
+        self.batch("iPhone")
+        self.validate(batch=True, family="iPhone")
+
+    def test_ipad_matrix_contract(self):
+        self.batch("iPad")
+        self.validate(batch=True, family="iPad")
+
+    def test_wrong_family_rejected(self):
+        self.batch("iPhone")
+        with self.assertRaisesRegex(ValueError, "Unexpected device"):
+            self.validate(batch=True,family="iPad")
+
+    def test_missing_route_rejected(self):
+        self.batch("iPad")
+        (self.directory / "FocusHaven-iPad-multi-route.png").unlink()
+        with self.assertRaisesRegex(ValueError, "multi-route"):
+            self.validate(batch=True,family="iPad")
 
     def test_missing_ipad_fails(self):
         self.batch()

@@ -24,7 +24,7 @@ struct Dashboard: View {
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     @AppStorage("appearance.economyRendering") private var economyMotion = false
     @AppStorage("appearance.immersiveDial") private var focusDialKey=ImmersiveDialStyle.journey.rawValue
-    private var journeyDial:Bool { quietWindow || (ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey) == .journey }
+    private var journeyDial:Bool { quietWindow || store.session.activeRoute != nil || (ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey) == .journey }
     @State private var lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var dashboardRevealed = false
     @Namespace private var presetGlass
@@ -54,6 +54,9 @@ struct Dashboard: View {
     @State private var settings = false
     @State private var presetLibrary=false
     @State private var focusRoutine=false
+    @State private var shortcutBridge = FocusShortcutBridge.shared
+    @State private var shortcutNotice: String?
+
     @State private var enterFocusAfterRoutine=false
     @State private var customDurationPanel = false
     #if DEBUG
@@ -63,6 +66,9 @@ struct Dashboard: View {
     @State private var didPreparePresetPreview = false
     @State private var didPrepareFocusRoutinePreview = false
     @State private var didPrepareFocusRoutineRun = false
+    @State private var didPrepareFocusTicketPreview = false
+    @State private var didPrepareMultiRoutePreview = false
+    @State private var didPrepareShortcutPreview = false
     @State private var didPrepareQuietPreview = false
     #endif
     @State private var pendingCustomMinutes: Int?
@@ -214,6 +220,91 @@ struct Dashboard: View {
                     }
                 }
             }
+            if (ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket") ||
+                ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run")), !didPrepareFocusTicketPreview {
+                didPrepareFocusTicketPreview = true
+                workspaceKey = FocusWorkspaceMode.focus.rawValue
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    let log = Logger(subsystem: "com.focushaven.study", category: "FocusTicketSmoke")
+                    // Deterministic ID avoids filling the six slots across preview launches.
+                    guard let ticket = FocusTicket(id: UUID(uuidString: "09EAE63E-D62E-45BF-ACFD-E47CF223F035")!,
+                                                   title: "数学晚自习", minutes: 37, goal: "完成三道解析几何题") else { return }
+                    let before = store.session
+                    let playback = sound.hasPlaybackRequest
+                    let sleepDeadline = sound.sleepTimer.deadline
+                    guard store.saveTicket(ticket), store.session == before,
+                          sound.hasPlaybackRequest == playback, sound.sleepTimer.deadline == sleepDeadline else {
+                        log.error("ticket save changed active session or audio")
+                        return
+                    }
+                    log.notice("ticket saved without changing session or audio")
+                    if ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run") {
+                        // Debug-only explicit departure; production confirmation remains intact.
+                        if store.session.isRunning { store.resetTimer() }
+                        guard store.startTicket(ticket.id, intention: ticket.goal) else { return }
+                        let journey = FocusJourney(session: store.session, intention: store.focusIntention, taskTitle: nil, at: .now)
+                        if store.session.mode == .countdown && store.session.countdownMinutes == ticket.minutes &&
+                           journey.stage == .traveling && journey.destination == ticket.goal && sound.hasPlaybackRequest == playback {
+                            log.notice("custom ticket started with real countdown and private goal")
+                            immersive = true
+                        }
+                    } else { focusRoutine = true }
+                }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--preview-multi-route"), !didPrepareMultiRoutePreview {
+                didPrepareMultiRoutePreview = true
+                workspaceKey = FocusWorkspaceMode.focus.rawValue
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled,
+                          let plan = FocusRoutePlan(goal: "完成两组数学练习", studyMinutes: [1,2], stopMinutes: 1) else { return }
+                    let log = Logger(subsystem: "com.focushaven.study", category: "MultiRouteSmoke")
+                    let oldAudio = sound.hasPlaybackRequest
+                    let oldSleep = sound.sleepTimer.deadline
+                    // Debug-only representative countdown: real first deadline
+                    // is five seconds away, then the app must wait for a tap.
+                    store.resetTimer()
+                    guard store.startRoute(plan, at: Date.now.addingTimeInterval(-55)) else { return }
+                    immersive = true
+                    log.notice("multi-route departed on real deadline")
+                    try? await Task.sleep(for: .seconds(8))
+                    guard !Task.isCancelled else { return }
+                    store.tick()
+                    guard !store.session.isRunning, store.session.finishedCountdown,
+                          store.session.routeActionTitle == "开始停靠", store.session.activeRoute?.segmentIndex == 0,
+                          sound.hasPlaybackRequest == oldAudio, sound.sleepTimer.deadline == oldSleep else {
+                        log.error("route failed to wait before stop")
+                        return
+                    }
+                    log.notice("multi-route waiting at first station; audio and sleep unchanged")
+                    let recorded = store.session.history
+                    // Simulate the user's explicit continuation, not background advance.
+                    store.toggleTimer()
+                    if store.session.isRunning, !store.session.isStudyPhase,
+                       store.session.activeRoute?.current?.isStop == true, store.session.history == recorded {
+                        log.notice("multi-route explicit stop started; study history unchanged")
+                    } else { log.error("multi-route stop did not start correctly") }
+                }
+            }
+            if (ProcessInfo.processInfo.arguments.contains("--preview-quick-shortcut") ||
+                ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut")), !didPrepareShortcutPreview {
+                didPrepareShortcutPreview = true
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    store.resetTimer()
+                    if ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut"),
+                       let plan = FocusRoutePlan(goal: "保护正在进行的旅途", studyMinutes: [15,25], stopMinutes: 5) {
+                        _ = store.startRoute(plan)
+                    }
+                    // Exercise the same one-shot handoff as the AppIntent;
+                    // this is not a system Siri or Shortcuts-app invocation.
+                    shortcutBridge.enqueue(.startClassic)
+                    consumeShortcut()
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-focus-routine"),!didPrepareFocusRoutinePreview {
                 didPrepareFocusRoutinePreview=true
                 workspaceKey=FocusWorkspaceMode.focus.rawValue
@@ -313,7 +404,9 @@ struct Dashboard: View {
             #endif
             store.refreshLiveActivity()
             Task { await store.refreshNotificationSettings() }
+            consumeShortcut()
         }
+        .onChange(of: shortcutBridge.pending?.id) { _, _ in consumeShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
@@ -321,6 +414,7 @@ struct Dashboard: View {
             if phase == .active {
                 store.tick(); sound.refresh(); store.refreshLiveActivity()
                 Task { await store.refreshNotificationSettings() }
+                consumeShortcut()
             }
         }
         .fileImporter(isPresented: $showVideoImporter, allowedContentTypes: [.movie]) { result in
@@ -419,18 +513,81 @@ struct Dashboard: View {
         }
     }
 
+    /// The shortcut is consumed on the active view only. No private goal is
+    /// passed to Siri and no existing countdown, pause, or audio is replaced.
+    private func consumeShortcut() {
+        guard scenePhase == .active, let request = shortcutBridge.take() else { return }
+        store.tick()
+        guard let decision = request.decision(for: store.session, now: .now) else { return }
+        // Never dismiss an editor or discard unsaved work to fulfill a shortcut.
+        if settings || presetLibrary || focusRoutine || creatingTask || editedTask != nil ||
+            customDurationPanel || showBilibiliPicker || showVideoImporter {
+            shortcutNotice = "请先完成当前编辑，再使用快捷指令。"
+            return
+        }
+        let before = store.session
+        let beforeAudio = sound.hasPlaybackRequest
+        let beforeSleep = sound.sleepTimer.deadline
+        let leaveImmersive = immersive && workspace != .focus
+        if leaveImmersive { immersive = false }
+        workspaceKey = FocusWorkspaceMode.focus.rawValue
+        shortcutNotice = nil
+        switch decision {
+        case .plan:
+            if immersive { immersive = false }
+            Task { @MainActor in
+                try? await Task.sleep(for:.milliseconds(400))
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                focusRoutine = true
+            }
+        case .keepCurrent:
+            // Show the current countdown or stop without touching its state.
+            if request.action == .startClassic {
+                immersive = false
+                shortcutNotice = "已保留当前旅途，未替换专注进度。"
+            }
+            #if DEBUG
+            if store.session == before && sound.hasPlaybackRequest == beforeAudio && sound.sleepTimer.deadline == beforeSleep {
+                Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke").notice("shortcut kept existing journey and audio unchanged")
+            }
+            #endif
+        case .startClassic:
+            guard store.startProgram(.classic,intention:"") else { return }
+            let deadline = store.session.deadline
+            #if DEBUG
+            if store.session.isRunning && store.session.focusMinutes == 25 &&
+               sound.hasPlaybackRequest == beforeAudio && sound.sleepTimer.deadline == beforeSleep {
+                Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke").notice("shortcut started 25 minute focus without changing sound or sleep")
+            }
+            #endif
+            Task { @MainActor in
+                if leaveImmersive { try? await Task.sleep(for:.milliseconds(400)) }
+                guard !Task.isCancelled,scenePhase == .active,store.session.deadline == deadline else { return }
+                immersive = true
+            }
+        }
+    }
+
     private var timerCard: some View {
         VStack(spacing: compact ? 12 : 19) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(journeyDial ? "专注旅途":"专注时刻").font(.title2.weight(.semibold))
-                    Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注 · 一次只做一件事" : store.session.phase.title + " · 恢复能量") : store.session.mode.title).font(.caption).foregroundStyle(.secondary)
+                    Text(store.session.activeRoute?.stationLabel ?? (store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注 · 一次只做一件事" : store.session.phase.title + " · 恢复能量") : store.session.mode.title)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {focusRoutine=true} label: {
                     Label("规划旅途",systemImage:"tram.fill").font(.caption.weight(.medium))
                         .padding(.horizontal,6).padding(.vertical,5)
                 }.buttonStyle(.glass).tint(scene.accent)
+            }
+            if let shortcutNotice {
+                HStack {
+                    Text(shortcutNotice).font(.caption).foregroundStyle(scene.accent)
+                    Spacer()
+                    Button { self.shortcutNotice = nil } label: { Image(systemName:"xmark").font(.caption) }
+                        .buttonStyle(.plain).accessibilityLabel("关闭快捷指令提示")
+                }
             }
             HStack(spacing:6) {
                 if let goal=store.focusIntention,!journeyDial {
@@ -461,6 +618,7 @@ struct Dashboard: View {
                 }.padding(.horizontal, 10).padding(.vertical, 3)
                     .background(scene.accent.opacity(0.09), in: Capsule())
             }
+            if store.session.activeRoute == nil {
             Picker("计时模式", selection: Binding(get: { store.session.mode }, set: { requestMode($0) })) {
                 ForEach(TimerMode.allCases) { mode in Text(mode.title).tag(mode) }
             }.pickerStyle(.segmented).disabled(store.session.isRunning)
@@ -507,6 +665,10 @@ struct Dashboard: View {
                             .foregroundStyle(scene.accent)
                     }.accessibilityLabel("更多计时预设")
                 }.disabled(store.session.isRunning).opacity(store.session.isRunning ? 0.55 : 1)
+            }
+            } else {
+                Text("每一站结束后，由你决定何时继续。重置可结束当前路线。")
+                    .font(.caption2).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
             }
             TimelineView(.animation(minimumInterval: quietWindow ? 1:(journeyDial ? 0.5:(elaborateMotion ? 1.0/30.0 : 0.15)),
                                     paused: !store.session.isRunning || scenePhase != .active)) { timeline in
@@ -556,12 +718,17 @@ struct Dashboard: View {
                     Button {
                         withAnimation(elaborateMotion ? .spring(response:0.28,dampingFraction:1.0) : nil) { store.toggleTimer() }
                     } label: {
-                        PolishedTimerButtonLabel(running:store.session.isRunning,elaborate:elaborateMotion)
-                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, compact ? 6 : 10)
+                        Group {
+                            if let action = store.session.routeActionTitle {
+                                Label(action, systemImage: "tram.fill")
+                            } else {
+                                PolishedTimerButtonLabel(running:store.session.isRunning,elaborate:elaborateMotion)
+                            }
+                        }.font(.headline).frame(maxWidth: .infinity).padding(.vertical, compact ? 6 : 10)
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                     Button { store.resetTimer() } label: {
                         Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
-                    }.buttonStyle(.glass).accessibilityLabel("重置")
+                    }.buttonStyle(.glass).accessibilityLabel(store.session.activeRoute != nil ? "结束当前旅途" : "重置")
                 }
             }
         }.padding(compact ? 16 : 21).modifier(Panel())
@@ -841,7 +1008,7 @@ struct Dashboard: View {
         }
     }
     private func requestMode(_ mode: TimerMode) {
-        guard !store.session.isRunning, store.session.mode != mode else { return }
+        guard store.session.activeRoute == nil, !store.session.isRunning, store.session.mode != mode else { return }
         requestTimerConfiguration(.mode(mode))
     }
     private func requestPreset(_ minutes: Int) {

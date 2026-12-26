@@ -34,6 +34,15 @@ import OSLog
         }
     }
     var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
+    private(set) var focusTickets: [FocusTicket] = [] {
+        didSet { persist(focusTickets, key: "focus.tickets.v1") }
+    }
+    private(set) var lastRoutePlan: FocusRoutePlan? {
+        didSet {
+            if let plan = lastRoutePlan { persist(plan, key:"focus.lastRoutePlan.v1") }
+            else { defaults.removeObject(forKey:"focus.lastRoutePlan.v1") }
+        }
+    }
     var completionMessage: String?
     private(set) var focusIntention=UserDefaults.standard.string(forKey:"focus.intention").flatMap(FocusProgram.cleanedIntention) {
         didSet {defaults.set(focusIntention,forKey:"focus.intention")}
@@ -106,8 +115,20 @@ import OSLog
         tasks.first { $0.id == session.selectedTaskID && !$0.isDone }
     }
     init() {
-        if let data = defaults.data(forKey: "session.v1"), let saved = try? JSONDecoder().decode(FocusSession.self, from: data) { session = saved }
+        if let data = defaults.data(forKey: "session.v1"), let saved = try? JSONDecoder().decode(FocusSession.self, from: data) {
+            var restored = saved
+            restored.discardInvalidRoute()
+            session = restored
+        }
         if let data = defaults.data(forKey: "tasks.v1"), let saved = try? JSONDecoder().decode([StudyTask].self, from: data) { tasks = saved }
+        if let data = defaults.data(forKey: "focus.tickets.v1"),
+           let saved = try? JSONDecoder().decode([FocusTicket].self, from: data) {
+            focusTickets = FocusTicket.cleaned(saved)
+        }
+        if let data = defaults.data(forKey:"focus.lastRoutePlan.v1"),
+           let plan = try? JSONDecoder().decode(FocusRoutePlan.self, from:data), plan.isValid {
+            lastRoutePlan = plan
+        }
         tick()
         if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
     }
@@ -194,6 +215,8 @@ import OSLog
         var next = session
         let previousPhase = next.phase
         let previousDeadline = next.deadline
+        let previousWasStudy = next.isStudyPhase
+
         if next.advanceIfDue(at: now, inForeground: allowAutoAdvance) {
             #if DEBUG
             completionLog.notice("deadline reconciled; running=\(next.isRunning) foreground=\(allowAutoAdvance)")
@@ -202,13 +225,19 @@ import OSLog
             #if DEBUG
             completionLog.notice("finished session published")
             #endif
-            if CompletionFeedbackPolicy.shouldCelebrate(mode:next.mode,previousPhase:previousPhase,
+            if previousWasStudy && (next.activeRoute == nil || next.activeRoute?.isLast == true) &&
+                CompletionFeedbackPolicy.shouldCelebrate(mode:next.mode,previousPhase:previousPhase,
                                                        deadline:previousDeadline,now:now,foreground:allowAutoAdvance) {
                 completionPulseAt=now
                 completionPulseID=UUID()
             }
-            completionMessage = next.mode == .countdown ? "倒计时结束" :
-                (previousPhase == .focus ? (next.phase == .longRest ? "完成一组番茄钟，准备长休息" : "专注完成，休息一下吧") : "休息结束，准备下一轮")
+            if let route = next.activeRoute {
+                completionMessage = route.isLast ? "旅途抵达 · 专注时间已完成" :
+                    (!previousWasStudy ? "停靠结束，准备下一站" : (route.next?.isStop == true ? "本站专注结束，准备停靠" : "本站专注结束，准备下一站"))
+            } else {
+                completionMessage = next.mode == .countdown ? "倒计时结束" :
+                    (previousPhase == .focus ? (next.phase == .longRest ? "完成一组番茄钟，准备长休息" : "专注完成，休息一下吧") : "休息结束，准备下一轮")
+            }
             #if DEBUG
             completionLog.notice("completion UI state committed; seconds=\(next.displaySeconds(at:now)) pulse=\(self.completionPulseID != nil)")
             #endif
@@ -235,9 +264,40 @@ import OSLog
     /// Start a deliberate focus ritual from the same timer state machine, not
     /// a new timer. The UI confirms replacement of any paused work beforehand.
     @discardableResult func startProgram(_ program:FocusProgram,intention:String,at now:Date = .now)->Bool {
+        startJourney(intention: intention, at: now) { next in program.start(&next, at: now) }
+    }
+
+    /// Ticket edits do not affect the current journey, audio, or history.
+    @discardableResult func saveTicket(_ ticket: FocusTicket) -> Bool {
+        var next = focusTickets
+        guard FocusTicket.upsert(ticket, into: &next) else { return false }
+        focusTickets = next
+        return true
+    }
+    func deleteTicket(_ id: UUID) {
+        focusTickets.removeAll { $0.id == id }
+    }
+    @discardableResult func startTicket(_ id: UUID, intention: String, at now: Date = .now) -> Bool {
+        guard let ticket = focusTickets.first(where: { $0.id == id }) else { return false }
+        return startJourney(intention: intention, at: now) { next in ticket.start(&next, at: now) }
+    }
+
+    /// Remember the last planned route offline without triggering playback.
+    func rememberRoute(_ plan: FocusRoutePlan) {
+        guard plan.isValid else { return }
+        lastRoutePlan = plan
+    }
+    @discardableResult func startRoute(_ plan: FocusRoutePlan, at now: Date = .now) -> Bool {
+        let started = startJourney(intention: plan.goal, at: now) { next in next.startRoute(plan, at: now) }
+        if started { rememberRoute(plan) }
+        return started
+    }
+
+    private func startJourney(intention: String, at now: Date,
+                              configure: (inout FocusSession) -> Bool) -> Bool {
         tick(now:now)
         var next=session
-        guard program.start(&next,at:now) else {return false}
+        guard configure(&next) else {return false}
         focusIntention=FocusProgram.cleanedIntention(intention)
         completionMessage=nil;completionPulseID=nil;completionPulseAt=nil
         session=next
@@ -256,7 +316,7 @@ import OSLog
             session.pause(at: now)
             cancelTimerNotification()
         } else {
-            if session.finishedCountdown || session.elapsedAt(now)==0 && session.phase == .focus {focusIntention=nil}
+            if session.activeRoute == nil && (session.finishedCountdown || session.elapsedAt(now)==0 && session.phase == .focus) {focusIntention=nil}
             completionMessage = nil
             completionPulseID = nil
             completionPulseAt = nil
@@ -330,8 +390,14 @@ import OSLog
         guard notificationsAuthorized, let deadline = session.deadline, deadline > now else { return }
         if let scheduled = scheduledNotificationDeadline, abs(scheduled.timeIntervalSince(deadline)) < 0.1 { return }
         scheduledNotificationDeadline = deadline
-        let title = session.mode == .countdown ? "倒计时结束" :
-            (session.phase == .focus ? "专注完成" : "休息结束")
+        let title: String
+        if let route = session.activeRoute {
+            // Notifications contain only a generic timer status, not the route goal.
+            title = route.isLast ? "专注旅途抵达" : (route.current?.isStop == true ? "停靠结束" : "本站专注结束")
+        } else {
+            title = session.mode == .countdown ? "倒计时结束" :
+                (session.phase == .focus ? "专注完成" : "休息结束")
+        }
         scheduleNotification(seconds: max(1, deadline.timeIntervalSince(now)), title: title)
     }
     private func scheduleNotification(seconds: TimeInterval, title: String) {

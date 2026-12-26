@@ -14,9 +14,11 @@ APP="$PWD/build/SimulatorDerivedData/Build/Products/Debug-iphonesimulator/FocusH
 BUNDLE="com.focushaven.study"
 xcrun simctl list devices available -j > "$OUT/available.json"
 python3 - "$OUT/available.json" > "$OUT/targets.tsv" <<'PY'
-import json, re, sys
+import json, os, re, sys
 data=json.load(open(sys.argv[1]))
-for family in ('iPhone','iPad'):
+requested=os.environ.get('FOCUSHAVEN_DEVICE_FAMILY','')
+if requested not in ('','iPhone','iPad'): raise SystemExit('Unknown simulator family')
+for family in ([requested] if requested else ('iPhone','iPad')):
     matches=[]
     for runtime,devices in data['devices'].items():
         if not re.search(r'\.iOS-27(?:-|$)', runtime): continue
@@ -34,10 +36,14 @@ failures=0
 # A batch release builds the simulator app once and reuses each booted device.
 # Additional core experiences receive their own real launches and screenshots.
 if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
-  # The combined release must actually verify both device layouts.
-  if ! grep -q $'^iPhone\t' "$OUT/targets.tsv" || ! grep -q $'^iPad\t' "$OUT/targets.tsv"; then
-    echo "Batch smoke requires both iPhone and iPad simulators" >&2
-    exit 1
+  # A matrix leg must actually verify its selected device; running locally
+  # without a family still requires both.
+  if [[ -n "${FOCUSHAVEN_DEVICE_FAMILY:-}" ]]; then
+    if ! grep -q "^${FOCUSHAVEN_DEVICE_FAMILY}"$'\t' "$OUT/targets.tsv"; then
+      echo "Missing required simulator: $FOCUSHAVEN_DEVICE_FAMILY" >&2; exit 1
+    fi
+  elif ! grep -q $'^iPhone\t' "$OUT/targets.tsv" || ! grep -q $'^iPad\t' "$OUT/targets.tsv"; then
+    echo "Batch smoke requires both iPhone and iPad simulators" >&2; exit 1
   fi
   FOCUSHAVEN_IMMERSIVE_SMOKE=true
   FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE=true
@@ -77,6 +83,13 @@ batch_capture() {
       return
     fi
     sleep 2
+  elif [[ "$category" == FocusTicketSmoke || "$category" == MultiRouteSmoke || "$category" == ShortcutSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    sleep 4
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 40; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
   else
     sleep "$delay"
   fi
@@ -92,6 +105,12 @@ batch_capture() {
     if [[ "$category" == QuietWindowSmoke ]]; then
       if [[ "$name" == quiet-focus ]]; then stage=focus; else stage=sleep; fi
       if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$stage scene render tree replaced by black window"; then failures=$((failures+1)); fi
+    fi
+    if [[ "$category" == FocusTicketSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "ticket saved without changing session or audio"); then
+      failures=$((failures+1))
+    fi
+    if [[ "$category" == MultiRouteSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "multi-route waiting at first station; audio and sleep unchanged"); then
+      failures=$((failures+1))
     fi
   fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
@@ -313,6 +332,7 @@ while IFS=$'\t' read -r family device state model; do
   if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
     batch_capture sleep-home 6 "" "" --preview-sleep-workspace
     batch_capture sleep-sanctuary 8 SleepWorkspaceSmoke "sleep active focus untouched" --preview-sleep-immersive --preview-sleep-running
+    batch_capture multi-route 12 MultiRouteSmoke "multi-route explicit stop started; study history unchanged" --preview-multi-route
     if [[ "$family" == iPhone ]]; then
       # Sleep cutoff and opt-in dark screen, verified against actual audio state.
       if wind_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" --preview-sleep-immersive --preview-wind-down)"; then
@@ -360,6 +380,9 @@ while IFS=$'\t' read -r family device state model; do
       done
       batch_capture quiet-focus 7 QuietWindowSmoke "focus quiet window preserves timer, audio and selection" --preview-quiet-focus
       batch_capture quiet-sleep 7 QuietWindowSmoke "sleep quiet window preserves timer, audio and selection" --preview-quiet-sleep
+      batch_capture focus-ticket 10 FocusTicketSmoke "custom ticket started with real countdown and private goal" --preview-focus-ticket-run
+      batch_capture quick-shortcut 10 ShortcutSmoke "shortcut started 25 minute focus without changing sound or sleep" --preview-quick-shortcut
+      batch_capture protected-shortcut 10 ShortcutSmoke "shortcut kept existing journey and audio unchanged" --preview-protected-shortcut
     fi
   fi
   if [[ "$state" != Booted ]]; then xcrun simctl shutdown "$device" || true; fi
@@ -368,6 +391,7 @@ done < "$OUT/targets.tsv"
 # active/dismissed wind-down states, not merely whatever PNGs happened to exist.
 verify_args=("$OUT")
 if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then verify_args+=(--batch); fi
+if [[ -n "${FOCUSHAVEN_DEVICE_FAMILY:-}" ]]; then verify_args+=(--family "$FOCUSHAVEN_DEVICE_FAMILY"); fi
 python3 Scripts/verify_simulator_shots.py "${verify_args[@]}" || failures=$((failures+1))
 echo "Simulator smoke finished with $failures capture/setup failures."
 [[ "$failures" == 0 ]]

@@ -196,7 +196,7 @@ struct JourneyRoute: View {
                             .frame(width:width,height:2).offset(x:10)
                         Capsule().fill(accent.opacity(0.9))
                             .frame(width:width*CGFloat(progress),height:2).offset(x:10)
-                        ForEach([0.0,0.5,1.0],id:\.self) { stop in
+                        ForEach(journey.checkpointPositions,id:\.self) { stop in
                             Circle().fill(progress >= stop ? accent:.white.opacity(0.3))
                                 .frame(width:stop == 1 ? 9:5,height:stop == 1 ? 9:5)
                                 .position(x:10+width*CGFloat(stop),y:geometry.size.height/2)

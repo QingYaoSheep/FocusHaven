@@ -5,11 +5,11 @@ import argparse
 from PIL import Image, ImageChops, ImageStat
 
 
-def required_batch_shots():
+def required_batch_shots(family=None):
     required = {
         f"FocusHaven-{family}{suffix}.png"
         for family in ("iPhone", "iPad")
-        for suffix in ("", "-immersive", "-sleep-home", "-sleep-sanctuary")
+        for suffix in ("", "-immersive", "-sleep-home", "-sleep-sanctuary", "-multi-route")
     }
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"
@@ -17,6 +17,7 @@ def required_batch_shots():
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "quiet-focus", "quiet-sleep",
+            "focus-ticket", "quick-shortcut", "protected-shortcut",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
         )
     }
@@ -25,6 +26,9 @@ def required_batch_shots():
             f"FocusHaven-iPhone-HD-{scene}.png",
             f"FocusHaven-iPhone-HD-{scene}-second.png",
         }
+    if family is not None:
+        if family not in ("iPhone","iPad"): raise ValueError("Invalid device family")
+        required = {name for name in required if name.startswith(f"FocusHaven-{family}")}
     return required
 
 
@@ -53,17 +57,21 @@ def verify_capture(path: Path):
     print(f"{path.name}: {im.size}, screenshot verified")
 
 
-def verify(directory: Path, *, batch=False):
+def verify(directory: Path, *, batch=False, family=None):
     captures = {p.name: p for p in directory.glob("FocusHaven-*.png")}
+    if family is not None:
+        if family not in ("iPhone","iPad"): raise ValueError("Invalid device family")
+        unexpected = [name for name in captures if not name.startswith(f"FocusHaven-{family}")]
+        if unexpected: raise ValueError("Unexpected device screenshots: " + ", ".join(sorted(unexpected)))
     if not captures:
         raise ValueError("No simulator screenshots produced")
     if batch:
-        missing = required_batch_shots() - captures.keys()
+        missing = required_batch_shots(family) - captures.keys()
         if missing:
             raise ValueError("Missing required batch screenshots: " + ", ".join(sorted(missing)))
     for _, path in sorted(captures.items()):
         verify_capture(path)
-    if batch:
+    if batch and family != "iPad":
         # Two actual frames must differ, not merely be two filenames. A tiny
         # difference is not asserted to prove good motion; inspect previews too.
         for scene in ("window", "creek", "rain"):
@@ -78,12 +86,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--batch", action="store_true")
+    parser.add_argument("--family", choices=("iPhone","iPad"), help="Enforce the selected matrix device")
     parser.add_argument("--single", action="store_true", help="Verify one screenshot during capture")
     args = parser.parse_args()
     try:
         if args.single:
             verify_capture(args.directory)
         else:
-            verify(args.directory, batch=args.batch)
+            verify(args.directory, batch=args.batch, family=args.family)
     except (ValueError, OSError) as error:
         parser.exit(1, f"Simulator screenshot verification failed: {error}\n")
