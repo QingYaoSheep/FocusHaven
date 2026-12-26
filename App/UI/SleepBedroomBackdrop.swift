@@ -1,0 +1,276 @@
+import SwiftUI
+#if DEBUG
+import AVFoundation
+import UIKit
+
+private struct SnowBedroomApertureKey:EnvironmentKey {
+    static let defaultValue:CGSize?=nil
+}
+extension EnvironmentValues {
+    var snowBedroomAperture:CGSize? {
+        get {self[SnowBedroomApertureKey.self]}
+        set {self[SnowBedroomApertureKey.self]=newValue}
+    }
+}
+
+/// DEBUG evidence comes only from the native mounted room, actual decoded
+/// photograph and actual AV layer. Weak references do not retain a decoder.
+@MainActor final class SnowBedroomSmoke {
+    static let shared=SnowBedroomSmoke()
+    struct Mount:Equatable {
+        let viewport:CGSize
+        let opening:SnowBedroomPolicy.Aperture?
+        let quiet:Bool
+    }
+    struct Photo:Equatable {
+        let name:String
+        let size:CGSize
+    }
+    private var surfaceID:UUID?
+    private var surface:Mount?
+    private var foregroundID:UUID?
+    private var photoID:UUID?
+    private var photo:Photo?
+    private var quietSeen=false
+    private weak var view:UIView?
+    private weak var layer:AVPlayerLayer?
+    private weak var player:AVQueuePlayer?
+    private var expectedSize:CGSize?
+    private weak var originalView:UIView?
+    private weak var originalLayer:AVPlayerLayer?
+    private weak var originalPlayer:AVQueuePlayer?
+
+    func observeSurface(id:UUID,value:Mount) {
+        surfaceID=id;surface=value
+        if !value.quiet {quietSeen=false}
+    }
+    func removeSurface(id:UUID) {if surfaceID==id {surfaceID=nil;surface=nil}}
+    func observeForeground(id:UUID) {foregroundID=id}
+    func removeForeground(id:UUID) {if foregroundID==id {foregroundID=nil}}
+    func observePhoto(id:UUID,value:Photo?) {
+        if let value {photoID=id;photo=value}
+        else if photoID==id {photoID=nil;photo=nil}
+    }
+    func observeQuiet() {quietSeen=true}
+    func observeVideo(view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer,aperture:CGSize?) {
+        self.view=view;self.layer=layer;self.player=player;expectedSize=aperture
+    }
+    func removeVideo(layer:AVPlayerLayer) {
+        if self.layer === layer {view=nil;self.layer=nil;player=nil;expectedSize=nil}
+    }
+    private func sameSize(_ lhs:CGSize,_ rhs:CGSize)->Bool {
+        abs(lhs.width-rhs.width)<2.5 && abs(lhs.height-rhs.height)<2.5
+    }
+    private func nativeReady(size:CGSize)->Bool {
+        guard let view,let layer,let player,view.window != nil,layer.player === player,
+              layer.isReadyForDisplay,layer.opacity==1,player.isMuted,player.volume==0,player.rate>0 else {return false}
+        return sameSize(layer.bounds.size,size)
+    }
+    var plainReady:Bool {
+        guard let surface,!surface.quiet,surface.opening==nil,foregroundID==nil,
+              expectedSize==nil,photo==nil else {return false}
+        return nativeReady(size:surface.viewport)
+    }
+    func rememberOriginal()->Bool {
+        guard plainReady,let view,let layer,let player else {return false}
+        originalView=view;originalLayer=layer;originalPlayer=player
+        return true
+    }
+    var framedReady:Bool {
+        guard let opening=surface?.opening,let surfaceID,foregroundID==surfaceID,
+              let expectedSize,let originalView,let originalLayer,let originalPlayer,
+              originalView === view,originalLayer === layer,originalPlayer === player else {return false}
+        let size=CGSize(width:CGFloat(opening.width),height:CGFloat(opening.height))
+        return sameSize(expectedSize,size) && nativeReady(size:size) && photo==nil
+    }
+    var position:Double? {
+        guard framedReady,let player else {return nil}
+        let value=player.currentTime().seconds
+        return value.isFinite ? value:nil
+    }
+    private var releasedOriginal:Bool {
+        (originalLayer==nil || originalLayer?.player==nil) &&
+        (originalPlayer==nil || originalPlayer?.rate==0)
+    }
+    var framedStillReady:Bool {
+        guard let opening=surface?.opening,let surfaceID,foregroundID==surfaceID,
+              let photo,photo.name=="photo-snow-landscape",
+              layer==nil,player==nil,releasedOriginal else {return false}
+        return sameSize(photo.size,CGSize(width:CGFloat(opening.width),height:CGFloat(opening.height)))
+    }
+    var blackReady:Bool {
+        quietSeen && surface?.quiet==true && surface?.opening==nil && foregroundID==nil &&
+        photo==nil && layer==nil && player==nil && releasedOriginal
+    }
+}
+#endif
+
+/// Sleep-only original setting. Snow is the same existing silent offline film
+/// and matched photography; the foreground adds no synthetic snowfall,
+/// continuous render clock, media resource or control.
+struct SleepBedroomBackdrop:View {
+    let scene:AmbientScene
+    var animate=true
+    var quiet=false
+    var still=false
+    @AppStorage("appearance.sleepSnowBedroom") private var selected=false
+
+    var body:some View {
+        // One continuous original scene identity across every sleep scene,
+        // including the unselected default and quiet mode. Existing
+        // SceneBackdrop owns its original cached-photo scene transition.
+        // In quiet there is only this inert geometry and the true black
+        // branch; no room foreground, photo, video or weather survives.
+        BedroomWindowSurface(scene:scene,animate:animate,quiet:quiet,still:still,
+            enabled:SnowBedroomPolicy.enabled(sceneKey:scene.rawValue,sleep:true,selected:selected,quiet:quiet))
+    }
+}
+
+private struct BedroomWindowSurface:View {
+    let scene:AmbientScene
+    let animate:Bool
+    let quiet:Bool
+    let still:Bool
+    let enabled:Bool
+    #if DEBUG
+    @State private var debugID=UUID()
+    #endif
+
+    var body:some View {
+        GeometryReader {geometry in
+            let size=geometry.size
+            let opening=enabled ? SnowBedroomPolicy.aperture(width:Double(size.width),height:Double(size.height)):nil
+            let window=opening.map {CGRect(x:CGFloat($0.x),y:CGFloat($0.y),width:CGFloat($0.width),height:CGFloat($0.height))}
+                ?? CGRect(origin:.zero,size:size)
+            let radius=CGFloat(opening?.cornerRadius ?? 0)
+            ZStack {
+                if opening != nil {
+                    // Quiet, indirect interior light rather than a bright
+                    // lamp or a constant animated effect.
+                    LinearGradient(colors:[Color(red:0.30,green:0.24,blue:0.21),
+                                           Color(red:0.18,green:0.15,blue:0.14),
+                                           Color(red:0.075,green:0.065,blue:0.066)],
+                                   startPoint:.topLeading,endPoint:.bottomTrailing)
+                }
+                // Stable original scene instance and real aperture. If the
+                // existing snow video is already in use, the same URL/layer
+                // simply gets resized. There is never a second exterior.
+                SceneBackdrop(scene:scene,animate:animate,quiet:quiet,still:still,
+                              snowWindowExterior:opening != nil)
+                    #if DEBUG
+                    .environment(\.snowBedroomAperture,opening == nil ? nil:window.size)
+                    #endif
+                    .frame(width:window.width,height:window.height)
+                    .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
+                    .position(x:window.midX,y:window.midY)
+                if opening != nil {
+                    Canvas {context,canvas in
+                        interior(context,size:canvas,window:window,radius:radius)
+                    }
+                    #if DEBUG
+                    .onAppear {
+                        if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                            SnowBedroomSmoke.shared.observeForeground(id:debugID)
+                        }
+                    }
+                    .onDisappear {
+                        if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                            SnowBedroomSmoke.shared.removeForeground(id:debugID)
+                        }
+                    }
+                    #endif
+                }
+            }.frame(width:size.width,height:size.height).clipped()
+            #if DEBUG
+            .onChange(of:SnowBedroomSmoke.Mount(viewport:size,opening:opening,quiet:quiet),initial:true) {_,value in
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    SnowBedroomSmoke.shared.observeSurface(id:debugID,value:value)
+                }
+            }
+            .onDisappear {
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    SnowBedroomSmoke.shared.removeSurface(id:debugID)
+                }
+            }
+            #endif
+        }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
+    }
+    private func tone(_ r:Double,_ g:Double,_ b:Double)->Color {Color(red:r,green:g,blue:b)}
+    private func interior(_ context:GraphicsContext,size:CGSize,window: CGRect,radius:CGFloat) {
+        let w=size.width,h=size.height
+        let depth=min(14,max(5,window.width*0.023))
+        let frame=window.insetBy(dx:-depth,dy:-depth)
+        let shadow=frame.insetBy(dx:-depth*0.55,dy:-depth*0.65)
+        func round(_ rect:CGRect,_ r:CGFloat)->Path {
+            Path(roundedRect:rect,cornerRadius:r)
+        }
+        // Even-odd paths form a real recessed surround while leaving the
+        // original picture unobstructed. All gradients are static material.
+        func ring(_ outer:CGRect,_ inner:CGRect,_ r:CGFloat)->Path {
+            var p=round(outer,r+depth)
+            p.addPath(round(inner,r))
+            return p
+        }
+        let exteriorShadow=ring(shadow,window,radius)
+        context.fill(exteriorShadow,with:.color(.black.opacity(0.42)),style:FillStyle(eoFill:true))
+        let recessed=ring(frame,window,radius)
+        context.fill(recessed,with:.linearGradient(Gradient(colors:[
+            tone(0.53,0.43,0.35),tone(0.31,0.25,0.22),tone(0.19,0.15,0.14),tone(0.39,0.32,0.26)]),
+            startPoint:CGPoint(x:frame.minX,y:frame.minY),endPoint:CGPoint(x:frame.maxX,y:frame.maxY)),style:FillStyle(eoFill:true))
+        let narrow=ring(window.insetBy(dx:-depth*0.39,dy:-depth*0.39),window,radius)
+        context.fill(narrow,with:.linearGradient(Gradient(colors:[tone(0.14,0.12,0.12),tone(0.30,0.27,0.24),tone(0.15,0.13,0.12)]),
+            startPoint:CGPoint(x:window.minX,y:window.minY),endPoint:CGPoint(x:window.minX,y:window.maxY)),style:FillStyle(eoFill:true))
+        context.stroke(round(window,radius),with:.color(tone(0.64,0.55,0.44).opacity(0.36)),lineWidth:0.8)
+
+        // Narrow off-center timber mullion and cold glass edge reflection.
+        // No particles, no fake snow, and no second video.
+        let mullion=max(1.2,depth*0.28),mx=window.minX+window.width*0.69
+        let stile=CGRect(x:mx-mullion/2,y:window.minY,width:mullion,height:window.height)
+        context.fill(Path(stile),with:.linearGradient(Gradient(colors:[tone(0.40,0.34,0.28).opacity(0.76),tone(0.19,0.16,0.15).opacity(0.78)]),
+            startPoint:CGPoint(x:stile.minX,y:0),endPoint:CGPoint(x:stile.maxX,y:0)))
+        var reflected=context
+        reflected.clip(to:round(window,radius))
+        reflected.fill(Path(CGRect(x:window.minX,y:window.minY,width:window.width,height:depth*0.70)),
+            with:.linearGradient(Gradient(colors:[.white.opacity(0.10),.clear]),
+            startPoint:CGPoint(x:0,y:window.minY),endPoint:CGPoint(x:0,y:window.minY+depth*0.70)))
+
+        // A shallow, perspective sill and its contact shadow suggest a room
+        // rather than a telephone-shaped border. It never covers the aperture.
+        let y=frame.maxY,overhang=depth*1.10
+        var sill=Path()
+        sill.move(to:CGPoint(x:frame.minX,y:y-depth*0.08))
+        sill.addLine(to:CGPoint(x:frame.maxX,y:y-depth*0.08))
+        sill.addLine(to:CGPoint(x:frame.maxX+overhang,y:y+depth*0.92))
+        sill.addLine(to:CGPoint(x:frame.minX-overhang,y:y+depth*0.92))
+        sill.closeSubpath()
+        context.fill(sill,with:.linearGradient(Gradient(colors:[tone(0.43,0.36,0.31),tone(0.28,0.23,0.20)]),
+            startPoint:CGPoint(x:0,y:y),endPoint:CGPoint(x:0,y:y+depth)))
+        let lip=CGRect(x:frame.minX-overhang,y:y+depth*0.90,width:frame.width+overhang*2,height:depth*0.34)
+        context.fill(Path(lip),with:.color(tone(0.18,0.15,0.14)))
+        context.fill(Path(CGRect(x:lip.minX,y:lip.maxY,width:lip.width,height:depth*0.45)),
+            with:.linearGradient(Gradient(colors:[.black.opacity(0.42),.clear]),startPoint:CGPoint(x:0,y:lip.maxY),
+            endPoint:CGPoint(x:0,y:lip.maxY+depth*0.45)))
+
+        // Soft pleated curtains outside the frame. Restrained opaque cloth
+        // and a small warm reflected edge are completely static.
+        for left in [true,false] {
+            let edge=left ? max(0,frame.minX-depth*0.30):min(w,frame.maxX+depth*0.30)
+            let curtainWidth=left ? edge:w-edge
+            guard curtainWidth>2 else {continue}
+            let origin=left ? 0:edge
+            let length=min(h,lip.maxY+max(depth,h*0.015))
+            let curtain=CGRect(x:origin,y:0,width:curtainWidth,height:length)
+            context.fill(Path(curtain),with:.linearGradient(Gradient(colors:[
+                tone(0.18,0.13,0.115),tone(0.25,0.20,0.17),tone(0.19,0.16,0.14),tone(0.125,0.095,0.075)]),
+                startPoint:CGPoint(x:origin,y:0),endPoint:CGPoint(x:origin+curtainWidth,y:0)))
+            for index in 0..<5 {
+                let x=origin+curtainWidth*CGFloat(index+1)/6
+                var fold=Path()
+                fold.move(to:CGPoint(x:x,y:0))
+                fold.addQuadCurve(to:CGPoint(x:x+(left ? -1.5:1.5),y:length),
+                                  control:CGPoint(x:x+(left ? 2:-2),y:length*0.50))
+                context.stroke(fold,with:.color(.black.opacity(0.18)),lineWidth:max(0.6,curtainWidth*0.035))
+            }
+        }
+    }
+}

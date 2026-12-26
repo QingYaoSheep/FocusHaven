@@ -15,7 +15,7 @@ def required_batch_shots(family=None):
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
-            "focus-pure-large", "sleep-pure-large",
+            "focus-pure-large", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep", "multi-route-shortened",
             "multi-route-editor-landscape",
@@ -24,6 +24,7 @@ def required_batch_shots(family=None):
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
             "rain-landscape", "rain-portrait", "rain-portrait-second",
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
+            "train-landscape-night", "train-portrait-night",
             "local-movie-fit", "local-movie-train",
         )
     }
@@ -44,9 +45,9 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
@@ -146,6 +147,63 @@ def verify_train_still(a, b):
             print(f"train-still window background {side} {l:.2f}–{r:.2f}, {t:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
 
 
+def verify_cabin_material(original, night, orientation):
+    # The native aperture is at most 86% of the width; these two extreme
+    # sidewall bands lie outside both the window and the central controls.
+    # Mid-height also avoids the seat, status bar and bottom music/dock.
+    # A ticking timer, dimmed film or differing exterior frame cannot alone
+    # supply this cabin-material evidence. Native same-PID/identity gates
+    # separately prove the original geometry and actual selected light.
+    if original.size != night.size:
+        raise ValueError(f"train-{orientation}-night: expected same native viewport")
+    w,h=original.size
+    for left,right in ((.01,.025),(.975,.99)):
+        rect=(int(w*left),int(h*.27),int(w*right),int(h*.40))
+        before=ImageStat.Stat(original.crop(rect).convert("L")).mean[0]
+        after=ImageStat.Stat(night.crop(rect).convert("L")).mean[0]
+        if before<12 or before-after<3 or after>before*.92:
+            raise ValueError(f"train-{orientation}-night: expected actual dimmer cabin material on both sides")
+        print(f"train-{orientation}-night cabin {left:.3f}–{right:.3f}: luma {before:.2f}→{after:.2f}")
+
+
+def verify_snow_bedroom(original, dynamic, still, second):
+    # The native room opens a horizontal 1.62:1 aperture even in portrait.
+    # The real native-player/geometry receipt proves the active decoder.
+    # These independent pixel checks establish both exterior-free curtain
+    # bands and genuine stillness inside the aperture, not timer digits.
+    if not (original.size == dynamic.size == still.size == second.size) or dynamic.width >= dynamic.height:
+        raise ValueError("sleep-bedroom: expected the same native portrait viewport in all phases")
+    w,h=dynamic.size
+    width=min(w*.84,h*.58*1.62)
+    height=width/1.62
+    x=(w-width)/2
+    y=(h-height)*.29
+    def changed(a,b,rect):
+        diff=ImageChops.difference(a.crop(rect),b.crop(rect))
+        red,green,blue=diff.split()
+        peak=ImageChops.lighter(ImageChops.lighter(red,green),blue)
+        return sum(peak.histogram()[4:])/(peak.width*peak.height)
+    for left,right in ((.018,.045),(.955,.982)):
+        wall=(int(w*left),int(h*.30),int(w*right),int(h*.38))
+        if changed(original,dynamic,wall)<.015:
+            raise ValueError("sleep-bedroom: original full scene did not gain the actual room on both sides")
+        for shot in (dynamic,still,second):
+            red,green,blue=ImageStat.Stat(shot.crop(wall)).mean
+            if red-blue<3 or red<10:
+                raise ValueError("sleep-bedroom: both warm interior curtain bands must be visible")
+        if changed(dynamic,still,wall)>.0015 or changed(still,second,wall)>.0015:
+            raise ValueError("sleep-bedroom: static room material changed between genuine phases")
+    # Upper side regions of the actual opening avoid the center mullion,
+    # clock, title, progress and controls. Every band is checked, not averaged.
+    for left,right in ((.10,.23),(.77,.90)):
+        for top,bottom in ((.12,.25),(.26,.36)):
+            rect=(int(x+width*left),int(y+height*top),int(x+width*right),int(y+height*bottom))
+            fraction=changed(still,second,rect)
+            if fraction>.0015:
+                raise ValueError("sleep-bedroom: unexpected moving background in the static snow photograph")
+            print(f"sleep-bedroom original snow static aperture {left:.2f}–{right:.2f}/{top:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
+
+
 def verify(directory: Path, *, batch=False, family=None):
     captures = {p.name: p for p in directory.glob("FocusHaven-*.png")}
     if family is not None:
@@ -176,6 +234,16 @@ def verify(directory: Path, *, batch=False, family=None):
                     verify_train_portrait_weather(a,b)
         with Image.open(captures["FocusHaven-iPhone-train-still.png"]) as first, Image.open(captures["FocusHaven-iPhone-train-still-second.png"]) as second:
             verify_train_still(first.convert("RGB"),second.convert("RGB"))
+        for orientation in ("portrait","landscape"):
+            stem=f"FocusHaven-iPhone-train-{orientation}"
+            with Image.open(captures[f"{stem}.png"]) as original, Image.open(captures[f"{stem}-night.png"]) as night:
+                verify_cabin_material(original.convert("RGB"),night.convert("RGB"),orientation)
+        prefix="FocusHaven-iPhone-"
+        with Image.open(captures[prefix+"sleep-sanctuary.png"]) as original, \
+             Image.open(captures[prefix+"sleep-bedroom.png"]) as dynamic, \
+             Image.open(captures[prefix+"sleep-bedroom-still.png"]) as still, \
+             Image.open(captures[prefix+"sleep-bedroom-still-second.png"]) as second:
+            verify_snow_bedroom(*(image.convert("RGB") for image in (original,dynamic,still,second)))
 
 
 if __name__ == "__main__":
@@ -185,9 +253,20 @@ if __name__ == "__main__":
     parser.add_argument("--family", choices=("iPhone","iPad"), help="Enforce the selected matrix device")
     parser.add_argument("--single", action="store_true", help="Verify one screenshot during capture")
     parser.add_argument("--rain-portrait-pair",type=Path,help="Verify the actual second native portrait before capture acknowledgment")
+    parser.add_argument("--snow-bedroom-captures",nargs=3,type=Path,metavar=("DYNAMIC","STILL","SECOND"),
+                        help="Strictly check the actual same-process bedroom phase captures before acknowledgment")
     args = parser.parse_args()
     try:
-        if args.rain_portrait_pair is not None:
+        if args.snow_bedroom_captures is not None:
+            paths=(args.directory,*args.snow_bedroom_captures)
+            for path in paths:
+                verify_capture(path)
+            images=[]
+            for path in paths:
+                with Image.open(path) as source:
+                    images.append(source.convert("RGB"))
+            verify_snow_bedroom(*images)
+        elif args.rain_portrait_pair is not None:
             verify_capture(args.directory)
             verify_capture(args.rain_portrait_pair)
             with Image.open(args.directory) as first, Image.open(args.rain_portrait_pair) as second:

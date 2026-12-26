@@ -38,6 +38,7 @@ struct EnvironmentControlsView: View {
     let onBilibiliPicker:()->Void
     var showsTrainChoice=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
+    @AppStorage("appearance.sleepSnowBedroom") private var snowBedroom=false
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
@@ -79,7 +80,7 @@ struct EnvironmentControlsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(quietWindow ? "静听环境":(stillBinding.wrappedValue ? "静景环境":"沉浸环境")).font(.headline)
-                    Text(sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+" · "+$0.title+" 混合"} ?? (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title)).font(.caption).foregroundStyle(.secondary)
+                    Text(sound.sourcePresentation(visual:scene).summary).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                  if automaticSleepWindow {
@@ -125,6 +126,12 @@ struct EnvironmentControlsView: View {
                                            selectionNamespace:sceneGlass)
                     }.buttonStyle(.plain).accessibilityLabel(item.title).accessibilityAddTraits(scene == item ? .isSelected : [])
                 }
+            }
+            if !showsTrainChoice && scene == .snow {
+                Button(snowBedroom ? "恢复雪夜全景":"卧室窗景",systemImage:snowBedroom ? "photo":"window.vertical.closed") {
+                    snowBedroom.toggle()
+                }.font(.caption).tint(scene.accent)
+                  .accessibilityHint("只更改画面，不影响原有声音或计时")
             }
             if stillBinding.wrappedValue {
                 Text("仅显示当前场景的静态照片；动态视频、实时天气与联网播放器停止，原背景设置保留。")
@@ -190,6 +197,9 @@ struct EnvironmentControlsView: View {
                         }.pickerStyle(.segmented).accessibilityLabel("摄影雨林光照")
                     }
                 }
+            } else if !showsTrainChoice && scene == .snow && snowBedroom {
+                Label("窗外原雪夜实拍 · 离线",systemImage:"viewfinder")
+                    .font(.caption).foregroundStyle(scene.accent)
             } else if photoScenes {
                 HStack {
                     Label(liveSceneVideos ? (HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) ? "原生 4K 实拍 · 离线":"真实动态实拍 · 离线") : "摄影底图 · 实时光影",systemImage:"viewfinder")

@@ -74,6 +74,19 @@ struct PhotographicSceneRenderer: View {
     @Environment(\.displayScale) private var displayScale
     #if DEBUG
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
+    @State private var debugCabinPhotoID=UUID()
+    @Environment(\.snowBedroomAperture) private var snowBedroomAperture
+    @State private var debugSnowPhotoID=UUID()
+    private func bedroomPhotoMount(name:String,size:CGSize,decoded:Bool)->SnowBedroomSmoke.Photo? {
+        guard scene == .snow,staticOnly,decoded,name=="photo-snow-landscape",let expected=snowBedroomAperture,
+              abs(size.width-expected.width)<1.5,abs(size.height-expected.height)<1.5 else {return nil}
+        return SnowBedroomSmoke.Photo(name:name,size:size)
+    }
+    private func cabinPhotoMount(ready:Bool,name:String,size:CGSize)->CabinToneSmoke.PhotoMount? {
+        guard ready,let expected=trainApertureEvidence,
+              abs(size.width-expected.width)<1.5,abs(size.height-expected.height)<1.5 else {return nil}
+        return CabinToneSmoke.PhotoMount(name:name,light:light.rawValue,size:size)
+    }
     #endif
     @AppStorage("appearance.economyRendering") private var economy = false
     @AppStorage("rain.intensity") private var intensity = 1
@@ -136,6 +149,26 @@ struct PhotographicSceneRenderer: View {
                 RadialGradient(colors:[.clear,.black.opacity(0.22)],center:.center,startRadius:min(size.width,size.height)*0.22,endRadius:max(size.width,size.height)*0.70)
             }.frame(width:size.width,height:size.height).clipped()
             #if DEBUG
+            .onChange(of:bedroomPhotoMount(name:name,size:size,decoded:decoded != nil),initial:true) {_,value in
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    SnowBedroomSmoke.shared.observePhoto(id:debugSnowPhotoID,value:value)
+                }
+            }
+            .onDisappear {
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    SnowBedroomSmoke.shared.observePhoto(id:debugSnowPhotoID,value:nil)
+                }
+            }
+            .onChange(of:cabinPhotoMount(ready:portraitWeatherReady,name:name,size:size),initial:true) {_,value in
+                if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+                    CabinToneSmoke.shared.observePhoto(id:debugCabinPhotoID,value:value)
+                }
+            }
+            .onDisappear {
+                if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+                    CabinToneSmoke.shared.observePhoto(id:debugCabinPhotoID,value:nil)
+                }
+            }
             .onChange(of:staticOnly ? 1:(playing ? 2:0),initial:true) { _, _ in
                 guard ProcessInfo.processInfo.arguments.contains("--still-scene-token"),
                       scene == .rain,portrait,decoded != nil,

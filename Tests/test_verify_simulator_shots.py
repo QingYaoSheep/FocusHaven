@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png")) else (600, 800), color)
         if patterned:
             if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
@@ -34,6 +34,17 @@ class ScreenshotGateTests(unittest.TestCase):
             draw=ImageDraw.Draw(image)
             draw.rectangle((130,165,160,188),fill=(190,185,180))
             draw.rectangle((435,165,465,188),fill=(25,45,60))
+        if patterned and name.endswith(("-train-landscape.png","-train-portrait.png","-train-landscape-night.png","-train-portrait-night.png")):
+            w,h=image.size
+            draw=ImageDraw.Draw(image)
+            pigment=(70,76,80) if name.endswith("-night.png") else (105,111,118)
+            for left,right in ((.01,.025),(.975,.99)):
+                draw.rectangle((int(w*left),int(h*.27),int(w*right),int(h*.40)),fill=pigment)
+        if patterned and "-sleep-bedroom" in name:
+            w,h=image.size
+            draw=ImageDraw.Draw(image)
+            for left,right in ((.018,.045),(.955,.982)):
+                draw.rectangle((int(w*left),int(h*.30),int(w*right),int(h*.38)),fill=(76,57,43))
         image.save(self.directory / name)
 
     def batch(self, family=None):
@@ -221,6 +232,87 @@ class ScreenshotGateTests(unittest.TestCase):
         ImageDraw.Draw(image).rectangle((50,80,500,700),fill=(180,180,180))
         image.save(self.directory / "FocusHaven-iPhone-multi-route-editor-landscape.png")
         with self.assertRaisesRegex(ValueError,"landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_cabin_night_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-train-portrait-night.png").unlink()
+        with self.assertRaisesRegex(ValueError,"train-portrait-night"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_center_only_cabin_night_rejected(self):
+        self.batch("iPhone")
+        original=self.directory / "FocusHaven-iPhone-train-portrait.png"
+        with Image.open(original) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((200,320,400,440),fill=(20,30,40))
+        image.save(self.directory / "FocusHaven-iPhone-train-portrait-night.png")
+        with self.assertRaisesRegex(ValueError,"actual dimmer cabin material"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_one_side_only_cabin_night_rejected(self):
+        self.batch("iPhone")
+        root="FocusHaven-iPhone-train-landscape"
+        with Image.open(self.directory / f"{root}.png") as source, Image.open(self.directory / f"{root}-night.png") as altered:
+            original=source.convert("RGB")
+            image=altered.convert("RGB")
+        w,h=original.size
+        # Restore the left wall only; the true right wall remains dimmer.
+        rect=(int(w*.01),int(h*.27),int(w*.025),int(h*.40))
+        image.paste(original.crop(rect),rect[:2])
+        image.save(self.directory / f"{root}-night.png")
+        with self.assertRaisesRegex(ValueError,"actual dimmer cabin material"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_cabin_night_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(600,800),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,80,500,750),fill=(170,170,170))
+        image.save(self.directory / "FocusHaven-iPhone-train-landscape-night.png")
+        with self.assertRaisesRegex(ValueError,"landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_bedroom_static_pair_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-sleep-bedroom-still-second.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-bedroom-still-second"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_bedroom_original_full_scene_rejected_as_window(self):
+        self.batch("iPhone")
+        original=self.directory/"FocusHaven-iPhone-sleep-sanctuary.png"
+        with Image.open(original) as source:
+            source.save(self.directory/"FocusHaven-iPhone-sleep-bedroom.png")
+        with self.assertRaisesRegex(ValueError,"actual room on both sides"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_bedroom_wrong_material_rejected(self):
+        self.batch("iPhone")
+        root=self.directory/"FocusHaven-iPhone-sleep-bedroom-still.png"
+        with Image.open(root) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((573,240,590,304),fill=(20,40,90))
+        image.save(root)
+        with self.assertRaisesRegex(ValueError,"warm interior curtain"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_bedroom_static_background_motion_rejected(self):
+        self.batch("iPhone")
+        root=self.directory/"FocusHaven-iPhone-sleep-bedroom-still-second.png"
+        with Image.open(root) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((438,180,490,215),fill=(190,180,160))
+        image.save(root)
+        with self.assertRaisesRegex(ValueError,"unexpected moving background"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_bedroom_wrong_viewport_rejected(self):
+        self.batch("iPhone")
+        root=self.directory/"FocusHaven-iPhone-sleep-bedroom-still-second.png"
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((180,150,650,480),fill=(180,180,180))
+        image.save(root)
+        with self.assertRaisesRegex(ValueError,"portrait"):
             self.validate(batch=True,family="iPhone")
 
     def test_missing_utility_panel_rejected(self):

@@ -168,7 +168,7 @@ struct Dashboard: View {
             WindowlineWorkspaceShell(wide:wide,shortWide:shortWide,hasSidePanel:shortWide && utility != nil) {
                 if !immersive {
                     if workspace == .focus {FocusJourneyBackdrop(scene:scene,quiet:quietWindow,still:stillScene)}
-                    else {SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quietWindow,still:stillScene)}
+                    else {SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quietWindow,still:stillScene)}
                     if !quietWindow {
                         WindowlineSceneScrim(sleeping:workspace == .sleep)
                         if workspace == .sleep {SleepDimmingLayer(sound:sound)}

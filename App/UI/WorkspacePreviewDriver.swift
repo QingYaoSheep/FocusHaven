@@ -176,6 +176,71 @@ struct WorkspacePreviewFlags {
         log.notice("train still and dynamic restoration preserved actual focus sleep audio source and other workspace preference")
     }
 
+    #if targetEnvironment(simulator)
+    private func verifyCabinLightingAfterCapture(landscape:Bool) async {
+        guard let bridge=PureControlsCaptureBridge(argument:"--cabin-tone-token",directoryPrefix:"cabin-tone-") else {return}
+        let category="RainOrientationSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        let probe=CabinToneSmoke.shared
+        let defaults=UserDefaults.standard
+        let originalTone=TrainCabinTone(rainLightKey:"overcast",sceneDim:0.05)
+        let nightTone=TrainCabinTone(rainLightKey:"night",sceneDim:0.05)
+        let dimTone=TrainCabinTone(rainLightKey:"night",sceneDim:0.25)
+        guard await bridge.wait(seconds:240,condition:{bridge.received("base-captured")}),
+              defaults.string(forKey:"appearance.rainLighting")=="overcast",
+              defaults.double(forKey:"appearance.sceneDim")==0.05,
+              await bridge.wait(seconds:25,condition:{probe.captureBaseline(tone:originalTone,landscape:landscape)}),
+              let aperture=probe.mounted?.aperture,let audio=sound.previewSleepControlAudio(),
+              store.session.isRunning,sound.sleepTimer.isActive,!focusQuiet,!focusStill else {
+            bridge.fail("original actual cabin exterior, tone or independent dual audio missing",category:category);return
+        }
+        let baseline=LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)
+        let source=(useRainVideo,useBilibili,rainVideoFilename,localMoviePresentationKey)
+        let otherStill=defaults.bool(forKey:"sleep.stillScene")
+        func unchanged()->Bool {
+            LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)==baseline &&
+                sound.previewSleepControlAudio()==audio && !focusQuiet && !focusStill &&
+                useRainVideo==source.0 && useBilibili==source.1 &&
+                rainVideoFilename==source.2 && localMoviePresentationKey==source.3 &&
+                defaults.bool(forKey:"sleep.stillScene")==otherStill
+        }
+        defer {
+            defaults.set("overcast",forKey:"appearance.rainLighting")
+            defaults.set(0.05,forKey:"appearance.sceneDim")
+        }
+        // The original Picker and dim control use these exact AppStorage
+        // keys. No alternate preview material, media grade or clock.
+        defaults.set("night",forKey:"appearance.rainLighting")
+        guard await bridge.wait(seconds:30,condition:{probe.matches(tone:nightTone,aperture:aperture,landscape:landscape)}),
+              unchanged(),bridge.publish("night-ready"),
+              await bridge.wait(seconds:120,condition:{bridge.received("night-captured")}),
+              probe.matches(tone:nightTone,aperture:aperture,landscape:landscape),unchanged() else {
+            bridge.fail("actual night cabin capture changed aperture, source, audio or timer",category:category);return
+        }
+        if landscape {
+            log.notice("cabin night actual landscape material and original native muted player layer unchanged")
+        } else {
+            log.notice("cabin night actual portrait material and native photo weather aperture unchanged")
+        }
+        // Independently change only the existing dim. Require real material
+        // observation before restoring either original preference.
+        defaults.set(0.25,forKey:"appearance.sceneDim")
+        guard await bridge.wait(seconds:30,condition:{probe.matches(tone:dimTone,aperture:aperture,landscape:landscape)}),
+              unchanged() else {
+            bridge.fail("existing dim did not reach actual cabin material",category:category);return
+        }
+        log.notice("cabin original scene dim changes actual material without changing exterior identity or independent states")
+        defaults.set("overcast",forKey:"appearance.rainLighting")
+        defaults.set(0.05,forKey:"appearance.sceneDim")
+        guard await bridge.wait(seconds:30,condition:{probe.matches(tone:originalTone,aperture:aperture,landscape:landscape)}),
+              unchanged() else {
+            bridge.fail("original cabin light and material not restored",category:category);return
+        }
+        log.notice("cabin original lighting restored with same aperture and real focus sleep dual audio")
+        _=bridge.publish("complete")
+    }
+    #endif
+
     private func verifyEarlyStopoverAfterCapture() async {
         let args=ProcessInfo.processInfo.arguments
         let log=Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
@@ -516,6 +581,22 @@ struct WorkspacePreviewFlags {
                     workspaceKey=FocusWorkspaceMode.focus.rawValue;immersive=false
                     focusQuiet=false
                     focusStill=false
+                    #if targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+                        // Establish a familiar actual theme and truly
+                        // independent dual natural players before the old
+                        // original route/decode/geometry screenshot.
+                        UserDefaults.standard.set("overcast",forKey:"appearance.rainLighting")
+                        UserDefaults.standard.set(0.05,forKey:"appearance.sceneDim")
+                        guard sound.prepareMixerPreview(scene:scene) else {
+                            log.error("cabin tone real independent audio fixture setup failed");return
+                        }
+                        sound.startSleepTimer(minutes:30,scene:scene)
+                        guard sound.sleepTimer.isActive,sound.isPlaying else {
+                            log.error("cabin tone actual independent sleep missing");return
+                        }
+                    }
+                    #endif
                     let audio=sound.hasPlaybackRequest,sleep=sound.sleepTimer.deadline
                     let now=Date.now
                     // A representative in-progress route in DEBUG. The real
@@ -541,6 +622,11 @@ struct WorkspacePreviewFlags {
                         if rainPortrait,ProcessInfo.processInfo.arguments.contains("--still-scene-token") {
                             await verifyStillSceneAfterDynamicCapture()
                         }
+                        #if targetEnvironment(simulator)
+                        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+                            await verifyCabinLightingAfterCapture(landscape:rainLandscape)
+                        }
+                        #endif
                         return
                     }
                     try? await Task.sleep(for:.milliseconds(250))

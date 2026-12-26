@@ -249,6 +249,34 @@ struct AmbientSourceSelection: Equatable {
 }
 
 
+/// A label describes the actual requested/playing recording, not merely
+/// the visual that happens to be on screen. Idle choices are explicitly
+/// prospective; an interrupted request is explicitly pending system recovery.
+struct AmbientSourcePresentation:Equatable {
+    enum Stage:Equatable {case idle,playing,awaitingResume}
+    let stage:Stage
+    let primaryKey:String?
+    let secondaryKey:String?
+
+    static func resolve(visualKey:String,independentKey:String?,configuredLayerKey:String?,
+                        requestedKey:String?,playingLayerKey:String?,playing:Bool,awaitingResume:Bool)->Self {
+        func distinct(_ layer:String?,from primary:String?)->String? {
+            guard let primary,let layer,layer != primary else {return nil}
+            return layer
+        }
+        if awaitingResume {
+            return Self(stage:.awaitingResume,primaryKey:requestedKey,
+                        secondaryKey:distinct(configuredLayerKey,from:requestedKey))
+        }
+        if playing {
+            return Self(stage:.playing,primaryKey:requestedKey,
+                        secondaryKey:distinct(playingLayerKey,from:requestedKey))
+        }
+        let planned=independentKey ?? visualKey
+        return Self(stage:.idle,primaryKey:planned,secondaryKey:distinct(configuredLayerKey,from:planned))
+    }
+}
+
 /// A constant-sum blend keeps the selected master level and sleep fade shared
 /// by both layers, even when two recordings peak at the same moment.
 struct AmbientMixGains: Equatable {

@@ -11,6 +11,9 @@ struct SceneBackdrop: View {
     var animate = true
     var quiet = false
     var still = false
+    // Explicit bedroom framing selects only the original offline snow film
+    // or a matching still, not a new snow simulation or shared preference.
+    var snowWindowExterior = false
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
@@ -56,6 +59,9 @@ struct SceneBackdrop: View {
                     if ProcessInfo.processInfo.arguments.contains("--still-scene-token") {
                         StillScenePreviewEvidence.shared.observeQuiet()
                     }
+                    if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),scene == .snow {
+                        SnowBedroomSmoke.shared.observeQuiet()
+                    }
                     if ProcessInfo.processInfo.arguments.contains("--preview-quiet-focus") {
                         log.notice("focus scene render tree replaced by black window")
                     } else if ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep") {
@@ -90,12 +96,14 @@ struct SceneBackdrop: View {
                 } else {
                     RainforestRenderer(animate:nativeWeatherAnimated)
                 }
-            } else if photoScenes && liveSceneVideos,
+            } else if (photoScenes && liveSceneVideos || (snowWindowExterior && scene == .snow)),
                       let url = sceneVideoURL {
-                cinematicBackdrop(url:url,highDefinition:HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) && url.lastPathComponent.contains("-hd-loop"))
-            } else if photoScenes {
-                PhotographicSceneRenderer(scene:scene,animate:weatherAnimated,
-                                          highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure)
+                cinematicBackdrop(url:url,highDefinition:HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) && url.lastPathComponent.contains("-hd-loop"),
+                                  staticPoster:snowWindowExterior && scene == .snow)
+            } else if photoScenes || (snowWindowExterior && scene == .snow) {
+                PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !snowWindowExterior,
+                                          highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure,
+                                          staticOnly:snowWindowExterior && scene == .snow)
             } else if scene == .window || scene == .creek || scene == .fireplace {
                 ExtendedSceneRenderer(scene:scene,animate:nativeWeatherAnimated)
                 } else {
@@ -259,11 +267,12 @@ struct SceneBackdrop: View {
         transitionOpacity = 0
         transitionScale = 1
     }
-    private func cinematicBackdrop(url: URL,highDefinition:Bool = false,imported:Bool = false,directionAwareRain:Bool = false) -> some View {
+    private func cinematicBackdrop(url: URL,highDefinition:Bool = false,imported:Bool = false,directionAwareRain:Bool = false,
+                                    staticPoster:Bool = false) -> some View {
         let useVideo = BackgroundRenderBudget.videoAllowed(active:animate && scenePhase == .active,
             reduceMotion:reduceMotion,economy:economy,lowPower:lowPower,thermalPressure:thermalPressure)
-        let poster=PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !useVideo,
-            highDefinition:highDefinition,forcedEfficient:thermalPressure,directionAwareRain:directionAwareRain)
+        let poster=PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !useVideo && !staticPoster,
+            highDefinition:highDefinition,forcedEfficient:thermalPressure,directionAwareRain:directionAwareRain,staticOnly:staticPoster)
         return Group {
             if useVideo {
                 // Each actual URL owns its own first-frame handoff. Changing
@@ -485,5 +494,13 @@ private struct CinematicVideoSurface<Poster:View>:View {
                                startPoint:.top,endPoint:.bottom).allowsHitTesting(false)
             }
         }
+        #if DEBUG
+        .onChange(of:frameFullyPresented && !imported && scene == .rain ? rainLight.rawValue:"",initial:true) {_,light in
+            if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token"),
+               ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape") {
+                CabinToneSmoke.shared.observeVideoLight(light.isEmpty ? nil:light)
+            }
+        }
+        #endif
     }
 }

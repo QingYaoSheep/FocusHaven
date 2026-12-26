@@ -1,6 +1,8 @@
 import SwiftUI
 #if DEBUG
 import OSLog
+import AVFoundation
+import UIKit
 private struct TrainApertureEvidenceKey:EnvironmentKey {
     static let defaultValue:CGSize?=nil
 }
@@ -8,6 +10,81 @@ extension EnvironmentValues {
     var trainApertureEvidence:CGSize? {
         get {self[TrainApertureEvidenceKey.self]}
         set {self[TrainApertureEvidenceKey.self]=newValue}
+    }
+}
+
+/// The actual mounted cabin, decoded photo/weather branch and visible native
+/// landscape AV layer report evidence. Weak baseline identities never create
+/// or retain another decoder. This runs only for the real DEBUG test token.
+@MainActor final class CabinToneSmoke {
+    static let shared=CabinToneSmoke()
+    struct Mounted:Equatable {
+        let tone:TrainCabinTone
+        let aperture:TrainJourneyPolicy.Aperture
+    }
+    private var cabinID:UUID?
+    private(set) var mounted:Mounted?
+    struct PhotoMount:Equatable {
+        let name:String
+        let light:String
+        let size:CGSize
+    }
+    private var photoID:UUID?
+    private var baselinePhotoID:UUID?
+    private var photoMount:PhotoMount?
+    private weak var currentView:UIView?
+    private weak var currentLayer:AVPlayerLayer?
+    private weak var currentPlayer:AVQueuePlayer?
+    private weak var baselineView:UIView?
+    private weak var baselineLayer:AVPlayerLayer?
+    private weak var baselinePlayer:AVQueuePlayer?
+    private var videoLight:String?
+
+    func observeCabin(id:UUID,value:Mounted?) {cabinID=id;mounted=value}
+    func removeCabin(id:UUID) {if cabinID==id {mounted=nil;cabinID=nil}}
+    func observePhoto(id:UUID,value:PhotoMount?) {
+        if let value {photoID=id;photoMount=value}
+        else if photoID==id {photoID=nil;photoMount=nil}
+    }
+    func observeVideo(view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
+        currentView=view;currentLayer=layer;currentPlayer=player
+    }
+    func removeVideo(layer:AVPlayerLayer) {
+        if currentLayer === layer {currentView=nil;currentLayer=nil;currentPlayer=nil;videoLight=nil}
+    }
+    func observeVideoLight(_ key:String?) {videoLight=key}
+    private func videoReady(aperture:TrainJourneyPolicy.Aperture,light:String)->Bool {
+        guard let view=currentView,let layer=currentLayer,let player=currentPlayer,
+              view.window != nil,layer.player === player,layer.isReadyForDisplay,
+              layer.opacity == 1,player.isMuted,player.volume == 0,player.rate>0,
+              videoLight==light else {return false}
+        let box=layer.bounds.size
+        return abs(Double(box.width)-aperture.width)<2.5 && abs(Double(box.height)-aperture.height)<2.5
+    }
+    private func photoReady(aperture:TrainJourneyPolicy.Aperture,light:String)->Bool {
+        guard let photoMount,photoMount.name=="photo-hd-rain-portrait",photoMount.light==light,photoID != nil else {return false}
+        return abs(Double(photoMount.size.width)-aperture.width)<1.5 && abs(Double(photoMount.size.height)-aperture.height)<1.5
+    }
+    func captureBaseline(tone:TrainCabinTone,landscape:Bool)->Bool {
+        guard let mounted,mounted.tone==tone,mounted.aperture.portrait != landscape else {return false}
+        if landscape {
+            guard videoReady(aperture:mounted.aperture,light:tone.mood.rawValue),
+                  let view=currentView,let player=currentPlayer,let layer=currentLayer else {return false}
+            baselineView=view;baselinePlayer=player;baselineLayer=layer
+            return true
+        }
+        guard photoReady(aperture:mounted.aperture,light:tone.mood.rawValue) else {return false}
+        baselinePhotoID=photoID
+        return true
+    }
+    func matches(tone:TrainCabinTone,aperture:TrainJourneyPolicy.Aperture,landscape:Bool)->Bool {
+        guard mounted==Mounted(tone:tone,aperture:aperture) else {return false}
+        if landscape {
+            guard let baselineView,let baselinePlayer,let baselineLayer,
+                  baselineView === currentView,baselinePlayer === currentPlayer,baselineLayer === currentLayer else {return false}
+            return videoReady(aperture:aperture,light:tone.mood.rawValue)
+        }
+        return baselinePhotoID != nil && baselinePhotoID==photoID && photoReady(aperture:aperture,light:tone.mood.rawValue)
     }
 }
 #endif
@@ -34,23 +111,28 @@ struct FocusJourneyBackdrop:View {
     @AppStorage("rain.useBilibili") private var useOnline=false
     @AppStorage("rain.videoFilename") private var localFilename=""
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+    // The same original scene controls already drive the built-in exterior.
+    // Use them for static material response, not another media renderer.
+    @AppStorage("appearance.rainLighting") private var rainLightKey=PhotographicRainLight.overcast.rawValue
+    @AppStorage("appearance.sceneDim") private var sceneDim=0.05
 
     var body:some View {
         let localMovie=LocalMoviePresentation(stored:localMoviePresentationKey)
         let localAvailable=useLocal && !quiet && !useOnline && scene == .rain && RainVideoStorage.url(for:localFilename) != nil
         let localCabin=TrainJourneyPolicy.framesLocalRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                 localVideo:useLocal,localFileExists:localAvailable,onlineVideo:useOnline,presentation:localMovie)
+        let tone=TrainCabinTone(rainLightKey:rainLightKey,sceneDim:sceneDim,imported:localAvailable)
         return Group {
             if localAvailable {
                 // Keep the SAME local host and exterior view in either framing.
                 // A user switching from whole screen to the window updates
                 // only its actual native aperture, not its player identity.
-                TrainCabinBackdrop(immersiveSurface:immersiveSurface,enabled:localCabin) {
+                TrainCabinBackdrop(immersiveSurface:immersiveSurface,enabled:localCabin,tone:tone) {
                     SceneBackdrop(scene:scene,quiet:quiet,still:still)
                 }
             } else if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                                                     localVideo:useLocal,onlineVideo:useOnline) {
-                TrainCabinBackdrop(immersiveSurface:immersiveSurface) {SceneBackdrop(scene:scene,quiet:false,still:still)}
+                TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone) {SceneBackdrop(scene:scene,quiet:false,still:still)}
             } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
@@ -62,9 +144,13 @@ struct FocusJourneyBackdrop:View {
 private struct TrainCabinBackdrop<Exterior:View>:View {
     let immersiveSurface:Bool
     let enabled:Bool
+    let tone:TrainCabinTone
     let exterior:Exterior
-    init(immersiveSurface:Bool,enabled:Bool=true,@ViewBuilder exterior:()->Exterior) {
-        self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.exterior=exterior()
+    #if DEBUG
+    @State private var debugCabinID=UUID()
+    #endif
+    init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,@ViewBuilder exterior:()->Exterior) {
+        self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.exterior=exterior()
     }
 
     var body:some View {
@@ -76,10 +162,10 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             let radius=CGFloat(layout?.cornerRadius ?? 0)
             ZStack {
                 if layout != nil {
-                    LinearGradient(colors:[Color(red:0.38,green:0.37,blue:0.35),
-                                           Color(red:0.27,green:0.30,blue:0.32),
-                                           Color(red:0.20,green:0.24,blue:0.28),
-                                           Color(red:0.075,green:0.09,blue:0.12)],
+                    LinearGradient(colors:[pigment(0.38,0.37,0.35),
+                                           pigment(0.27,0.30,0.32),
+                                           pigment(0.20,0.24,0.28),
+                                           pigment(0.075,0.09,0.12)],
                                    startPoint:.topLeading,endPoint:.bottomTrailing)
                 }
                 // Structural identity stays stable in both placements. The
@@ -96,6 +182,14 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 }
             }.frame(width:size.width,height:size.height).clipped()
             #if DEBUG
+            .onChange(of:layout.map {CabinToneSmoke.Mounted(tone:tone,aperture:$0)},initial:true) {_,value in
+                if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+                    CabinToneSmoke.shared.observeCabin(id:debugCabinID,value:value)
+                }
+            }
+            .onDisappear {
+                if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {CabinToneSmoke.shared.removeCabin(id:debugCabinID)}
+            }
             .onChange(of:layout,initial:true) { _, value in
                 guard let value else {return}
                 let args=ProcessInfo.processInfo.arguments
@@ -121,7 +215,12 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     }
 
     private func pigment(_ r:Double,_ g:Double,_ b:Double)->Color {
-        Color(red:r,green:g,blue:b)
+        let rgb=tone.color(red:r,green:g,blue:b)
+        return Color(red:rgb.red,green:rgb.green,blue:rgb.blue)
+    }
+    private func textile(_ r:Double,_ g:Double,_ b:Double)->Color {
+        let rgb=tone.color(red:r,green:g,blue:b,material:.textile)
+        return Color(red:rgb.red,green:rgb.green,blue:rgb.blue)
     }
 
     /// All trim rings have the original clear aperture cut out. Different
@@ -200,7 +299,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             startPoint:CGPoint(x:reveal.minX,y:reveal.minY),endPoint:CGPoint(x:reveal.maxX,y:reveal.maxY)),lineWidth:0.8)
         ctx.fill(trim(seal,radius+rim*0.13,around:window,radius),with:.color(pigment(0.045,0.065,0.075)),style:even)
         ctx.stroke(rounded(window,radius),with:.linearGradient(Gradient(colors:[
-            .white.opacity(0.24),pigment(0.44,0.60,0.62).opacity(0.04),.black.opacity(0.48)]),
+            .white.opacity(0.24),Color(red:0.44,green:0.60,blue:0.62).opacity(0.04),.black.opacity(0.48)]),
             startPoint:CGPoint(x:window.minX,y:window.minY),endPoint:CGPoint(x:window.maxX,y:window.maxY)),lineWidth:0.9)
 
         ctx.fill(sillFace,with:.linearGradient(Gradient(colors:[pigment(0.30,0.28,0.25),pigment(0.13,0.15,0.18)]),
@@ -229,7 +328,9 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 control:CGPoint(x:window.minX+window.width*0.22,y:window.midY))
             p.closeSubpath()
         }
-        glass.fill(reflected,with:.linearGradient(Gradient(colors:[pigment(0.82,0.86,0.84).opacity(0.075),.clear]),
+        // Do not color-grade the existing window reflection or actual rain
+        // aperture a second time. Only opaque cabin material pigments change.
+        glass.fill(reflected,with:.linearGradient(Gradient(colors:[Color(red:0.82,green:0.86,blue:0.84).opacity(0.075),.clear]),
             startPoint:CGPoint(x:window.minX,y:window.minY),endPoint:CGPoint(x:window.midX,y:window.maxY)))
         let edgeReflection=CGRect(x:window.minX+rim*0.37,y:window.minY+radius,
                                   width:max(0.5,rim*0.08),height:max(0,window.height-radius*2))
@@ -280,8 +381,8 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             p.closeSubpath()
         }
         ctx.fill(cushion,with:.linearGradient(Gradient(colors:[
-            pigment(0.38,0.45,0.52),pigment(0.23,0.32,0.43),
-            pigment(0.13,0.22,0.34),pigment(0.075,0.13,0.22)]),
+            textile(0.38,0.45,0.52),textile(0.23,0.32,0.43),
+            textile(0.13,0.22,0.34),textile(0.075,0.13,0.22)]),
             startPoint:pt(0.20,0.10),endPoint:pt(0.80,0.91)))
         var fabric=ctx
         fabric.clip(to:cushion)
@@ -298,7 +399,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 darkThreads.addLine(to:pt(u+0.030,v+0.022))
             }
         }
-        fabric.stroke(lightThreads,with:.color(pigment(0.72,0.79,0.84).opacity(0.14)),style:StrokeStyle(lineWidth:0.58,lineCap:.round))
+        fabric.stroke(lightThreads,with:.color(textile(0.72,0.79,0.84).opacity(0.14)),style:StrokeStyle(lineWidth:0.58,lineCap:.round))
         fabric.stroke(darkThreads,with:.color(.black.opacity(0.20)),style:StrokeStyle(lineWidth:0.62,lineCap:.round))
 
         let sideWing=Path {p in
@@ -310,7 +411,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             p.closeSubpath()
         }
         fabric.fill(sideWing,with:.linearGradient(Gradient(colors:[
-            pigment(0.43,0.48,0.53),pigment(0.25,0.33,0.43),pigment(0.10,0.16,0.25)]),
+            textile(0.43,0.48,0.53),textile(0.25,0.33,0.43),textile(0.10,0.16,0.25)]),
             startPoint:pt(0.10,0.44),endPoint:pt(0.34,0.48)))
         let seam=Path {p in
             p.move(to:pt(0.23,0.25))
@@ -318,7 +419,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         }
         fabric.stroke(seam,with:.color(.black.opacity(0.42)),style:StrokeStyle(lineWidth:1.8,lineCap:.round))
         fabric.stroke(seam.applying(CGAffineTransform(translationX:-1.6,y:0)),
-            with:.color(pigment(0.72,0.78,0.82).opacity(0.40)),style:StrokeStyle(lineWidth:0.7,lineCap:.round,dash:[2.0,2.8]))
+            with:.color(textile(0.72,0.78,0.82).opacity(0.40)),style:StrokeStyle(lineWidth:0.7,lineCap:.round,dash:[2.0,2.8]))
         let farWing=Path {p in
             p.move(to:pt(0.84,0.25))
             p.addQuadCurve(to:pt(0.78,0.50),control:pt(0.76,0.35))
@@ -327,7 +428,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             p.addQuadCurve(to:pt(0.84,0.25),control:pt(0.97,0.47))
             p.closeSubpath()
         }
-        fabric.fill(farWing,with:.linearGradient(Gradient(colors:[pigment(0.12,0.18,0.27),pigment(0.27,0.34,0.43)]),
+        fabric.fill(farWing,with:.linearGradient(Gradient(colors:[textile(0.12,0.18,0.27),textile(0.27,0.34,0.43)]),
             startPoint:pt(0.81,0.50),endPoint:pt(1.06,0.50)))
         ctx.stroke(cushion,with:.linearGradient(Gradient(colors:[.white.opacity(0.24),.clear,.black.opacity(0.34)]),
             startPoint:pt(0.15,0.05),endPoint:pt(0.80,0.95)),lineWidth:0.85)
@@ -347,8 +448,8 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         ctx.fill(headrest.applying(CGAffineTransform(translationX:sw*0.012,y:sh*0.018)),
             with:.color(.black.opacity(0.38)))
         ctx.fill(headrest,with:.linearGradient(Gradient(colors:[
-            pigment(0.78,0.76,0.70),pigment(0.59,0.63,0.64),
-            pigment(0.38,0.45,0.51),pigment(0.23,0.31,0.39)]),
+            textile(0.78,0.76,0.70),textile(0.59,0.63,0.64),
+            textile(0.38,0.45,0.51),textile(0.23,0.31,0.39)]),
             startPoint:pt(0.30,0.055),endPoint:pt(0.80,0.32)))
         ctx.stroke(headrest,with:.linearGradient(Gradient(colors:[.white.opacity(0.32),.clear,.black.opacity(0.31)]),
             startPoint:pt(0.24,0.05),endPoint:pt(0.75,0.31)),lineWidth:0.9)

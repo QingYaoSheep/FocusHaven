@@ -218,6 +218,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
     private var videoGravity:AVLayerVideoGravity {presentation.fitsOriginal ? .resizeAspect:.resizeAspectFill}
     #if DEBUG
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
+    @Environment(\.snowBedroomAperture) private var snowBedroomAperture
     #endif
 
     final class PlayerContainer: UIView {
@@ -341,6 +342,17 @@ struct RainVideoBackdrop: UIViewRepresentable {
             else { context.coordinator.player?.pause() }
         }
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),url.lastPathComponent=="snow-live-loop.mp4",
+           let player=context.coordinator.player {
+            SnowBedroomSmoke.shared.observeVideo(view:view,layer:view.playerLayer,player:player,aperture:snowBedroomAperture)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token"),
+           ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape"),
+           trainApertureEvidence != nil,
+           ["rain-landscape-live-loop.mp4","rain-live-loop.mp4"].contains(url.lastPathComponent),
+           let player=context.coordinator.player {
+            CabinToneSmoke.shared.observeVideo(view:view,layer:view.playerLayer,player:player)
+        }
         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),
            // AppStorage and native host geometry may publish on separate
            // updates; wait until this real view has the matching placement.
@@ -369,6 +381,14 @@ struct RainVideoBackdrop: UIViewRepresentable {
         #endif
     }
     static func dismantleUIView(_ uiView: PlayerContainer, coordinator: Coordinator) {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+            SnowBedroomSmoke.shared.removeVideo(layer:uiView.playerLayer)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+            CabinToneSmoke.shared.removeVideo(layer:uiView.playerLayer)
+        }
+        #endif
         uiView.playerLayer.player = nil
         coordinator.reset()
     }

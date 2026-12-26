@@ -50,13 +50,37 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     }
 }
 
+// Localized display only. This projection carries no player control,
+// system-route identity, media location, timer state or persisted preference.
+extension AmbientSourcePresentation {
+    var primary:AmbientScene? {primaryKey.flatMap(AmbientScene.init(rawValue:))}
+    var secondary:AmbientScene? {secondaryKey.flatMap(AmbientScene.init(rawValue:))}
+    var stageTitle:String {
+        switch stage {
+        case .idle:"下次播放"
+        case .playing:"正在播放"
+        case .awaitingResume:"等待系统恢复"
+        }
+    }
+    var summary:String {
+        guard let primary else {return stageTitle+" · 音源未确认"}
+        return stageTitle+" · "+primary.title+(secondary.map {" + "+$0.title} ?? "")
+    }
+    var menuTitle:String {
+        if stage == .awaitingResume {return "音景 · 待恢复"}
+        if secondary != nil {return "音景 · 混合"}
+        return "音景 · "+(primary?.title ?? "未确认")
+    }
+}
+
 @MainActor @Observable final class AmbientSound {
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var retiringPlayer: AVAudioPlayer?
     @ObservationIgnored private var layerPlayer: AVAudioPlayer?
     @ObservationIgnored private var retiringLayer: AVAudioPlayer?
     @ObservationIgnored private var layerFadeTask: Task<Void,Never>?
-    @ObservationIgnored private var playingLayerScene: AmbientScene?
+    // Actual recording identity is observed exclusively for truthful labels.
+    private var playingLayerScene: AmbientScene?
     @ObservationIgnored private var batchingPreset=false
     private(set) var layerScene: AmbientScene?
     var blendFraction: Double = 0.35 {
@@ -113,7 +137,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     private var interruption = AmbientInterruptionState()
     private var sourceSelection = AmbientSourceSelection()
     var overrideScene: AmbientScene? { sourceSelection.independentKey.flatMap(AmbientScene.init(rawValue:)) }
-    @ObservationIgnored private var requestedScene: AmbientScene?
+    private var requestedScene: AmbientScene?
     @ObservationIgnored private var playbackOutput:AmbientOutputIdentity?
     // Only this anonymous category is visible; identity checks remain private
     // and unchanged. No output name, UID or route history reaches the view.
@@ -160,6 +184,11 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     }
     func resolvedSource(visual scene:AmbientScene)->AmbientScene {
         AmbientScene(rawValue:sourceSelection.resolvedKey(visualKey:scene.rawValue)) ?? scene
+    }
+    func sourcePresentation(visual scene:AmbientScene)->AmbientSourcePresentation {
+        AmbientSourcePresentation.resolve(visualKey:scene.rawValue,independentKey:overrideScene?.rawValue,
+            configuredLayerKey:layerScene?.rawValue,requestedKey:requestedScene?.rawValue,
+            playingLayerKey:playingLayerScene?.rawValue,playing:isPlaying,awaitingResume:isAwaitingResume)
     }
     func setSoundSource(_ source:AmbientScene?,visual scene:AmbientScene) {
         sourceSelection.choose(source?.rawValue)
@@ -296,6 +325,18 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         let displayMatches=playing && outputPresentation == .playing(actualCategory)
         if displayMatches {log.notice("generic output presentation matches actual route during playback")}
         else {log.error("generic output presentation did not match actual playing route")}
+        // Read the real source projection through a different *hypothetical*
+        // visual argument. This proves source truth without changing the
+        // actual view, invoking changeScene or restarting either player.
+        let otherVisual=AmbientScene.allCases.first {$0 != primary && $0 != secondary} ?? .snow
+        let originalEvidence=previewSleepControlAudio(),originalSleep=sleepTimer
+        let actual=sourcePresentation(visual:scene)
+        let other=sourcePresentation(visual:otherVisual)
+        let currentSourcesMatch=playing && originalEvidence != nil &&
+            actual == AmbientSourcePresentation(stage:.playing,primaryKey:primary.rawValue,secondaryKey:secondary.rawValue) &&
+            other == actual && previewSleepControlAudio()==originalEvidence && sleepTimer==originalSleep
+        if currentSourcesMatch {log.notice("actual source presentation did not infer playback from an alternate visual argument")}
+        else {log.error("actual source presentation lost genuine playback identities")}
         stop()
         let stopped=player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil &&
             !hasPlaybackRequest && !sleepTimer.isActive
@@ -304,7 +345,12 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         let displayCleared=stopped && outputPresentation == .silent && observedOutputCategory == .unknown
         if displayCleared {log.notice("generic output presentation cleared after playback stopped")}
         else {log.error("generic output presentation retained stale route after stop")}
-        return playing && stopped && displayMatches && displayCleared
+        let next=sourcePresentation(visual:otherVisual)
+        let futureSourcesMatch=stopped &&
+            next == AmbientSourcePresentation(stage:.idle,primaryKey:otherVisual.rawValue,secondaryKey:secondary.rawValue)
+        if futureSourcesMatch {log.notice("stopped source presentation identifies next selection without playback")}
+        else {log.error("stopped source presentation retained a stale current source")}
+        return playing && stopped && displayMatches && displayCleared && currentSourcesMatch && futureSourcesMatch
     }
     #endif
     func toggle(scene: AmbientScene) {

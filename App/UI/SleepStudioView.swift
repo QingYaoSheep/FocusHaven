@@ -478,6 +478,7 @@ struct SleepImmersiveView:View {
     @AppStorage("sleep.blankOnComplete") private var blankOnComplete=false
     @AppStorage("sleep.quietWindow") private var manualQuiet=false
     @AppStorage("sleep.stillScene") private var still=false
+    @AppStorage("appearance.sleepSnowBedroom") private var snowBedroom=false
     private var automaticNightWindow:Bool {sound.isSleepNightWindowVisible}
     private var quiet:Bool {manualQuiet || automaticNightWindow}
     private var curtainVisible:Bool {
@@ -503,7 +504,7 @@ struct SleepImmersiveView:View {
             let short=size.height<510
             let horizontal=size.width>size.height*1.15
             ZStack {
-                SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still)
+                SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still)
                 if !quiet {
                     WindowlineSceneScrim(sleeping:true)
                     SleepDimmingLayer(sound:sound)
@@ -684,11 +685,74 @@ struct SleepImmersiveView:View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifySnowBedroomCapture(bridge:PureControlsCaptureBridge,focus:FocusSession,sleep:SleepTimerState,
+                                                       audio:AmbientSound.SleepControlAudioEvidence) async -> Bool {
+        let category="SleepWorkspaceSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        let probe=SnowBedroomSmoke.shared
+        let defaults=UserDefaults.standard
+        let keys=["appearance.photoScenes","appearance.liveSceneVideos","appearance.hdScenes","appearance.sceneDim",
+                  "appearance.sleepDim","appearance.trainJourney","focus.stillScene","focus.quietWindow"]
+        let sourceSettings:[NSObject?]=keys.map {defaults.object(forKey:$0) as? NSObject}
+        func unchanged()->Bool {
+            let currentSettings:[NSObject?]=keys.map {defaults.object(forKey:$0) as? NSObject}
+            return scene == .snow && focusSnapshot()==focus && sound.sleepTimer==sleep &&
+                sound.previewSleepControlAudio()==audio && chrome && !curtainVisible &&
+                currentSettings==sourceSettings
+        }
+        guard !snowBedroom,!still,!quiet,unchanged(),probe.rememberOriginal() else {return false}
+        defer {snowBedroom=false;still=false;manualQuiet=false}
+
+        // The identical real action used by the visible snow-only menu.
+        toggleSnowBedroom()
+        guard await bridge.wait(seconds:30,condition:{probe.framedReady}),
+              let position=probe.position,unchanged(),
+              await bridge.wait(seconds:8,condition:{
+                  if let next=probe.position {return abs(next-position)>0.06}
+                  return false
+              }),bridge.publish("snow-bedroom-dynamic-ready"),
+              await bridge.wait(seconds:90,condition:{bridge.received("snow-bedroom-dynamic-captured")}),
+              probe.framedReady,unchanged(),snowBedroom,!still,!quiet else {return false}
+        log.notice("bedroom snow actual original silent player and native window aperture progressed without replacing player")
+
+        // The original still selection must release the AV layer and mount
+        // the actual matched landscape photograph with no weather timeline.
+        still=true
+        guard await bridge.wait(seconds:30,condition:{probe.framedStillReady}),
+              unchanged(),bridge.publish("snow-bedroom-still-ready"),
+              await bridge.wait(seconds:120,condition:{bridge.received("snow-bedroom-still-captured")}),
+              probe.framedStillReady,unchanged(),snowBedroom,still,!quiet else {return false}
+        log.notice("bedroom snow native still photograph mounted without video or weather timeline")
+
+        // A real black-window branch removes both interior and exterior.
+        manualQuiet=true
+        guard await bridge.wait(seconds:25,condition:{probe.blackReady}),unchanged(),quiet else {return false}
+        log.notice("bedroom snow quiet window removed the actual room and both media branches")
+        // Explicitly return to original snow while keeping both clocks and
+        // original dual natural players (no scene or audio change command).
+        toggleSnowBedroom();still=false;manualQuiet=false
+        guard await bridge.wait(seconds:30,condition:{probe.plainReady}),
+              unchanged(),!snowBedroom,!still,!quiet else {return false}
+        log.notice("bedroom snow returned to original native full scene with exact focus sleep audio and original visual settings")
+        return bridge.publish("snow-bedroom-complete")
+    }
+
     @MainActor private func runPureSleepCapture() async {
         guard ProcessInfo.processInfo.arguments.contains("--preview-sleep-running"),
               let bridge=PureControlsCaptureBridge() else {return}
         let category="SleepWorkspaceSmoke"
         let log=Logger(subsystem:"com.focushaven.study",category:category)
+        let snowFixture=ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")
+        if snowFixture {
+            // The existing ordinary sanctuary screenshot remains a genuine
+            // original snow scene, with no bedroom or static mode preselected.
+            snowBedroom=false;still=false;manualQuiet=false
+            guard scene == .snow,await bridge.wait(seconds:40,condition:{
+                SnowBedroomSmoke.shared.plainReady && sound.sleepTimer.isActive && sound.previewSleepControlAudio() != nil
+            }),bridge.publish("snow-original-ready") else {
+                bridge.fail("ordinary actual snow scene or dual audio was not ready",category:category);return
+            }
+        }
         guard await bridge.wait(seconds:240,condition:{bridge.received("original-captured")}),
               chrome,previewSleepDockMounted,!curtainVisible,
               sound.sleepTimer.isActive,let audio=sound.previewSleepControlAudio() else {
@@ -705,6 +769,12 @@ struct SleepImmersiveView:View {
         }
         guard originalFocus.isRunning else {
             bridge.fail("independent actual focus interval missing",category:category);return
+        }
+        if snowFixture {
+            guard await verifySnowBedroomCapture(bridge:bridge,focus:originalFocus,sleep:originalSleep,audio:audio),
+                  unchangedPreferences() else {
+                bridge.fail("bedroom did not preserve genuine focus and night state",category:category);return
+            }
         }
         chrome=false
         guard await bridge.wait(seconds:25,condition:{
@@ -755,8 +825,11 @@ struct SleepImmersiveView:View {
     }
     #endif
 
+    private func toggleSnowBedroom() {snowBedroom.toggle()}
+
     private var sleepSceneTitle:some View {
-        Label(quiet ? "静听模式":(still ? "静景":scene.title),systemImage:quiet ? "headphones":(still ? "photo":scene.symbol))
+        Label(quiet ? "静听模式":(still ? "静景":(scene == .snow && snowBedroom ? "卧室雪夜":scene.title)),
+              systemImage:quiet ? "headphones":(still ? "photo":scene.symbol))
             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
             .lineLimit(dynamicType.isAccessibilitySize ? 3:2)
     }
@@ -771,6 +844,12 @@ struct SleepImmersiveView:View {
                 WindowSceneMenuChoices(selection:WindowSceneSelection.binding(quiet:$manualQuiet,still:$still))
             }
             SleepNightWindowPicker(sound:sound)
+            if scene == .snow && !quiet {
+                Button(snowBedroom ? "恢复雪夜全景":"卧室窗景",systemImage:snowBedroom ? "photo":"window.vertical.closed") {
+                    toggleSnowBedroom()
+                }
+                .accessibilityHint("只更改画面，不影响原有声音或计时")
+            }
             ForEach(AmbientScene.allCases) {item in
                 Button(item.title,systemImage:item.symbol) {sceneKey=item.rawValue;sound.changeScene(item)}
             }

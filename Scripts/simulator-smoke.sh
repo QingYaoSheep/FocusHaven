@@ -76,6 +76,7 @@ refresh_case_log() {
   # accepted markers still require its exact PID and successful query.
   if [[ -n "${pure_controls_token:-}" ]]; then lookback=6m; fi
   if [[ -n "${stopover_token:-}" && "$category" == MultiRouteSmoke ]]; then lookback=8m; fi
+  if [[ -n "${cabin_tone_token:-}" && "$category" == RainOrientationSmoke ]]; then lookback=6m; fi
   if bounded_host "$budget" xcrun simctl spawn "$device" log show --last "$lookback" --info --style compact \
       --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$query" 2>&1; then
     if [[ -f "$logfile" ]]; then
@@ -231,11 +232,39 @@ capture_pure_toolbar_stress() {
   return 1
 }
 
+capture_snow_bedroom() {
+  local folder="$1" pid="$2" token="$3" original="$4"
+  if [[ "$family" != iPhone || "$name" != sleep-sanctuary ]]; then return 0; fi
+  local dynamic="$OUT/FocusHaven-iPhone-sleep-bedroom.png"
+  local still="$OUT/FocusHaven-iPhone-sleep-bedroom-still.png"
+  local second="$OUT/FocusHaven-iPhone-sleep-bedroom-still-second.png"
+  if wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-dynamic-ready 60 "Snow bedroom" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$dynamic" &&
+     python3 Scripts/verify_simulator_shots.py "$dynamic" --single &&
+     wind_send_phase "$folder" "$pid" "$token" snow-bedroom-dynamic-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-still-ready 60 "Snow bedroom" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$still" &&
+     python3 Scripts/verify_simulator_shots.py "$still" --single &&
+     sleep 2 &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$second" &&
+     python3 Scripts/verify_simulator_shots.py "$second" --single &&
+     python3 Scripts/verify_simulator_shots.py "$original" --snow-bedroom-captures "$dynamic" "$still" "$second" &&
+     wind_send_phase "$folder" "$pid" "$token" snow-bedroom-still-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-complete 80 "Snow bedroom"; then
+    return 0
+  fi
+  local failed
+  for failed in "$dynamic" "$still" "$second"; do
+    if [[ -s "$failed" ]]; then mv "$failed" "${failed%.png}-unverified.png"; fi
+  done
+  return 1
+}
+
 batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false
   if [[ "$name" == rain-portrait ]]; then
     if ! rain_portrait_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --standalone-rain-portrait-token "$rain_portrait_token"
@@ -246,6 +275,12 @@ batch_capture() {
     # One actual iPhone narrow/AX5 toolbar phase follows the ordinary
     # pure image in the same running process. iPad ordinary gates remain.
     if [[ "$family" == iPhone ]]; then set -- "$@" --pure-toolbar-stress; fi
+    if [[ "$family" == iPhone && "$name" == sleep-sanctuary ]]; then
+      # Genuine original snow first, then the optional room in this actual
+      # sleep sanctuary PID. Existing standard-snow fixture stays separate.
+      set -- "$@" --preview-snow-bedroom -scene.v1 snow -appearance.photoScenes YES \
+        -appearance.liveSceneVideos YES -appearance.economyRendering NO -appearance.sleepDim 0.24
+    fi
   fi
   if [[ "$name" == multi-route && "$family" == iPhone ]]; then
     if ! stopover_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
@@ -254,6 +289,10 @@ batch_capture() {
   if [[ "$name" == train-portrait ]]; then
     if ! still_scene_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --still-scene-token "$still_scene_token"
+  fi
+  if [[ "$name" == train-portrait || "$name" == train-landscape ]]; then
+    if ! cabin_tone_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --cabin-tone-token "$cabin_tone_token"
   fi
   if [[ "$category" == LocalMovieSmoke ]]; then
     if ! local_movie_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
@@ -438,6 +477,15 @@ batch_capture() {
   else
     sleep "$delay"
   fi
+  if [[ "$family" == iPhone && "$name" == sleep-sanctuary ]]; then
+    local snow_container snow_folder
+    if snow_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      snow_folder="$snow_container/tmp/pure-controls-$pure_controls_token"
+      if ! wind_wait_phase "$snow_folder" "$pid" "$pure_controls_token" snow-original-ready 60 "Original snow sanctuary"; then
+        failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
+  fi
   if ! bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
     # A failed command cannot leave a partial file eligible for a gate.
     rm -f "$target"
@@ -456,6 +504,7 @@ batch_capture() {
       pure_folder="$pure_container/tmp/pure-controls-$pure_controls_token"
       if mkdir -p "$pure_folder" &&
          wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" original-captured &&
+         capture_snow_bedroom "$pure_folder" "$pid" "$pure_controls_token" "$target" &&
          wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" pure-ready 90 "Pure controls" &&
          bounded_host 45 xcrun simctl io "$device" screenshot "$pure_target" &&
          python3 Scripts/verify_simulator_shots.py "$pure_target" --single &&
@@ -556,6 +605,27 @@ batch_capture() {
       fi
     fi
   fi
+  if [[ -n "$cabin_tone_token" ]]; then
+    local cabin_container cabin_folder night_target="$OUT/FocusHaven-$family-$name-night.png"
+    # Only after the original landscape photo (or portrait dynamic and still
+    # restoration gate) may the same actual cabin use the original light control.
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       cabin_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      cabin_folder="$cabin_container/tmp/cabin-tone-$cabin_tone_token"
+      if mkdir -p "$cabin_folder" &&
+         wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" base-captured &&
+         wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" night-ready 90 "Cabin lighting" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$night_target" &&
+         python3 Scripts/verify_simulator_shots.py "$night_target" --single &&
+         wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" night-captured &&
+         wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" complete 90 "Cabin lighting"; then
+        :
+      else
+        failures=$((failures+1))
+        if [[ -s "$night_target" ]]; then mv "$night_target" "$OUT/$family-$name-night-unverified.png"; fi
+      fi
+    else failures=$((failures+1)); fi
+  fi
   if [[ -n "$category" ]]; then
     if [[ -n "$rain_portrait_token" ]]; then
       # The exact actual native renderer, same PID, geometry-stable pair
@@ -588,6 +658,19 @@ batch_capture() {
           "train still actual native photo aperture mounted without weather timeline" \
           "train still restored actual dynamic photo weather branch" \
           "train still and dynamic restoration preserved actual focus sleep audio source and other workspace preference"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
+    fi
+    if [[ -n "$cabin_tone_token" ]]; then
+      local tone_marker
+      if [[ "$name" == train-landscape ]]; then
+        tone_marker="cabin night actual landscape material and original native muted player layer unchanged"
+      else
+        tone_marker="cabin night actual portrait material and native photo weather aperture unchanged"
+      fi
+      for marker in "$tone_marker" \
+          "cabin original scene dim changes actual material without changing exterior identity or independent states" \
+          "cabin original lighting restored with same aperture and real focus sleep dual audio"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
@@ -629,7 +712,11 @@ batch_capture() {
         if [[ "$name" == immersive-clean ]]; then
           pure_markers+=("pure focus AX5 constrained toolbar screenshot acknowledged without changing real paused session")
         else
-          pure_markers+=("pure sleep AX5 constrained toolbar screenshot acknowledged without changing real night deadline")
+          pure_markers+=("pure sleep AX5 constrained toolbar screenshot acknowledged without changing real night deadline"
+                        "bedroom snow actual original silent player and native window aperture progressed without replacing player"
+                        "bedroom snow native still photograph mounted without video or weather timeline"
+                        "bedroom snow quiet window removed the actual room and both media branches"
+                        "bedroom snow returned to original native full scene with exact focus sleep audio and original visual settings")
         fi
       fi
       for marker in "${pure_markers[@]}"; do
@@ -649,7 +736,10 @@ batch_capture() {
       done
     fi
     if [[ "$category" == MixerSmoke ]]; then
-      for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped"; do
+      for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped" \
+          "actual source presentation did not infer playback from an alternate visual argument" \
+          "stopped source presentation identifies next selection without playback" \
+          "actual mixer sheet mounted current source presentation for both recordings"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
@@ -783,7 +873,10 @@ while IFS=$'\t' read -r family device state model; do
       failures=$((failures+1))
     fi
     cat "$OUT/$family-mixer-smoke.log"
-    for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped" "mixer sheet verified playback and remains mounted"; do
+    for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped" "mixer sheet verified playback and remains mounted" \
+        "actual source presentation did not infer playback from an alternate visual argument" \
+        "stopped source presentation identifies next selection without playback" \
+        "actual mixer sheet mounted current source presentation for both recordings"; do
       if ! grep -F "FocusHaven[$pid:" "$OUT/$family-mixer-smoke.log" | grep -F "$marker"; then
         echo "Two-layer mounted playback not verified: $marker"
         failures=$((failures+1))

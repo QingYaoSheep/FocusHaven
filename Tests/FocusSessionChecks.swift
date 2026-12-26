@@ -463,6 +463,17 @@ import Foundation
     static func checkTrainJourney(at base:Date) {
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"default offline rain train cabin")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"user can return to original scene")
+        assertEqual(SnowBedroomPolicy.enabled(sceneKey:"snow",sleep:true,selected:false,quiet:false),false,"original snow by default")
+        assertEqual(SnowBedroomPolicy.enabled(sceneKey:"snow",sleep:true,selected:true,quiet:false),true,"explicit bedroom only around original snow")
+        assertEqual(SnowBedroomPolicy.enabled(sceneKey:"snow",sleep:false,selected:true,quiet:false),false,"focus remains untouched")
+        assertEqual(SnowBedroomPolicy.enabled(sceneKey:"rain",sleep:true,selected:true,quiet:false),false,"another chosen scene retains its original presentation")
+        assertEqual(SnowBedroomPolicy.enabled(sceneKey:"snow",sleep:true,selected:true,quiet:true),false,"quiet removes both room and exterior")
+        assertEqual(SnowBedroomPolicy.aperture(width:0,height:960),nil,"invalid bedroom geometry")
+        for (w,h) in [(440.0,956.0),(956.0,440.0),(1024.0,1366.0),(260.0,780.0)] {
+            guard let opening=SnowBedroomPolicy.aperture(width:w,height:h) else {fatalError("missing snow window")}
+            assertEqual(abs(opening.width/opening.height-1.62)<0.0001,true,"bedroom preserves wide source proportions across orientation")
+            assertEqual(opening.x>0 && opening.y>0 && opening.x+opening.width<w && opening.y+opening.height<h,true,"bedroom aperture remains fully inside viewport")
+        }
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:true,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"quiet removes cabin and exterior")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:true,onlineVideo:false),false,"imported source stays original")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:true),false,"official online player stays original")
@@ -1275,6 +1286,36 @@ import Foundation
         assertEqual(source.resolvedKey(visualKey:"snow"),"creek","independent sound retained across scenery")
         source.choose(nil)
         assertEqual(source.resolvedKey(visualKey:"snow"),"snow","restore linked environment")
+        // Source labels must distinguish actual playback from current visuals
+        // and next requested settings. They never synthesize another player.
+        let sourcePlaying=AmbientSourcePresentation.resolve(visualKey:"snow",independentKey:nil,
+            configuredLayerKey:"fireplace",requestedKey:"rain",playingLayerKey:"fireplace",playing:true,awaitingResume:false)
+        assertEqual(sourcePlaying,AmbientSourcePresentation(stage:.playing,primaryKey:"rain",secondaryKey:"fireplace"),
+                    "active sources do not follow a different visible background")
+        assertEqual(AmbientSourcePresentation.resolve(visualKey:"snow",independentKey:"creek",
+            configuredLayerKey:"fireplace",requestedKey:"rain",playingLayerKey:nil,playing:true,awaitingResume:false),
+            AmbientSourcePresentation(stage:.playing,primaryKey:"rain",secondaryKey:nil),
+            "a configured but unavailable secondary is not presented as playing")
+        assertEqual(AmbientSourcePresentation.resolve(visualKey:"snow",independentKey:nil,
+            configuredLayerKey:"fireplace",requestedKey:"rain",playingLayerKey:nil,playing:false,awaitingResume:true),
+            AmbientSourcePresentation(stage:.awaitingResume,primaryKey:"rain",secondaryKey:"fireplace"),
+            "interrupted requested source is pending not current visual playback")
+        assertEqual(AmbientSourcePresentation.resolve(visualKey:"snow",independentKey:nil,
+            configuredLayerKey:"fireplace",requestedKey:"rain",playingLayerKey:"fireplace",playing:false,awaitingResume:false),
+            AmbientSourcePresentation(stage:.idle,primaryKey:"snow",secondaryKey:"fireplace"),
+            "after stop only next visual-linked selection remains")
+        assertEqual(AmbientSourcePresentation.resolve(visualKey:"snow",independentKey:"creek",
+            configuredLayerKey:"creek",requestedKey:nil,playingLayerKey:nil,playing:false,awaitingResume:false),
+            AmbientSourcePresentation(stage:.idle,primaryKey:"creek",secondaryKey:nil),
+            "future independent selection deduplicates its configured layer")
+        assertEqual(AmbientSourcePresentation.resolve(visualKey:"snow",independentKey:nil,
+            configuredLayerKey:"fireplace",requestedKey:nil,playingLayerKey:"fireplace",playing:true,awaitingResume:false),
+            AmbientSourcePresentation(stage:.playing,primaryKey:nil,secondaryKey:nil),
+            "missing actual primary is not fabricated from background or layered preference")
+        assertEqual(AmbientSourcePresentation.resolve(visualKey:"snow",independentKey:nil,
+            configuredLayerKey:"rain",requestedKey:"rain",playingLayerKey:"rain",playing:true,awaitingResume:true),
+            AmbientSourcePresentation(stage:.awaitingResume,primaryKey:"rain",secondaryKey:nil),
+            "pending recovery wins over a transitional playing flag and deduplicates configuration")
         var studioSleep=SleepTimerState()
         studioSleep.start(minutes:30,at:midnight)
         assertEqual(studioSleep.duration,1800,"sleep studio records original duration")
@@ -1906,6 +1947,24 @@ import Foundation
         let openRequest=FocusShortcutRequest(action:.showJourney,issuedAt:shortcutNow)
         assertEqual(openRequest.decision(for:waiting,now:shortcutNow),.keepCurrent,"return shortcut does not auto-advance")
         assertEqual(openRequest.decision(for:FocusSession(),now:shortcutNow),.plan,"return without active timer opens planning")
+        // Cabin color follows only existing user scene lighting and dim.
+        let cabinDefault=TrainCabinTone(rainLightKey:"overcast",sceneDim:0.05)
+        let originalPigment=TrainCabinTone.RGB(red:0.38,green:0.37,blue:0.35)
+        assertEqual(cabinDefault.color(red:0.38,green:0.37,blue:0.35),originalPigment,"ordinary original cabin palette unchanged")
+        let cabinNight=TrainCabinTone(rainLightKey:"night",sceneDim:0.05)
+        let nightWarm=cabinNight.color(red:0.5,green:0.5,blue:0.5)
+        let nightCool=cabinNight.color(red:0.5,green:0.5,blue:0.5,material:.textile)
+        assertEqual(nightWarm.red<0.5 && nightWarm.red>nightWarm.green && nightWarm.green>nightWarm.blue,true,"night interior muted warm light")
+        assertEqual(nightCool.blue<0.5 && nightCool.blue>nightCool.green && nightCool.green>nightCool.red,true,"night upholstery retains subdued cool material")
+        let cabinDim=TrainCabinTone(rainLightKey:"night",sceneDim:0.30)
+        assertEqual(cabinDim.color(red:0.5,green:0.5,blue:0.5).red<nightWarm.red,true,"existing explicit scene dim also reaches interior")
+        assertEqual(TrainCabinTone(rainLightKey:"night",sceneDim:0.05,imported:true),cabinDefault,"user movie does not infer built-in rain tone")
+        assertEqual(TrainCabinTone(rainLightKey:"invalid",sceneDim:.nan),cabinDefault,"unknown tone and invalid dim recover default")
+        assertEqual(TrainCabinTone(rainLightKey:"overcast",sceneDim:2).dim,0.40,"existing dim upper bound")
+        assertEqual(TrainCabinTone(rainLightKey:"overcast",sceneDim:-1).dim,0.0,"existing dim lower bound")
+        let safePigment=TrainCabinTone(rainLightKey:"daylight",sceneDim:0).color(red:.nan,green:1,blue:-0.1)
+        assertEqual(safePigment,TrainCabinTone.RGB(red:0,green:1,blue:0),"finite pigment channel bounds")
+
         // One readout schedule: only the explicitly animated normal surface
         // requests half-second progress; the real deadline stays elsewhere.
         assertEqual(ReadoutRefreshPolicy.focusInterval(elaborate:true,quiet:false,pure:false),0.5,"normal motion remains smooth")

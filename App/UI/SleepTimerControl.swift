@@ -190,6 +190,7 @@ struct AmbientSourceControl: View {
     @Bindable var sound: AmbientSound
     let scene: AmbientScene
     @State private var mixerPresented=false
+    private var presentation:AmbientSourcePresentation {sound.sourcePresentation(visual:scene)}
     #if DEBUG
     @State private var didPreviewMixer=false
     #endif
@@ -208,14 +209,13 @@ struct AmbientSourceControl: View {
             Divider()
             Button("双层混音…",systemImage:"slider.horizontal.3") {mixerPresented=true}
         } label: {
-            Label(sound.distinctLayer(visual:scene) != nil ? "音景 · 混合" :
-                    (sound.overrideScene == nil ? "音景 · 跟随" : "音景 · "+sound.resolvedSource(visual:scene).title),systemImage:"waveform")
+            Label(presentation.stage == .idle && presentation.secondary == nil && sound.overrideScene == nil
+                    ? "音景 · 跟随":presentation.menuTitle,systemImage:"waveform")
                 .font(.caption.weight(.medium)).lineLimit(1).padding(.horizontal,11).padding(.vertical,9)
                 .foregroundStyle(scene.accent)
         }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
             .accessibilityLabel("环境声音来源")
-            .accessibilityValue(sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+"与"+$0.title} ??
-                                (sound.overrideScene == nil ? "跟随背景":sound.resolvedSource(visual:scene).title))
+            .accessibilityValue(presentation.summary)
             .sheet(isPresented:$mixerPresented) { AmbientMixSheet(sound:sound,scene:scene) }
             .onAppear {
                 #if DEBUG
@@ -241,8 +241,12 @@ private struct AmbientMixSheet:View {
     @Bindable var sound:AmbientSound
     let scene:AmbientScene
     @Environment(\.dismiss) private var dismiss
-    private var primary:AmbientScene {sound.resolvedSource(visual:scene)}
-    private var layer:AmbientScene? {sound.distinctLayer(visual:scene)}
+    private var presentation:AmbientSourcePresentation {sound.sourcePresentation(visual:scene)}
+    private var primary:AmbientScene? {presentation.primary}
+    private var layer:AmbientScene? {presentation.secondary}
+    // Keep the existing controls bound to the chosen configuration. The
+    // displayed current sound can differ if a recording could not load.
+    private var configuredLayer:AmbientScene? {sound.distinctLayer(visual:scene)}
     private var share:Int {Int(AmbientMixGains.unit(sound.blendFraction)*100)}
     #if DEBUG
     @State private var didValidateMixer=false
@@ -252,7 +256,14 @@ private struct AmbientMixSheet:View {
             Form {
                 Section {
                     HStack(spacing:12) {
-                        mixTile(primary,role:"主音景")
+                        if let primary {mixTile(primary,role:"主音景")}
+                        else {
+                            VStack(spacing:8) {
+                                Image(systemName:"waveform").font(.title2)
+                                Text("音源未确认").font(.caption)
+                            }.foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:86)
+                                .background(.thinMaterial,in:RoundedRectangle(cornerRadius:16))
+                        }
                         Image(systemName:"plus").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                         if let layer {mixTile(layer,role:"叠加音景")}
                         else {
@@ -271,18 +282,18 @@ private struct AmbientMixSheet:View {
                         Text("无").tag(nil as AmbientScene?)
                         ForEach(AmbientScene.allCases) {item in Label(item.title,systemImage:item.symbol).tag(Optional(item))}
                     }
-                    if sound.layerScene != nil && layer == nil {
+                    if sound.layerScene != nil && configuredLayer == nil {
                         Text("主音景和叠加音景相同，已自动去除重复声音。").font(.caption).foregroundStyle(.secondary)
                     }
-                } header: {Text("环境音组合")} footer: {Text("两种声音来自离线自然实录，不需要联网。")}
+                } header: {Text(presentation.stageTitle)} footer: {Text("两种声音来自离线自然实录，不需要联网。")}
                 Section("混音比例") {
                     HStack {
-                        Text(primary.title+" "+String(layer == nil ? 100:100-share)+"%")
+                        Text(primary.map {$0.title+" "+String(layer == nil ? 100:100-share)+"%"} ?? "—")
                         Spacer()
                         Text(layer.map {$0.title+" "+String(share)+"%"} ?? "0%")
                     }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     Slider(value:$sound.blendFraction,in:0...1).tint(scene.accent)
-                        .disabled(layer == nil).accessibilityLabel("叠加音景比例")
+                        .disabled(configuredLayer == nil).accessibilityLabel("叠加音景比例")
                 }
                 Section("总音量") {
                     Slider(value:$sound.volume,in:0...1).tint(scene.accent).accessibilityLabel("环境音总音量")
@@ -296,6 +307,15 @@ private struct AmbientMixSheet:View {
                 .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {dismiss()}}}
         }.presentationDetents([.large])
         #if DEBUG
+        .onChange(of:presentation) {_,value in
+            // Mounted real sheet must receive the actual source projection.
+            // Separate service-side evidence verifies both real player IDs.
+            if ProcessInfo.processInfo.arguments.contains("--preview-mixer"),
+               value.stage == .playing,value.primary != nil,value.secondary != nil {
+                Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
+                    .notice("actual mixer sheet mounted current source presentation for both recordings")
+            }
+        }
         .task {
             guard ProcessInfo.processInfo.arguments.contains("--preview-mixer"),!didValidateMixer else {return}
             didValidateMixer=true

@@ -786,6 +786,44 @@ enum RainViewportMediaPolicy {
 
 /// Framing policy for the original railway cabin. The aperture itself, not
 /// the device orientation or a stretched landscape movie, drives media choice.
+/// Static interior pigments only. The existing selected exterior has its
+/// own light/dim pipeline; never grade it again or tint an imported movie.
+struct TrainCabinTone:Equatable {
+    enum Mood:String {case overcast,daylight,night}
+    enum Material {case interior,textile}
+    struct RGB:Equatable {
+        let red:Double
+        let green:Double
+        let blue:Double
+    }
+    let mood:Mood
+    let dim:Double
+
+    init(rainLightKey:String,sceneDim:Double,imported:Bool=false) {
+        // User movies have no inferred time of day or rain color treatment.
+        mood=imported ? .overcast:(Mood(rawValue:rainLightKey) ?? .overcast)
+        dim=sceneDim.isFinite ? min(0.40,max(0,sceneDim)):0.05
+    }
+    func color(red:Double,green:Double,blue:Double,material:Material = .interior)->RGB {
+        // Preserve the original familiar cabin palette at the ordinary
+        // overcast/default 0.05 dim; follow the existing explicit dim alone.
+        let level=(1.0-dim)/(1.0-0.05)
+        let factors:RGB
+        switch (mood,material) {
+        case (.night,.interior):factors=RGB(red:0.79,green:0.73,blue:0.66)
+        case (.night,.textile):factors=RGB(red:0.73,green:0.77,blue:0.80)
+        case (.daylight,.interior):factors=RGB(red:0.98,green:1.0,blue:1.02)
+        case (.daylight,.textile):factors=RGB(red:1.0,green:1.0,blue:1.01)
+        case (.overcast,_):factors=RGB(red:1,green:1,blue:1)
+        }
+        func channel(_ value:Double,_ factor:Double)->Double {
+            guard value.isFinite else {return 0}
+            return min(1,max(0,value*factor*level))
+        }
+        return RGB(red:channel(red,factors.red),green:channel(green,factors.green),blue:channel(blue,factors.blue))
+    }
+}
+
 enum TrainJourneyPolicy {
     struct Aperture:Equatable {
         let x:Double
@@ -819,6 +857,31 @@ enum TrainJourneyPolicy {
         guard w>0,h>0 else {return nil}
         return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.32:0.35),
                         width:w,height:h,cornerRadius:min(46,min(w,h)*0.10),portrait:portrait)
+    }
+}
+
+/// The bedroom is an explicit sleep-only presentation of the existing snow
+/// recording. The proportion is deliberately horizontal even in a tall room;
+/// it preserves the original landscape footage instead of filling a tall crop.
+enum SnowBedroomPolicy {
+    struct Aperture:Equatable {
+        let x:Double
+        let y:Double
+        let width:Double
+        let height:Double
+        let cornerRadius:Double
+    }
+    static func enabled(sceneKey:String,sleep:Bool,selected:Bool,quiet:Bool)->Bool {
+        sleep && sceneKey=="snow" && selected && !quiet
+    }
+    static func aperture(width:Double,height:Double)->Aperture? {
+        guard width.isFinite,height.isFinite,width>0,height>0 else {return nil}
+        let portrait=width<=height
+        let w=min(width*(portrait ? 0.84:0.80),height*(portrait ? 0.58:0.76)*1.62)
+        let h=w/1.62
+        guard w>0,h>0 else {return nil}
+        return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.29:0.39),
+                        width:w,height:h,cornerRadius:min(9,h*0.025))
     }
 }
 
