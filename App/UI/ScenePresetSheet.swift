@@ -58,7 +58,7 @@ struct ScenePresetSheet:View {
                                     .font(.subheadline.weight(.semibold)).padding(.horizontal,8).padding(.vertical,5)
                             }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                         }
-                        Text("收藏仅保存内置场景、音景、混音和助眠偏好，不保存本地影片路径、B 站链接或作业。")
+                        Text("收藏仅保存内置窗景、雨量光照、音景、混音和助眠偏好，不保存本地影片路径、B 站链接或作业。")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }.padding(16)
@@ -93,7 +93,7 @@ struct ScenePresetSheet:View {
                 VStack(alignment:.leading,spacing:4) {
                     Text(preset.name).font(.subheadline.weight(.semibold)).lineLimit(2)
                     Text(primary.title+(secondary.map {" + "+$0.title} ?? "")).font(.caption).foregroundStyle(visual.accent)
-                    Text(preset.visualMode.title+" · "+(workspace == .sleep ? "\(preset.sleepMinutes)m · 渐弱 \(preset.fadeSeconds)s":"仅切换声音与背景"))
+                    Text(preset.visualSelectionTitle+" · "+(workspace == .sleep ? "\(preset.sleepMinutes)m · 渐弱 \(preset.fadeSeconds)s":"仅切换声音与背景"))
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength:0)
@@ -119,7 +119,18 @@ struct ScenePresetSheet:View {
             }
         }.padding(13).modifier(Panel())
     }
+    private var ownerWorkspaceIsCurrent:Bool {
+        let key=UserDefaults.standard.string(forKey:"workspace.mode") ?? FocusWorkspaceMode.focus.rawValue
+        return (FocusWorkspaceMode(rawValue:key) ?? .focus)==workspace
+    }
     private func saveCurrent() {
+        // The displayed scene and editing workspace are the user's explicit
+        // choice. Do not silently save different shared settings from another
+        // window under a stale sheet's description.
+        let sceneKey=UserDefaults.standard.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue
+        guard ownerWorkspaceIsCurrent,(AmbientScene(rawValue:sceneKey) ?? .rain)==scene else {
+            error="当前环境已变化，请重新打开收藏。";return
+        }
         let chosen=name.trimmingCharacters(in:.whitespacesAndNewlines)
         let title=chosen.isEmpty ? scene.title+" · "+workspace.title:chosen
         guard let preset=ScenePresetCoordinator.capture(name:title,workspace:workspace,scene:scene,sound:sound),
@@ -127,6 +138,9 @@ struct ScenePresetSheet:View {
         withAnimation(elaborate ? .snappy(duration:0.28):nil) {name=""}
     }
     private func apply(_ preset:ScenePreset,startSleep:Bool) {
+        guard ownerWorkspaceIsCurrent,preset.workspace==workspace else {
+            error="当前空间已变化，请重新打开收藏。";return
+        }
         if startSleep && sound.sleepTimer.isActive {return}
         guard let visual=ScenePresetCoordinator.apply(preset,sound:sound) else {error="无法读取此组合。";return}
         if startSleep {sound.startSleepTimer(minutes:preset.sleepMinutes,scene:visual)}

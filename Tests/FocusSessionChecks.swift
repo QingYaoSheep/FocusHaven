@@ -1058,6 +1058,40 @@ import Foundation
         timer.selectTask(task,at:base)
         timer.start(at:base)
         let running=timer
+
+        // Model the existing real deadline and task association, independent
+        // of the Store's native checkoff/rename fixture.
+        let mutationTime=base.addingTimeInterval(61)
+        var assignment=StudyTask(title:"原目标")
+        assignment.id=task
+        var dueCheckoff=running
+        guard let selectedArrival=receipt(&dueCheckoff,at:mutationTime,taskTitle:assignment.title) else {
+            fatalError("selected task due receipt missing")
+        }
+        assignment.toggleCompletion(at:mutationTime)
+        dueCheckoff.selectTask(nil,at:mutationTime)
+        assertEqual(selectedArrival.destination,"原目标","completed real task goal remains after unlink")
+        assertEqual(selectedArrival.completedAt,base.addingTimeInterval(60),"due receipt uses original deadline")
+        assertEqual(assignment.completedAt,mutationTime,"task checkoff is actual action time, not earlier cutoff")
+        assertEqual(selectedArrival.isCurrent(for:dueCheckoff),true,"clearing association keeps real terminal receipt")
+        assertEqual(dueCheckoff.selectedTaskID,nil,"completed assignment no longer receives study")
+        assertEqual(dueCheckoff.history?.count,1,"one real interval at cutoff, no duplicate")
+        assertEqual(dueCheckoff.taskSeconds(for:task,asOf:mutationTime),60,"old goal receives its actual complete interval")
+        assertEqual(recorded(dueCheckoff),60,"no fictitious post-cutoff study")
+        assertEqual(dueCheckoff.completedFocusSessions,running.completedFocusSessions,"countdown checkoff does not invent Pomodoro rounds")
+
+        var earlyCheckoff=running
+        let earlyAction=base.addingTimeInterval(20)
+        assertEqual(receipt(&earlyCheckoff,at:earlyAction,taskTitle:"原目标"),nil,"early checkoff is not an arrival")
+        earlyCheckoff.selectTask(nil,at:earlyAction)
+        assertEqual(earlyCheckoff.deadline,running.deadline,"early checkoff leaves original countdown endpoint")
+        assertEqual(earlyCheckoff.isRunning,true,"a finished assignment does not stop the active focus timer")
+        assertEqual(earlyCheckoff.taskSeconds(for:task,asOf:earlyAction),20,"old assignment receives only its actual interval")
+        guard let later=receipt(&earlyCheckoff,at:mutationTime) else {fatalError("later independent arrival missing")}
+        assertEqual(later.destination,"完成本段专注","after early checkoff the remaining timer has its real unlinked goal")
+        assertEqual(recorded(earlyCheckoff),60,"early unlink and natural cutoff save the actual total once")
+        assertEqual(earlyCheckoff.taskSeconds(for:task,asOf:mutationTime),20,"unlinked remaining study not assigned to completed task")
+
         assertEqual(receipt(&timer,at:base.addingTimeInterval(20)),nil,"early elapsed timer has no receipt")
         assertEqual(timer,running,"early reconciliation unchanged")
         var reset=running
@@ -1522,7 +1556,42 @@ import Foundation
         legacyPresetJSON.removeValue(forKey:"sleepAutoDim")
         legacyPresetJSON.removeValue(forKey:"sleepFinalDim")
         legacyPresetJSON.removeValue(forKey:"sleepDimLead")
-        assertEqual(try JSONDecoder().decode(ScenePreset.self,from:JSONSerialization.data(withJSONObject:legacyPresetJSON)).sleepAutoDim,nil,"older combinations decode without dimming fields")
+        let legacyPreset=try JSONDecoder().decode(ScenePreset.self,from:JSONSerialization.data(withJSONObject:legacyPresetJSON))
+        assertEqual(legacyPreset.sleepAutoDim,nil,"older combinations decode without dimming fields")
+        assertEqual(legacyPreset.rainLightKey,nil,"older favorite keeps prior rain lighting behavior")
+        assertEqual(legacyPreset.rainIntensity,nil,"older favorite does not overwrite rain amount")
+        assertEqual(legacyPreset.focusTrainJourney,nil,"older favorite does not override focus cabin")
+        assertEqual(legacyPreset.sleepSnowBedroom,nil,"older favorite does not enable room")
+        var framedRain=ScenePreset(name:"窗景测试",workspace:.focus,sceneKey:"rain",visualMode:.film)
+        framedRain.rainLightKey="night";framedRain.rainIntensity=2;framedRain.focusTrainJourney=true
+        let framedSafe=framedRain.normalized()!
+        assertEqual(try JSONDecoder().decode(ScenePreset.self,from:JSONEncoder().encode(framedSafe)),framedSafe,"saved bundled rain style roundtrip")
+        assertEqual(framedSafe.visualSelectionTitle.contains("夜色"),true,"existing preset card names chosen rain light")
+        assertEqual(framedSafe.visualSelectionTitle.contains("列车窗景"),true,"existing preset card names cabin selection")
+        framedRain.focusTrainJourney=false
+        assertEqual(try JSONDecoder().decode(ScenePreset.self,from:JSONEncoder().encode(framedRain.normalized()!)).focusTrainJourney,false,"explicit full-view choice preserved distinct from legacy nil")
+        framedRain.rainLightKey="file:///private.mp4";framedRain.rainIntensity=99;framedRain.sleepSnowBedroom=true
+        let invalidAppearance=framedRain.normalized()!
+        assertEqual(invalidAppearance.rainLightKey,nil,"never persist arbitrary external rain lighting value")
+        assertEqual(invalidAppearance.rainIntensity,nil,"invalid rain amount does not invent a selection")
+        assertEqual(invalidAppearance.sleepSnowBedroom,nil,"rain focus cannot carry a sleep room choice")
+        framedRain.rainLightKey="overcast";framedRain.rainIntensity=1;framedRain.visualMode = .native
+        assertEqual(framedRain.normalized()?.rainLightKey,nil,"native drawing has no photographic grading choice")
+        assertEqual(framedRain.normalized()?.rainIntensity,1,"native rain amount remains applicable")
+        framedRain.workspace = .sleep
+        assertEqual(framedRain.normalized()?.focusTrainJourney,nil,"sleep preset cannot write focus cabin")
+        var snowRoom=ScenePreset(name:"雪窗测试",workspace:.sleep,sceneKey:"snow",visualMode:.photo)
+        snowRoom.sleepSnowBedroom=true;snowRoom.rainIntensity=2;snowRoom.rainLightKey="night";snowRoom.focusTrainJourney=true
+        let snowSafe=snowRoom.normalized()!
+        assertEqual(try JSONDecoder().decode(ScenePreset.self,from:JSONEncoder().encode(snowSafe)).sleepSnowBedroom,true,"explicit room setting roundtrip")
+        assertEqual(snowSafe.visualSelectionTitle,"卧室雪夜窗景","room selection is labelled as saved window choice")
+        assertEqual(snowSafe.rainLightKey,nil,"snow cannot write rain grading")
+        assertEqual(snowSafe.rainIntensity,nil,"snow cannot write rain amount")
+        assertEqual(snowSafe.focusTrainJourney,nil,"snow cannot write focus cabin")
+        snowRoom.sleepSnowBedroom=false
+        assertEqual(try JSONDecoder().decode(ScenePreset.self,from:JSONEncoder().encode(snowRoom.normalized()!)).sleepSnowBedroom,false,"explicit snow full scene distinct from nil")
+        snowRoom.workspace = .focus
+        assertEqual(snowRoom.normalized()?.sleepSnowBedroom,nil,"focus preset cannot write a sleep room choice")
 
         assertEqual(ScenePresetCatalog.curated.filter {$0.workspace == .sleep}.count,3,"curated sleep routines")
         assertEqual(ScenePresetCatalog.curated.filter {$0.workspace == .focus}.count,3,"curated focus soundscapes")
@@ -1686,6 +1755,20 @@ import Foundation
         assertEqual(AmbientOutputPresentation.resolve(playing:false,awaitingResume:true,output:.wiredHeadphones),.awaitingSystem,"interrupted playback has no promise of same output")
         assertEqual(AmbientOutputPresentation.resolve(playing:true,awaitingResume:true,output:.builtInSpeaker),.awaitingSystem,"pending system intent is not actual playback")
         assertEqual(AmbientOutputPresentation.resolve(playing:true,awaitingResume:false,output:.unknown),.playing(.unknown),"truthful unknown while actual player runs")
+        let causes:[AmbientSafetyStopNotice.Cause]=[.outputUnavailable,.systemResumeNotPermitted,.originalOutputUnverified,.mediaServicesReset]
+        for cause in causes {
+            for cancelled in [false,true] {
+                let notice=AmbientSafetyStopNotice(cause:cause,cancelledSleepSchedule:cancelled)
+                assertEqual(AmbientOutputPresentation.resolve(playing:false,awaitingResume:false,output:.externalDevice,safetyStop:notice),
+                            .safetyStopped(notice),"an established safety stop may explain current silence")
+                assertEqual(AmbientOutputPresentation.resolve(playing:true,awaitingResume:false,output:.unknown,safetyStop:notice),
+                            .playing(.unknown),"real new playback takes precedence over any old explanation")
+                assertEqual(AmbientOutputPresentation.resolve(playing:false,awaitingResume:true,output:.wiredHeadphones,safetyStop:notice),
+                            .awaitingSystem,"an actual pending request is not a completed safety stop")
+                assertEqual(notice.title.contains("助眠定时已取消"),cancelled,"only actually cleared schedule is mentioned")
+                assertEqual(notice.title.contains("已安全停止"),true,"explanation never promises automatic restart")
+            }
+        }
         let headphones=AmbientOutputIdentity(ports:["Headphones|original"])!
         let speaker=AmbientOutputIdentity(ports:["BuiltInSpeaker|phone"])!
         assertEqual(AmbientOutputIdentity(ports:[]),nil,"unknown route cannot authorise playback")

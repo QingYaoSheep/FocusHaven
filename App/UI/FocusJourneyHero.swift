@@ -533,6 +533,25 @@ struct WindowlineFocusActions:View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+/// Identify the actual presented editor by a view inside it, not an
+/// assumed UIKit root -> fullscreen -> sheet controller hierarchy.
+private final class ContinuationEditorMount {
+    weak var view:UIView?
+}
+private struct ContinuationEditorAnchor:UIViewRepresentable {
+    let mount:ContinuationEditorMount
+    func makeUIView(context:Context)->UIView {
+        let view=UIView(frame:.zero)
+        view.isUserInteractionEnabled=false
+        view.accessibilityElementsHidden=true
+        mount.view=view
+        return view
+    }
+    func updateUIView(_ view:UIView,context:Context) {mount.view=view}
+}
+#endif
+
 /// A single optional note for the next real action, never an automatic
 /// interruption prompt or another task list.
 /// One draft lives in the stable surface's sheet, never in a reflowing
@@ -545,6 +564,7 @@ struct FocusContinuationEditor:View {
     @Environment(\.dismiss) private var dismiss
     #if DEBUG && targetEnvironment(simulator)
     @FocusState private var previewFocused:Bool
+    @State private var previewEditorMount=ContinuationEditorMount()
     private var previewResizeVerified:(()->Void)?
     func previewResize(onVerified:@escaping ()->Void)->Self {
         var copy=self;copy.previewResizeVerified=onVerified;return copy
@@ -590,21 +610,38 @@ struct FocusContinuationEditor:View {
             }
         }
         #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if previewResizeVerified != nil,
+               ProcessInfo.processInfo.arguments.contains("--preview-continuation-resize") {
+                ContinuationEditorAnchor(mount:previewEditorMount)
+            }
+        }
         .task {await verifyContinuationResize()}
         #endif
     }
 
     #if DEBUG && targetEnvironment(simulator)
     @MainActor private func modalScene()->(UIWindowScene,UIWindow,UIViewController)? {
-        guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
-            .first(where:{$0.activationState == .foregroundActive}) else {return nil}
-        // A keyboard can own focus; identify the actual app window with
-        // both the original cover and the presented native sheet.
-        for window in scene.windows.sorted(by:{$0.isKeyWindow && !$1.isKeyWindow}) {
-            guard let root=window.rootViewController,let cover=root.presentedViewController else {continue}
-            var top=cover
-            while let child=top.presentedViewController {top=child}
-            if top !== cover,top.viewIfLoaded?.window != nil {return (scene,window,top)}
+        guard let anchor=previewEditorMount.view,let window=anchor.window,
+              let scene=window.windowScene,scene.activationState == .foregroundActive else {return nil}
+        // The mounted edit view's actual responder/controller ancestry can
+        // contain hosting or adaptation wrappers. Require the real presented
+        // controller containing this anchor, not some other active window.
+        var responder:UIResponder?=anchor
+        while let current=responder {
+            if let owner=current as? UIViewController {
+                var candidate:UIViewController?=owner
+                while let controller=candidate {
+                    if controller.presentingViewController != nil,
+                       controller.presentationController != nil,
+                       let view=controller.viewIfLoaded,view.window === window,
+                       anchor.isDescendant(of:view) {
+                        return (scene,window,controller)
+                    }
+                    candidate=controller.parent
+                }
+            }
+            responder=current.next
         }
         return nil
     }
@@ -626,6 +663,24 @@ struct FocusContinuationEditor:View {
     @MainActor private func modalText()->String? {
         guard let input=modalInput() else {return nil}
         return nativeText(input)
+    }
+    @MainActor private func focusActualCue(expected:String)->Bool {
+        if modalText()==expected {return true}
+        guard let controller=modalScene()?.2,let root=controller.viewIfLoaded else {return false}
+        var matches:[UIView]=[]
+        func collect(_ view:UIView) {
+            guard !view.isHidden,view.alpha>0,view.window != nil else {return}
+            if view.canBecomeFirstResponder,view.isUserInteractionEnabled,
+               let input=view as? any UITextInput,nativeText(input)==expected {
+                matches.append(view)
+            }
+            for child in view.subviews {collect(child)}
+        }
+        collect(root)
+        // A multiline SwiftUI field may be wrapped in UIKit. Focus the
+        // unique real editable input only, never set its text or the draft.
+        if matches.count==1 { _=matches[0].becomeFirstResponder() }
+        return modalText()==expected
     }
     @MainActor private func actualOrientation(landscape:Bool)->Bool {
         guard let (scene,window,_)=modalScene() else {return false}
@@ -657,7 +712,7 @@ struct FocusContinuationEditor:View {
             bridge.fail("original native portrait editor missing or recreated",category:category);return
         }
         previewFocused=true
-        guard await bridge.wait(seconds:25,condition:{self.modalText()==original}),
+        guard await bridge.wait(seconds:25,condition:{self.focusActualCue(expected:original)}),
               let input=modalInput(),nativeText(input)==original,
               let insertion=input.textRange(from:input.endOfDocument,to:input.endOfDocument) else {
             bridge.fail("actual native editor original text or input responder missing",category:category);return
@@ -688,7 +743,7 @@ struct FocusContinuationEditor:View {
             do {try await Task.sleep(for:.milliseconds(150))} catch {return}
             previewFocused=true
         }
-        guard await bridge.wait(seconds:25,condition:{self.modalText()==edited && self.actualOrientation(landscape:true)}),
+        guard await bridge.wait(seconds:25,condition:{self.actualOrientation(landscape:true) && self.focusActualCue(expected:edited)}),
               draft==edited,bridge.publish("continuation-ready"),
               await bridge.wait(seconds:120,condition:{bridge.received("continuation-captured")}),
               actualOrientation(landscape:true),modalText()==edited,draft==edited else {
@@ -702,7 +757,7 @@ struct FocusContinuationEditor:View {
             bridge.fail("portrait return lost unsaved continuation draft",category:category);return
         }
         previewFocused=true
-        guard await bridge.wait(seconds:25,condition:{self.modalText()==edited && self.actualOrientation(landscape:false)}),
+        guard await bridge.wait(seconds:25,condition:{self.actualOrientation(landscape:false) && self.focusActualCue(expected:edited)}),
               draft==edited else {
             bridge.fail("portrait native field did not retain actual edited text",category:category);return
         }

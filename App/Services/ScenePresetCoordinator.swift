@@ -18,7 +18,17 @@ import Foundation
                           hd:bool(defaults,"appearance.hdScenes",default:true),
                           independentKey:sound.overrideScene?.rawValue,layerKey:sound.layerScene?.rawValue,
                           master:sound.volume,blend:sound.blendFraction,sleepMinutes:minutes,fadeSeconds:sound.sleepFadeSeconds,dim:dim)
+        // A local or online rain selection still saves the existing built-in
+        // fallback, never its private path, URL, presentation or an inferred
+        // external visual grade. Only actual bundled choices get these fields.
+        if scene == .rain,
+           !bool(defaults,"rain.useVideo",default:false),!bool(defaults,"rain.useBilibili",default:false) {
+            if photo {p.rainLightKey=defaults.string(forKey:"appearance.rainLighting") ?? "overcast"}
+            p.rainIntensity=defaults.object(forKey:"rain.intensity")==nil ? 1:defaults.integer(forKey:"rain.intensity")
+            if workspace == .focus {p.focusTrainJourney=bool(defaults,"appearance.trainJourney",default:true)}
+        }
         if workspace == .sleep {
+            if scene == .snow {p.sleepSnowBedroom=bool(defaults,"appearance.sleepSnowBedroom",default:false)}
             p.sleepAutoDim=bool(defaults,"sleep.autoDim",default:true)
             p.sleepFinalDim=defaults.object(forKey:"sleep.dimFinal") as? Double ?? 0.78
             p.sleepDimLead=defaults.object(forKey:"sleep.dimLead") as? Int ?? 10
@@ -35,6 +45,13 @@ import Foundation
         defaults.set(preset.visualMode != .native,forKey:"appearance.photoScenes")
         defaults.set(preset.visualMode == .film,forKey:scene == .rain ? "rain.bundledVideo":"appearance.liveSceneVideos")
         defaults.set(preset.hd,forKey:"appearance.hdScenes")
+        // normalized() has already scoped these explicit optional choices to
+        // the bundled scene/workspace. Missing legacy fields never overwrite
+        // a user's newer preference, and explicit false is a real choice.
+        if let light=preset.rainLightKey {defaults.set(light,forKey:"appearance.rainLighting")}
+        if let rain=preset.rainIntensity {defaults.set(rain,forKey:"rain.intensity")}
+        if let train=preset.focusTrainJourney {defaults.set(train,forKey:"appearance.trainJourney")}
+        if let room=preset.sleepSnowBedroom {defaults.set(room,forKey:"appearance.sleepSnowBedroom")}
         defaults.set(preset.sceneKey,forKey:"scene.v1")
         defaults.set(preset.dim,forKey:preset.workspace == .sleep ? "appearance.sleepDim":"appearance.sceneDim")
         defaults.set(preset.sleepMinutes,forKey:"sleep.durationMinutes")

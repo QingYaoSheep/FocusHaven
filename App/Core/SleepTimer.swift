@@ -199,17 +199,42 @@ enum AmbientOutputCategory:Equatable {
     }
 }
 
+/// Anonymous, in-memory explanation of the last actual safety stop; no
+/// route fingerprint, time, recording name or history reaches this message.
+struct AmbientSafetyStopNotice:Equatable {
+    enum Cause:Equatable {
+        case outputUnavailable,systemResumeNotPermitted,originalOutputUnverified,mediaServicesReset
+        var title:String {
+            switch self {
+            case .outputUnavailable:return "原音频输出不可用"
+            case .systemResumeNotPermitted:return "系统未允许自动恢复"
+            case .originalOutputUnverified:return "无法确认原音频输出"
+            case .mediaServicesReset:return "系统音频服务已重置"
+            }
+        }
+    }
+    let cause:Cause
+    let cancelledSleepSchedule:Bool
+    var title:String {
+        "静屿环境音 · "+cause.title+"，已安全停止"+(cancelledSleepSchedule ? "；助眠定时已取消":"。")
+    }
+}
+
 enum AmbientOutputPresentation:Equatable {
-    case silent,awaitingSystem,playing(AmbientOutputCategory)
-    static func resolve(playing:Bool,awaitingResume:Bool,output:AmbientOutputCategory)->Self {
+    case silent,awaitingSystem,playing(AmbientOutputCategory),safetyStopped(AmbientSafetyStopNotice)
+    static func resolve(playing:Bool,awaitingResume:Bool,output:AmbientOutputCategory,
+                        safetyStop:AmbientSafetyStopNotice?=nil)->Self {
         if awaitingResume {return .awaitingSystem}
-        return playing ? .playing(output):.silent
+        if playing {return .playing(output)}
+        if let safetyStop {return .safetyStopped(safetyStop)}
+        return .silent
     }
     var title:String {
         switch self {
         case .silent:return "静屿环境音 · 未播放"
         case .awaitingSystem:return "静屿环境音 · 已暂停，等待系统恢复建议"
         case .playing(let output):return "静屿环境音 · 播放中 · "+output.title
+        case .safetyStopped(let notice):return notice.title
         }
     }
 }

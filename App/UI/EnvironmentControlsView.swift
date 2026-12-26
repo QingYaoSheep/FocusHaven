@@ -1,4 +1,16 @@
 import SwiftUI
+#if DEBUG
+/// Observes the actual existing Text in an already mounted sound/night tool.
+/// The fixture injects a cause into the common safety stop, not hardware.
+@MainActor final class AmbientSafetyStopPreviewEvidence {
+    static let shared=AmbientSafetyStopPreviewEvidence()
+    private(set) var observed:AmbientSafetyStopNotice?
+    func begin() {observed=nil}
+    func observe(_ presentation:AmbientOutputPresentation) {
+        if case .safetyStopped(let notice) = presentation {observed=notice}
+    }
+}
+#endif
 
 /// One unobtrusive line in expanded audio/night controls. It never provides an
 /// output-selection button and does not describe Apple Music or system audio.
@@ -11,6 +23,13 @@ struct AmbientOutputStatusLine:View {
             .fixedSize(horizontal:false,vertical:true)
             .accessibilityLabel("静屿环境音输出状态")
             .accessibilityValue(status.title)
+            #if DEBUG
+            .onChange(of:status,initial:true) {_,value in
+                if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
+                    AmbientSafetyStopPreviewEvidence.shared.observe(value)
+                }
+            }
+            #endif
     }
 }
 

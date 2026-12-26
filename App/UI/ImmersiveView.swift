@@ -3,6 +3,20 @@ import SwiftUI
 import OSLog
 #endif
 
+#if DEBUG && targetEnvironment(simulator)
+/// Instance-scoped evidence of the actual dock lifecycle, never a new product
+/// state. The stable token belongs to this mounted modifier, not its parent.
+private struct PreviewFocusDockMount: ViewModifier {
+    @State private var id=UUID()
+    let report:(UUID,Bool)->Void
+
+    func body(content:Content)->some View {
+        content.onAppear {report(id,true)}
+            .onDisappear {report(id,false)}
+    }
+}
+#endif
+
 /// A responsive, distraction-free timer. Online video remains an interactive official player;
 /// controls never cover its playback chrome. Native and local backgrounds stay edge-to-edge.
 struct ImmersiveView: View {
@@ -42,7 +56,10 @@ struct ImmersiveView: View {
     @State private var showChrome = true
     #if DEBUG && targetEnvironment(simulator)
     @State private var pureFocusMounted:FocusPureControlIntent.Action?
-    @State private var previewFocusDockMounted=false
+    // ViewThatFits measures/replaces more than one real dock candidate.
+    // A different candidate's disappearance must not erase the live one.
+    @State private var previewFocusDockIDs=Set<UUID>()
+    private var previewFocusDockMounted:Bool {!previewFocusDockIDs.isEmpty}
     @State private var previewToolbarStress=false
     @State private var previewContinuationPlanBaseline:[Bool]?
     @State private var previewContinuationEditorVerified=false
@@ -246,15 +263,32 @@ struct ImmersiveView: View {
               let bridge=PureControlsCaptureBridge() else {return}
         let category="FocusStageSmoke"
         let log=Logger(subsystem:"com.focushaven.study",category:category)
-        // The previous real normal-chrome image is captured first. Give the
-        // slow host a finite window without changing any product timer.
-        guard await bridge.wait(seconds:240,condition:{bridge.received("original-captured")}),
-              showChrome,previewFocusDockMounted,store.session.isRunning,
-              sound.prepareMixerPreview(scene:scene) else {
-            bridge.fail("original focus stage or real running session missing",category:category);return
+        // Capture only after the actual normal dock and running Pause are
+        // mounted; a disappearing ViewThatFits candidate cannot clear another
+        // instance's evidence. The same real session must survive the host ack.
+        guard await bridge.wait(seconds:60,condition:{
+            showChrome && previewFocusDockMounted && store.session.isRunning &&
+                FocusPureControlIntent(session:store.session)?.action == .pause
+        }) else {
+            log.error("normal focus readiness: chrome=\(showChrome) docks=\(previewFocusDockIDs.count) running=\(store.session.isRunning)")
+            bridge.fail("original actual focus dock or running Pause did not mount",category:category);return
         }
         let original=store.session
         let originalScene=sceneKey,originalQuiet=quiet,originalStill=still
+        guard bridge.publish("focus-original-ready"),
+              await bridge.wait(seconds:240,condition:{bridge.received("original-captured")}) else {
+            bridge.fail("original focus screenshot acknowledgment missing",category:category);return
+        }
+        guard showChrome,previewFocusDockMounted,store.session==original,store.session.isRunning,
+              FocusPureControlIntent(session:store.session)?.action == .pause,
+              sceneKey==originalScene,quiet==originalQuiet,still==originalStill else {
+            log.error("normal focus ack: chrome=\(showChrome) docks=\(previewFocusDockIDs.count) running=\(store.session.isRunning) sameSession=\(store.session==original)")
+            bridge.fail("original focus screenshot did not preserve mounted dock and actual session",category:category);return
+        }
+        log.notice("original focus screenshot acknowledged with live dock and same actual running session")
+        guard sound.prepareMixerPreview(scene:scene) else {
+            bridge.fail("distinct original mixer fixture unavailable",category:category);return
+        }
         sound.startSleepTimer(minutes:30,scene:scene)
         guard await bridge.wait(seconds:20,condition:{sound.previewSleepControlAudio() != nil}),
               let audio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive,
@@ -473,10 +507,11 @@ struct ImmersiveView: View {
             }
         }
         #if DEBUG && targetEnvironment(simulator)
-        .task {
-            if PureControlsCaptureBridge.requested {previewFocusDockMounted=true}
-        }
-        .onDisappear {previewFocusDockMounted=false}
+        .modifier(PreviewFocusDockMount { id, mounted in
+            guard PureControlsCaptureBridge.requested else {return}
+            if mounted {previewFocusDockIDs.insert(id)}
+            else {previewFocusDockIDs.remove(id)}
+        })
         #endif
     }
 

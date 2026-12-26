@@ -670,6 +670,10 @@ private struct WindowlineToolbarLayout:Layout {
     func fail(_ message:String,category:String) {
         Logger(subsystem:"com.focushaven.study",category:category)
             .error("native capture handshake failed: \(message,privacy:.public)")
+        // Keep a same-PID/token generic diagnostic beside the phase flag.
+        // The host may terminate promptly after a real rejected phase.
+        try? Data((payload("failure")+message+"\n").utf8)
+            .write(to:directory.appendingPathComponent("failure-detail"),options:.atomic)
         _=publish("failure")
     }
 }

@@ -123,6 +123,274 @@ struct WorkspacePreviewFlags {
         return false
     }
 
+    /// Existing soundscape fixture: verify real shared visual preferences
+    /// and an isolated local preset store, never create a private media link.
+    private func verifyFavoriteWindowChoices(focusBefore:FocusSession,originalPreset:ScenePreset) async -> Bool {
+        let log=Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+        let defaults=UserDefaults.standard
+        // The original fixture already explicitly applied its bundled rain
+        // preset. Never activate a local/online source for the extra checks.
+        guard !sound.hasPlaybackRequest,!sound.sleepTimer.isActive,
+              !defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              store.session==focusBefore else {return false}
+        let keys=["workspace.mode","scene.v1","appearance.photoScenes","rain.bundledVideo","appearance.liveSceneVideos",
+                  "appearance.hdScenes","appearance.rainLighting","rain.intensity","appearance.trainJourney","appearance.sleepSnowBedroom",
+                  "appearance.sceneDim","appearance.sleepDim","sleep.durationMinutes","sleep.autoDim","sleep.dimFinal","sleep.dimLead",
+                  "rain.useVideo","rain.useBilibili"]
+        let originalValues=keys.map{defaults.object(forKey:$0)}
+        let protectedKeys=["focus.quietWindow","sleep.quietWindow","focus.stillScene","sleep.stillScene",
+                           "sleep.blankOnComplete","rain.videoFilename","rain.bilibiliURL"]
+        let protectedValues:[NSObject?]=protectedKeys.map{defaults.object(forKey:$0) as? NSObject}
+        let suite="focushaven-favorite-window-"+UUID().uuidString
+        guard let isolated=UserDefaults(suiteName:suite) else {return false}
+        let fixtureStore=ScenePresetStore(defaults:isolated)
+        defer {
+            sound.stop()
+            // Only the original bundled preset and exact initial preference
+            // values in this isolated DEBUG case are restored. No original
+            // user film or online reference is read, written or activated.
+            _=ScenePresetCoordinator.apply(originalPreset,sound:sound)
+            for (key,value) in zip(keys,originalValues) {
+                if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)}
+            }
+            isolated.removePersistentDomain(forName:suite)
+        }
+        func protectedUnchanged()->Bool {
+            let observed:[NSObject?]=protectedKeys.map{defaults.object(forKey:$0) as? NSObject}
+            return observed==protectedValues && store.session==focusBefore &&
+                !defaults.bool(forKey:"rain.useVideo") && !defaults.bool(forKey:"rain.useBilibili")
+        }
+        func isCurrent(_ workspace:FocusWorkspaceMode,_ scene:AmbientScene)->Bool {
+            defaults.string(forKey:"workspace.mode")==workspace.rawValue &&
+                defaults.string(forKey:"scene.v1")==scene.rawValue
+        }
+
+        // Isolated defaults model an external choice without setting any
+        // actual online/local selection in the running app; no URL/path is
+        // supplied to the fixture or ever part of the preset model.
+        isolated.set(true,forKey:"rain.useVideo")
+        isolated.set("night",forKey:"appearance.rainLighting")
+        isolated.set(2,forKey:"rain.intensity")
+        isolated.set(true,forKey:"appearance.trainJourney")
+        guard let external=ScenePresetCoordinator.capture(name:"测试外部选择",workspace:.focus,scene:.rain,sound:sound,defaults:isolated),
+              external.rainLightKey==nil,external.rainIntensity==nil,external.focusTrainJourney==nil else {
+            log.error("external local preference leaked into saved window style");return false
+        }
+        isolated.set(false,forKey:"rain.useVideo")
+        isolated.set(true,forKey:"rain.useBilibili")
+        guard let online=ScenePresetCoordinator.capture(name:"测试联网选择",workspace:.focus,scene:.rain,sound:sound,defaults:isolated),
+              online.rainLightKey==nil,online.rainIntensity==nil,online.focusTrainJourney==nil else {
+            log.error("external online preference leaked into saved window style");return false
+        }
+        isolated.set(false,forKey:"rain.useBilibili")
+
+        // Two explicit existing bundled selections, not automatic workspace
+        // switching from application of a preset.
+        workspaceKey=FocusWorkspaceMode.focus.rawValue
+        sceneKey=AmbientScene.rain.rawValue
+        defaults.set(true,forKey:"appearance.photoScenes")
+        defaults.set(false,forKey:"rain.bundledVideo")
+        defaults.set("night",forKey:"appearance.rainLighting")
+        defaults.set(2,forKey:"rain.intensity")
+        defaults.set(true,forKey:"appearance.trainJourney")
+        guard let nightRail=ScenePresetCoordinator.capture(name:"测试夜色列车",workspace:.focus,scene:.rain,sound:sound),
+              nightRail.rainLightKey=="night",nightRail.rainIntensity==2,nightRail.focusTrainJourney==true,
+              nightRail.sleepSnowBedroom==nil,fixtureStore.save(nightRail),
+              let savedRail=ScenePresetStore(defaults:isolated).saved.first(where:{$0.id==nightRail.id}),
+              savedRail==nightRail else {log.error("rain window favorite was not captured and reloaded");return false}
+        defaults.set("overcast",forKey:"appearance.rainLighting")
+        defaults.set(0,forKey:"rain.intensity")
+        defaults.set(false,forKey:"appearance.trainJourney")
+        guard ScenePresetCoordinator.apply(savedRail,sound:sound) == .rain,isCurrent(.focus,.rain),
+              defaults.string(forKey:"appearance.rainLighting")=="night",defaults.integer(forKey:"rain.intensity")==2,
+              defaults.bool(forKey:"appearance.trainJourney"),
+              !sound.hasPlaybackRequest,!sound.sleepTimer.isActive,protectedUnchanged() else {
+            log.error("explicit rain favorite did not restore actual bundled selections while silent");return false
+        }
+        log.notice("actual saved rain window restored chosen light amount and cabin without starting playback")
+
+        workspaceKey=FocusWorkspaceMode.sleep.rawValue
+        sceneKey=AmbientScene.snow.rawValue
+        defaults.set(true,forKey:"appearance.sleepSnowBedroom")
+        guard let room=ScenePresetCoordinator.capture(name:"测试雪夜卧室",workspace:.sleep,scene:.snow,sound:sound),
+              room.sleepSnowBedroom==true,room.rainLightKey==nil,room.rainIntensity==nil,room.focusTrainJourney==nil,
+              fixtureStore.save(room),let savedRoom=ScenePresetStore(defaults:isolated).saved.first(where:{$0.id==room.id}),
+              savedRoom==room else {log.error("sleep room favorite was not captured and reloaded");return false}
+        defaults.set(false,forKey:"appearance.sleepSnowBedroom")
+        guard ScenePresetCoordinator.apply(savedRoom,sound:sound) == .snow,isCurrent(.sleep,.snow),
+              defaults.bool(forKey:"appearance.sleepSnowBedroom"),
+              !sound.hasPlaybackRequest,!sound.sleepTimer.isActive,protectedUnchanged() else {
+            log.error("explicit snow room favorite did not restore actual bundled selection while silent");return false
+        }
+        // Older combinations are optional nil and must not unexpectedly
+        // disable the saved preference when they are explicitly applied.
+        guard originalPreset.sleepSnowBedroom==nil,
+              ScenePresetCoordinator.apply(originalPreset,sound:sound) == .rain,
+              defaults.bool(forKey:"appearance.sleepSnowBedroom"),
+              ScenePresetCoordinator.apply(savedRoom,sound:sound) == .snow,
+              isCurrent(.sleep,.snow),protectedUnchanged(),!sound.hasPlaybackRequest,!sound.sleepTimer.isActive else {
+            log.error("legacy preference or actual bundled room selection was overwritten");return false
+        }
+        log.notice("actual saved snow room preference restored; legacy nil preserved choice and external media excluded")
+
+        // A separately explicit real timer start is a test precondition,
+        // never an action performed by applying the favorite.
+        sound.startSleepTimer(minutes:30,scene:.snow)
+        let sleep=sound.sleepTimer
+        var audio=sound.previewSleepControlAudio()
+        for _ in 0..<25 {
+            guard audio==nil else {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            audio=sound.previewSleepControlAudio()
+        }
+        guard sleep.isActive,let audio,sound.sleepTimer==sleep,
+              ScenePresetCoordinator.apply(savedRoom,sound:sound) == .snow,
+              sound.sleepTimer==sleep,sound.previewSleepControlAudio()==audio,
+              isCurrent(.sleep,.snow),protectedUnchanged() else {
+            log.error("explicit existing favorite changed the real cutoff or actual two sound players");return false
+        }
+        log.notice("explicit saved room application kept exact actual sleep cutoff both sound players and independent focus")
+        return true
+    }
+
+    /// The original natural-arrival screen and recording must be captured
+    /// before the same isolated simulator process can exercise task edits.
+    /// Old or unrelated captures cannot authorize these later fixtures.
+    private func waitForTaskBoundaryCapture() async -> Bool {
+        let args=ProcessInfo.processInfo.arguments
+        guard let index=args.firstIndex(of:"--completion-task-token"),index+1<args.count,
+              UUID(uuidString:args[index+1]) != nil else {return false}
+        let token=args[index+1]
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("completion-task-"+token,isDirectory:true)
+        let ack=folder.appendingPathComponent("captured")
+        let expected="\(getpid()) \(token) captured\n"
+        for _ in 0..<1000 {
+            guard !Task.isCancelled else {return false}
+            if (try? String(contentsOf:ack,encoding:.utf8)) == expected {return true}
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return false}
+        }
+        return false
+    }
+
+    private func verifyTaskMutationsAtRealCutoff(originalDeadline:Date) async {
+        let log=Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
+        // The earlier genuine arrival must still exist after the host's
+        // strictly validated image; these tests never produce that original
+        // image or substitute their markers for the old CompletionSmoke gate.
+        guard let original=store.arrivalSnapshot,original.kind == .countdown,
+              original.completedAt==originalDeadline,original.isCurrent(for:store.session),
+              !sound.hasPlaybackRequest,!sound.sleepTimer.isActive else {
+            log.error("original natural arrival or isolated audio baseline missing");return
+        }
+        let originalSource=sound.overrideScene,originalLayer=sound.layerScene
+        let originalVolume=sound.volume,originalBlend=sound.blendFraction
+        var created:[UUID]=[]
+        defer {
+            store.resetTimer()
+            for id in created {store.delete(id)}
+            sound.stop()
+            sound.setSoundSource(originalSource,visual:scene)
+            sound.setLayer(originalLayer)
+            sound.volume=originalVolume;sound.blendFraction=originalBlend
+        }
+        store.resetTimer()
+        guard sound.prepareMixerPreview(scene:scene) else {log.error("distinct sound fixture unavailable");return}
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:scene)
+        let sleep=sound.sleepTimer
+        var observedAudio=sound.previewSleepControlAudio()
+        for _ in 0..<20 {
+            guard observedAudio==nil else {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+            observedAudio=sound.previewSleepControlAudio()
+        }
+        guard sleep.isActive,let audio=observedAudio,store.focusIntention==nil else {
+            log.error("actual original two sound players or private goal fixture unavailable");return
+        }
+        func soundUnchanged()->Bool {
+            sound.sleepTimer==sleep && sound.previewSleepControlAudio()==audio
+        }
+        func makeTask(_ title:String)->StudyTask {
+            let item=StudyTask(title:title)
+            store.addTask(item);created.append(item.id)
+            return item
+        }
+        func begin(task:StudyTask,alreadyDue:Bool)->Date? {
+            let now=Date.now
+            var session=FocusSession()
+            session.changeMode(.countdown,at:now)
+            session.configure(focus:25,rest:5,countdown:1,at:now)
+            session.selectTask(task.id,at:now)
+            session.start(at:now.addingTimeInterval(alreadyDue ? -61:-10))
+            guard let cutoff=session.deadline,(alreadyDue ? cutoff<=Date.now:cutoff>Date.now) else {return nil}
+            // The real original state machine receives an actual deadline.
+            // The next synchronous Store action runs before its async ticker.
+            store.session=session
+            return cutoff
+        }
+        func arrivalMatches(task:StudyTask,deadline:Date)->Bool {
+            guard let receipt=store.arrivalSnapshot,receipt.kind == .countdown,
+                  receipt.completedAt==deadline,receipt.destination==task.title,
+                  receipt.isCurrent(for:store.session),receipt.focusSeconds==60,
+                  store.session.finishedCountdown,!store.session.isRunning,
+                  let records=store.session.history,records.count==1,let record=records.first,
+                  record.taskID==task.id,record.end==deadline,
+                  record.end.timeIntervalSince(record.start)==60,
+                  store.session.completedFocusSessions==0 else {return false}
+            return soundUnchanged()
+        }
+
+        let early=makeTask("测试目标A")
+        let unrelated=makeTask("测试次要目标")
+        guard let earlyDeadline=begin(task:early,alreadyDue:false) else {return}
+        let running=store.session
+        store.toggle(unrelated.id)
+        guard store.session==running,soundUnchanged() else {
+            log.error("unrelated task checkoff changed actual focus or audio");return
+        }
+        store.toggle(early.id)
+        guard let completedEarly=store.tasks.first(where:{$0.id==early.id}),
+              completedEarly.isDone,let actionTime=completedEarly.completedAt,
+              store.session.isRunning,store.session.selectedTaskID==nil,
+              let currentDeadline=store.session.deadline,
+              abs(currentDeadline.timeIntervalSince(earlyDeadline))<0.000001,
+              let earlyRecords=store.session.history,earlyRecords.count==1,let interval=earlyRecords.first,
+              interval.taskID==early.id,interval.end==actionTime,interval.end.timeIntervalSince(interval.start)>0,
+              interval.end<earlyDeadline,store.arrivalSnapshot==nil,soundUnchanged() else {
+            log.error("early checkoff did not close only actual task interval");return
+        }
+        log.notice("actual early task checkoff split original interval without moving cutoff")
+
+        let due=makeTask("测试目标B")
+        guard let dueDeadline=begin(task:due,alreadyDue:true) else {return}
+        store.toggle(due.id)
+        guard let completed=store.tasks.first(where:{$0.id==due.id}),completed.isDone,
+              let completedAt=completed.completedAt,completedAt>=dueDeadline,
+              store.session.selectedTaskID==nil,arrivalMatches(task:due,deadline:dueDeadline) else {
+            log.error("due task checkoff did not retain genuine previous arrival goal");return
+        }
+
+        let renamed=makeTask("测试目标C")
+        guard let renameDeadline=begin(task:renamed,alreadyDue:true) else {return}
+        store.rename(renamed.id,to:"测试修改后C")
+        guard store.tasks.first(where:{$0.id==renamed.id})?.title=="测试修改后C",
+              store.session.selectedTaskID==renamed.id,arrivalMatches(task:renamed,deadline:renameDeadline) else {
+            log.error("due rename lost the previous task arrival goal");return
+        }
+
+        let toEdit=makeTask("测试目标D")
+        guard let editDeadline=begin(task:toEdit,alreadyDue:true) else {return}
+        var edited=toEdit
+        edited.title="测试修改后D"
+        store.edit(edited)
+        guard store.tasks.first(where:{$0.id==toEdit.id})?.title==edited.title,
+              store.session.selectedTaskID==toEdit.id,arrivalMatches(task:toEdit,deadline:editDeadline) else {
+            log.error("due task edit lost the previous arrival goal");return
+        }
+        log.notice("actual due task checkoff and edits preserved original arrival goal and attribution")
+        log.notice("task boundary fixture kept exact independent sleep and both original sound players")
+    }
+
     private func waitForStillCapture(_ stage:String) async -> Bool {
         let args=ProcessInfo.processInfo.arguments
         guard let index=args.firstIndex(of:"--still-scene-token"),index+1<args.count,
@@ -628,6 +896,18 @@ struct WorkspacePreviewFlags {
                     log.error("stale or active exact draft replaced the actual night schedule");return
                 }
                 log.notice("exact local sleep cutoff committed without rounding or replacing active timer")
+                #if targetEnvironment(simulator)
+                guard let dimBridge=PureControlsCaptureBridge(argument:"--night-controls-token",directoryPrefix:"night-controls-"),
+                      let originalAudio=sound.previewSleepControlAudio() else {
+                    log.error("actual night main clock phase fixture missing");return
+                }
+                let originalRevision=sound.sleepScheduleRevision
+                guard await SleepEffectiveDimmingSmoke.shared.verifyMainClockPhases(sound:sound,bridge:dimBridge,unchanged:{
+                    store.session==focusBefore && sound.sleepTimer==actualSleep &&
+                        sound.sleepScheduleRevision==originalRevision && sound.previewSleepControlAudio()==originalAudio &&
+                        sceneKey==sceneBefore && sleepQuiet==manualSleepBefore && focusQuiet==manualFocusBefore
+                }) else {return}
+                #endif
                 openNight()
                 guard sound.sleepTimer.deadline == deadline,sound.isPlaying,store.session == focusBefore,sceneKey == sceneBefore else {
                     log.error("night settings unexpectedly changed timer or playback");return
@@ -648,6 +928,16 @@ struct WorkspacePreviewFlags {
                         if sound.sleepCompletedAt == nil,store.session == focusBefore,sceneKey == sceneBefore,
                            sleepQuiet == manualSleepBefore,focusQuiet == manualFocusBefore {
                             log.notice("night controls retained independent running focus and manual quiet preferences")
+                            // After both original explicit actions and all
+                            // original images, prove the common actual
+                            // safety-stop operation and visible explanation.
+                            // Causes are fixture inputs, not hardware events.
+                            guard await sound.validateSafetyStopPreview(scene:scene),store.session==focusBefore,
+                                  sceneKey==sceneBefore,sleepQuiet==manualSleepBefore,focusQuiet==manualFocusBefore,
+                                  !sound.sleepTimer.isActive,!sound.hasPlaybackRequest,sound.sleepCompletedAt==nil else {
+                                log.error("safety-stop feedback fixture changed independent focus, scene or original quiet choice");return
+                            }
+                            log.notice("safety-stop fixture finished with independent focus scene and manual quiet unchanged")
                         } else {log.error("night controls changed focus, scene, quiet or completion state")}
                         return
                     }
@@ -1121,9 +1411,15 @@ struct WorkspacePreviewFlags {
                 let before=store.session
                 if let preset=ScenePresetCatalog.curated.first(where:{$0.workspace == .sleep}) {
                     _=ScenePresetCoordinator.apply(preset,sound:sound)
-                    if !sound.hasPlaybackRequest && !sound.sleepTimer.isActive && store.session==before {
-                        Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke").notice("preset applied without playback")
+                    guard !sound.hasPlaybackRequest,!sound.sleepTimer.isActive,store.session==before,
+                          await verifyFavoriteWindowChoices(focusBefore:before,originalPreset:preset),
+                          !sound.hasPlaybackRequest,!sound.sleepTimer.isActive,store.session==before,
+                          workspaceKey==FocusWorkspaceMode.sleep.rawValue else {
+                        Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+                            .error("actual saved window fixture or original silent preset restoration failed")
+                        return
                     }
+                    Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke").notice("preset applied without playback")
                     _=presets.save(preset)
                 }
                 presetLibrary=true
@@ -1174,6 +1470,16 @@ struct WorkspacePreviewFlags {
                 demo.configure(focus:25,rest:5,countdown:1,at:now)
                 demo.start(at:now.addingTimeInterval(-53))
                 store.session=demo
+                if !ProcessInfo.processInfo.arguments.contains("--preview-homeward"),
+                   ProcessInfo.processInfo.arguments.contains("--completion-task-token"),
+                   let originalDeadline=demo.deadline {
+                    if await waitForTaskBoundaryCapture() {
+                        await verifyTaskMutationsAtRealCutoff(originalDeadline:originalDeadline)
+                    } else {
+                        Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
+                            .error("actual original completion capture acknowledgment missing")
+                    }
+                }
             }
         }
         if ProcessInfo.processInfo.arguments.contains("--preview-running"), !store.session.isRunning {

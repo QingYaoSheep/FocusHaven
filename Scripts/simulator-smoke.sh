@@ -136,6 +136,10 @@ wind_wait_phase() {
   while (( SECONDS < until )); do
     if [[ -s "$dir/failure" ]] && [[ "$(cat "$dir/failure")" == "$pid $token failure" ]]; then
       echo "$label app rejected phase $phase (PID $pid)" >&2
+      if [[ -s "$dir/failure-detail" ]] &&
+         [[ "$(head -n 1 "$dir/failure-detail")" == "$pid $token failure" ]]; then
+        tail -n +2 "$dir/failure-detail" >&2
+      fi
       return 1
     fi
     if [[ -s "$dir/$phase" ]] && [[ "$(cat "$dir/$phase")" == "$pid $token $phase" ]]; then
@@ -146,6 +150,16 @@ wind_wait_phase() {
   done
   echo "$label phase timeout: $phase (PID $pid)" >&2
   return 1
+}
+capture_rejected_phase_log() {
+  local category="$1" pid="$2" output="$3"
+  local raw="$output.raw"
+  # Best-effort diagnostics only; failure remains failure and no other
+  # process can supply accepted evidence.
+  bounded_host 20 xcrun simctl spawn "$device" log show --last 8m --info --style compact \
+    --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$raw" 2>&1 || true
+  grep -F "FocusHaven[$pid:" "$raw" > "$output" || true
+  cat "$output"
 }
 wind_send_phase() {
   local dir="$1" pid="$2" token="$3" phase="$4"
@@ -267,7 +281,7 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false
   if [[ "$name" == rain-portrait ]]; then
     if ! rain_portrait_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --standalone-rain-portrait-token "$rain_portrait_token"
@@ -345,6 +359,7 @@ batch_capture() {
           stop_budget=65
         else
           if [[ -s "$editor_target" ]]; then mv "$editor_target" "$OUT/$family-multi-route-editor-unverified.png"; fi
+          capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-continuation-diagnostic.log"
           failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
         fi
       else
@@ -453,7 +468,10 @@ batch_capture() {
     sleep 1
   elif [[ "$category" == SleepTimelineSmoke ]]; then
     logpath="$OUT/$family-$name.log"
-    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
+    # Main-stage actual clock/dimmer phases precede the compact utility's
+    # separate actual timeline. All waits stay bounded.
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 105; then
+      capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-main-dim-diagnostic.log"
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
@@ -480,6 +498,16 @@ batch_capture() {
   else
     sleep "$delay"
   fi
+  if [[ "$name" == immersive-clean && -n "$pure_controls_token" ]]; then
+    # The normal picture must also be from the same actual mounted dock and
+    # running session, not a still-settling ViewThatFits alternative.
+    if pure_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      pure_folder="$pure_container/tmp/pure-controls-$pure_controls_token"
+      if ! wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" focus-original-ready 60 "Original focus dock"; then
+        failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
+  fi
   if [[ "$family" == iPhone && "$name" == sleep-sanctuary ]]; then
     local snow_container snow_folder
     if snow_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
@@ -496,14 +524,15 @@ batch_capture() {
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
   if [[ -n "$pure_controls_token" ]]; then
-    local pure_container pure_folder pure_name pure_target stress_target
+    local pure_name pure_target stress_target
     if [[ "$name" == immersive-clean ]]; then pure_name=focus-pure; else pure_name=sleep-pure; fi
     pure_target="$OUT/FocusHaven-$family-$pure_name.png"
     stress_target="$OUT/FocusHaven-$family-$pure_name-large.png"
     # Keep the old real screenshot and markers. Hidden dock evidence and
     # the captured new phase must come from this same mounted process.
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
-       pure_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+       { [[ -n "$pure_container" ]] ||
+         pure_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; }; then
       pure_folder="$pure_container/tmp/pure-controls-$pure_controls_token"
       if mkdir -p "$pure_folder" &&
          wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" original-captured &&
@@ -568,12 +597,14 @@ batch_capture() {
            python3 Scripts/verify_simulator_shots.py "$steady_dim_target" --single &&
            wind_send_phase "$night_folder" "$pid" "$night_controls_token" dim-steady-captured &&
            wind_wait_phase "$night_folder" "$pid" "$night_controls_token" dim-restored 45 "Effective dim"; then
-          if ! wait_for_marker "$category" "$pid" "night controls retained independent running focus and manual quiet preferences" "$OUT/$family-$name.log" 45; then
+          if ! wait_for_marker "$category" "$pid" "night controls retained independent running focus and manual quiet preferences" "$OUT/$family-$name.log" 45 ||
+             ! wait_for_marker "$category" "$pid" "safety-stop fixture finished with independent focus scene and manual quiet unchanged" "$OUT/$family-$name.log" 45; then
             failures=$((failures+1))
           fi
         else
           failures=$((failures+1))
           if [[ -s "$steady_dim_target" ]]; then mv "$steady_dim_target" "${steady_dim_target%.png}-unverified.png"; fi
+          capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-dim-diagnostic.log"
         fi
       else failures=$((failures+1)); fi
     else failures=$((failures+1)); fi
@@ -712,7 +743,8 @@ batch_capture() {
     if [[ -n "$pure_controls_token" ]]; then
       local pure_markers=()
       if [[ "$name" == immersive-clean ]]; then
-        pure_markers=("pure focus actual hidden dock and mounted resume reflect exact real pause"
+        pure_markers=("original focus screenshot acknowledged with live dock and same actual running session"
+                      "pure focus actual hidden dock and mounted resume reflect exact real pause"
                       "actual pure running focus readout requests one second with continuous motion disabled"
                       "pure focus actual pause and resume kept independent sleep audio scene and restored normal dock")
       else
@@ -750,6 +782,14 @@ batch_capture() {
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
+    if [[ "$category" == SoundscapeSmoke ]]; then
+      for marker in "actual saved rain window restored chosen light amount and cabin without starting playback" \
+          "actual saved snow room preference restored; legacy nil preserved choice and external media excluded" \
+          "explicit saved room application kept exact actual sleep cutoff both sound players and independent focus" \
+          "preset applied without playback"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
+    fi
     if [[ "$category" == MixerSmoke ]]; then
       for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped" \
           "actual source presentation did not infer playback from an alternate visual argument" \
@@ -774,12 +814,17 @@ batch_capture() {
           "night utility opened with real sleep while focus and scene unchanged" \
           "relative start actual cutoff and active stale rejection preserved independent timers and audio" \
           "exact local sleep cutoff committed without rounding or replacing active timer" \
+          "actual main clock and dimmer verified all four ordered visual phases before compact utility" \
           "actual positive dim range entered the mounted dimming state without changing cutoff or audio" \
           "actual constant dim range removed periodic dimmer and false time axis event while user enabled choice and dual audio remained" \
           "actual original five-boundary dim timeline restored with exact deadline and original dual audio" \
           "night controls cancel-only removed cutoff and retained both original playing sources" \
           "night controls immediate stop released both players without false completion" \
-          "night controls retained independent running focus and manual quiet preferences"; do
+          "night controls retained independent running focus and manual quiet preferences" \
+          "fixture-injected safety cause stopped two actual players and cleared the real cutoff; explanation mounted" \
+          "explicit playback cleared old safety explanation with same chosen sound and no new timer" \
+          "fixture-injected untimed safety cause mounted explanation without inventing a cancelled timer" \
+          "safety-stop fixture finished with independent focus scene and manual quiet unchanged"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
@@ -1101,7 +1146,8 @@ while IFS=$'\t' read -r family device state model; do
         -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35
       batch_capture focus-routine 6 "" "" --preview-focus-routine
       # Actual deadline regression with short screen recording, never just a mock.
-      if completion_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -scene.v1 rain --preview-immersive --preview-completion)"; then
+      completion_task_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+      if completion_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -scene.v1 rain --preview-immersive --preview-completion --completion-task-token "$completion_task_token")"; then
         echo "$completion_launch"; completion_pid="${completion_launch##*: }"
         sleep 3
         xcrun simctl io "$device" recordVideo --codec=h264 --force "$OUT/FocusHaven-iPhone-batch-completion.mp4" &
@@ -1109,17 +1155,37 @@ while IFS=$'\t' read -r family device state model; do
         sleep 11
         kill -INT "$recorder" 2>/dev/null || true
         wait "$recorder" || true
+        original_completion_verified=false
         if wait_for_marker CompletionSmoke "$completion_pid" "arrival receipt mounted; kind=countdown focusSeconds=60" "$OUT/batch-completion.log" 45; then
-          xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-batch-completion-final.png" || true
+          if bounded_host 45 xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-batch-completion-final.png" &&
+             python3 Scripts/verify_simulator_shots.py "$OUT/FocusHaven-iPhone-batch-completion-final.png" --single; then
+            original_completion_verified=true
+          fi
         fi
         cat "$OUT/batch-completion.log"
-        if [[ ! -s "$OUT/FocusHaven-iPhone-batch-completion.mp4" || ! -s "$OUT/FocusHaven-iPhone-batch-completion-final.png" ]] ||
+        if [[ "$original_completion_verified" != true || ! -s "$OUT/FocusHaven-iPhone-batch-completion.mp4" || ! -s "$OUT/FocusHaven-iPhone-batch-completion-final.png" ]] ||
            ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion.log" | grep -F "completion UI state committed; seconds=0" ||
            ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion.log" | grep -F "completion halo began" ||
            ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion.log" | grep -F "arrival receipt committed; kind=countdown focusSeconds=60 deadlineMatches=true" ||
            ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion.log" | grep -F "arrival receipt mounted; kind=countdown focusSeconds=60"; then
           failures=$((failures+1))
-        fi
+        elif completion_task_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+          # Only the already verified original picture and markers authorize
+          # subsequent actual Store mutation fixtures in this same process.
+          completion_task_folder="$completion_task_container/tmp/completion-task-$completion_task_token"
+          if mkdir -p "$completion_task_folder" &&
+             printf '%s %s captured\n' "$completion_pid" "$completion_task_token" > "$completion_task_folder/.captured.tmp" &&
+             mv "$completion_task_folder/.captured.tmp" "$completion_task_folder/captured" &&
+             wait_for_marker TaskBoundarySmoke "$completion_pid" "task boundary fixture kept exact independent sleep and both original sound players" "$OUT/batch-completion-task-boundary.log" 60; then
+            for marker in "actual early task checkoff split original interval without moving cutoff" \
+                "actual due task checkoff and edits preserved original arrival goal and attribution" \
+                "task boundary fixture kept exact independent sleep and both original sound players"; do
+              if ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion-task-boundary.log" | grep -F "$marker"; then
+                failures=$((failures+1))
+              fi
+            done
+          else failures=$((failures+1)); fi
+        else failures=$((failures+1)); fi
         xcrun simctl terminate "$device" "$BUNDLE" || true
       else failures=$((failures+1)); fi
       batch_capture homeward 8 HomewardSmoke "homeward sleep workspace mounted; focus, active sleep deadline, audio and scene unchanged" \

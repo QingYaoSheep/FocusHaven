@@ -28,6 +28,13 @@ struct ScenePreset:Codable,Identifiable,Equatable {
     var sleepAutoDim:Bool?
     var sleepFinalDim:Double?
     var sleepDimLead:Int?
+    // Only existing, bundled visual choices. nil deliberately retains the
+    // prior behavior of older favorites and the original curated combinations.
+    var rainLightKey:String?
+    var rainIntensity:Int?
+    var focusTrainJourney:Bool?
+    var sleepSnowBedroom:Bool?
+    static let rainLightKeys:Set<String>=["overcast","daylight","night"]
     static let sceneKeys:Set<String>=["rain","window","snow","ocean","creek","fireplace"]
     static let maxSaved=24
 
@@ -48,7 +55,44 @@ struct ScenePreset:Codable,Identifiable,Equatable {
         safe.dim=min(maxDim,max(0,dim.isFinite ? dim:0))
         if let final=sleepFinalDim {safe.sleepFinalDim=final.isFinite ? min(0.85,max(0.5,final)):0.78}
         if let lead=sleepDimLead {safe.sleepDimLead=SleepWindDownPolicy.fadeOptions.contains(lead) ? lead:10}
+        if sceneKey=="rain" {
+            // Native drawing does not consume the photographic rain grade.
+            if visualMode == .native {safe.rainLightKey=nil}
+            else if let light=rainLightKey,!Self.rainLightKeys.contains(light) {safe.rainLightKey=nil}
+            if let intensity=rainIntensity,!(0...2).contains(intensity) {safe.rainIntensity=nil}
+            if workspace != .focus {safe.focusTrainJourney=nil}
+        } else {
+            safe.rainLightKey=nil;safe.rainIntensity=nil;safe.focusTrainJourney=nil
+        }
+        if workspace != .sleep || sceneKey != "snow" {safe.sleepSnowBedroom=nil}
         return safe
+    }
+
+    /// The already existing card can name the saved choice without claiming
+    /// a native decoder is currently playing or adding another preset control.
+    var visualSelectionTitle:String {
+        guard let safe=normalized() else {return visualMode.title}
+        var parts=[safe.visualMode.title]
+        if safe.sleepSnowBedroom==true {parts=["卧室雪夜窗景"]}
+        else if safe.sleepSnowBedroom==false {parts.append("雪夜全景")}
+        if let train=safe.focusTrainJourney {parts.append(train ? "列车窗景":"雨林全景")}
+        if let light=safe.rainLightKey {
+            switch light {
+            case "overcast":parts.append("阴雨")
+            case "daylight":parts.append("原片")
+            case "night":parts.append("夜色")
+            default:break
+            }
+        }
+        if let intensity=safe.rainIntensity {
+            switch intensity {
+            case 0:parts.append("细雨")
+            case 1:parts.append("稳雨")
+            case 2:parts.append("大雨")
+            default:break
+            }
+        }
+        return parts.joined(separator:" · ")
     }
 
     /// Deduplicate restored records while preserving first-to-last display order.

@@ -189,7 +189,16 @@ import OSLog
     func rename(_ id: UUID, to title: String) {
         let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, let index = tasks.firstIndex(where: { $0.id == id }) else { return }
-        tasks[index].title = String(cleaned.prefix(160))
+        let replacement=String(cleaned.prefix(160))
+        guard tasks[index].title != replacement else {return}
+        if session.selectedTaskID==id {
+            // The real cutoff owns the task title that existed before this
+            // rename. A due-but-not-yet-published arrival cannot inherit
+            // the replacement title.
+            let now=Date.now
+            tick(now:now)
+        }
+        tasks[index].title=replacement
     }
     func edit(_ edited: StudyTask) {
         guard let i = tasks.firstIndex(where: { $0.id == edited.id }) else { return }
@@ -203,7 +212,12 @@ import OSLog
         updated.estimatedMinutes = edited.validEstimatedMinutes
         let notes = edited.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         updated.notes = notes.isEmpty ? nil : String(notes.prefix(500))
-        if updated != tasks[i] { tasks[i] = updated }
+        if updated != tasks[i] {
+            if session.selectedTaskID==edited.id,updated.title != tasks[i].title {
+                tick(now:.now)
+            }
+            tasks[i] = updated
+        }
     }
     func moveToTop(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }), index != 0 else { return }
@@ -220,8 +234,16 @@ import OSLog
     }
     func toggle(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
-        tasks[index].toggleCompletion()
-        if tasks[index].isDone && session.selectedTaskID == id { selectTask(nil) }
+        let now=Date.now
+        // Before flipping isDone, the same real timer must reconcile any
+        // due arrival while selectedTask can still identify its true goal.
+        if session.selectedTaskID==id {tick(now:now)}
+        tasks[index].toggleCompletion(at:now)
+        if tasks[index].isDone && session.selectedTaskID==id {
+            // For early checkoff this closes the actual task interval at the
+            // very same instant without replacing the running deadline.
+            session.selectTask(nil,at:now)
+        }
     }
     func delete(_ id: UUID) {
         if session.selectedTaskID == id { selectTask(nil) }

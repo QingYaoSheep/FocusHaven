@@ -263,7 +263,8 @@ private struct SleepCancellationControl:View {
         }
         #if DEBUG && targetEnvironment(simulator)
         .task {
-            guard ProcessInfo.processInfo.arguments.contains("--preview-night-timeline"),!didRunControlPreview else {return}
+            guard ProcessInfo.processInfo.arguments.contains("--preview-night-timeline"),!didRunControlPreview,
+                  !sound.previewNightControlsOriginalCompleted else {return}
             didRunControlPreview=true
             await verifyControlsAfterCapture()
         }
@@ -300,6 +301,7 @@ private struct SleepCancellationControl:View {
                 guard sound.previewSleepControlStopped() else {
                     log.error("immediate stop retained sound, intent or timer");return
                 }
+                sound.previewNightControlsOriginalCompleted=true
                 log.notice("night controls immediate stop released both players without false completion")
                 return
             }
@@ -338,7 +340,8 @@ private struct SleepCancellationControl:View {
         let normal=currentProjection(base:base,final:final,lead:lead)
         guard enabled,base==0.24,final==0.78,lead==10,unchanged(),
               normal.boundaries.flatMap(\.events)==[.start,.dim,.quiet,.fade,.stop],
-              await bridge.wait(seconds:20,condition:{probe.matches(projection:normal,stage:.listening,periodicBranch:true)}) else {
+              await bridge.wait(seconds:20,condition:{probe.matches(projection:normal,stage:.listening,periodicBranch:true,phase:.original)}) else {
+            log.error("original utility dim evidence: \(probe.diagnostics(deadline:timer.deadline,stage:.listening),privacy:.public)")
             bridge.fail("original actual five-boundary dim schedule missing",category:category);return false
         }
         defer {
@@ -354,8 +357,9 @@ private struct SleepCancellationControl:View {
         // the range, not a policy result or a test-only rendering surrogate.
         defaults.set(20,forKey:"sleep.dimLead")
         let active=currentProjection(base:base,final:final,lead:20)
-        guard await bridge.wait(seconds:25,condition:{probe.matches(projection:active,stage:.dimming,periodicBranch:true)}),
+        guard await bridge.wait(seconds:25,condition:{probe.matches(projection:active,stage:.dimming,periodicBranch:true,phase:.positive)}),
               unchanged() else {
+            log.error("positive utility dim evidence: \(probe.diagnostics(deadline:timer.deadline,stage:.dimming),privacy:.public)")
             bridge.fail("real positive dim interval did not mount correct stage",category:category);return false
         }
         log.notice("actual positive dim range entered the mounted dimming state without changing cutoff or audio")
@@ -364,7 +368,7 @@ private struct SleepCancellationControl:View {
         defaults.set(0.50,forKey:"sleep.dimFinal")
         let steady=currentProjection(base:0.60,final:0.50,lead:20)
         func steadyReady()->Bool {
-            probe.matches(projection:steady,stage:.listening,periodicBranch:false) &&
+            probe.matches(projection:steady,stage:.listening,periodicBranch:false,phase:.constant) &&
                 unchanged() && defaults.double(forKey:"appearance.sleepDim")==0.60 &&
                 defaults.double(forKey:"sleep.dimFinal")==0.50 && defaults.integer(forKey:"sleep.dimLead")==20
         }
@@ -380,7 +384,7 @@ private struct SleepCancellationControl:View {
         defaults.set(base,forKey:"appearance.sleepDim")
         defaults.set(final,forKey:"sleep.dimFinal")
         defaults.set(lead,forKey:"sleep.dimLead")
-        guard await bridge.wait(seconds:25,condition:{probe.matches(projection:normal,stage:.listening,periodicBranch:true)}),
+        guard await bridge.wait(seconds:25,condition:{probe.matches(projection:normal,stage:.listening,periodicBranch:true,phase:.restored)}),
               unchanged(),defaults.double(forKey:"appearance.sleepDim")==base,
               defaults.double(forKey:"sleep.dimFinal")==final,defaults.integer(forKey:"sleep.dimLead")==lead else {
             bridge.fail("original actual dim schedule or settings failed to restore",category:category);return false

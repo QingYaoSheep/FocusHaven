@@ -28,13 +28,77 @@ import OSLog
     func removeTimeline(id:UUID) {timelines[id]=nil}
     func observeClock(id:UUID,value:ClockMount) {clocks[id]=value}
     func removeClock(id:UUID) {clocks[id]=nil}
-    func matches(projection:SleepTimelineProjection,stage:SleepNightJourneyStage,periodicBranch:Bool)->Bool {
-        guard let deadline=projection.deadline,timelines.values.contains(projection),
-              clocks.values.contains(ClockMount(deadline:deadline,stage:stage,
-                  status:stage.readoutStatus(quiet:false,awaitingResume:false))) else {return false}
+    enum Phase:Hashable {case original,positive,constant,restored}
+    private var verifiedMainClocks:[Phase:ClockMount]=[:]
+    private func expectedClock(deadline:Date,stage:SleepNightJourneyStage)->ClockMount {
+        ClockMount(deadline:deadline,stage:stage,status:stage.readoutStatus(quiet:false,awaitingResume:false))
+    }
+    private func dimMatches(deadline:Date,periodicBranch:Bool)->Bool {
         if periodicBranch {return periodic.values.contains(deadline) && steady.isEmpty}
         return steady.values.contains(deadline) && periodic.isEmpty
     }
+    func diagnostics(deadline:Date?,stage:SleepNightJourneyStage)->String {
+        "timelineCount=\(timelines.count) clockCount=\(clocks.count) periodicCount=\(periodic.count) steadyCount=\(steady.count) verifiedMainPhases=\(verifiedMainClocks.count) matchingClock=\(clocks.values.contains(where:{$0.deadline==deadline && $0.stage==stage}))"
+    }
+    func matches(projection:SleepTimelineProjection,stage:SleepNightJourneyStage,
+                 periodicBranch:Bool,phase:Phase)->Bool {
+        // On compact portrait Dashboard intentionally REPLACES the main
+        // clock with its utility. Preserve the actual same-deadline main
+        // Text/branch proof from the preceding ordered real display phases;
+        // now require the actual mounted utility timeline and dim branch.
+        guard let deadline=projection.deadline,timelines.values.contains(projection),
+              verifiedMainClocks[phase]==expectedClock(deadline:deadline,stage:stage) else {return false}
+        return dimMatches(deadline:deadline,periodicBranch:periodicBranch)
+    }
+    #if targetEnvironment(simulator)
+    func verifyMainClockPhases(sound:AmbientSound,bridge:PureControlsCaptureBridge,
+                               unchanged:()->Bool) async -> Bool {
+        let category="SleepTimelineSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        let defaults=UserDefaults.standard
+        guard let deadline=sound.sleepTimer.deadline,
+              defaults.double(forKey:"appearance.sleepDim")==0.24,
+              defaults.double(forKey:"sleep.dimFinal")==0.78,
+              defaults.bool(forKey:"sleep.autoDim"),defaults.integer(forKey:"sleep.dimLead")==10,
+              unchanged() else {bridge.fail("main dim clock initial state missing",category:category);return false}
+        verifiedMainClocks.removeAll()
+        defer {
+            defaults.set(0.24,forKey:"appearance.sleepDim")
+            defaults.set(0.78,forKey:"sleep.dimFinal")
+            defaults.set(10,forKey:"sleep.dimLead")
+        }
+        func verify(_ phase:Phase,stage:SleepNightJourneyStage,periodicBranch:Bool,
+                    base:Double,final:Double,lead:Int) async -> Bool {
+            let wanted=expectedClock(deadline:deadline,stage:stage)
+            guard await bridge.wait(seconds:20,condition:{
+                self.clocks.values.contains(wanted) && self.dimMatches(deadline:deadline,periodicBranch:periodicBranch) &&
+                    defaults.double(forKey:"appearance.sleepDim")==base &&
+                    defaults.double(forKey:"sleep.dimFinal")==final && defaults.integer(forKey:"sleep.dimLead")==lead &&
+                    defaults.bool(forKey:"sleep.autoDim") && unchanged()
+            }) else {
+                log.error("actual main dim evidence: \(self.diagnostics(deadline:deadline,stage:stage),privacy:.public)")
+                bridge.fail("ordered main clock or actual dim branch missing",category:category);return false
+            }
+            // Record only the actual matching mounted Text, never an inferred
+            // stage or a value from an unmounted policy/view.
+            guard let observed=clocks.values.first(where:{$0==wanted}) else {return false}
+            verifiedMainClocks[phase]=observed
+            return true
+        }
+        guard await verify(.original,stage:.listening,periodicBranch:true,base:0.24,final:0.78,lead:10) else {return false}
+        defaults.set(20,forKey:"sleep.dimLead")
+        guard await verify(.positive,stage:.dimming,periodicBranch:true,base:0.24,final:0.78,lead:20) else {return false}
+        defaults.set(0.60,forKey:"appearance.sleepDim")
+        defaults.set(0.50,forKey:"sleep.dimFinal")
+        guard await verify(.constant,stage:.listening,periodicBranch:false,base:0.60,final:0.50,lead:20) else {return false}
+        defaults.set(0.24,forKey:"appearance.sleepDim")
+        defaults.set(0.78,forKey:"sleep.dimFinal")
+        defaults.set(10,forKey:"sleep.dimLead")
+        guard await verify(.restored,stage:.listening,periodicBranch:true,base:0.24,final:0.78,lead:10) else {return false}
+        log.notice("actual main clock and dimmer verified all four ordered visual phases before compact utility")
+        return true
+    }
+    #endif
 }
 #endif
 

@@ -108,6 +108,9 @@ extension AmbientSourcePresentation {
         var reachedZeroTarget=false
     }
     @ObservationIgnored private var windDownGainTrace:WindDownGainTrace?
+    // Original one-shot host-acknowledged timeline actions must not be
+    // restarted when later safety fixtures mount a new real schedule.
+    @ObservationIgnored var previewNightControlsOriginalCompleted=false
     #endif
     private(set) var sleepTimer = SleepTimerState()
     // Ephemeral editor conflict token, not another clock or persisted state.
@@ -160,8 +163,12 @@ extension AmbientSourcePresentation {
     // Only this anonymous category is visible; identity checks remain private
     // and unchanged. No output name, UID or route history reaches the view.
     private var observedOutputCategory:AmbientOutputCategory = .unknown
+    // One transient explanation, set only after the existing safety stop
+    // actually released the sound. No stored route details or new audio intent.
+    private var safetyStopNotice:AmbientSafetyStopNotice?
     var outputPresentation:AmbientOutputPresentation {
-        .resolve(playing:isPlaying,awaitingResume:isAwaitingResume,output:observedOutputCategory)
+        .resolve(playing:isPlaying,awaitingResume:isAwaitingResume,output:observedOutputCategory,
+                 safetyStop:safetyStopNotice)
     }
     @ObservationIgnored private var interruptedPrimary:AmbientLoopBookmark?
     @ObservationIgnored private var interruptedSecondary:AmbientLoopBookmark?
@@ -305,7 +312,7 @@ extension AmbientSourcePresentation {
     }
     func previewWindDownCompleted(deadline:Date)->Bool {
         sleepCompletedAt == deadline && !sleepTimer.isActive && !hasPlaybackRequest &&
-        player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil
+        player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil && safetyStopNotice==nil
     }
     /// Simulator preview: cross the actual 2-minute boundary after five seconds.
     /// Nothing here is persisted, and the sleep loop follows the normal path.
@@ -345,6 +352,79 @@ extension AmbientSourcePresentation {
     func previewSleepControlStopped()->Bool {
         !sleepTimer.isActive && sleepCompletedAt == nil && !hasPlaybackRequest &&
         player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil
+    }
+
+    /// Run only after the existing night-timeline image/cancel/stop gates.
+    /// The causes are explicitly fixture inputs to the real stop operation.
+    /// No synthetic AVAudioSession notification, fake route or headphone
+    /// hardware claim. Both real natural-sound players and the actual new
+    /// timer must be running before invoking the common safety stop.
+    func validateSafetyStopPreview(scene:AmbientScene) async -> Bool {
+        let log=Logger(subsystem:"com.focushaven.study",category:"SleepTimelineSmoke")
+        let probe=AmbientSafetyStopPreviewEvidence.shared
+        guard previewNightControlsOriginalCompleted,previewSleepControlStopped(),outputPresentation == .silent,
+              distinctLayer(visual:scene) != nil else {return false}
+        defer {stop()}
+        func waitForActualPlayers() async -> Bool {
+            for _ in 0..<25 {
+                guard !Task.isCancelled else {return false}
+                if previewSleepControlAudio() != nil {return true}
+                do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            }
+            return false
+        }
+        func verifyMounted(_ notice:AmbientSafetyStopNotice) async -> Bool {
+            for _ in 0..<40 {
+                guard !Task.isCancelled,previewSleepControlStopped(),
+                      outputPresentation == .safetyStopped(notice) else {return false}
+                if probe.observed==notice {return true}
+                do {try await Task.sleep(for:.milliseconds(150))} catch {return false}
+            }
+            return false
+        }
+
+        startSleepTimer(minutes:30,scene:scene)
+        guard sleepTimer.isActive,await waitForActualPlayers(),sleepTimer.isActive,
+              let initialAudio=previewSleepControlAudio() else {
+            log.error("safety-stop fixture did not start real timed dual audio");return false
+        }
+        let scheduled=AmbientSafetyStopNotice(cause:.outputUnavailable,cancelledSleepSchedule:true)
+        probe.begin()
+        stopForSafety(.outputUnavailable)
+        guard previewSleepControlStopped(),outputPresentation == .safetyStopped(scheduled),
+              await verifyMounted(scheduled) else {
+            log.error("fixture safety stop did not release real timed audio or mount truthful explanation");return false
+        }
+        log.notice("fixture-injected safety cause stopped two actual players and cleared the real cutoff; explanation mounted")
+        stopForSafety(.systemResumeNotPermitted)
+        guard outputPresentation == .safetyStopped(scheduled) else {
+            log.error("second safety reason replaced a completed stop without a playback request");return false
+        }
+
+        // Explicit new playback clears the earlier reason and starts no new
+        // sleep timer. The chosen recordings and settings remain the same.
+        toggle(scene:scene)
+        guard await waitForActualPlayers(),!sleepTimer.isActive,safetyStopNotice==nil,
+              let restarted=previewSleepControlAudio(),
+              restarted.source==initialAudio.source,restarted.layer==initialAudio.layer,
+              restarted.overrideSource==initialAudio.overrideSource,
+              restarted.configuredLayer==initialAudio.configuredLayer,
+              restarted.volume==initialAudio.volume,restarted.blend==initialAudio.blend,
+              restarted.fade==initialAudio.fade,restarted.nightLead==initialAudio.nightLead else {
+            log.error("explicit playback failed to clear explanation or preserved settings");return false
+        }
+        log.notice("explicit playback cleared old safety explanation with same chosen sound and no new timer")
+
+        let untimed=AmbientSafetyStopNotice(cause:.systemResumeNotPermitted,cancelledSleepSchedule:false)
+        probe.begin()
+        stopForSafety(.systemResumeNotPermitted)
+        guard previewSleepControlStopped(),outputPresentation == .safetyStopped(untimed),
+              await verifyMounted(untimed) else {
+            log.error("untimed safety-stop fixture claimed a cutoff or missed the mounted explanation");return false
+        }
+        log.notice("fixture-injected untimed safety cause mounted explanation without inventing a cancelled timer")
+        stop()
+        return previewSleepControlStopped() && outputPresentation == .silent
     }
 
     /// CI-only setup: explicit quiet start and distinct offline sources.
@@ -412,6 +492,8 @@ extension AmbientSourcePresentation {
         tickSleep()
         if hasPlaybackRequest { stop() }
         else {
+            // A new explicit playback action replaces any old explanation.
+            safetyStopNotice=nil
             if sleepCompletedAt != nil { sleepNightWindow.reset() }
             sleepCompletedAt=nil
             play(resolvedSource(visual:scene))
@@ -470,7 +552,7 @@ extension AmbientSourcePresentation {
         guard allowContinuation(deadline:deadline),!interruption.isAwaitingResume else {return false}
         if let expectedOutput,!expectedOutput.permitsPlayback(on:currentOutputIdentity()) {
             // The user never authorised automatic playback on a different route.
-            stop()
+            stopForSafety(.originalOutputUnverified)
             return false
         }
         return true
@@ -606,12 +688,26 @@ extension AmbientSourcePresentation {
         return true
     }
     func stop() {
+        safetyStopNotice=nil
         sleepCompletedAt=nil;dismissedSleepCurtainAt=nil
         interruption.cancel()
         interruptedPrimary=nil;interruptedSecondary=nil
         requestedScene = nil
         releasePlayers()
         clearSleepSchedule()
+    }
+
+    private func stopForSafety(_ cause:AmbientSafetyStopNotice.Cause) {
+        // A just-due natural cutoff takes priority. Do not turn a real
+        // completed night into a safety cancellation or erase its curtain.
+        let now=Date.now
+        if sleepTimer.isExpired(at:now) {tickSleep(now:now)}
+        guard requestedScene != nil || hasPlaybackRequest else {return}
+        let hadSchedule=sleepTimer.isActive
+        stop()
+        guard !hasPlaybackRequest,!sleepTimer.isActive,player==nil,layerPlayer==nil,
+              retiringPlayer==nil,retiringLayer==nil else {return}
+        safetyStopNotice=AmbientSafetyStopNotice(cause:cause,cancelledSleepSchedule:hadSchedule)
     }
     /// iOS 27 lifecycle events replace the legacy begin/end notifications.
     /// The system may recommend resumption; activation alone grants nothing.
@@ -656,13 +752,22 @@ extension AmbientSourcePresentation {
         switch interruption.end(shouldResume:shouldResume,sleepExpired:sleepTimer.isExpired(at:now),
                                 observedOutput:currentOutputIdentity()) {
         case .ignore: return
-        case .stop: stop()
+        case .stop:
+            // A declined recommendation differs from an allowed recommendation
+            // whose original output could not be verified.
+            stopForSafety(shouldResume ? .originalOutputUnverified:.systemResumeNotPermitted)
         case .resume:
             guard let scene=requestedScene,let expectedOutput else {stop();return}
             let primary=interruptedPrimary,secondary=interruptedSecondary
             play(scene,respectingSleepDeadline:true,expectedOutput:expectedOutput,
                  primaryBookmark:primary,secondaryBookmark:secondary)
-            if !isPlaying && sleepCompletedAt == nil {stop()}
+            if !isPlaying && sleepCompletedAt == nil {
+                // Keep the original cleanup, without losing an explanation
+                // already established by the post-activation route check.
+                let notice=safetyStopNotice
+                stop()
+                safetyStopNotice=notice
+            }
         }
     }
 
@@ -672,7 +777,7 @@ extension AmbientSourcePresentation {
               let reason=AVAudioSession.RouteChangeReason(rawValue:raw) else {return}
         if reason == .oldDeviceUnavailable {
             tickSleep()
-            if requestedScene != nil || isAwaitingResume {stop()}
+            if requestedScene != nil || isAwaitingResume {stopForSafety(.outputUnavailable)}
         } else if isPlaying,player?.isPlaying == true,!isAwaitingResume {
             // Existing safety policy remembers a new output only for the original
             // new-device event. Other reasons refresh the anonymous display only.
@@ -682,7 +787,7 @@ extension AmbientSourcePresentation {
     /// Media services may have recreated their audio objects; next explicit play makes a new player.
     func handleMediaServicesReset() {
         tickSleep()
-        if requestedScene != nil || hasPlaybackRequest {stop()}
+        if requestedScene != nil || hasPlaybackRequest {stopForSafety(.mediaServicesReset)}
         else {releasePlayers()}
     }
     func refresh() {
@@ -739,6 +844,7 @@ extension AmbientSourcePresentation {
     private func installSleepSchedule(cutoff:Date,at now:Date,scene:AmbientScene)->Bool {
         var next=SleepTimerState()
         guard next.start(until:cutoff,at:now) else {return false}
+        safetyStopNotice=nil
         sleepCompletedAt=nil
         sleepNightWindow.reset()
         sleepTimer=next
