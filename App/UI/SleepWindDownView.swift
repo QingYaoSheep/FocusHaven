@@ -1,6 +1,41 @@
 import SwiftUI
 #if DEBUG
 import OSLog
+
+/// Mounted actual dimmer branches, actual readout and actual status Text.
+/// No observer creates a timer, changes a model, or pretends a policy
+/// calculation alone is a rendered timeline/clock.
+@MainActor final class SleepEffectiveDimmingSmoke {
+    static let shared=SleepEffectiveDimmingSmoke()
+    struct ClockMount:Equatable {
+        let deadline:Date?
+        let stage:SleepNightJourneyStage
+        let status:String
+    }
+    private var periodic:[UUID:Date]=[:]
+    private var steady:[UUID:Date]=[:]
+    private var timelines:[UUID:SleepTimelineProjection]=[:]
+    private var clocks:[UUID:ClockMount]=[:]
+    func observeDim(id:UUID,deadline:Date?,periodicBranch:Bool) {
+        if periodicBranch {periodic[id]=deadline}
+        else {steady[id]=deadline}
+    }
+    func removeDim(id:UUID,periodicBranch:Bool) {
+        if periodicBranch {periodic[id]=nil}
+        else {steady[id]=nil}
+    }
+    func observeTimeline(id:UUID,value:SleepTimelineProjection) {timelines[id]=value}
+    func removeTimeline(id:UUID) {timelines[id]=nil}
+    func observeClock(id:UUID,value:ClockMount) {clocks[id]=value}
+    func removeClock(id:UUID) {clocks[id]=nil}
+    func matches(projection:SleepTimelineProjection,stage:SleepNightJourneyStage,periodicBranch:Bool)->Bool {
+        guard let deadline=projection.deadline,timelines.values.contains(projection),
+              clocks.values.contains(ClockMount(deadline:deadline,stage:stage,
+                  status:stage.readoutStatus(quiet:false,awaitingResume:false))) else {return false}
+        if periodicBranch {return periodic.values.contains(deadline) && steady.isEmpty}
+        return steady.values.contains(deadline) && periodic.isEmpty
+    }
+}
 #endif
 
 /// The background gradually darkens from the one shared sound deadline.
@@ -15,18 +50,37 @@ struct SleepDimmingLayer:View {
     @Environment(\.scenePhase) private var phase
     @AppStorage("appearance.economyRendering") private var economy=false
     @AppStorage("appearance.cinematicMotion") private var cinematic=true
+    #if DEBUG
+    @State private var dimmerSmokeID=UUID()
+    #endif
     var body:some View {
         Group {
             if let start=SleepWindDownPolicy.firstDimmingUpdate(deadline:sound.sleepTimer.deadline,now:.now,
-                           enabled:autoDim,foreground:phase == .active,fadeMinutes:lead) {
+                           enabled:autoDim,foreground:phase == .active,fadeMinutes:lead,base:base,final:final) {
                 // A future periodic schedule draws once now and starts regular
                 // updates only at the actual visual fade boundary.
                 TimelineView(.periodic(from:start,by:1)) {time in
                     shade(remaining:sound.sleepTimer.remaining(at:time.date),completed:false)
                 }
+                #if DEBUG
+                .onAppear {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
+                        SleepEffectiveDimmingSmoke.shared.observeDim(id:dimmerSmokeID,deadline:sound.sleepTimer.deadline,periodicBranch:true)
+                    }
+                }
+                .onDisappear {SleepEffectiveDimmingSmoke.shared.removeDim(id:dimmerSmokeID,periodicBranch:true)}
+                #endif
             } else {
                 shade(remaining:sound.sleepTimer.isActive ? sound.sleepTimer.remaining(at:.now):nil,
                       completed:sound.sleepCompletedAt != nil)
+                #if DEBUG
+                .onAppear {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
+                        SleepEffectiveDimmingSmoke.shared.observeDim(id:dimmerSmokeID,deadline:sound.sleepTimer.deadline,periodicBranch:false)
+                    }
+                }
+                .onDisappear {SleepEffectiveDimmingSmoke.shared.removeDim(id:dimmerSmokeID,periodicBranch:false)}
+                #endif
             }
         }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -43,6 +97,7 @@ struct SleepDimmingLayer:View {
 struct SleepWindDownSettings:View {
     let sound:AmbientSound
     let accent:Color
+    @AppStorage("appearance.sleepDim") private var base=0.24
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimFinal") private var final=0.78
     @AppStorage("sleep.dimLead") private var lead=10
@@ -54,7 +109,7 @@ struct SleepWindDownSettings:View {
     private var projection:SleepTimelineProjection {
         SleepTimelineProjection(timer:sound.sleepTimer,completedAt:sound.sleepCompletedAt,draftMinutes:minutes,
             autoDim:autoDim,dimLead:lead,quietLead:sound.sleepNightWindowMinutes,fadeSeconds:sound.sleepFadeSeconds,
-            manualQuiet:manualQuiet,restored:sound.hasRestoredCurrentSleepWindow)
+            manualQuiet:manualQuiet,restored:sound.hasRestoredCurrentSleepWindow,baseDim:base,finalDim:final)
     }
 
     var body:some View {
@@ -83,6 +138,10 @@ struct SleepWindDownSettings:View {
                         Slider(value:$final,in:0.5...0.85).tint(accent).accessibilityLabel("助眠最终背景暗度")
                         Text("\(Int(final*100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
+                    if !SleepWindDownPolicy.hasEffectiveDimming(base:base,final:final,enabled:autoDim) {
+                        Text("当前暗度不低于最终暗度，背景保持当前亮度。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
                 SleepNightWindowPicker(sound:sound).tint(accent)
                 Toggle("结束时进入纯黑屏",isOn:$blank).tint(accent)
@@ -107,6 +166,9 @@ private struct SleepTimelineReadout:View {
     let projection:SleepTimelineProjection
     let accent:Color
     @Environment(\.dynamicTypeSize) private var dynamicType
+    #if DEBUG
+    @State private var timelineSmokeID=UUID()
+    #endif
 
     private var heading:String {
         switch projection.context {
@@ -154,6 +216,14 @@ private struct SleepTimelineReadout:View {
         .padding(.bottom,4)
         .accessibilityElement(children:.contain)
         .accessibilityLabel("夜旅时间线")
+        #if DEBUG
+        .onChange(of:projection,initial:true) {_,value in
+            if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
+                SleepEffectiveDimmingSmoke.shared.observeTimeline(id:timelineSmokeID,value:value)
+            }
+        }
+        .onDisappear {SleepEffectiveDimmingSmoke.shared.removeTimeline(id:timelineSmokeID)}
+        #endif
     }
     private func timeLabel(_ point:SleepTimelineProjection.Boundary)->String {
         if let date=point.date {

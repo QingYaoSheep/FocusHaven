@@ -1,5 +1,41 @@
 import Foundation
 
+/// A user explicitly submitted one input in one actual sheet. A late
+/// resolution is never authority to apply after cancellation, replacement
+/// or a changed text field. This is transient; nothing is persisted.
+struct BilibiliResolutionIntent:Equatable {
+    let id:UUID
+    let input:String
+    init(input:String,id:UUID=UUID()) {self.input=input;self.id=id}
+
+    func permits(active:Self?,currentInput:String,presented:Bool,cancelled:Bool)->Bool {
+        active==self && currentInput==input && presented && !cancelled
+    }
+}
+
+/// The owner of the actual picker must still hold the same explicit
+/// rain-scene and media selection when an asynchronous answer returns.
+struct BilibiliPickerIntent:Equatable {
+    struct Snapshot:Equatable {
+        let workspaceKey:String
+        let sceneKey:String
+        let reference:String
+        let localFilename:String
+        let usesLocal:Bool
+        let usesOnline:Bool
+    }
+    let id:UUID
+    let snapshot:Snapshot
+    private(set) var invalidated=false
+    init(snapshot:Snapshot,id:UUID=UUID()) {self.snapshot=snapshot;self.id=id}
+    mutating func invalidate() {invalidated=true}
+
+    func permits(active:Self?,current:Snapshot,presented:Bool,dynamic:Bool,foreground:Bool)->Bool {
+        !invalidated && active==self && current==snapshot && snapshot.sceneKey=="rain" &&
+        presented && dynamic && foreground
+    }
+}
+
 /// Only Bilibili's published UGC embed interface is used; no media URL extraction.
 struct BilibiliVideoReference: Equatable {
     let bvid: String

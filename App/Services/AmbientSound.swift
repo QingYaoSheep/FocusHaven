@@ -91,6 +91,24 @@ extension AmbientSourcePresentation {
     }
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
+    #if DEBUG
+    /// Test-only, no player retention or persisted state. Observe the exact
+    /// production commands sent to the actual original wind-down players.
+    private struct WindDownGainTrace {
+        let timer:SleepTimerState
+        let primary:ObjectIdentifier
+        let secondary:ObjectIdentifier
+        let master:Double
+        let blend:Double
+        let fadeSeconds:Int
+        var verifiedCount=0
+        var verifiedPositiveCount=0
+        var invalid=false
+        var lastTarget:Double?=nil
+        var reachedZeroTarget=false
+    }
+    @ObservationIgnored private var windDownGainTrace:WindDownGainTrace?
+    #endif
     private(set) var sleepTimer = SleepTimerState()
     // Ephemeral editor conflict token, not another clock or persisted state.
     // Every real new schedule or explicit/natural clear invalidates old drafts.
@@ -236,13 +254,50 @@ extension AmbientSourcePresentation {
     /// DEBUG simulator only: both real players and the full one-minute
     /// production timer start after the capture harness is ready.
     func previewWindDown(scene:AmbientScene)->Date? {
+        windDownGainTrace=nil
         stop()
         let primary=resolvedSource(visual:scene)
         layerScene=primary == .creek ? .rain:.creek
         startSleepTimer(minutes:1,scene:scene)
-        guard let deadline=sleepTimer.deadline,previewWindDownActive(deadline:deadline) else {return nil}
+        guard let deadline=sleepTimer.deadline,let player,let layerPlayer,
+              volume>0,blendFraction>0,blendFraction<1,
+              previewWindDownActive(deadline:deadline) else {return nil}
+        windDownGainTrace=WindDownGainTrace(timer:sleepTimer,primary:ObjectIdentifier(player),
+            secondary:ObjectIdentifier(layerPlayer),master:volume,blend:blendFraction,
+            fadeSeconds:SleepRoutine.normalizedFade(sleepFadeSeconds))
         Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("precise sleep deadline started")
         return deadline
+    }
+    private func observeWindDownGainRamp(_ ramp:SleepGainRampPlan,at now:Date,primaryTarget:Float,secondaryTarget:Float) {
+        guard var trace=windDownGainTrace,let deadline=trace.timer.deadline else {return}
+        let remaining=deadline.timeIntervalSince(now)
+        guard trace.fadeSeconds>0,remaining>0,remaining<=Double(trace.fadeSeconds) else {return}
+        let expectedDuration=min(1,remaining)
+        let end=remaining<=1 ? deadline:now.addingTimeInterval(expectedDuration)
+        let expectedGain=trace.timer.gain(at:end,fadeSeconds:Double(trace.fadeSeconds))
+        let originalGain=trace.timer.gain(at:now,fadeSeconds:Double(trace.fadeSeconds))
+        let expectedTargets=AmbientMixGains.make(master:trace.master,blend:trace.blend,
+                                                  sleepGain:expectedGain,hasDistinctSecondary:true)
+        // The actual calls below already went to these two real AVAudioPlayers.
+        // Inspect command arguments, not a volume getter's instantaneous PCM.
+        let actualPlayers=player?.isPlaying == true && layerPlayer?.isPlaying == true &&
+            player.map {ObjectIdentifier($0)} == trace.primary &&
+            layerPlayer.map {ObjectIdentifier($0)} == trace.secondary
+        let timing=abs(ramp.duration-expectedDuration)<0.000001 && ramp.duration>0 &&
+            ramp.duration<=remaining && abs(ramp.targetGain-expectedGain)<0.000001 &&
+            ramp.targetGain<=originalGain+0.000001
+        let targets=primaryTarget==Float(expectedTargets.primary) && secondaryTarget==Float(expectedTargets.secondary)
+        let stateMatches=sleepTimer==trace.timer && hasPlaybackRequest &&
+            trace.master==volume && trace.blend==blendFraction &&
+            trace.fadeSeconds==SleepRoutine.normalizedFade(sleepFadeSeconds)
+        if actualPlayers && timing && targets && stateMatches &&
+            (trace.lastTarget==nil || ramp.targetGain <= (trace.lastTarget ?? 1)+0.000001) {
+            trace.verifiedCount+=1
+            if primaryTarget>0 && secondaryTarget>0 {trace.verifiedPositiveCount+=1}
+            trace.lastTarget=ramp.targetGain
+            if ramp.targetGain==0 && remaining<=1 {trace.reachedZeroTarget=true}
+        } else {trace.invalid=true}
+        windDownGainTrace=trace
     }
     func previewWindDownActive(deadline:Date)->Bool {
         sleepTimer.deadline == deadline && sleepTimer.isActive && Date.now < deadline &&
@@ -467,7 +522,9 @@ extension AmbientSourcePresentation {
             observePlayingOutput(replacePlaybackIdentity:true)
             isPlaying = true
             errorMessage = nil
-            retiringPlayer?.setVolume(0, fadeDuration: 0.8)
+            // Explicit source crossfade keeps the original length except
+            // when a genuine positive-fade deadline ends sooner.
+            retiringPlayer?.setVolume(0,fadeDuration:gainRamp(fade:0.8).duration)
             syncLayer(for:scene,expectedOutput:expectedOutput,bookmark:secondaryBookmark)
             guard isPlaying else {return}
             applyGain(fade: 0.8)
@@ -517,7 +574,7 @@ extension AmbientSourcePresentation {
         retiringLayer=layerPlayer
         layerPlayer=replacement
         playingLayerScene=replacement == nil ? nil:wanted
-        retiringLayer?.setVolume(0,fadeDuration:0.8)
+        retiringLayer?.setVolume(0,fadeDuration:gainRamp(fade:0.8).duration)
         applyGain(fade:0.8)
         layerFadeTask=Task { @MainActor [weak self] in
             try? await Task.sleep(for:.milliseconds(850))
@@ -635,13 +692,27 @@ extension AmbientSourcePresentation {
             else if !isAwaitingResume {observePlayingOutput(replacePlaybackIdentity:false)}
         }
     }
-    private func applyGain(fade: TimeInterval = 0.12) {
-        let duration = SleepRoutine.normalizedFade(sleepFadeSeconds)
+    private func gainRamp(fade:TimeInterval,at now:Date = .now,scheduledTick:Bool=false)->SleepGainRampPlan {
+        SleepGainRampPlan.resolve(timer:sleepTimer,now:now,
+            fadeSeconds:Double(SleepRoutine.normalizedFade(sleepFadeSeconds)),
+            requestedDuration:fade,scheduledTick:scheduledTick)
+    }
+    private func applyGain(fade: TimeInterval = 0.12,scheduledTick:Bool=false) {
+        // Sample the real dispatch instant exactly once. A preceding caller's
+        // reconciliation snapshot can be older after synchronous audio work.
+        let now=Date.now
+        let ramp=gainRamp(fade:fade,at:now,scheduledTick:scheduledTick)
         let gains=AmbientMixGains.make(master:volume,blend:blendFraction,
-                                      sleepGain:sleepTimer.gain(fadeSeconds:Double(duration)),
+                                      sleepGain:ramp.targetGain,
                                       hasDistinctSecondary:layerPlayer?.isPlaying == true)
-        player?.setVolume(Float(gains.primary),fadeDuration:fade)
-        layerPlayer?.setVolume(Float(gains.secondary),fadeDuration:fade)
+        let primaryTarget=Float(gains.primary),secondaryTarget=Float(gains.secondary)
+        player?.setVolume(primaryTarget,fadeDuration:ramp.duration)
+        layerPlayer?.setVolume(secondaryTarget,fadeDuration:ramp.duration)
+        #if DEBUG
+        if scheduledTick && ProcessInfo.processInfo.arguments.contains("--preview-wind-down") {
+            observeWindDownGainRamp(ramp,at:now,primaryTarget:primaryTarget,secondaryTarget:secondaryTarget)
+        }
+        #endif
     }
     func startSleepTimer(minutes: Int, scene: AmbientScene) {
         // Legacy direct entry/DEBUG scenarios still use the same protected start.
@@ -745,15 +816,37 @@ extension AmbientSourcePresentation {
         refreshSleepNightWindow(at: now)
         if let completedDeadline = sleepTimer.completionDeadline(at: now) {
             let nightWindowAtCutoff = sleepNightWindow
+            #if DEBUG
+            let trace=windDownGainTrace
+            let sameWindDownPlayers=trace.map {value in
+                value.timer==sleepTimer && player.map {ObjectIdentifier($0)}==value.primary &&
+                layerPlayer.map {ObjectIdentifier($0)}==value.secondary
+            } ?? false
+            #endif
             stop()
             sleepCompletedAt=completedDeadline
             sleepNightWindow = nightWindowAtCutoff
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-wind-down"),!hasPlaybackRequest,
                player == nil,layerPlayer == nil {
-                Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("sleep expired and both players stopped")
+                let log=Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke")
+                log.notice("sleep expired and both players stopped")
+                if let trace,sameWindDownPlayers,!trace.invalid,trace.verifiedCount>0,
+                   trace.verifiedPositiveCount>0,
+                   trace.timer.deadline==completedDeadline && retiringPlayer==nil && retiringLayer==nil {
+                    log.notice("actual deadline-aligned gain ramps issued to both original players before natural cutoff")
+                    if trace.reachedZeroTarget {
+                        // An actual terminal positive-time wake is observed
+                        // when scheduling permits. A late suspension never
+                        // fakes one: the core tests and hard cutoff still hold.
+                        log.notice("actual final scheduled gain ramp targeted zero at original cutoff")
+                    }
+                } else {
+                    log.error("real wind-down gain ramp identity, arguments or cutoff proof failed")
+                }
+                windDownGainTrace=nil
             }
             #endif
-        } else {applyGain(fade:0.95)}
+        } else {applyGain(fade:0.95,scheduledTick:true)}
     }
 }

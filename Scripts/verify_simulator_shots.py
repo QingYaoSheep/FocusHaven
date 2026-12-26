@@ -20,7 +20,7 @@ def required_batch_shots(family=None):
             "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep", "multi-route-shortened",
             "multi-route-editor-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
-            "night-window-home", "night-window-restored", "night-timeline", "reset-protection",
+            "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
             "rain-landscape", "rain-portrait", "rain-portrait-second",
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
@@ -47,7 +47,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:

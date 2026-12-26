@@ -93,6 +93,7 @@ struct Dashboard: View {
     @State private var lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @State private var showBilibiliPicker = false
+    @State private var bilibiliPickerIntent:BilibiliPickerIntent?
     @State private var showVideoImporter = false
     @State private var movieFiles = RainVideoFileCoordinator.shared
     @State private var localMovieImportIntent: LocalMovieImportIntent?
@@ -215,6 +216,15 @@ struct Dashboard: View {
             if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
             if workspace != .sleep,pendingLiveActivityReturn != nil {pendingLiveActivityReturn=nil}
         }
+        // A shared scene/media choice can change and then return to the same
+        // value while a resolver waits. Invalidate that actual editor once;
+        // never revive it merely because the final snapshot looks identical.
+        .onChange(of:bilibiliSelectionSnapshot) {_,value in
+            if showBilibiliPicker,bilibiliPickerIntent?.snapshot != value {bilibiliPickerIntent?.invalidate()}
+        }
+        .onChange(of:dynamicRainPicker) {_,visible in
+            if showBilibiliPicker,!visible {bilibiliPickerIntent?.invalidate()}
+        }
         .onChange(of:immersive) {_,covered in if covered {continuationRequest=nil}}
         .onChange(of: shortcutBridge.pending?.id) { _, _ in consumeShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
@@ -317,12 +327,14 @@ struct Dashboard: View {
                     }
             }
         }
-        .sheet(isPresented: $showBilibiliPicker) {
-            BilibiliVideoPicker(existing: bilibiliURL) { reference in
-                bilibiliURL = reference.webURL.absoluteString
-                useRainVideo = false
-                useBilibili = true
-            }.presentationDetents([.large])
+        .sheet(isPresented:$showBilibiliPicker,onDismiss:{
+            if !showBilibiliPicker {bilibiliPickerIntent=nil}
+        }) {
+            if let intent=bilibiliPickerIntent {
+                BilibiliVideoPicker(existing:intent.snapshot.reference,ownerAuthorized:canApplyBilibiliPicker(intent)) { reference in
+                    applyBilibiliPicker(reference,intent:intent)
+                }.presentationDetents([.large])
+            }
         }
         .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
         .sheet(isPresented: $customDurationPanel, onDismiss: {
@@ -902,7 +914,31 @@ struct Dashboard: View {
             quietBinding:quietBinding,stillBinding:stillBinding,immersive:immersive,importingVideo:importingVideo,
             onPresets:{presetLibrary=true},onImportVideo:requestLocalMovieImport,
             onRemoveVideo:requestLocalMovieRemoval,
-            onBilibiliPicker:{showBilibiliPicker=true},showsTrainChoice:workspace == .focus)
+            onBilibiliPicker:requestBilibiliPicker,showsTrainChoice:workspace == .focus)
+    }
+
+    private var bilibiliSelectionSnapshot:BilibiliPickerIntent.Snapshot {
+        BilibiliPickerIntent.Snapshot(workspaceKey:workspace.rawValue,sceneKey:scene.rawValue,
+            reference:bilibiliURL,localFilename:rainVideoFilename,usesLocal:useRainVideo,usesOnline:useBilibili)
+    }
+    private var dynamicRainPicker:Bool {scene == .rain && !quietWindow && !stillScene && !immersive}
+    private func requestBilibiliPicker() {
+        guard !showBilibiliPicker,dynamicRainPicker,scenePhase == .active else {return}
+        bilibiliPickerIntent=BilibiliPickerIntent(snapshot:bilibiliSelectionSnapshot)
+        showBilibiliPicker=true
+    }
+    private func canApplyBilibiliPicker(_ intent:BilibiliPickerIntent)->Bool {
+        intent.permits(active:bilibiliPickerIntent,current:bilibiliSelectionSnapshot,
+            presented:showBilibiliPicker,dynamic:dynamicRainPicker,foreground:scenePhase == .active)
+    }
+    private func applyBilibiliPicker(_ reference:BilibiliVideoReference,intent:BilibiliPickerIntent)->Bool {
+        guard canApplyBilibiliPicker(intent) else {return false}
+        // Only this currently authorized explicit choice changes the original
+        // shared media preference. Navigation or stale resolution never does.
+        bilibiliURL=reference.webURL.absoluteString
+        useRainVideo=false
+        useBilibili=true
+        return true
     }
 
     private func requestLocalMovieImport() {

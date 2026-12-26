@@ -467,6 +467,12 @@ struct WorkspacePreviewFlags {
                       !sound.sleepTimer.isActive,sound.sleepNightWindowMinutes == 5,sound.sleepFadeSeconds == 30 else {
                     log.error("night timeline fixture preconditions not met");return
                 }
+                // The original five-boundary fixture uses real mutable visual
+                // preferences, not argument-domain values that cannot be edited.
+                UserDefaults.standard.set(0.24,forKey:"appearance.sleepDim")
+                UserDefaults.standard.set(0.78,forKey:"sleep.dimFinal")
+                UserDefaults.standard.set(true,forKey:"sleep.autoDim")
+                UserDefaults.standard.set(10,forKey:"sleep.dimLead")
                 // A real, long study leg is stable throughout this short test;
                 // the night choices must not change even a running focus session.
                 store.setMode(.countdown)
@@ -550,9 +556,15 @@ struct WorkspacePreviewFlags {
                 log.notice("night utility opened with real sleep while focus and scene unchanged")
                 // The mounted settings fixture will receive the host's real
                 // capture acknowledgement, cancel only, then stop explicitly.
-                // Verify independent focus / visual selection after both.
-                for _ in 0..<720 {
+                // Verify independent focus / visual selection throughout the
+                // extra same-PID dim capture and after both original actions.
+                // This is a finite DEBUG-only allowance for the actual capture.
+                for _ in 0..<1200 {
                     guard !Task.isCancelled else {return}
+                    guard store.session==focusBefore,sceneKey==sceneBefore,
+                          sleepQuiet==manualSleepBefore,focusQuiet==manualFocusBefore else {
+                        log.error("night active visual choice changed independent focus scene or quiet");return
+                    }
                     if !sound.sleepTimer.isActive && !sound.hasPlaybackRequest {
                         if sound.sleepCompletedAt == nil,store.session == focusBefore,sceneKey == sceneBefore,
                            sleepQuiet == manualSleepBefore,focusQuiet == manualFocusBefore {

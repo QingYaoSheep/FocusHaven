@@ -77,6 +77,7 @@ refresh_case_log() {
   if [[ -n "${pure_controls_token:-}" ]]; then lookback=6m; fi
   if [[ -n "${stopover_token:-}" && "$category" == MultiRouteSmoke ]]; then lookback=8m; fi
   if [[ -n "${cabin_tone_token:-}" && "$category" == RainOrientationSmoke ]]; then lookback=6m; fi
+  if [[ -n "${night_controls_token:-}" && "$category" == SleepTimelineSmoke ]]; then lookback=6m; fi
   if bounded_host "$budget" xcrun simctl spawn "$device" log show --last "$lookback" --info --style compact \
       --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$query" 2>&1; then
     if [[ -f "$logfile" ]]; then
@@ -175,7 +176,8 @@ run_wind_down_case() {
   wind_token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
   wind_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
     --preview-sleep-immersive --preview-wind-down --wind-down-token "$wind_token" \
-    -sleep.quietWindow NO -sleep.nightWindowLead 0 -ambient.sleepFadeSeconds 30)" || return 1
+    -sleep.quietWindow NO -sleep.nightWindowLead 0 -ambient.sleepFadeSeconds 30 \
+    -ambient.volume 0.36 -ambient.blendFraction 0.35)" || return 1
   echo "$wind_launch"; wind_pid="${wind_launch##*: }"
   [[ "$wind_pid" =~ ^[0-9]+$ ]] || return 1
   wind_container="$(xcrun simctl get_app_container "$device" "$BUNDLE" data)" || return 1
@@ -198,7 +200,8 @@ run_wind_down_case() {
   cat "$OUT/wind-down.log"
   for marker in "precise sleep deadline started" \
                 "active screenshot acknowledged while both players and original deadline active" \
-                "sleep expired and both players stopped" "sleep curtain appeared" \
+                "sleep expired and both players stopped" \
+                "actual deadline-aligned gain ramps issued to both original players before natural cutoff" "sleep curtain appeared" \
                 "curtain screenshot acknowledged while original deadline completed" \
                 "sleep curtain dismissed" \
                 "dismissed screenshot acknowledged with completed timer and stopped players"; do
@@ -559,8 +562,18 @@ batch_capture() {
       if mkdir -p "$night_folder" &&
          printf '%s %s captured\n' "$pid" "$night_controls_token" > "$night_folder/.captured.tmp" &&
          mv "$night_folder/.captured.tmp" "$night_folder/captured"; then
-        if ! wait_for_marker "$category" "$pid" "night controls retained independent running focus and manual quiet preferences" "$OUT/$family-$name.log" 45; then
+        local steady_dim_target="$OUT/FocusHaven-$family-night-timeline-steady.png"
+        if wind_wait_phase "$night_folder" "$pid" "$night_controls_token" dim-steady-ready 70 "Effective dim" &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$steady_dim_target" &&
+           python3 Scripts/verify_simulator_shots.py "$steady_dim_target" --single &&
+           wind_send_phase "$night_folder" "$pid" "$night_controls_token" dim-steady-captured &&
+           wind_wait_phase "$night_folder" "$pid" "$night_controls_token" dim-restored 45 "Effective dim"; then
+          if ! wait_for_marker "$category" "$pid" "night controls retained independent running focus and manual quiet preferences" "$OUT/$family-$name.log" 45; then
+            failures=$((failures+1))
+          fi
+        else
           failures=$((failures+1))
+          if [[ -s "$steady_dim_target" ]]; then mv "$steady_dim_target" "${steady_dim_target%.png}-unverified.png"; fi
         fi
       else failures=$((failures+1)); fi
     else failures=$((failures+1)); fi
@@ -757,6 +770,9 @@ batch_capture() {
       for marker in "night utility opened with real sleep while focus and scene unchanged" \
           "relative start actual cutoff and active stale rejection preserved independent timers and audio" \
           "exact local sleep cutoff committed without rounding or replacing active timer" \
+          "actual positive dim range entered the mounted dimming state without changing cutoff or audio" \
+          "actual constant dim range removed periodic dimmer and false time axis event while user enabled choice and dual audio remained" \
+          "actual original five-boundary dim timeline restored with exact deadline and original dual audio" \
           "night controls cancel-only removed cutoff and retained both original playing sources" \
           "night controls immediate stop released both players without false completion" \
           "night controls retained independent running focus and manual quiet preferences"; do
@@ -1072,7 +1088,7 @@ while IFS=$'\t' read -r family device state model; do
     if [[ "$family" == iPhone ]]; then
       batch_capture night-window-home 12 NightWindowSmoke "night window kept audio, deadlines and scene unchanged" --preview-night-window -sleep.quietWindow NO
       batch_capture night-timeline 8 SleepTimelineSmoke "night timeline mounted with actual deadline and five ordered boundaries" --preview-night-timeline \
-        -workspace.mode sleep -sleep.durationMinutes 15 -sleep.nightWindowLead 5 -sleep.autoDim YES -sleep.dimLead 10 -ambient.sleepFadeSeconds 30 -ambient.volume 0.36 -ambient.blendFraction 0.35 -sleep.quietWindow NO
+        -workspace.mode sleep -sleep.durationMinutes 15 -sleep.nightWindowLead 5 -ambient.sleepFadeSeconds 30 -ambient.volume 0.36 -ambient.blendFraction 0.35 -sleep.quietWindow NO
       # Real cutoff, black completion curtain and recovery, each bound to
       # a same-process state acknowledgement after its actual verified frame.
       if ! run_wind_down_case; then failures=$((failures+1)); fi

@@ -78,11 +78,16 @@ struct SleepClockFace:View {
     let diameter:CGFloat
     var windowline=false
     var pure=false
+    @AppStorage("appearance.sleepDim") private var baseDim=0.24
+    @AppStorage("sleep.dimFinal") private var finalDim=0.78
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimLead") private var lead=10
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
+    #if DEBUG
+    @State private var dimStatusSmokeID=UUID()
+    #endif
     private var digitMotion:Bool {
         ReadoutRefreshPolicy.animatesReadout(elaborate:elaborate,quiet:quiet,pure:pure)
     }
@@ -126,7 +131,8 @@ struct SleepClockFace:View {
         let stage = SleepNightJourneyStage.resolve(active:sound.sleepTimer.isActive,
                                                    completed:sound.sleepCompletedAt != nil,
                                                    remaining:seconds,quiet:quiet,
-                                                   dimming:autoDim && seconds <= SleepWindDownPolicy.fadeDuration(lead),
+                                                   dimming:SleepWindDownPolicy.isDimming(base:baseDim,final:finalDim,
+                                                        enabled:autoDim,fadeMinutes:lead,remaining:seconds),
                                                    fadeSeconds:SleepRoutine.normalizedFade(sound.sleepFadeSeconds))
         let status:String
         if !sound.sleepTimer.isActive && sound.sleepCompletedAt == nil && sound.hasPlaybackRequest {
@@ -161,6 +167,14 @@ struct SleepClockFace:View {
                     Text(status)
                         .font(.caption).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                        #if DEBUG
+                        .onChange(of:SleepEffectiveDimmingSmoke.ClockMount(deadline:sound.sleepTimer.deadline,stage:stage,status:status),initial:true) {_,value in
+                            if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
+                                SleepEffectiveDimmingSmoke.shared.observeClock(id:dimStatusSmokeID,value:value)
+                            }
+                        }
+                        .onDisappear {SleepEffectiveDimmingSmoke.shared.removeClock(id:dimStatusSmokeID)}
+                        #endif
                 }
                 if let endpoint,roomForBoth || !sound.isAwaitingResume {
                     JourneyDeadlineLabel(endpoint:endpoint,accent:scene.accent)
@@ -273,6 +287,9 @@ private struct SleepCancellationControl:View {
             guard !Task.isCancelled,sound.sleepTimer.deadline == deadline else {return}
             if (try? String(contentsOf:ack,encoding:.utf8)) == "\(pid) \(token) captured\n" {
                 guard let before=sound.previewSleepControlAudio(),
+                      let bridge=PureControlsCaptureBridge(argument:"--night-controls-token",directoryPrefix:"night-controls-"),
+                      await verifyEffectiveDimmingAfterCapture(bridge:bridge,audio:before),
+                      sound.previewSleepControlAudio()==before,
                       SleepControlActions.cancelOnly(sound,deadline:deadline),
                       !sound.sleepTimer.isActive,sound.sleepCompletedAt == nil,!sound.isSleepNightWindowVisible,
                       sound.previewSleepControlAudio() == before else {
@@ -289,6 +306,87 @@ private struct SleepCancellationControl:View {
             try? await Task.sleep(for:.milliseconds(250))
         }
         log.error("night controls host capture was not acknowledged")
+    }
+
+    @MainActor private func verifyEffectiveDimmingAfterCapture(bridge:PureControlsCaptureBridge,
+                                                                audio:AmbientSound.SleepControlAudioEvidence) async -> Bool {
+        let category="SleepTimelineSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        let defaults=UserDefaults.standard
+        let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision
+        let base=defaults.double(forKey:"appearance.sleepDim"),final=defaults.double(forKey:"sleep.dimFinal")
+        let lead=defaults.integer(forKey:"sleep.dimLead")
+        let enabled=defaults.bool(forKey:"sleep.autoDim")
+        let otherKeys=["sleep.quietWindow","focus.quietWindow","focus.stillScene","sleep.stillScene",
+                       "scene.v1","rain.useVideo","rain.useBilibili","rain.videoFilename","sleep.blankOnComplete"]
+        let otherValues:[NSObject?]=otherKeys.map {defaults.object(forKey:$0) as? NSObject}
+        let probe=SleepEffectiveDimmingSmoke.shared
+        func currentProjection(base:Double,final:Double,lead:Int)->SleepTimelineProjection {
+            SleepTimelineProjection(timer:sound.sleepTimer,completedAt:sound.sleepCompletedAt,
+                draftMinutes:defaults.integer(forKey:"sleep.durationMinutes"),autoDim:enabled,dimLead:lead,
+                quietLead:sound.sleepNightWindowMinutes,fadeSeconds:sound.sleepFadeSeconds,
+                manualQuiet:defaults.bool(forKey:"sleep.quietWindow"),restored:sound.hasRestoredCurrentSleepWindow,
+                baseDim:base,finalDim:final)
+        }
+        func unchanged()->Bool {
+            let actualOther:[NSObject?]=otherKeys.map {defaults.object(forKey:$0) as? NSObject}
+            return sound.sleepTimer==timer && sound.sleepScheduleRevision==revision &&
+                sound.previewSleepControlAudio()==audio && sound.sleepCompletedAt==nil &&
+                !sound.isSleepNightWindowVisible && defaults.bool(forKey:"sleep.autoDim")==enabled &&
+                actualOther==otherValues
+        }
+        let normal=currentProjection(base:base,final:final,lead:lead)
+        guard enabled,base==0.24,final==0.78,lead==10,unchanged(),
+              normal.boundaries.flatMap(\.events)==[.start,.dim,.quiet,.fade,.stop],
+              await bridge.wait(seconds:20,condition:{probe.matches(projection:normal,stage:.listening,periodicBranch:true)}) else {
+            bridge.fail("original actual five-boundary dim schedule missing",category:category);return false
+        }
+        defer {
+            // Only the test's explicitly chosen visual values are restored.
+            // Never write the real audio state, timer or autoDim choice.
+            defaults.set(base,forKey:"appearance.sleepDim")
+            defaults.set(final,forKey:"sleep.dimFinal")
+            defaults.set(lead,forKey:"sleep.dimLead")
+        }
+        // Same existing preference bindings as the user controls. No clock
+        // injection: the real ~15-minute countdown is now within a 20-minute
+        // visual dim interval. Verify the actual visible stage before changing
+        // the range, not a policy result or a test-only rendering surrogate.
+        defaults.set(20,forKey:"sleep.dimLead")
+        let active=currentProjection(base:base,final:final,lead:20)
+        guard await bridge.wait(seconds:25,condition:{probe.matches(projection:active,stage:.dimming,periodicBranch:true)}),
+              unchanged() else {
+            bridge.fail("real positive dim interval did not mount correct stage",category:category);return false
+        }
+        log.notice("actual positive dim range entered the mounted dimming state without changing cutoff or audio")
+
+        defaults.set(0.60,forKey:"appearance.sleepDim")
+        defaults.set(0.50,forKey:"sleep.dimFinal")
+        let steady=currentProjection(base:0.60,final:0.50,lead:20)
+        func steadyReady()->Bool {
+            probe.matches(projection:steady,stage:.listening,periodicBranch:false) &&
+                unchanged() && defaults.double(forKey:"appearance.sleepDim")==0.60 &&
+                defaults.double(forKey:"sleep.dimFinal")==0.50 && defaults.integer(forKey:"sleep.dimLead")==20
+        }
+        guard steady.boundaries.flatMap(\.events)==[.start,.quiet,.fade,.stop],
+              await bridge.wait(seconds:25,condition:{steadyReady()}),
+              bridge.publish("dim-steady-ready"),
+              await bridge.wait(seconds:90,condition:{bridge.received("dim-steady-captured")}),
+              steadyReady() else {
+            bridge.fail("constant dim range retained fake transition or captured wrong actual timeline",category:category);return false
+        }
+        log.notice("actual constant dim range removed periodic dimmer and false time axis event while user enabled choice and dual audio remained")
+
+        defaults.set(base,forKey:"appearance.sleepDim")
+        defaults.set(final,forKey:"sleep.dimFinal")
+        defaults.set(lead,forKey:"sleep.dimLead")
+        guard await bridge.wait(seconds:25,condition:{probe.matches(projection:normal,stage:.listening,periodicBranch:true)}),
+              unchanged(),defaults.double(forKey:"appearance.sleepDim")==base,
+              defaults.double(forKey:"sleep.dimFinal")==final,defaults.integer(forKey:"sleep.dimLead")==lead else {
+            bridge.fail("original actual dim schedule or settings failed to restore",category:category);return false
+        }
+        log.notice("actual original five-boundary dim timeline restored with exact deadline and original dual audio")
+        return bridge.publish("dim-restored")
     }
     #endif
 }

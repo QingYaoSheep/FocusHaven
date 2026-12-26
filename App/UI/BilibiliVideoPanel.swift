@@ -159,10 +159,14 @@ private struct BilibiliWebPlayer: UIViewRepresentable {
 
 struct BilibiliVideoPicker: View {
     var existing: String
-    let apply: (BilibiliVideoReference)->Void
+    let ownerAuthorized:Bool
+    let apply: (BilibiliVideoReference)->Bool
     @State private var input = ""
     @State private var error: String?
-    @State private var resolving = false
+    @State private var activeResolution:BilibiliResolutionIntent?
+    @State private var resolveTask:Task<Void,Never>?
+    @State private var presented=false
+    private var resolving:Bool {activeResolution != nil}
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -178,6 +182,9 @@ struct BilibiliVideoPicker: View {
                     TextField("粘贴 BV 号、视频链接或 b23.tv 分享链接",text:$input,axis:.vertical)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().lineLimit(2...4)
                     if let error { Text(error).font(.caption).foregroundStyle(.red) }
+                    if !ownerAuthorized && error==nil {
+                        Text("当前雨景或视频选择已变化，请重新打开后选择。").font(.caption).foregroundStyle(.secondary)
+                    }
                     if resolving { ProgressView("正在检查分享链接") }
                 }
                 Section("播放方式") {
@@ -187,20 +194,61 @@ struct BilibiliVideoPicker: View {
             }.navigationTitle("B 站雨声视频")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement:.cancellationAction) {
+                        Button("取消") {invalidateResolution();dismiss()}
+                    }
                     ToolbarItem(placement:.confirmationAction) {
-                        Button("应用") {
-                            let value=input
-                            resolving=true; error=nil
-                            Task {
-                                defer { resolving=false }
-                                if let chosen=await ShortBilibiliLink.resolve(value) { apply(chosen); dismiss() }
-                                else { error="无法识别链接。请检查分享地址，或粘贴完整的 BV 视频链接。" }
-                            }
-                        }.disabled(resolving || input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        Button("应用") {resolveSelection()}
+                            .disabled(!ownerAuthorized || resolving || input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }
                 }
-                .onAppear { if input.isEmpty { input=existing } }
+                .onAppear {
+                    presented=true
+                    if input.isEmpty {input=existing}
+                }
+                .onChange(of:input) {_,value in
+                    if let activeResolution,activeResolution.input != value {invalidateResolution()}
+                }
+                .onChange(of:ownerAuthorized) {_,allowed in
+                    if !allowed && resolving {
+                        invalidateResolution()
+                        error="当前操作已变化，未应用此链接。请重新选择或打开。"
+                    }
+                }
+                .onDisappear {
+                    presented=false
+                    invalidateResolution()
+                }
+        }
+        // Cancel remains immediately available while a link is being checked.
+        // Avoid an interactive dismissal transition racing a late reply.
+        .interactiveDismissDisabled(resolving)
+    }
+    private func invalidateResolution() {
+        activeResolution=nil
+        resolveTask?.cancel()
+        resolveTask=nil
+    }
+    private func resolveSelection() {
+        guard presented,ownerAuthorized,!resolving,!input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {return}
+        let request=BilibiliResolutionIntent(input:input)
+        activeResolution=request
+        error=nil
+        resolveTask=Task { @MainActor in
+            let chosen=await ShortBilibiliLink.resolve(request.input)
+            guard request.permits(active:activeResolution,currentInput:input,presented:presented,
+                                  cancelled:Task.isCancelled) else {return}
+            guard ownerAuthorized else {
+                invalidateResolution()
+                error="当前雨景或视频选择已变化，未应用此链接。"
+                return
+            }
+            activeResolution=nil
+            resolveTask=nil
+            if let chosen {
+                if apply(chosen) {dismiss()}
+                else {error="当前雨景或视频选择已变化，未应用此链接。请重新打开后选择。"}
+            } else {error="无法识别链接。请检查分享地址，或粘贴完整的 BV 视频链接。"}
         }
     }
 }
@@ -212,6 +260,7 @@ private enum ShortBilibiliLink {
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?)->Void) { completionHandler(nil) }
     }
     static func resolve(_ text: String) async -> BilibiliVideoReference? {
+        guard !Task.isCancelled else {return nil}
         if let direct=BilibiliVideoReference(text) { return direct }
         guard text.count<=2048,
             let range=text.range(of:#"https://b23\.tv/[A-Za-z0-9]+"#,options:.regularExpression),
@@ -221,9 +270,10 @@ private enum ShortBilibiliLink {
         let session=URLSession(configuration:config,delegate:RedirectStopper(),delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         for _ in 0..<3 {
-            guard url.scheme=="https", url.host=="b23.tv", url.user==nil, url.password==nil, url.port==nil else { return nil }
+            guard !Task.isCancelled,url.scheme=="https",url.host=="b23.tv",url.user==nil,url.password==nil,url.port==nil else {return nil}
             var request=URLRequest(url:url); request.httpMethod="HEAD"
-            guard let (_,response)=try? await session.data(for:request), let http=response as? HTTPURLResponse,
+            guard let (_,response)=try? await session.data(for:request),!Task.isCancelled,
+                  let http=response as? HTTPURLResponse,
                   (300..<400).contains(http.statusCode), let location=http.value(forHTTPHeaderField:"Location"),
                   let target=URL(string:location,relativeTo:url)?.absoluteURL else { return nil }
             if let final=BilibiliVideoReference(target.absoluteString) { return final }

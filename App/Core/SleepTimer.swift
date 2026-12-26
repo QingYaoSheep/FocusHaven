@@ -53,6 +53,36 @@ struct SleepTimerState: Equatable {
 }
 
 
+/// AVAudioPlayer ramps *towards* a target over a duration. During the
+/// existing final fade, use the absolute envelope at the end of that actual
+/// ramp, not the envelope's previously sampled value. This describes only
+/// a gain command; it does not schedule playback or create another timer.
+struct SleepGainRampPlan:Equatable {
+    let targetGain:Double
+    let duration:TimeInterval
+
+    static func resolve(timer:SleepTimerState,now:Date,fadeSeconds:TimeInterval,
+                        requestedDuration:TimeInterval,scheduledTick:Bool=false)->Self {
+        let requested=requestedDuration.isFinite ? max(0,requestedDuration):0
+        guard let deadline=timer.deadline else {return Self(targetGain:1,duration:requested)}
+        guard now.timeIntervalSinceReferenceDate.isFinite,deadline.timeIntervalSinceReferenceDate.isFinite else {
+            return Self(targetGain:0,duration:0)
+        }
+        let remaining=deadline.timeIntervalSince(now)
+        guard remaining.isFinite,remaining>0 else {return Self(targetGain:0,duration:0)}
+        // No early fade and no fade-to-zero for the explicit zero-second
+        // option. The original worker still stops precisely at the cutoff.
+        guard fadeSeconds.isFinite,fadeSeconds>0,remaining<=max(1,fadeSeconds) else {
+            return Self(targetGain:1,duration:requested)
+        }
+        // The existing fade worker requests its next update within one
+        // second. A manual mix/volume/crossfade retains its own duration.
+        let ramp=min(remaining,scheduledTick ? 1:requested)
+        let end=ramp>=remaining ? deadline:now.addingTimeInterval(ramp)
+        return Self(targetGain:timer.gain(at:end,fadeSeconds:fadeSeconds),duration:ramp)
+    }
+}
+
 /// The pure night toolbar offers one stop, never a hidden audio start.
 struct SleepPureStopIntent: Equatable {
     private let revision:UInt64
@@ -500,7 +530,8 @@ struct SleepTimelineProjection:Equatable {
     let dimMayBeHidden:Bool
 
     init(timer:SleepTimerState,completedAt:Date?,draftMinutes:Int,autoDim:Bool,dimLead:Int,
-         quietLead:Int,fadeSeconds:Int,manualQuiet:Bool,restored:Bool) {
+         quietLead:Int,fadeSeconds:Int,manualQuiet:Bool,restored:Bool,
+         baseDim:Double=0.24,finalDim:Double=0.78) {
         let activeDeadline=timer.duration.isFinite && timer.duration>0 ? timer.deadline:nil
         let span=activeDeadline != nil ? timer.duration:Double(SleepRoutine.clampedMinutes(draftMinutes)*60)
         let origin=activeDeadline?.addingTimeInterval(-span)
@@ -515,10 +546,11 @@ struct SleepTimelineProjection:Equatable {
         let dimOffset=max(0,span-SleepWindDownPolicy.fadeDuration(dimLead))
         let quietOffset=max(0,span-Double(quiet*60))
         let quietScheduled=quiet>0 && !restoredForSession
-        dimMayBeHidden=autoDim && (manualQuiet || quietScheduled)
+        let effectiveDim=SleepWindDownPolicy.hasEffectiveDimming(base:baseDim,final:finalDim,enabled:autoDim)
+        dimMayBeHidden=effectiveDim && (manualQuiet || quietScheduled)
 
         var ordered:[(offset:TimeInterval,event:Event)]=[(0,.start)]
-        if autoDim {ordered.append((dimOffset,.dim))}
+        if effectiveDim {ordered.append((dimOffset,.dim))}
         if quietScheduled {ordered.append((quietOffset,.quiet))}
         if fade>0 {ordered.append((max(0,span-Double(fade)),.fade))}
         ordered.append((span,.stop))
@@ -580,22 +612,41 @@ enum SleepWindDownPolicy {
     static func fadeDuration(_ minutes:Int)->TimeInterval {
         Double((fadeOptions.contains(minutes) ? minutes:10)*60)
     }
+    /// Preserve the existing opacity limits and no-brightening rule. A
+    /// selected automatic fade may genuinely be a constant background.
+    private static func normalizedRange(base:Double,final:Double)->(initial:Double,end:Double) {
+        let initial=min(0.65,max(0,base.isFinite ? base:0))
+        let end=max(initial,min(0.85,max(0,final.isFinite ? final:initial)))
+        return (initial,end)
+    }
+    static func hasEffectiveDimming(base:Double,final:Double,enabled:Bool)->Bool {
+        let range=normalizedRange(base:base,final:final)
+        return enabled && range.end>range.initial
+    }
+    static func isDimming(base:Double,final:Double,enabled:Bool,fadeMinutes:Int,remaining:TimeInterval)->Bool {
+        hasEffectiveDimming(base:base,final:final,enabled:enabled) &&
+        remaining.isFinite && remaining>0 && remaining<=fadeDuration(fadeMinutes)
+    }
     /// A rendering schedule, not another sleep timer. Opacity is constant
-    /// until the actual deadline's fade boundary.
+    /// until the actual fade boundary, and a constant range needs no schedule.
     static func firstDimmingUpdate(deadline:Date?,now:Date,enabled:Bool,
-                                   foreground:Bool,fadeMinutes:Int)->Date? {
-        guard enabled,foreground,let deadline,deadline>now else {return nil}
+                                   foreground:Bool,fadeMinutes:Int,base:Double=0.24,final:Double=0.78)->Date? {
+        guard hasEffectiveDimming(base:base,final:final,enabled:enabled),
+              foreground,let deadline,deadline>now else {return nil}
         return max(now,deadline.addingTimeInterval(-fadeDuration(fadeMinutes)))
     }
     static func visual(base:Double,final:Double,enabled:Bool,fadeMinutes:Int,
                        remaining:TimeInterval?,completed:Bool)->SleepWindDownVisual {
-        let initial=min(0.65,max(0,base.isFinite ? base:0))
-        let end=max(initial,min(0.85,max(0,final.isFinite ? final:initial)))
+        let range=normalizedRange(base:base,final:final)
+        let initial=range.initial,end=range.end
         if completed {return SleepWindDownVisual(stage:.finished,dim:enabled ? end:initial)}
         guard let remaining,remaining.isFinite else {return SleepWindDownVisual(stage:.ready,dim:initial)}
-        guard enabled else {return SleepWindDownVisual(stage:.resting,dim:initial)}
+        guard enabled,end>initial else {return SleepWindDownVisual(stage:.resting,dim:initial)}
         let duration=fadeDuration(fadeMinutes)
         if remaining>duration {return SleepWindDownVisual(stage:.resting,dim:initial)}
+        // Preserve the already-due opacity, but do not call it an ongoing
+        // transition or invent completion before the actual timer reconciles.
+        if remaining<=0 {return SleepWindDownVisual(stage:.resting,dim:end)}
         let x=min(1,max(0,1-remaining/duration))
         let eased=x*x*(3-2*x)
         return SleepWindDownVisual(stage:.dimming,dim:initial+(end-initial)*eased)

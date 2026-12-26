@@ -315,6 +315,12 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"portrait"):
             self.validate(batch=True,family="iPhone")
 
+    def test_missing_effective_dim_variant_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-night-timeline-steady.png").unlink()
+        with self.assertRaisesRegex(ValueError,"night-timeline-steady"):
+            self.validate(batch=True,family="iPhone")
+
     def test_missing_utility_panel_rejected(self):
         self.batch("iPhone")
         (self.directory / "FocusHaven-iPhone-utility-plan.png").unlink()
