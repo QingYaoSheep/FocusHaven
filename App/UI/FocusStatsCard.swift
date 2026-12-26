@@ -6,14 +6,26 @@ struct FocusStatsCard: View {
     var goal: Int
     @State private var subjectDays = 1
     @State private var allSubjects = false
+    @Environment(\.workspaceReadoutVisible) private var readoutVisible
+    @Environment(\.scenePhase) private var phase
     var accent: Color
     init(session: FocusSession, tasks: [StudyTask] = [], goal: Int, accent: Color) {
         self.session = session; self.tasks = tasks; self.goal = goal; self.accent = accent
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: session.isRunning ? 15 : 60)) { timeline in
-            let now = timeline.date
+        Group {
+            // Idle stats still need visible day rollover, but never poll behind
+            // an immersive cover or in an inactive scene.
+            if ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:readoutVisible,foreground:phase == .active,needsTime:true) {
+                TimelineView(.periodic(from: .now, by: session.isRunning ? 15 : 60)) { timeline in
+                    statistics(at:timeline.date)
+                }
+            } else {statistics(at:.now)}
+        }
+    }
+
+    @ViewBuilder private func statistics(at now:Date)->some View {
             let days = session.focusDays(ending: now)
             let today = session.focusSeconds(on: now, asOf: now)
             let minutes = Int(today / 60)
@@ -64,7 +76,6 @@ struct FocusStatsCard: View {
                 Divider().overlay(.white.opacity(0.04))
                 subjectBreakdown(now: now)
             }.padding(20).modifier(Panel())
-        }
     }
     private func subjectBreakdown(now: Date) -> some View {
         let groups = session.subjectBreakdown(tasks: tasks, days: subjectDays, asOf: now)

@@ -25,6 +25,15 @@ struct PlaybackProgress: Equatable {
     }
 }
 
+/// UI scheduling only: never starts, pauses, changes or estimates any real
+/// focus, sleep or MusicKit clock. A covered presenter may keep its local
+/// editing state without running a second recurring display schedule.
+enum ReadoutRefreshPolicy {
+    static func allowsPeriodicUpdates(visible:Bool,foreground:Bool,needsTime:Bool)->Bool {
+        visible && foreground && needsTime
+    }
+}
+
 /// Track commanded playback separately from redraws; a new player resets intent.
 struct PlaybackIntent: Equatable {
     private(set) var requested: Bool?

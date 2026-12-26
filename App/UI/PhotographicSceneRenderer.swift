@@ -48,7 +48,7 @@ struct PhotographicSceneRenderer: View {
             let portrait=RainViewportMediaPolicy.isPortrait(width:Double(size.width),height:Double(size.height))
             let playing=animate && !reduceMotion && phase == .active
             let efficient=lowPower || economy || forcedEfficient
-            let maxPixel=PhotoDecodePolicy.maxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:efficient)
+            let maxPixel=PhotoDecodePolicy.cacheMaxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:efficient)
             let kind=portrait ? "portrait":"landscape"
             let ordinaryName="photo-\(scene.rawValue)-\(kind)"
             let name=highDefinition ? "photo-hd-\(scene.rawValue)-\(kind)":ordinaryName

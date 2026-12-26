@@ -58,6 +58,7 @@ enum RainVideoStorage {
 struct RainVideoBackdrop: UIViewRepresentable {
     let url: URL
     var playing: Bool
+    var onFramePresentationChanged: ((Bool)->Void)? = nil
 
     final class PlayerContainer: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -69,7 +70,11 @@ struct RainVideoBackdrop: UIViewRepresentable {
         var looper: AVPlayerLooper?
         var readyObserver: NSKeyValueObservation?
         var playbackIntent = PlaybackIntent()
+        var frameGeneration:UInt64=0
+        var onFramePresentationChanged:((Bool)->Void)?
         func reset() {
+            frameGeneration &+= 1
+            onFramePresentationChanged=nil
             readyObserver?.invalidate();readyObserver=nil
             looper?.disableLooping()
             looper = nil
@@ -106,11 +111,17 @@ struct RainVideoBackdrop: UIViewRepresentable {
             context.coordinator.player = player
             context.coordinator.url = url
             let layer=view.playerLayer
+            let coordinator=context.coordinator
             layer.opacity=0
             layer.player = player
-            context.coordinator.readyObserver=layer.observe(\.isReadyForDisplay,options:[.initial,.new]) { [weak layer,weak player] _,_ in
+            context.coordinator.readyObserver=layer.observe(\.isReadyForDisplay,options:[.initial,.new]) { [weak layer,weak player,weak coordinator] _,_ in
                 DispatchQueue.main.async {
-                    guard let layer,let player,layer.player === player else {return}
+                    guard let layer,let player,let coordinator,layer.player === player,coordinator.player === player else {return}
+                    coordinator.frameGeneration &+= 1
+                    let generation=coordinator.frameGeneration
+                    let ready=layer.isReadyForDisplay
+                    // Reinsert the poster before fading a lost frame out.
+                    if !ready {coordinator.onFramePresentationChanged?(false)}
                     #if DEBUG
                     if layer.isReadyForDisplay, ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape"),
                        ["rain-live-loop.mp4","rain-landscape-live-loop.mp4"].contains(url.lastPathComponent) {
@@ -125,11 +136,25 @@ struct RainVideoBackdrop: UIViewRepresentable {
                     #endif
                     CATransaction.begin()
                     CATransaction.setAnimationDuration(0.24)
-                    layer.opacity=layer.isReadyForDisplay ? 1:0
+                    if ready {
+                        // Only remove the poster after the actual opaque layer
+                        // reaches full presentation. Reject stale callbacks when
+                        // the URL, layer/player, or readiness changes mid-fade.
+                        CATransaction.setCompletionBlock { [weak layer,weak player,weak coordinator] in
+                            DispatchQueue.main.async {
+                                guard let layer,let player,let coordinator,
+                                      layer.player === player,coordinator.player === player,
+                                      coordinator.frameGeneration == generation,layer.isReadyForDisplay,layer.opacity == 1 else {return}
+                                coordinator.onFramePresentationChanged?(true)
+                            }
+                        }
+                    }
+                    layer.opacity=ready ? 1:0
                     CATransaction.commit()
                 }
             }
         }
+        context.coordinator.onFramePresentationChanged=onFramePresentationChanged
         // SwiftUI updates can occur on every timer redraw. Do not repeatedly
         // call play/pause on an already requested state or disrupt buffering.
         if context.coordinator.playbackIntent.update(playing) {

@@ -140,13 +140,12 @@ struct NowPlayingBar: View {
                         }
                     }
                     if !immersive,!quiet, let entry, let duration = trackDuration(entry) {
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
-                                ProgressView(value: progress.fraction).tint(.white.opacity(0.80))
-                                    .accessibilityLabel("歌曲播放进度")
-                                    .accessibilityValue("\(PlaybackProgress.label(progress.current)) / \(PlaybackProgress.label(progress.duration))")
-                            }
-                        }
+                        // The expanded sheet owns live progress while visible.
+                        // Other system playback changes remain reflected by
+                        // the same player sample, never a fabricated clock.
+                        if ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:!expanded,foreground:scenePhase == .active,needsTime:true) {
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in progressBar(duration:duration) }
+                        } else {progressBar(duration:duration)}
                     }
                 }
                 .padding(immersive ? 8 : (compact ? 10 : 13)).glassEffect(.regular, in: RoundedRectangle(cornerRadius:immersive ? 20:24))
@@ -159,6 +158,14 @@ struct NowPlayingBar: View {
         .alert("Apple Music", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("好", role: .cancel) { error = nil }
         } message: { Text(error ?? "") }
+    }
+
+    @ViewBuilder private func progressBar(duration:TimeInterval)->some View {
+        if let progress=PlaybackProgress(current:player.playbackTime,duration:duration) {
+            ProgressView(value:progress.fraction).tint(.white.opacity(0.80))
+                .accessibilityLabel("歌曲播放进度")
+                .accessibilityValue("\(PlaybackProgress.label(progress.current)) / \(PlaybackProgress.label(progress.duration))")
+        }
     }
 
     private func togglePlayback() async {
@@ -207,35 +214,9 @@ struct MusicPlaybackPanel: View {
                                 .multilineTextAlignment(.center)
                         }
                         if let entry, let duration = trackDuration(entry) {
-                            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                                if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
-                                    VStack(spacing: 6) {
-                                        Slider(value: Binding(get: { scrubFraction ?? progress.fraction }, set: { value in
-                                            scrubFraction = value
-                                        }), in: 0...1, onEditingChanged: { editing in
-                                            if editing {
-                                                scrubEntryID = entry.id
-                                                scrubFraction = progress.fraction
-                                            } else {
-                                                // Track changes while dragging must not seek the new item.
-                                                if let scrubEntryID, scrubEntryID == queue.currentEntry?.id,
-                                                   authorization == .authorized, let fraction = scrubFraction,
-                                                   let target = progress.seekTime(fraction: fraction) {
-                                                    player.playbackTime = target
-                                                }
-                                                scrubFraction = nil
-                                                scrubEntryID = nil
-                                            }
-                                        }).tint(.white)
-                                            .accessibilityLabel("播放位置")
-                                        HStack {
-                                            Text(PlaybackProgress.label((scrubFraction ?? progress.fraction) * duration))
-                                            Spacer()
-                                            Text(PlaybackProgress.label(duration))
-                                        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                    }
-                                } else { Text("播放进度暂不可用").font(.caption).foregroundStyle(.secondary) }
-                            }
+                            if ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:true,foreground:scenePhase == .active,needsTime:true) {
+                                TimelineView(.periodic(from: .now, by: 0.5)) { _ in progressControls(entry:entry,duration:duration) }
+                            } else {progressControls(entry:entry,duration:duration)}
                         } else {
                             Text("播放进度暂不可用").font(.caption).foregroundStyle(.secondary)
                         }
@@ -263,11 +244,48 @@ struct MusicPlaybackPanel: View {
             .navigationTitle("正在播放").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .onChange(of: queue.currentEntry?.id) { _, _ in scrubFraction = nil; scrubEntryID = nil }
-            .onChange(of: scenePhase) { _, phase in if phase == .active { authorization = MusicAuthorization.currentStatus } }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {authorization=MusicAuthorization.currentStatus}
+                else {
+                    // A drag interrupted by switching apps must not seek
+                    // unexpectedly when the sheet later becomes visible again.
+                    scrubFraction=nil; scrubEntryID=nil
+                }
+            }
             .alert("Apple Music", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("好", role: .cancel) { error = nil }
             } message: { Text(error ?? "") }
         }
+    }
+
+    @ViewBuilder private func progressControls(entry:MusicPlayer.Queue.Entry,duration:TimeInterval)->some View {
+        if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
+            VStack(spacing: 6) {
+                Slider(value: Binding(get: { scrubFraction ?? progress.fraction }, set: { value in
+                    scrubFraction = value
+                }), in: 0...1, onEditingChanged: { editing in
+                    if editing {
+                        scrubEntryID = entry.id
+                        scrubFraction = progress.fraction
+                    } else {
+                        // Track changes while dragging must not seek the new item.
+                        if let scrubEntryID, scrubEntryID == queue.currentEntry?.id,
+                           authorization == .authorized, let fraction = scrubFraction,
+                           let target = progress.seekTime(fraction: fraction) {
+                            player.playbackTime = target
+                        }
+                        scrubFraction = nil
+                        scrubEntryID = nil
+                    }
+                }).tint(.white)
+                    .accessibilityLabel("播放位置")
+                HStack {
+                    Text(PlaybackProgress.label((scrubFraction ?? progress.fraction) * duration))
+                    Spacer()
+                    Text(PlaybackProgress.label(duration))
+                }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        } else { Text("播放进度暂不可用").font(.caption).foregroundStyle(.secondary) }
     }
 
     private func togglePlayback() async {

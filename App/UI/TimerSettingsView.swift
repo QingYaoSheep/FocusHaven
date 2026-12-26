@@ -19,6 +19,7 @@ struct TimerSettings: View {
     @AppStorage("appearance.hdScenes") private var hdScenes = true
     @AppStorage("appearance.economyRendering") private var economyRendering = false
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
+    @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("appearance.immersiveDial") private var immersiveDial=ImmersiveDialStyle.journey.rawValue
     @AppStorage("focus.quietWindow") private var focusQuiet=false
     @AppStorage("sleep.quietWindow") private var sleepQuiet=false
@@ -55,6 +56,9 @@ struct TimerSettings: View {
                     Toggle("其他场景使用实拍视频（雨林单独设置）",isOn:$liveSceneVideos).disabled(!photoScenes)
                     Toggle("原生高清场景",isOn:$hdScenes).disabled(!photoScenes)
                     Text("窗雨和溪流升级原生 3840×2160 实拍循环，雾林使用高清实拍摄影与实时雨雾。关闭可恢复原场景；低电量仍优先节能。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("列车窗景与竖直旅途",isOn:$trainJourney)
+                    Text("专注雨林显示原创车厢、窗外原动态背景；旅程计时样式采用侧边真实站点。关闭回到原景；静听、其他场景和官方视频保持各自模式。")
                         .font(.caption).foregroundStyle(.secondary)
                     Picker("专注计时样式",selection:$immersiveDial) {
                         ForEach(ImmersiveDialStyle.allCases) {style in Label(style.title,systemImage:style.symbol).tag(style.rawValue)}

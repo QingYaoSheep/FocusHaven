@@ -79,6 +79,7 @@ struct SleepClockFace:View {
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimLead") private var lead=10
     @Environment(\.scenePhase) private var phase
+    @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
     var body:some View {
         ZStack {
@@ -86,7 +87,8 @@ struct SleepClockFace:View {
                 RestOrbit(accent:scene.accent,enabled:breathing,elaborate:elaborate)
                     .frame(width:diameter,height:diameter)
             }
-            if sound.sleepTimer.isActive && phase == .active {
+            if ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:readoutVisible,foreground:phase == .active,
+                                                           needsTime:sound.sleepTimer.isActive) {
                 TimelineView(.periodic(from:.now,by:1)) {time in
                     face(seconds:sound.sleepTimer.remaining(at:time.date),
                          remaining:sound.sleepTimer.remainingFraction(at:time.date))
@@ -161,11 +163,12 @@ private struct RestOrbit:View {
     let enabled:Bool
     let elaborate:Bool
     @Environment(\.scenePhase) private var phase
+    @Environment(\.workspaceReadoutVisible) private var readoutVisible
     var body:some View {
         ZStack {
             Circle().fill(RadialGradient(colors:[accent.opacity(0.15),accent.opacity(0.03),.clear],
                                          center:.center,startRadius:4,endRadius:132))
-            if enabled && elaborate && phase == .active {
+            if ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:readoutVisible,foreground:phase == .active,needsTime:enabled && elaborate) {
                 TimelineView(.animation(minimumInterval:1.0/30.0)) {time in
                     let wave=(sin(time.date.timeIntervalSinceReferenceDate*2*Double.pi/8)+1)*0.5
                     Circle().stroke(accent.opacity(0.12+wave*0.10),lineWidth:1.4)

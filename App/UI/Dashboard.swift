@@ -125,7 +125,8 @@ struct Dashboard: View {
             let shortWide=WindowlineLayoutPolicy.usesSideDock(width:Double(geometry.size.width),height:Double(geometry.size.height))
             WindowlineWorkspaceShell(wide:wide,shortWide:shortWide,hasSidePanel:shortWide && utility != nil) {
                 if !immersive {
-                    SceneBackdrop(scene:scene,animate:workspace != .sleep || sound.sleepCompletedAt == nil,quiet:quietWindow)
+                    if workspace == .focus {FocusJourneyBackdrop(scene:scene,quiet:quietWindow)}
+                    else {SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quietWindow)}
                     if !quietWindow {
                         WindowlineSceneScrim(sleeping:workspace == .sleep)
                         if workspace == .sleep {SleepDimmingLayer(sound:sound)}
@@ -135,12 +136,16 @@ struct Dashboard: View {
                 windowlineToolbar
             } content: {
                 stageLayout(wide:wide,shortWide:shortWide)
+                    .environment(\.workspaceReadoutVisible,!immersive)
             } dock: {
                 if !immersive {utilityDock}
             } player: {
                 if !immersive {NowPlayingBar(quiet:quietWindow)}
             } sidePanel: { height in
-                if shortWide,let utility {utilityPanel(utility,availableHeight:height)}
+                if shortWide,let utility {
+                    utilityPanel(utility,availableHeight:height)
+                        .environment(\.workspaceReadoutVisible,!immersive)
+                }
             }
         }
         .onAppear {
@@ -216,6 +221,15 @@ struct Dashboard: View {
         }) {
             if workspace == .sleep {
                 SleepImmersiveView(sound:sound,presets:presets)
+                    #if DEBUG
+                    .onAppear {
+                        if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return"),
+                           store.previewLiveActivityReturnBaseline != nil,
+                           workspace == .sleep,immersive {
+                            store.previewLiveActivitySleepMounted=true
+                        }
+                    }
+                    #endif
                     .onDisappear {
                         if pendingLiveActivityReturn != nil,!immersive {observeWorkspaceCoverDeparture()}
                     }
@@ -477,6 +491,12 @@ struct Dashboard: View {
     }
 
     private func showFocusFromLiveActivity() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return"),
+           store.previewLiveActivitySleepMounted,store.previewLiveActivityReturnBaseline != nil {
+            store.previewLiveActivityReturnNavigated=true
+        }
+        #endif
         utility=nil
         workspaceKey=FocusWorkspaceMode.focus.rawValue
         #if DEBUG
@@ -486,6 +506,38 @@ struct Dashboard: View {
         }
         #endif
     }
+
+    #if DEBUG
+    /// Runs from the real returned focus stage, not its previous presenting
+    /// View snapshot. Both timer states and private selected settings must still
+    /// match the exact snapshot made before presenting the real sleep cover.
+    @MainActor private func verifyLiveActivityReturnMounted() async {
+        guard ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return"),
+              store.previewLiveActivityReturnNavigated,let before=store.previewLiveActivityReturnBaseline else {return}
+        let log=Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke")
+        let limit=Date.now.addingTimeInterval(12)
+        while Date.now < limit {
+            guard !Task.isCancelled,store.previewLiveActivityReturnBaseline == before else {return}
+            if workspace == .focus,!immersive,pendingLiveActivityReturn == nil,shortcutBridge.pending == nil,
+               UserDefaults.standard.string(forKey:"workspace.mode") == FocusWorkspaceMode.focus.rawValue,
+               UIApplication.shared.applicationState == .active,
+               let root=homewardPresenter,root.presentedViewController == nil {
+                store.previewLiveActivityReturnBaseline=nil
+                let after=LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)
+                guard before == after,sceneKey == before.sceneKey,after.focus.isRunning,
+                      after.sleep.isActive,after.requested,after.playing else {
+                    log.error("live activity return actual stage changed baseline fields: \(after.differences(from:before),privacy:.public); visibleSceneMatches=\(sceneKey == before.sceneKey)")
+                    return
+                }
+                log.notice("live activity return focus stage actually mounted with clear presenter")
+                log.notice("live activity return kept actual focus sleep and audio unchanged")
+                return
+            }
+            do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+        }
+        log.error("live activity focus stage validation timed out: currentFocus=\(workspace == .focus) cover=\(immersive) pending=\(shortcutBridge.pending != nil)")
+    }
+    #endif
 
     /// The shortcut is consumed on the active view only. No private goal is
     /// passed to Siri and no existing countdown, pause, or audio is replaced.
@@ -607,8 +659,12 @@ struct Dashboard: View {
         }.frame(maxWidth:.infinity)
     }
     @ViewBuilder private func mainStage(wide:Bool,short:Bool=false)->some View {
-        if workspace == .focus {focusHero(wide:wide,short:short)}
-        else {
+        if workspace == .focus {
+            focusHero(wide:wide,short:short)
+                #if DEBUG
+                .task {await verifyLiveActivityReturnMounted()}
+                #endif
+        } else {
             SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,
                 compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true},short:short)
                 .onAppear {
@@ -685,7 +741,7 @@ struct Dashboard: View {
     private var utilityClock:some View {
         let running=workspace == .focus ? store.session.isRunning:sound.sleepTimer.isActive
         return Group {
-            if running && scenePhase == .active {
+            if ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:!immersive,foreground:scenePhase == .active,needsTime:running) {
                 TimelineView(.periodic(from:.now,by:1)) {time in utilityClockLabel(at:time.date)}
             } else {
                 utilityClockLabel(at:.now)
@@ -731,7 +787,8 @@ struct Dashboard: View {
                                 sleepActive:sound.sleepTimer.isActive,onPrepareSleep:requestHomeward,
                                 pulseID:store.completionPulseID,
                                 pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},
-                                onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},short:short,
+                                onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
+                                onSaveContinuation:{store.updateContinuationCue($0,ifUnchanged:$1)},short:short,
                                 resetPreviewDeadline:resetProtectionPreviewDeadline)
         }
     }
@@ -750,7 +807,7 @@ struct Dashboard: View {
             automaticSleepWindow:automaticSleepWindow,manualSleepQuiet:sleepQuiet,
             quietBinding:quietBinding,immersive:immersive,importingVideo:importingVideo,
             onPresets:{presetLibrary=true},onImportVideo:{showVideoImporter=true},
-            onBilibiliPicker:{showBilibiliPicker=true})
+            onBilibiliPicker:{showBilibiliPicker=true},showsTrainChoice:workspace == .focus)
     }
 
     private var planRail:some View {

@@ -3,6 +3,18 @@ import SwiftUI
 import OSLog
 #endif
 
+/// Scope this value to the home stage and utility content behind an immersive
+/// cover, never to the presenter or the independently visible immersive view.
+private struct WorkspaceReadoutVisibleKey:EnvironmentKey {
+    static let defaultValue=true
+}
+extension EnvironmentValues {
+    var workspaceReadoutVisible:Bool {
+        get {self[WorkspaceReadoutVisibleKey.self]}
+        set {self[WorkspaceReadoutVisibleKey.self]=newValue}
+    }
+}
+
 /// Shared shell for both workspaces. Only the layout knows about device width;
 /// timer/audio and planner domain state stay in their original stores.
 struct WorkspaceColumns<Primary:View,Secondary:View>:View {
@@ -179,6 +191,13 @@ struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Dock:Vie
                       stage.insetBy(dx:-1,dy:-1).contains(clock),
                       stage.insetBy(dx:-1,dy:-1).contains(primary),
                       !clock.intersects(primary),!side.intersects(clock),!side.intersects(primary) else {return}
+                if ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
+                    guard let rail=frames[.rail],rail.height>=80,stage.insetBy(dx:-1,dy:-1).contains(rail),
+                          !rail.intersects(clock),!rail.intersects(primary),!rail.intersects(side),
+                          rail.midX<clock.midX else {return}
+                    Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                        .notice("train landscape side rail clock and main action separated within viewport")
+                }
                 landscapeVerified=true
                 Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                     .notice("rain landscape stage clock and primary action are within safe viewport: stageHeight=\(Int(stage.height)) clockHeight=\(Int(clock.height)) primaryHeight=\(Int(primary.height))")
@@ -204,7 +223,7 @@ struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Dock:Vie
     }
 }
 
-enum LandscapeEvidencePart:Hashable,Sendable {case stage,side,clock,primary}
+enum LandscapeEvidencePart:Hashable,Sendable {case stage,side,clock,primary,rail}
 #if DEBUG
 private struct LandscapeEvidenceKey:PreferenceKey {
     static let defaultValue:[LandscapeEvidencePart:CGRect]=[:]

@@ -21,6 +21,7 @@ def required_batch_shots(family=None):
             "night-window-home", "night-window-restored", "night-timeline", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
             "rain-landscape", "rain-portrait", "rain-portrait-second",
+            "train-landscape", "train-portrait", "train-portrait-second",
         )
     }
     for scene in ("window", "creek", "rain"):
@@ -40,9 +41,9 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith("-rain-landscape") and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
@@ -86,6 +87,26 @@ def verify_rain_portrait_weather(a, b):
         print(f"rain-portrait background {left:.2f}–{right:.2f}: {max(fractions):.3%} changed pixels")
 
 
+def verify_train_portrait_weather(a, b):
+    # Test inside the true proportional aperture, not the static train seat
+    # or outside cabin walls. The central ticking timer is not motion evidence.
+    w, h = a.size
+    aperture_w = min(w*.86, h*.74*.78)
+    aperture_h = min(h*.74, aperture_w/.61)
+    x, y = (w-aperture_w)/2, (h-aperture_h)*.32
+    red, green, blue = ImageChops.difference(a,b).split()
+    maximum = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    for left,right in ((.10,.24),(.76,.90)):
+        fractions=[]
+        for top,bottom in ((.12,.30),(.34,.47)):
+            roi=maximum.crop((int(x+aperture_w*left),int(y+aperture_h*top),
+                              int(x+aperture_w*right),int(y+aperture_h*bottom)))
+            fractions.append(sum(roi.histogram()[4:])/(roi.width*roi.height))
+        if max(fractions)<.003:
+            raise ValueError("train-portrait: expected actual weather changes inside both window-side regions")
+        print(f"train-portrait window background {left:.2f}–{right:.2f}: {max(fractions):.3%} changed pixels")
+
+
 def verify(directory: Path, *, batch=False, family=None):
     captures = {p.name: p for p in directory.glob("FocusHaven-*.png")}
     if family is not None:
@@ -104,7 +125,7 @@ def verify(directory: Path, *, batch=False, family=None):
         # Two actual frames must differ, not merely be two filenames. A tiny
         # difference is not asserted to prove good motion; inspect previews too.
         stems = [f"FocusHaven-iPhone-HD-{scene}" for scene in ("window", "creek", "rain")]
-        stems.append("FocusHaven-iPhone-rain-portrait")
+        stems.extend(("FocusHaven-iPhone-rain-portrait","FocusHaven-iPhone-train-portrait"))
         for stem in stems:
             with Image.open(captures[f"{stem}.png"]) as first, Image.open(captures[f"{stem}-second.png"]) as second:
                 a, b = first.convert("RGB"), second.convert("RGB")
@@ -112,6 +133,8 @@ def verify(directory: Path, *, batch=False, family=None):
                     raise ValueError(f"{stem}: expected two distinct same-size frames")
                 if stem == "FocusHaven-iPhone-rain-portrait":
                     verify_rain_portrait_weather(a,b)
+                if stem == "FocusHaven-iPhone-train-portrait":
+                    verify_train_portrait_weather(a,b)
 
 
 if __name__ == "__main__":

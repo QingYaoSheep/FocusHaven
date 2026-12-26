@@ -26,11 +26,16 @@ import OSLog
             #if DEBUG
             if session.finishedCountdown { completionLog.notice("finished session persisted") }
             #endif
-            // Session observation publishes synchronously; system integrations run
-            // afterwards so their work cannot re-enter the observed setter.
-            Task { @MainActor [weak self] in
-                self?.syncForegroundTicker()
-                self?.refreshLiveActivity()
+            // A cue-only edit is just local persistence. The same real timer
+            // and its public system projection have not changed.
+            let cueOnly=oldValue.continuationCue != session.continuationCue && oldValue.hasSameTimerState(as:session)
+            if !cueOnly {
+                // Session observation publishes synchronously; system integrations
+                // run afterwards so their work cannot re-enter the setter.
+                Task { @MainActor [weak self] in
+                    self?.syncForegroundTicker()
+                    self?.refreshLiveActivity()
+                }
             }
         }
     }
@@ -58,6 +63,20 @@ import OSLog
     @ObservationIgnored private var isForeground = false
     #if DEBUG
     private let completionLog = Logger(subsystem:"com.focushaven.study",category:"CompletionSmoke")
+    @ObservationIgnored var previewContinuationMounted=false
+    // The original fixture, actual sleep cover and newly mounted focus stage
+    // share this DEBUG-only snapshot; no captured SwiftUI Binding is evidence.
+    @ObservationIgnored var previewLiveActivityReturnBaseline:LiveActivityReturnSmokeSnapshot?
+    @ObservationIgnored var previewLiveActivitySleepMounted=false
+    @ObservationIgnored var previewLiveActivityReturnNavigated=false
+    func reportPreviewContinuationMounted(_ displayed:FocusSession) {
+        guard ProcessInfo.processInfo.arguments.contains("--preview-multi-route"),!previewContinuationMounted,
+              displayed == session,session.canEditContinuationCue,session.continuationCue != nil,
+              session.activeRoute?.segmentIndex == 0,session.finishedCountdown else {return}
+        previewContinuationMounted=true
+        Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+            .notice("actual waiting-route continuation cue control mounted")
+    }
     #endif
     /// Exactly one timer reconciler for the entire window; presenting or dismissing
     /// the immersive screen should never interrupt deadline reconciliation.
@@ -130,6 +149,7 @@ import OSLog
         if let data = defaults.data(forKey: "session.v1"), let saved = try? JSONDecoder().decode(FocusSession.self, from: data) {
             var restored = saved
             restored.discardInvalidRoute()
+            restored.normalizeContinuationCue()
             session = restored
         }
         if let data = defaults.data(forKey: "tasks.v1"), let saved = try? JSONDecoder().decode([StudyTask].self, from: data) { tasks = saved }
@@ -212,7 +232,9 @@ import OSLog
     func restoreBackup(_ backup: StudyBackup) {
         // User explicitly confirms this replacement in DataToolsView.
         cancelTimerNotification()
-        session = backup.session
+        var restored=backup.session
+        restored.clearContinuationCue()
+        session = restored
         tasks = backup.tasks
         defaults.set(backup.dailyGoalMinutes, forKey: "focus.dailyGoalMinutes")
         if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil) }
@@ -334,6 +356,14 @@ import OSLog
             scheduleCurrentTimer(at: now)
         }
     }
+    @discardableResult func updateContinuationCue(_ text:String?,ifUnchanged expected:FocusSession,at now:Date = .now)->Bool {
+        tick(now:now)
+        var next=session
+        guard next.updateContinuationCue(text,ifUnchanged:expected) else {return false}
+        if next != session {session=next}
+        return true
+    }
+
     func resetTimer() {
         let now=Date.now
         tick(now:now)

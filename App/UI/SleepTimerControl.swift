@@ -9,6 +9,7 @@ struct SleepTimerControl: View {
     @State private var customPanel = false
     @AppStorage("ambient.customSleepMinutes") private var customMinutes = 30
     @Environment(\.scenePhase) private var phase
+    @Environment(\.workspaceReadoutVisible) private var readoutVisible
     var body: some View {
         Menu {
             ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
@@ -33,7 +34,8 @@ struct SleepTimerControl: View {
                 }
             }
         } label: {
-            if sound.sleepTimer.isActive && phase == .active {
+            if ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:readoutVisible,foreground:phase == .active,
+                                                           needsTime:sound.sleepTimer.isActive) {
                 TimelineView(.periodic(from:.now,by:1)) { timeline in timerLabel(at:timeline.date) }
             } else {timerLabel(at:.now)}
         }

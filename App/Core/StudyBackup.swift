@@ -27,6 +27,8 @@ struct StudyBackup: Codable, Equatable {
         self.exportedAt = now
         var snapshot = session
         snapshot.pause(at: now)
+        // A transient private return cue is intentionally not a portable note.
+        snapshot.clearContinuationCue()
         self.session = snapshot
         self.tasks = tasks
         self.dailyGoalMinutes = dailyGoalMinutes
@@ -35,7 +37,9 @@ struct StudyBackup: Codable, Equatable {
     func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(self)
+        var portable=self
+        portable.session.clearContinuationCue()
+        let data = try encoder.encode(portable)
         guard data.count <= Self.maxBytes else { throw BackupError.tooLarge }
         return data
     }
@@ -62,6 +66,7 @@ struct StudyBackup: Codable, Equatable {
         else { throw BackupError.invalid }
         // Even externally produced backups never start a timer on import.
         if backup.session.isRunning { backup.session.pause(at: backup.exportedAt) }
+        backup.session.clearContinuationCue()
         return backup
     }
 

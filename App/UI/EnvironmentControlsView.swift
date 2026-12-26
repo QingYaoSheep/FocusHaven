@@ -20,6 +20,8 @@ struct EnvironmentControlsView: View {
     let onPresets:()->Void
     let onImportVideo:()->Void
     let onBilibiliPicker:()->Void
+    var showsTrainChoice=false
+    @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.photoScenes") private var photoScenes = true
@@ -66,6 +68,11 @@ struct EnvironmentControlsView: View {
                     .tint(scene.accent)
                 }
             } else {
+            if showsTrainChoice {
+                Toggle(isOn:$trainJourney) {
+                    Label("列车窗景与竖直旅途",systemImage:"tram.fill").font(.subheadline.weight(.medium))
+                }.tint(scene.accent)
+            }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(AmbientScene.allCases) { item in
                     Button {

@@ -217,6 +217,7 @@ struct JourneyRoute: View {
     var showsHeader = true
     var trackWidth: CGFloat = 340
     var elaborate=false
+    var showsHorizontalRail=true
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -235,20 +236,18 @@ struct JourneyRoute: View {
             }
             if let raw=journey.progress {
                 let progress=MotionPolicy.normalizedProgress(raw)
-                rail(progress:progress)
-                HStack(alignment:.firstTextBaseline,spacing:5) {
-                    Text(presentation.startTitle)
-                    Spacer(minLength:2)
-                    VStack(spacing:3) {
-                        Text(progress.formatted(.percent.precision(.fractionLength(0))))
-                            .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(accent)
-                        if let endpoint=journey.endpoint {
-                            JourneyDeadlineLabel(endpoint:endpoint,accent:accent)
-                        }
-                    }
-                    Spacer(minLength:2)
-                    Text(presentation.endTitle).foregroundStyle(.white.opacity(0.92))
-                }.font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.76))
+                if showsHorizontalRail {
+                    rail(progress:progress)
+                    HStack(alignment:.firstTextBaseline,spacing:5) {
+                        Text(presentation.startTitle)
+                        Spacer(minLength:2)
+                        progressDetails(progress)
+                        Spacer(minLength:2)
+                        Text(presentation.endTitle).foregroundStyle(.white.opacity(0.92))
+                    }.font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.76))
+                } else {
+                    progressDetails(progress)
+                }
                 if let glance=presentation.glance {
                     // Never require a horizontal swipe to find the current
                     // station. Compact windows show the real current / next
@@ -273,6 +272,14 @@ struct JourneyRoute: View {
             .accessibilityElement(children:.ignore)
             .accessibilityLabel(showsHeader ? journey.statusTitle+"，目的地："+journey.destination:"旅程进度")
             .accessibilityValue(accessibleProgress)
+    }
+
+    private func progressDetails(_ progress:Double)->some View {
+        VStack(spacing:3) {
+            Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(accent)
+            if let endpoint=journey.endpoint {JourneyDeadlineLabel(endpoint:endpoint,accent:accent)}
+        }
     }
 
     private var accessibleProgress:String {
@@ -391,6 +398,86 @@ struct JourneyRoute: View {
                     if selected {Capsule().strokeBorder(accent.opacity(0.34),lineWidth:1)}
                 }
                 .fixedSize(horizontal:true,vertical:false)
+            }
+        }
+    }
+}
+
+/// The left-side railway rail is a projection of the exact existing journey.
+/// No extra ticks, imaginary distance, intermediate stations or stopwatch ETA.
+struct VerticalJourneyRail:View {
+    let journey:FocusJourney
+    let accent:Color
+    let tight:Bool
+    let elaborate:Bool
+    private var presentation:FocusRoutePresentation {journey.routePresentation}
+
+    var body:some View {
+        VStack(spacing:5) {
+            Text(presentation.startTitle == "起点" ? "始发":presentation.startTitle)
+                .font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1).minimumScaleFactor(0.70)
+            if let raw=journey.progress {
+                let progress=MotionPolicy.normalizedProgress(raw)
+                GeometryReader {geometry in
+                    let mid=geometry.size.width/2
+                    let inset=min(13,geometry.size.height/2)
+                    let length=max(0,geometry.size.height-2*inset)
+                    ZStack {
+                        ForEach(presentation.legs) {leg in
+                            segment(leg,mid:mid,inset:inset,length:length,progress:progress)
+                        }
+                        Circle().strokeBorder(.white.opacity(0.84),lineWidth:1.5)
+                            .frame(width:10,height:10).position(x:mid,y:inset)
+                        ForEach(presentation.legs) {leg in
+                            let final=leg.end>=1
+                            Circle().fill(leg.state == .completed ? accent:Color(red:0.08,green:0.12,blue:0.15))
+                                .overlay {Circle().strokeBorder(leg.state == .completed ? accent:.white.opacity(0.72),lineWidth:1.3)}
+                                .frame(width:final ? 13:8,height:final ? 13:8)
+                                .position(x:mid,y:inset+CGFloat(leg.end)*length)
+                        }
+                        Image(systemName:journey.statusSymbol)
+                            .font(.system(size:13,weight:.semibold))
+                            .foregroundStyle(.black.opacity(0.88))
+                            .frame(width:26,height:26)
+                            .background(accent,in:Circle())
+                            .overlay {Circle().strokeBorder(.white.opacity(0.45),lineWidth:0.8)}
+                            .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
+                            .animation(FocusMomentMotion.change(enabled:elaborate),value:journey.statusSymbol)
+                            .position(x:mid,y:inset+CGFloat(progress)*length)
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    #if DEBUG
+                    .onChange(of:geometry.size.height>60 && geometry.size.width>20 &&
+                              presentation.hasStations && presentation.isRunning && progress>0,initial:true) { _, measured in
+                        if measured,ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
+                            Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                                .notice("train vertical rail mounted from actual focus journey")
+                        }
+                    }
+                    #endif
+                }.frame(height:tight ? 94:152)
+            }
+            Text(presentation.endTitle == "本段终点" ? "终点":presentation.endTitle)
+                .font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1).minimumScaleFactor(0.70)
+        }.padding(.vertical,6)
+            .allowsHitTesting(false)
+            // The shared JourneyRoute still exposes actual percentage, cutoff,
+            // current/next stations and leg state as a single accessible value.
+            .accessibilityHidden(true)
+    }
+
+    private func segment(_ leg:FocusRoutePresentation.Leg,mid:CGFloat,inset:CGFloat,length:CGFloat,progress:Double)->some View {
+        let start=inset+CGFloat(leg.start)*length
+        let end=inset+CGFloat(leg.end)*length
+        let filled=inset+CGFloat(min(leg.end,max(leg.start,progress)))*length
+        let stroke=StrokeStyle(lineWidth:leg.kind == .stop ? 3:4,lineCap:.round,dash:leg.kind == .stop ? [3,5]:[])
+        return ZStack {
+            Path {path in path.move(to:CGPoint(x:mid,y:start));path.addLine(to:CGPoint(x:mid,y:end))}
+                .stroke(.white.opacity(leg.kind == .stop ? 0.40:0.28),style:stroke)
+            if filled>start {
+                Path {path in path.move(to:CGPoint(x:mid,y:start));path.addLine(to:CGPoint(x:mid,y:filled))}
+                    .stroke(accent.opacity(leg.kind == .stop ? 0.72:0.97),style:stroke)
             }
         }
     }

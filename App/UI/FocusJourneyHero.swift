@@ -31,6 +31,7 @@ struct WindowlineFocusHero: View {
     let onToggle: () -> Void
     let onReset: (FocusResetIntent,Bool)->Bool
     let onSkipRest: () -> Void
+    let onSaveContinuation:(String?,FocusSession)->Bool
     var short=false
     var resetPreviewDeadline:Date?=nil
 
@@ -42,7 +43,8 @@ struct WindowlineFocusHero: View {
                                    onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
                                    clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
-                                   onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest,resetPreviewDeadline:resetPreviewDeadline)
+                                   onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest,
+                                   onSaveContinuation:onSaveContinuation,resetPreviewDeadline:resetPreviewDeadline)
         }
         .padding(.horizontal,short ? 4:(wide ? 24:10))
         .padding(.vertical,short ? 2:(wide ? 24:12))
@@ -71,7 +73,9 @@ struct WindowlineFocusReadout: View {
     let contextVisible: Bool
     let immersiveSurface: Bool
     @Environment(\.scenePhase) private var phase
+    @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @AppStorage("appearance.trainJourney") private var trainJourney=true
     @ScaledMetric(relativeTo:.largeTitle) private var scale:CGFloat=1
     #if DEBUG
     @State private var didInvokeHomewardPreview=false
@@ -83,13 +87,25 @@ struct WindowlineFocusReadout: View {
         return style
     }
 
+    private var refreshesClock:Bool {
+        ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:readoutVisible,foreground:phase == .active,needsTime:session.isRunning)
+    }
+
     var body:some View {
-        TimelineView(.animation(minimumInterval:quiet ? 1:0.5,paused:!session.isRunning || phase != .active)) { context in
-            let now=context.date
+        TimelineView(.animation(minimumInterval:quiet ? 1:0.5,paused:!refreshesClock)) { context in
+            let now=refreshesClock ? context.date:.now
             let journey=FocusJourney(session:session,intention:intention,taskTitle:taskTitle,at:now)
             let progress=session.mode == .stopwatch
                 ? session.elapsedAt(now).truncatingRemainder(dividingBy:60)/60
                 : session.progress(at:now)
+            let sideRail=TrainJourneyPolicy.verticalRail(enabled:trainJourney,quiet:quiet,
+                journeyStyle:effectiveStyle == .journey,hasProgress:journey.progress != nil,largeAccessibility:dynamicType.isAccessibilitySize)
+            HStack(alignment:.center,spacing:tight ? 8:14) {
+            if sideRail {
+                VerticalJourneyRail(journey:journey,accent:accent,tight:tight,elaborate:elaborate)
+                    .frame(width:tight ? 52:(clockSize>=94 ? 72:58))
+                    .landscapeEvidence(.rail)
+            }
             VStack(alignment:.center,spacing:tight ? 6:14) {
                 if (contextVisible && effectiveStyle != .minimal) || effectiveStyle == .journey {
                     Label(journey.statusTitle,systemImage:journey.statusSymbol)
@@ -113,7 +129,7 @@ struct WindowlineFocusReadout: View {
                 case .journey:
                     JourneyRoute(journey:journey,accent:accent,compact:tight || clockSize < 94,
                                  showsHeader:false,trackWidth:clockSize >= 94 ? 480:340,
-                                 elaborate:elaborate)
+                                 elaborate:elaborate,showsHorizontalRail:!sideRail)
                         .frame(maxWidth:.infinity,alignment:.center)
                 case .line:
                     if session.mode != .stopwatch {
@@ -142,7 +158,22 @@ struct WindowlineFocusReadout: View {
                     }
                 }
             }.frame(maxWidth:.infinity,alignment:.center)
+            }.frame(maxWidth:.infinity,alignment:.center)
         }
+        #if DEBUG
+        .onChange(of:immersiveSurface && refreshesClock,initial:true) { _, visibleRunning in
+            if visibleRunning,ProcessInfo.processInfo.arguments.contains("--preview-clean-stage") {
+                Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
+                    .notice("visible immersive focus readout using real running session")
+            }
+        }
+        .onChange(of:!immersiveSurface && !readoutVisible && session.isRunning && !refreshesClock,initial:true) { _, coveredRunning in
+            if coveredRunning,ProcessInfo.processInfo.arguments.contains("--preview-clean-stage") {
+                Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
+                    .notice("covered home focus readout has periodic schedule paused")
+            }
+        }
+        #endif
     }
 
     /// Occupies the old completion text slot only. No new card or recurring motion.
@@ -242,8 +273,11 @@ struct WindowlineFocusActions:View {
     let onToggle:()->Void
     let onReset:(FocusResetIntent,Bool)->Bool
     let onSkipRest:()->Void
+    let onSaveContinuation:(String?,FocusSession)->Bool
+    var onContinuationMounted:((FocusSession)->Void)?=nil
     var resetPreviewDeadline:Date?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var continuationRequest:FocusSession?
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
     #if DEBUG
@@ -266,11 +300,20 @@ struct WindowlineFocusActions:View {
                     }.frame(maxWidth:380).frame(maxWidth:.infinity)
                 }
             }
+            if session.canEditContinuationCue {
+                continuationAction
+            }
             if resetRejected {
                 Text("当前旅途已变化，未重置。")
                     .font(.caption2).foregroundStyle(.white.opacity(0.86))
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("当前旅途已变化，重置未执行")
+            }
+        }
+        .sheet(isPresented:Binding(get:{continuationRequest != nil},set:{if !$0 {continuationRequest=nil}})) {
+            if let request=continuationRequest {
+                FocusContinuationEditor(request:request,onSave:onSaveContinuation)
+                    .presentationDetents([.medium,.large])
             }
         }
         #if DEBUG
@@ -283,6 +326,29 @@ struct WindowlineFocusActions:View {
             }
         }
         #endif
+    }
+
+    private var continuationAction:some View {
+        Button {continuationRequest=session} label: {
+            HStack(spacing:6) {
+                Image(systemName:session.continuationCue == nil ? "bookmark":"bookmark.fill")
+                    .foregroundStyle(accent)
+                Text(session.continuationCue.map {"下一步："+$0} ?? "留个停靠书签")
+                    .foregroundStyle(session.continuationCue == nil ? .white.opacity(0.73):.white)
+                    .lineLimit(dynamicType.isAccessibilitySize ? nil:1)
+                    .multilineTextAlignment(.center)
+            }.font(.caption.weight(.medium))
+                .frame(maxWidth:340,minHeight:44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("停靠书签")
+            .accessibilityValue(session.continuationCue ?? "未填写")
+            .accessibilityHint("编辑下一步，仅本次停靠使用；继续后清除")
+            #if DEBUG
+            .onChange(of:session.continuationCue,initial:true) { _, cue in
+                if cue != nil {onContinuationMounted?(session)}
+            }
+            #endif
     }
 
     private var primaryAction:some View {
@@ -361,6 +427,58 @@ struct WindowlineFocusActions:View {
         if let title=session.routeActionTitle {return title}
         if session.elapsed > 0 && !session.finishedCountdown {return "继续"}
         return "出发"
+    }
+}
+
+/// A single optional note for the next real action, never an automatic
+/// interruption prompt or another task list.
+private struct FocusContinuationEditor:View {
+    let request:FocusSession
+    let onSave:(String?,FocusSession)->Bool
+    @State private var draft:String
+    @State private var rejected=false
+    @Environment(\.dismiss) private var dismiss
+
+    init(request:FocusSession,onSave:@escaping (String?,FocusSession)->Bool) {
+        self.request=request;self.onSave=onSave
+        _draft=State(initialValue:request.continuationCue ?? "")
+    }
+
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("回来先做什么？") {
+                    TextField("例如：继续第14题第二问",text:$draft,axis:.vertical)
+                        .lineLimit(2...4)
+                        .accessibilityLabel("本次停靠的下一步")
+                    Text("\(draft.count)/\(FocusSession.continuationCueLimit) 字")
+                        .font(.caption).foregroundStyle(draft.count>FocusSession.continuationCueLimit ? Color.red:Color.secondary)
+                    Text("只保存在当前停靠，不新建计划；继续、换目标或结束后清除，不随学习备份导出。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if request.continuationCue != nil {
+                    Button("清除书签",role:.destructive) {submit(nil)}
+                        .disabled(rejected)
+                }
+                if rejected {
+                    Text("当前旅途已变化，未保存。请关闭后再查看当前旅途。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("停靠书签").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("取消") {dismiss()}}
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("保存") {submit(draft)}
+                        .disabled(rejected || draft.count>FocusSession.continuationCueLimit || FocusSession.cleanedContinuationCue(draft) == nil)
+                }
+            }
+        }
+    }
+
+    private func submit(_ text:String?) {
+        if onSave(text,request) {dismiss()}
+        else {rejected=true}
     }
 }
 

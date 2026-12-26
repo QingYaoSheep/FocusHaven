@@ -96,6 +96,8 @@ struct SceneGalleryPicker: View {
     let highQualityRain: ()->Void
     let localRain: ()->Void
     let bilibiliRain: ()->Void
+    var showsTrainChoice=false
+    @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
     @AppStorage("appearance.hdScenes") private var hdScenes=true
@@ -120,6 +122,12 @@ struct SceneGalleryPicker: View {
                             }.buttonStyle(.glass)
                         }
                     } else {
+                    if showsTrainChoice {
+                        Toggle(isOn:$trainJourney) {
+                            Label("列车窗景与竖直旅途",systemImage:"tram.fill")
+                                .font(.subheadline.weight(.medium))
+                        }.tint(selected.accent)
+                    }
                     HStack {
                         Text("实拍场景 · 离线循环").font(.caption).foregroundStyle(.secondary)
                         Spacer()

@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith("-rain-landscape.png") else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png")) else (600, 800), color)
         if patterned:
             if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
@@ -30,6 +30,10 @@ class ScreenshotGateTests(unittest.TestCase):
             draw=ImageDraw.Draw(image)
             draw.rectangle((20,170,45,200),fill=(190,185,180))
             draw.rectangle((530,170,555,200),fill=(20,30,35))
+        if name.endswith("-train-portrait-second.png"):
+            draw=ImageDraw.Draw(image)
+            draw.rectangle((130,165,160,188),fill=(190,185,180))
+            draw.rectangle((435,165,465,188),fill=(25,45,60))
         image.save(self.directory / name)
 
     def batch(self, family=None):
@@ -174,6 +178,36 @@ class ScreenshotGateTests(unittest.TestCase):
         (self.directory / "FocusHaven-iPhone-HD-window-second.png").write_bytes(first.read_bytes())
         with self.assertRaisesRegex(ValueError, "two distinct"):
             self.validate(batch=True)
+
+    def test_missing_train_landscape_fails(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-train-landscape.png").unlink()
+        with self.assertRaisesRegex(ValueError,"train-landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_train_orientation_fails(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(600,800),(0,0,0))
+        ImageDraw.Draw(image).rectangle((0,0,300,800),fill=(160,160,160))
+        image.save(self.directory/"FocusHaven-iPhone-train-landscape.png")
+        with self.assertRaisesRegex(ValueError,"actual landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_train_second_fails(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-train-portrait-second.png").unlink()
+        with self.assertRaisesRegex(ValueError,"train-portrait-second"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_train_central_only_motion_fails(self):
+        self.batch("iPhone")
+        first=self.directory/"FocusHaven-iPhone-train-portrait.png"
+        with Image.open(first) as original:
+            image=original.copy()
+        ImageDraw.Draw(image).rectangle((280,250,320,420),fill=(230,240,245))
+        image.save(self.directory/"FocusHaven-iPhone-train-portrait-second.png")
+        with self.assertRaisesRegex(ValueError,"inside both window-side regions"):
+            self.validate(batch=True,family="iPhone")
 
     def test_wrong_rain_landscape_orientation_fails(self):
         self.batch("iPhone")

@@ -58,7 +58,7 @@ struct ImmersiveView: View {
             let short=size.height<510
             let planVisible=showChrome && (wide ? widePlanVisible:compactPlanVisible)
             ZStack {
-                SceneBackdrop(scene:scene,quiet:quiet)
+                FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true)
                 if !quiet { WindowlineSceneScrim(sleeping:false) }
                 VStack(spacing:short ? 5:10) {
                     header(wide:wide)
@@ -221,7 +221,7 @@ struct ImmersiveView: View {
                     offlineRain:{photoScenes=true;bundledVideo=true;useBilibili=false;useRainVideo=false;selectScene(.rain)},
                     highQualityRain:{hdScenes=true;photoScenes=true;bundledVideo=false;useBilibili=false;useRainVideo=false;selectScene(.rain)},
                     localRain:{useBilibili=false;useRainVideo=true;selectScene(.rain)},
-                    bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)})
+                    bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)},showsTrainChoice:true)
                     .presentationCompactAdaptation(.sheet)
                     .presentationDetents([.medium,.large])
             }
@@ -319,7 +319,13 @@ struct ImmersiveView: View {
     private var focusDockContents:some View {
         VStack(spacing:8) {
             WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
-                onToggle:{store.toggleTimer()},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()})
+                onToggle:{store.toggleTimer()},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
+                onSaveContinuation:{store.updateContinuationCue($0,ifUnchanged:$1)},
+                onContinuationMounted:{ displayed in
+                    #if DEBUG
+                    store.reportPreviewContinuationMounted(displayed)
+                    #endif
+                })
             HStack(spacing:8) {
                 Button {sound.toggle(scene:scene)} label: {
                     Image(systemName:sound.isAwaitingResume ? "speaker.badge.exclamationmark" :

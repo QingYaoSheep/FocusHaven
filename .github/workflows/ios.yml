@@ -28,6 +28,7 @@ jobs:
         run: |
           python -m pip install -r Scripts/requirements-assets.txt
           python Tests/test_verify_simulator_shots.py
+          python Tests/test_bounded_simulator_command.py
           bash Tests/test_xcode_gate.sh
           command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || brew install ffmpeg
           python Scripts/generate_assets.py

@@ -24,6 +24,7 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     #if DEBUG
     @State private var debugNightWasBlack = false
+    @Environment(\.trainApertureEvidence) private var trainApertureEvidence
     #endif
     @State private var previousScene: AmbientScene?
     @State private var transitionOpacity = 0.0
@@ -146,19 +147,36 @@ struct SceneBackdrop: View {
         let selection=RainViewportMediaPolicy.select(width:Double(size.width),height:Double(size.height),
             portraitVideoAvailable:portraitURL != nil,landscapeVideoAvailable:landscapeURL != nil)
         let selectedURL=selection == .portraitVideo ? portraitURL:(selection == .landscapeVideo ? landscapeURL:nil)
-        if let selectedURL {
-            cinematicBackdrop(url:selectedURL,highDefinition:selection == .portraitVideo,directionAwareRain:true)
-        } else {
-            PhotographicSceneRenderer(scene:.rain,animate:weatherAnimated,highDefinition:true,
-                                      forcedEfficient:thermalPressure,directionAwareRain:true)
+        Group {
+            if let selectedURL {
+                cinematicBackdrop(url:selectedURL,highDefinition:selection == .portraitVideo,directionAwareRain:true)
+            } else {
+                PhotographicSceneRenderer(scene:.rain,animate:weatherAnimated,highDefinition:true,
+                                          forcedEfficient:thermalPressure,directionAwareRain:true)
+            }
         }
+        #if DEBUG
+        .onChange(of:rainApertureMatch(size),initial:true) { _, orientation in
+            if !orientation.isEmpty,ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
+                Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                    .notice("train \(orientation,privacy:.public) exterior receives actual aperture size")
+            }
+        }
+        #endif
     }
+    #if DEBUG
+    private func rainApertureMatch(_ size:CGSize)->String {
+        guard let expected=trainApertureEvidence,expected.width>0,expected.height>0,
+              abs(expected.width-size.width)<1.5,abs(expected.height-size.height)<1.5 else {return ""}
+        return size.width<=size.height ? "portrait":"landscape"
+    }
+    #endif
     @ViewBuilder private var sceneTransitionLayer: some View {
         if let old = previousScene {
             GeometryReader { geometry in
                 let size = geometry.size
                 let portrait = RainViewportMediaPolicy.isPortrait(width:Double(size.width),height:Double(size.height))
-                let maxPixel=PhotoDecodePolicy.maxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:economy || lowPower || thermalPressure)
+                let maxPixel=PhotoDecodePolicy.cacheMaxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:economy || lowPower || thermalPressure)
                 let isCustomRain = old == .rain && (useRainVideo || useBilibili)
                 let hd=(old == .rain && portrait && bundledVideo && !isCustomRain) ||
                     HDScenePolicy.photo(sceneKey:old.rawValue,enabled:hdScenes,rainVideo:bundledVideo)
@@ -232,19 +250,16 @@ struct SceneBackdrop: View {
     private func cinematicBackdrop(url: URL,highDefinition:Bool = false,imported:Bool = false,directionAwareRain:Bool = false) -> some View {
         let useVideo = BackgroundRenderBudget.videoAllowed(active:animate && scenePhase == .active,
             reduceMotion:reduceMotion,economy:economy,lowPower:lowPower,thermalPressure:thermalPressure)
-        return ZStack {
-            // Matching frames remain visible while the decoder loads, or when video is paused.
-            // The efficient optical fallback still animates in Low Power mode.
-            PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !useVideo,highDefinition:highDefinition,forcedEfficient:thermalPressure,directionAwareRain:directionAwareRain)
+        let poster=PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !useVideo,
+            highDefinition:highDefinition,forcedEfficient:thermalPressure,directionAwareRain:directionAwareRain)
+        return Group {
             if useVideo {
-                RainVideoBackdrop(url:url,playing:true)
-                    .overlay {
-                        if scene == .rain && !imported { rainLight.videoOverlay.allowsHitTesting(false) }
-                    }
-                    .overlay {
-                        LinearGradient(colors:imported ? [.black.opacity(0.20),.black.opacity(0.24),.black.opacity(0.65)] : [.black.opacity(0.13),.clear,.black.opacity(0.30)],
-                                       startPoint:.top,endPoint:.bottom).allowsHitTesting(false)
-                    }
+                // Each actual URL owns its own first-frame handoff. Changing
+                // orientation, scene or decoder budget cannot inherit readiness.
+                CinematicVideoSurface(url:url,scene:scene,imported:imported,rainLight:rainLight,poster:poster)
+                    .id(url)
+            } else {
+                poster
             }
         }
     }
@@ -408,6 +423,47 @@ struct SceneBackdrop: View {
             snow.addLine(to: CGPoint(x: x, y: y + height * 0.36))
             snow.addLine(to: CGPoint(x: x + width * 0.47, y: y + height * 0.39))
             ctx.stroke(snow, with: .color(.white.opacity(0.18)), lineWidth: 1.2)
+        }
+    }
+}
+
+/// The visible poster is temporary for a bundled opaque film, rather than a
+/// second permanently mounted background. The decoded cache stays bounded and
+/// purgeable; removing the view releases its own reference to the bitmap.
+private struct CinematicVideoSurface<Poster:View>:View {
+    let url:URL
+    let scene:AmbientScene
+    let imported:Bool
+    let rainLight:PhotographicRainLight
+    let poster:Poster
+    @State private var frameFullyPresented=false
+
+    var body:some View {
+        ZStack {
+            if BackgroundRenderBudget.videoPosterRequired(bundledOpaque:!imported,frameFullyPresented:frameFullyPresented) {
+                poster
+                    .onDisappear {
+                        #if DEBUG
+                        if frameFullyPresented,!imported,scene == .rain,
+                           ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape") {
+                            Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                                .notice("rain landscape covered poster render tree removed")
+                        }
+                        #endif
+                    }
+            }
+            RainVideoBackdrop(url:url,playing:true,onFramePresentationChanged:{ presented in
+                if !imported,frameFullyPresented != presented {
+                    frameFullyPresented=presented
+                }
+            })
+            .overlay {
+                if scene == .rain && !imported {rainLight.videoOverlay.allowsHitTesting(false)}
+            }
+            .overlay {
+                LinearGradient(colors:imported ? [.black.opacity(0.20),.black.opacity(0.24),.black.opacity(0.65)] : [.black.opacity(0.13),.clear,.black.opacity(0.30)],
+                               startPoint:.top,endPoint:.bottom).allowsHitTesting(false)
+            }
         }
     }
 }

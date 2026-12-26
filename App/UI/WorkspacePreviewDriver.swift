@@ -3,6 +3,49 @@ import SwiftUI
 import UIKit
 import OSLog
 
+/// DEBUG-only exact comparison for the existing Live Activity navigation
+/// fixture. Keep private text and route/device identifiers out of diagnostics.
+struct LiveActivityReturnSmokeSnapshot:Equatable {
+    let focus:FocusSession
+    let sleep:SleepTimerState
+    let requested:Bool
+    let playing:Bool
+    let awaitingResume:Bool
+    let sceneKey:String
+    let independentSource:AmbientScene?
+    let layer:AmbientScene?
+    let volume:Double
+    let blend:Double
+    let fade:Int
+    let nightLead:Int
+    let sleepQuiet:Bool
+    let focusQuiet:Bool
+    let automaticQuiet:Bool
+
+    @MainActor static func capture(store:StudyStore,sound:AmbientSound)->Self {
+        let defaults=UserDefaults.standard
+        return Self(focus:store.session,sleep:sound.sleepTimer,requested:sound.hasPlaybackRequest,
+                    playing:sound.isPlaying,awaitingResume:sound.isAwaitingResume,
+                    sceneKey:defaults.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue,
+                    independentSource:sound.overrideScene,layer:sound.layerScene,volume:sound.volume,
+                    blend:sound.blendFraction,fade:sound.sleepFadeSeconds,nightLead:sound.sleepNightWindowMinutes,
+                    sleepQuiet:defaults.bool(forKey:"sleep.quietWindow"),focusQuiet:defaults.bool(forKey:"focus.quietWindow"),
+                    automaticQuiet:sound.isSleepNightWindowVisible)
+    }
+    func differences(from other:Self)->String {
+        let checks:[(String,Bool)]=[
+            ("focus",focus == other.focus),("sleep",sleep == other.sleep),
+            ("request",requested == other.requested),("playing",playing == other.playing),
+            ("awaiting",awaitingResume == other.awaitingResume),("scene",sceneKey == other.sceneKey),
+            ("source",independentSource == other.independentSource),("layer",layer == other.layer),
+            ("volume",volume == other.volume),("blend",blend == other.blend),("fade",fade == other.fade),
+            ("nightLead",nightLead == other.nightLead),("sleepQuiet",sleepQuiet == other.sleepQuiet),
+            ("focusQuiet",focusQuiet == other.focusQuiet),("automaticQuiet",automaticQuiet == other.automaticQuiet)
+        ]
+        return checks.filter{ !$0.1 }.map{ $0.0 }.joined(separator:",")
+    }
+}
+
 /// Per-dashboard lifetime flags, not persisted and never used by release code.
 struct WorkspacePreviewFlags {
     var didPrepareTimerPreview = false
@@ -139,6 +182,22 @@ struct WorkspacePreviewFlags {
             flags.didRequestRainOrientation=true
             Task { @MainActor in
                 let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                if ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
+                    workspaceKey=FocusWorkspaceMode.focus.rawValue;immersive=false
+                    let audio=sound.hasPlaybackRequest,sleep=sound.sleepTimer.deadline
+                    let now=Date.now
+                    // A representative in-progress route in DEBUG. The real
+                    // deadline and rail proportions still come from FocusSession.
+                    store.resetTimer()
+                    guard let route=FocusRoutePlan(goal:"雨夜学习旅途",studyMinutes:[25,20,15],stopMinutes:5),
+                          store.startRoute(route,at:now.addingTimeInterval(-6*60)),
+                          store.session.isRunning,store.session.activeRoute?.segmentIndex == 0,
+                          let deadline=store.session.deadline,deadline>now,
+                          sound.hasPlaybackRequest == audio,sound.sleepTimer.deadline == sleep else {
+                        log.error("train fixture real route or independent audio invalid");return
+                    }
+                    log.notice("train fixture real running multi-station route; independent audio and sleep unchanged")
+                }
                 for _ in 0..<40 {
                     guard !Task.isCancelled else {return}
                     if let windowScene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
@@ -362,11 +421,32 @@ struct WorkspacePreviewFlags {
                     return
                 }
                 log.notice("multi-route waiting at first station; audio and sleep unchanged")
+                // Current real waiting state, using the same save handler as
+                // the user. The test note is local; only generic facts are logged.
+                let waiting=store.session
+                let cue="停靠前整理练习页"
+                store.previewContinuationMounted=false
+                guard store.updateContinuationCue(cue,ifUnchanged:waiting),
+                      store.session.continuationCue == cue,store.session.hasSameTimerState(as:waiting),
+                      sound.hasPlaybackRequest == oldAudio,sound.sleepTimer.deadline == oldSleep else {
+                    log.error("continuation cue changed real route or independent audio");return
+                }
+                log.notice("waiting cue saved without changing real progress or audio")
+                let mountedBy=Date.now.addingTimeInterval(12)
+                while !store.previewContinuationMounted && Date.now < mountedBy {
+                    do {try await Task.sleep(for:.milliseconds(250))}
+                    catch {return}
+                }
+                guard store.previewContinuationMounted,store.session.continuationCue == cue else {
+                    log.error("actual waiting-route cue control did not mount");return
+                }
                 let recorded = store.session.history
                 // The explicit action happens only after natural completion.
                 store.toggleTimer()
                 if store.session.isRunning,!store.session.isStudyPhase,
-                   store.session.activeRoute?.current?.isStop == true,store.session.history == recorded {
+                   store.session.activeRoute?.current?.isStop == true,store.session.history == recorded,
+                   store.session.continuationCue == nil {
+                    log.notice("explicit continuation cleared the temporary cue")
                     log.notice("multi-route explicit stop started; study history unchanged")
                 } else {log.error("multi-route stop did not start correctly")}
             }
@@ -421,38 +501,43 @@ struct WorkspacePreviewFlags {
                         log.error("live activity return fixture lacks opted-in protected route");return
                     }
                     sound.startSleepTimer(minutes:30,scene:scene)
-                    let focusBefore=store.session,sleepBefore=sound.sleepTimer
-                    let playbackBefore=sound.hasPlaybackRequest,sceneBefore=sceneKey
-                    guard sleepBefore.isActive,playbackBefore else {return}
+                    let before=LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)
+                    guard before.sleep.isActive,before.requested,before.playing,
+                          before.focus.isRunning,before.focus.activeRoute != nil else {
+                        log.error("live activity return fixture could not start real independent sleep audio");return
+                    }
+                    store.previewLiveActivityReturnBaseline=before
+                    store.previewLiveActivitySleepMounted=false
+                    store.previewLiveActivityReturnNavigated=false
                     workspaceKey=FocusWorkspaceMode.sleep.rawValue
                     immersive=true
                     let presentLimit=Date.now.addingTimeInterval(20)
                     var coverPresented=false
                     while Date.now < presentLimit {
                         guard !Task.isCancelled else {return}
-                        if let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                        if store.previewLiveActivitySleepMounted,
+                           let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
                             .first(where:{$0.activationState == .foregroundActive}),
                            let presenter=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController,
-                           presenter.presentedViewController?.viewIfLoaded?.window != nil,
-                           workspaceKey == FocusWorkspaceMode.sleep.rawValue,immersive {
+                           presenter.presentedViewController?.viewIfLoaded?.window != nil {
                             coverPresented=true;break
                         }
                         try? await Task.sleep(for:.milliseconds(250))
                     }
                     guard coverPresented else {log.error("live activity fixture could not present real sleep cover");return}
+                    let atCover=LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)
+                    guard before == atCover else {
+                        log.error("live activity sleep cover changed baseline fields: \(atCover.differences(from:before),privacy:.public)")
+                        return
+                    }
                     log.notice("live activity return fixture real sleep cover presented")
+                    log.notice("live activity return mounted sleep cover matches original exact snapshot")
                     shortcutBridge.enqueue(.showLiveActivity)
-                    let returnLimit=Date.now.addingTimeInterval(20)
-                    while Date.now < returnLimit && (immersive || workspaceKey != FocusWorkspaceMode.focus.rawValue || shortcutBridge.pending != nil) {
-                        guard !Task.isCancelled else {return}
-                        try? await Task.sleep(for:.milliseconds(250))
-                    }
-                    guard !immersive,workspaceKey == FocusWorkspaceMode.focus.rawValue,shortcutBridge.pending == nil,
-                          store.session == focusBefore,sound.sleepTimer == sleepBefore,
-                          sound.hasPlaybackRequest == playbackBefore,sceneKey == sceneBefore else {
-                        log.error("live activity return did not preserve both real timers audio and scene");return
-                    }
-                    log.notice("live activity return kept actual focus sleep and audio unchanged")
+                    // The v0.61 launch-only View snapshot observed stale
+                    // AppStorage after actual navigation. Only the actual
+                    // returning Dashboard stage may validate this same initial
+                    // snapshot; host still requires the old final marker.
+                    log.notice("live activity return awaits actual focus stage validation")
                 }
             }
         }

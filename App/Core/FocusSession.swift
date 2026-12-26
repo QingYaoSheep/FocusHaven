@@ -111,7 +111,49 @@ struct FocusSession: Codable, Equatable {
     // Optional persisted state preserves older JSON sessions and keeps the
     // route and current deadline in the same atomic encoded snapshot.
     private(set) var activeRoute: FocusRouteState?
+    // One optional local cue, owned atomically by this exact paused/waiting
+    // session. Older session.v1 JSON simply decodes nil. Never a journal.
+    private(set) var continuationCue:String?
 
+    static let continuationCueLimit=60
+    static func cleanedContinuationCue(_ raw:String)->String? {
+        let words=raw.split(whereSeparator:{ character in
+            character.isWhitespace || character.unicodeScalars.allSatisfy {CharacterSet.controlCharacters.contains($0)}
+        })
+        let text=words.joined(separator:" ")
+        return text.isEmpty ? nil:String(text.prefix(continuationCueLimit))
+    }
+
+    var canEditContinuationCue:Bool {
+        guard !isRunning,elapsed.isFinite,elapsed>0 else {return false}
+        if let route=activeRoute {
+            guard route.isValid else {return false}
+            if finishedCountdown {
+                return mode == .countdown && !route.isLast && elapsed == duration && route.next != nil
+            }
+        }
+        return !finishedCountdown && isStudyPhase && (mode == .stopwatch || elapsed < duration)
+    }
+
+    /// Requires the exact visible paused/waiting snapshot. An old editor may
+    /// not attach a note to another task, new segment or resumed journey.
+    @discardableResult mutating func updateContinuationCue(_ text:String?,ifUnchanged expected:FocusSession)->Bool {
+        guard self == expected,canEditContinuationCue else {return false}
+        if let text {
+            guard let clean=Self.cleanedContinuationCue(text) else {return false}
+            continuationCue=clean
+        } else {continuationCue=nil}
+        return true
+    }
+    mutating func clearContinuationCue() {continuationCue=nil}
+    mutating func normalizeContinuationCue() {
+        continuationCue=canEditContinuationCue ? continuationCue.flatMap(Self.cleanedContinuationCue):nil
+    }
+    func hasSameTimerState(as other:FocusSession)->Bool {
+        var a=self,b=other
+        a.clearContinuationCue();b.clearContinuationCue()
+        return a == b
+    }
 
     var rules: PomodoroRules { pomodoroRules ?? PomodoroRules() }
     var cycleProgress: Int { phase == .longRest ? rules.roundsPerLongBreak : min(cycleCompletions ?? 0, rules.roundsPerLongBreak) }
@@ -160,6 +202,7 @@ struct FocusSession: Codable, Equatable {
               (startedAt?.timeIntervalSinceReferenceDate.isFinite ?? true),
               !finishedCountdown || (startedAt == nil && elapsed == Double(current.minutes * 60)) else {
             activeRoute = nil
+            clearContinuationCue()
             mode = .countdown
             phase = .focus
             countdownMinutes = min(240,max(1,countdownMinutes))
@@ -235,6 +278,7 @@ struct FocusSession: Codable, Equatable {
     }
     mutating func selectTask(_ id: UUID?, at now: Date = .now) {
         guard id != selectedTaskID else { return }
+        clearContinuationCue()
         if isRunning, !reconcile(at: now) {
             // Split the running interval at the exact selection time, without changing
             // the timer's elapsed time or original countdown deadline.
@@ -335,6 +379,9 @@ struct FocusSession: Codable, Equatable {
     }
     mutating func start(at now: Date) {
         guard !isRunning else { return }
+        // Continuing, departing or beginning a real stop consumes this cue.
+        // A future pause/wait starts with no old note.
+        clearContinuationCue()
         if mode == .countdown && finishedCountdown {
             if var route = activeRoute, route.isValid {
                 route.advanceOrRestart()
@@ -357,6 +404,7 @@ struct FocusSession: Codable, Equatable {
     }
     mutating func reset(at now: Date = .now) {
         saveActiveRecord(at: now)
+        clearContinuationCue()
         elapsed = 0
         startedAt = nil
         finishedCountdown = false
@@ -398,6 +446,7 @@ struct FocusSession: Codable, Equatable {
         guard isRunning, mode != .stopwatch, elapsedAt(now) >= duration else { return false }
         let finishedAt = startedAt?.addingTimeInterval(max(0, duration - elapsed)) ?? now
         saveActiveRecord(at: finishedAt)
+        clearContinuationCue()
         startedAt = nil
         if mode == .pomodoro {
             if phase == .focus {
@@ -582,6 +631,38 @@ enum RainViewportMediaPolicy {
     }
 }
 
+/// Framing policy for the original railway cabin. The aperture itself, not
+/// the device orientation or a stretched landscape movie, drives media choice.
+enum TrainJourneyPolicy {
+    struct Aperture:Equatable {
+        let x:Double
+        let y:Double
+        let width:Double
+        let height:Double
+        let cornerRadius:Double
+        let portrait:Bool
+    }
+    static func framesOfflineRain(enabled:Bool,quiet:Bool,sceneKey:String,localVideo:Bool,onlineVideo:Bool)->Bool {
+        enabled && !quiet && sceneKey == "rain" && !localVideo && !onlineVideo
+    }
+    static func verticalRail(enabled:Bool,quiet:Bool,journeyStyle:Bool,hasProgress:Bool,largeAccessibility:Bool)->Bool {
+        enabled && !quiet && journeyStyle && hasProgress && !largeAccessibility
+    }
+    static func aperture(width:Double,height:Double)->Aperture? {
+        guard width.isFinite,height.isFinite,width>0,height>0 else {return nil}
+        let portrait=width<=height
+        // Retain native portrait photography and the real landscape movie
+        // within their safe aspect-fill range. Extreme window widths get a
+        // proportional cabin border rather than stretching rain pixels.
+        let maxHeight=height*(portrait ? 0.74:0.78)
+        let w=min(width*(portrait ? 0.86:0.84),maxHeight*(portrait ? 0.78:2.22))
+        let h=min(maxHeight,w/(portrait ? 0.61:1.78))
+        guard w>0,h>0 else {return nil}
+        return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.32:0.35),
+                        width:w,height:h,cornerRadius:min(46,min(w,h)*0.10),portrait:portrait)
+    }
+}
+
 /// Only scenes with true native high-resolution assets use the enhanced path.
 enum HDScenePolicy {
     static func video(sceneKey:String,enabled:Bool)->Bool {
@@ -602,6 +683,14 @@ enum PhotoDecodePolicy {
         let requested=min(4096,max(1024,max(width,height)*max(1,scale)*1.08))
         return Int(min(efficient ? 2200:4096,requested).rounded(.up))
     }
+
+    /// Round only upward in 128-pixel bands: continuous split-view resizing
+    /// reuses the same decoded bitmap within a band without reducing detail.
+    /// Respect the original memory ceilings even at a nonaligned upper bound.
+    static func cacheMaxPixel(width:Double,height:Double,scale:Double,efficient:Bool)->Int {
+        let pixels=maxPixel(width:width,height:height,scale:scale,efficient:efficient)
+        return min(efficient ? 2200:4096,((pixels+127)/128)*128)
+    }
 }
 
 /// Thermal and energy pressure are runtime conditions, never persisted
@@ -611,6 +700,11 @@ enum BackgroundRenderBudget {
     /// Visibility is an additional gate for online players on covered screens.
     static func sceneLayersAllowed(quiet:Bool,visible:Bool = true)->Bool {
         visible && !quiet
+    }
+    /// Imported videos may have transparency. Retain their poster even after
+    /// the first frame, but release it for opaque bundled encoded loops.
+    static func videoPosterRequired(bundledOpaque:Bool,frameFullyPresented:Bool)->Bool {
+        !bundledOpaque || !frameFullyPresented
     }
     static func videoAllowed(active:Bool,reduceMotion:Bool,economy:Bool,lowPower:Bool,thermalPressure:Bool)->Bool {
         active && !reduceMotion && !economy && !lowPower && !thermalPressure

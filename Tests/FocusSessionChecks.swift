@@ -138,6 +138,123 @@ import Foundation
         assertEqual(free.history,beforeReset,"reset keeps already recorded stopwatch time")
     }
 
+    static func checkTrainJourney(at base:Date) {
+        assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"default offline rain train cabin")
+        assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"user can return to original scene")
+        assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:true,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"quiet removes cabin and exterior")
+        assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:true,onlineVideo:false),false,"imported source stays original")
+        assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:true),false,"official online player stays original")
+        assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"fireplace",localVideo:false,onlineVideo:false),false,"interior scene is not misrepresented as train exterior")
+        assertEqual(TrainJourneyPolicy.aperture(width:.nan,height:844),nil,"invalid viewport no camera geometry")
+        for (w,h) in [(440.0,956.0),(768,1024),(390,844),(330,920),(600,800),(956,440),(1024,768),(1300,600)] {
+            guard let aperture=TrainJourneyPolicy.aperture(width:w,height:h) else {fatalError("valid aperture missing")}
+            assertEqual(aperture.x>=0 && aperture.y>=0 && aperture.x+aperture.width<=w && aperture.y+aperture.height<=h,true,"window remains within real viewport")
+            assertEqual(aperture.portrait,w<=h,"real window orientation")
+            let native=aperture.portrait ? 9.0/16.0:2304.0/1214.0
+            assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:aperture.width,height:aperture.height,sourceAspect:native),true,"window preserves known native source ratio")
+        }
+        var session=FocusSession()
+        let route=FocusRoutePlan(goal:"目标",studyMinutes:[25,20,15],stopMinutes:5)!
+        _=session.startRoute(route,at:base)
+        let running=FocusJourney(session:session,intention:nil,taskTitle:nil,at:base.addingTimeInterval(600))
+        assertEqual(TrainJourneyPolicy.verticalRail(enabled:true,quiet:false,journeyStyle:true,hasProgress:running.progress != nil,largeAccessibility:false),true,"running multistation vertical route")
+        let first=running.routePresentation.legs.first!
+        assertEqual(first.start,0,"real departure")
+        assertEqual(first.end,25.0/70.0,"actual planned proportion")
+        assertEqual(running.routePresentation.legs[1].kind,.stop,"real stopover segment")
+        assertEqual(running.routePresentation.legs.last?.end,1,"actual terminal marker")
+        session.pause(at:base.addingTimeInterval(600))
+        let paused=FocusJourney(session:session,intention:nil,taskTitle:nil,at:base.addingTimeInterval(1000))
+        assertEqual(paused.progress,running.progress,"vertical rail pause does not move")
+        assertEqual(TrainJourneyPolicy.verticalRail(enabled:true,quiet:true,journeyStyle:true,hasProgress:true,largeAccessibility:false),false,"quiet remains existing plain route")
+        assertEqual(TrainJourneyPolicy.verticalRail(enabled:true,quiet:false,journeyStyle:true,hasProgress:true,largeAccessibility:true),false,"large type uses accessible existing route")
+        session.changeMode(.stopwatch,at:base.addingTimeInterval(1000))
+        session.start(at:base.addingTimeInterval(1000))
+        let free=FocusJourney(session:session,intention:nil,taskTitle:nil,at:base.addingTimeInterval(1020))
+        assertEqual(free.progress,nil,"stopwatch never fabricates station progress")
+        assertEqual(TrainJourneyPolicy.verticalRail(enabled:true,quiet:false,journeyStyle:true,hasProgress:free.progress != nil,largeAccessibility:false),false,"no false vertical destination for stopwatch")
+    }
+
+    static func checkContinuationCue(at base:Date) throws {
+        let secret="private-local-cue"
+        var session=FocusSession()
+        let idle=session
+        assertEqual(session.updateContinuationCue(secret,ifUnchanged:idle),false,"idle note not created")
+        session.changeMode(.countdown,at:base)
+        session.configure(focus:25,rest:5,countdown:1,at:base)
+        session.start(at:base)
+        let running=session
+        assertEqual(session.updateContinuationCue(secret,ifUnchanged:running),false,"running cannot acquire a cue")
+        session.pause(at:base.addingTimeInterval(12))
+        let paused=session
+        assertEqual(session.canEditContinuationCue,true,"actual study pause permits optional cue")
+        assertEqual(session.updateContinuationCue("  "+secret+"\n下一题  ",ifUnchanged:paused),true,"explicit paused cue")
+        assertEqual(session.continuationCue,secret+" 下一题","clean short one-line cue")
+        assertEqual(session.hasSameTimerState(as:paused),true,"cue is the only state difference")
+        assertEqual(session.history,paused.history,"no fabricated focus record")
+        assertEqual(session.updateContinuationCue("迟到的旧输入",ifUnchanged:paused),false,"older editor cannot replace a new cue")
+        let local=try JSONDecoder().decode(FocusSession.self,from:JSONEncoder().encode(session))
+        assertEqual(local,session,"local same-session persistence retains paused cue")
+        let legacy=try JSONDecoder().decode(FocusSession.self,from:JSONEncoder().encode(paused))
+        assertEqual(legacy.continuationCue,nil,"legacy optional field decodes absent")
+        assertEqual(FocusActivitySnapshot(session:session,arrival:nil,now:base.addingTimeInterval(12)),
+                    FocusActivitySnapshot(session:paused,arrival:nil,now:base.addingTimeInterval(12)),"private cue never changes system activity projection")
+        var backup=StudyBackup(session:session,tasks:[],dailyGoalMinutes:120,at:base.addingTimeInterval(12))
+        assertEqual(backup.session.continuationCue,nil,"backup snapshot intentionally excludes temporary cue")
+        backup.session=session // even if caller injects a private local snapshot
+        let exported=try backup.encoded()
+        assertEqual(String(decoding:exported,as:UTF8.self).contains("continuationCue"),false,"encoded backup never contains cue key")
+        assertEqual(String(decoding:exported,as:UTF8.self).contains(secret),false,"encoded backup never contains private cue")
+        let injected=try JSONEncoder().encode(backup)
+        let restored=try StudyBackup.decode(injected)
+        assertEqual(restored.session.continuationCue,nil,"import discards injected temporary cue")
+        assertEqual(String(decoding:backup.studyCSV(now:base),as:UTF8.self).contains(secret),false,"CSV excludes private cue")
+
+        let withCue=session
+        assertEqual(session.updateContinuationCue(nil,ifUnchanged:withCue),true,"explicit delete")
+        assertEqual(session.continuationCue,nil,"cleared cue")
+        let clean=session
+        assertEqual(session.updateContinuationCue(String(repeating:"字",count:99),ifUnchanged:clean),true,"bounded local input")
+        assertEqual(session.continuationCue?.count,FocusSession.continuationCueLimit,"Unicode grapheme bound")
+        let beforeResume=session
+        session.start(at:base.addingTimeInterval(20))
+        assertEqual(session.continuationCue,nil,"explicit continuation consumes cue")
+        assertEqual(session.deadline,base.addingTimeInterval(68),"same remaining time after cue and pause")
+        assertEqual(session.updateContinuationCue(secret,ifUnchanged:beforeResume),false,"stale editor cannot attach to running replacement")
+        _=session.reconcile(at:base.addingTimeInterval(68))
+        assertEqual(session.canEditContinuationCue,false,"natural terminal receipt has no pause bookmark")
+        assertEqual(session.history?.reduce(0){$0+$1.end.timeIntervalSince($1.start)},60,"only actual study counted")
+
+        var route=FocusSession()
+        let plan=FocusRoutePlan(goal:"数学",studyMinutes:[1,2],stopMinutes:1)!
+        _=route.startRoute(plan,at:base)
+        _=route.reconcile(at:base.addingTimeInterval(60))
+        let waiting=route
+        assertEqual(route.canEditContinuationCue,true,"genuine intermediate waiting permits next-action cue")
+        assertEqual(route.updateContinuationCue("停靠前整理书页",ifUnchanged:waiting),true,"waiting cue")
+        assertEqual(route.hasSameTimerState(as:waiting),true,"route and history untouched")
+        route.start(at:base.addingTimeInterval(61))
+        assertEqual(route.continuationCue,nil,"actual next stop consumes this one cue")
+        assertEqual(route.isStudyPhase,false,"stop remains rest")
+        route.pause(at:base.addingTimeInterval(70))
+        assertEqual(route.canEditContinuationCue,false,"paused rest is not a study pause")
+        route.start(at:base.addingTimeInterval(71))
+        _=route.reconcile(at:base.addingTimeInterval(122))
+        let afterRest=route
+        assertEqual(route.updateContinuationCue(secret,ifUnchanged:afterRest),true,"actual next study waiting cue")
+        route.reset(at:base.addingTimeInterval(123))
+        assertEqual(route.continuationCue,nil,"manual route end clears cue")
+
+        var free=FocusSession()
+        free.changeMode(.stopwatch,at:base)
+        free.start(at:base);free.pause(at:base.addingTimeInterval(5))
+        let freePause=free
+        assertEqual(free.updateContinuationCue(secret,ifUnchanged:freePause),true,"stopwatch actual pause valid")
+        free.selectTask(UUID(),at:base.addingTimeInterval(6))
+        assertEqual(free.continuationCue,nil,"new task context clears old cue")
+        assertEqual(free.elapsed,5,"task change does not reset paused work")
+    }
+
     static func checkActualEndpoints(at base:Date) {
         var focus=FocusSession()
         focus.changeMode(.countdown,at:base)
@@ -581,6 +698,8 @@ import Foundation
         checkSleepTimeline(at:base)
         checkActualEndpoints(at:base)
         checkResetProtection(at:base)
+        try checkContinuationCue(at:base)
+        checkTrainJourney(at:base)
         checkSleepCancellation(at:base)
         checkPrivateLiveActivity(at:base)
         let bv = "BV1B7411m7LV"
@@ -1074,6 +1193,10 @@ import Foundation
         assertEqual(PlaybackProgress(current: .nan, duration: 200), nil, "unknown playback time is omitted")
         assertEqual(PlaybackProgress(current: 30, duration: .infinity), nil, "live or invalid duration omitted")
         assertEqual(PlaybackProgress(current: 30, duration: nil), nil, "missing duration does not fabricate")
+        assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:true,foreground:true,needsTime:true),true,"visible foreground readout remains live")
+        assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:false,foreground:true,needsTime:true),false,"covered running presenter pauses its display schedule")
+        assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:true,foreground:false,needsTime:true),false,"inactive app readout must not poll")
+        assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:true,foreground:true,needsTime:false),false,"idle fixed readout needs no ticks")
         assertEqual(BackgroundRenderBudget.sceneLayersAllowed(quiet:false),true,"normal scene allowed")
         assertEqual(BackgroundRenderBudget.sceneLayersAllowed(quiet:true),false,"quiet removes all photo video and weather layers")
         assertEqual(BackgroundRenderBudget.sceneLayersAllowed(quiet:false,visible:false),false,"covered online scene prohibited")
@@ -1091,6 +1214,20 @@ import Foundation
         assertEqual(PhotoDecodePolicy.maxPixel(width:440,height:960,scale:3,efficient:true),2200,"economy photo decode limits memory")
         assertEqual(PhotoDecodePolicy.maxPixel(width:1800,height:1200,scale:3,efficient:false),4096,"high-resolution iPad decode bounded")
         assertEqual(PhotoDecodePolicy.maxPixel(width:.nan,height:800,scale:2,efficient:false),1200,"invalid size safe fallback")
+        assertEqual(PhotoDecodePolicy.cacheMaxPixel(width:440,height:960,scale:3,efficient:false),3200,"photo cache rounds upward, never below target")
+        assertEqual(PhotoDecodePolicy.cacheMaxPixel(width:441,height:961,scale:3,efficient:false),3200,"small window resize reuses decoded pixel band")
+        assertEqual(PhotoDecodePolicy.cacheMaxPixel(width:440,height:960,scale:3,efficient:true),2200,"efficient ceiling unchanged")
+        assertEqual(PhotoDecodePolicy.cacheMaxPixel(width:1800,height:1200,scale:3,efficient:false),4096,"normal ceiling unchanged")
+        for width in stride(from:320.0,through:1600.0,by:13.0) {
+            for efficient in [false,true] {
+                let requested=PhotoDecodePolicy.maxPixel(width:width,height:740,scale:2,efficient:efficient)
+                let bucket=PhotoDecodePolicy.cacheMaxPixel(width:width,height:740,scale:2,efficient:efficient)
+                assertEqual(bucket>=requested && bucket-requested<128,true,"decode band preserves requested detail")
+            }
+        }
+        assertEqual(BackgroundRenderBudget.videoPosterRequired(bundledOpaque:true,frameFullyPresented:false),true,"poster retained while opaque video is loading or lost")
+        assertEqual(BackgroundRenderBudget.videoPosterRequired(bundledOpaque:true,frameFullyPresented:true),false,"covered bundled poster can be unmounted")
+        assertEqual(BackgroundRenderBudget.videoPosterRequired(bundledOpaque:false,frameFullyPresented:true),true,"imported video may be transparent")
         assertEqual(WindowlineLayoutPolicy.usesSideDock(width:852,height:393),true,"actual short landscape uses side dock")
         assertEqual(WindowlineLayoutPolicy.usesSideDock(width:393,height:852),false,"phone portrait preserves existing layout")
         assertEqual(WindowlineLayoutPolicy.usesSideDock(width:1366,height:1024),false,"wide tall iPad preserves layout")

@@ -38,7 +38,7 @@ struct DataToolsView: View {
                     importing = true
                 }.disabled(importingData)
                 if importingData { ProgressView("检查备份文件…") }
-                Text("JSON 备份包含学习任务、计时状态、专注历史和每日目标。导出不会暂停正在进行的计时，恢复后计时处于暂停状态。")
+                Text("JSON 备份包含学习任务、计时状态、专注历史和每日目标，不包含本次停靠书签。导出不会暂停正在进行的计时，恢复后计时处于暂停状态。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("学习记录") {
