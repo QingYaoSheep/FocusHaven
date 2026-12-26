@@ -2,9 +2,9 @@
   {
     "scene": "window",
     "file": "App/Resources/window-live-loop.mp4",
-    "bytes": 4298116,
-    "sha256": "32ffbdc16dd66b45902fb1b9f6325fe4f1d2942520e799c7478c8a0fda99d691",
-    "codec": "h264",
+    "bytes": 3359674,
+    "sha256": "8048bd7d1efcd3420f47b1d775cd7458f1d7fe64e2252fba005bbf9ec8150c55",
+    "codec": "hevc",
     "width": 1920,
     "height": 1080,
     "fps": 24,
@@ -21,21 +21,30 @@
       {
         "path": "Assets/SceneVideos/window/part00.bin",
         "bytes": 3145728,
-        "sha256": "2c29f5b385c19a1d0d4a3f8db84cdabd1371e14ce01bbe7a57004a6c717e6bd5"
+        "sha256": "126013d0b6f5a8ab32b8643d6398b23fd925152f36f142355b9383a42b4e5a19"
       },
       {
         "path": "Assets/SceneVideos/window/part01.bin",
-        "bytes": 1152388,
-        "sha256": "6239987bdef3e720b823d3413e457715bf2e0f6f9ff6166c6f7def52e87f4b38"
+        "bytes": 213946,
+        "sha256": "74b0433bf33f03649503720c2e366b53c5db794b19afaa4eae15871d81f398d3"
       }
-    ]
+    ],
+    "compression": {
+      "previous_codec": "h264",
+      "previous_bytes": 4298116,
+      "previous_sha256": "32ffbdc16dd66b45902fb1b9f6325fe4f1d2942520e799c7478c8a0fda99d691",
+      "full_native_ssim": 0.9663,
+      "full_native_luma_ssim": 0.954177,
+      "crf": 32,
+      "preset": "medium"
+    }
   },
   {
     "scene": "snow",
     "file": "App/Resources/snow-live-loop.mp4",
-    "bytes": 4743945,
-    "sha256": "6cd5b6d95a7d456484a2c2b10f73165d2335165ae3355d337f889216ec619c39",
-    "codec": "h264",
+    "bytes": 2171558,
+    "sha256": "8ae2a219f9471974e46ef50822298afdc62b57525c4fa48696b9cffa00ba74bb",
+    "codec": "hevc",
     "width": 1080,
     "height": 1920,
     "fps": 24,
@@ -51,22 +60,26 @@
     "parts": [
       {
         "path": "Assets/SceneVideos/snow/part00.bin",
-        "bytes": 3145728,
-        "sha256": "fcbcbd3424ce7ec934dabe7c70e907667410df345c14dc98864e4a6c61c36f2b"
-      },
-      {
-        "path": "Assets/SceneVideos/snow/part01.bin",
-        "bytes": 1598217,
-        "sha256": "4e56f6f7a884df84651f0e84b1b34d02c1ce18cd4799dcffe2b844c4b9644c81"
+        "bytes": 2171558,
+        "sha256": "8ae2a219f9471974e46ef50822298afdc62b57525c4fa48696b9cffa00ba74bb"
       }
-    ]
+    ],
+    "compression": {
+      "previous_codec": "h264",
+      "previous_bytes": 4743945,
+      "previous_sha256": "6cd5b6d95a7d456484a2c2b10f73165d2335165ae3355d337f889216ec619c39",
+      "full_native_ssim": 0.978816,
+      "full_native_luma_ssim": 0.970666,
+      "crf": 32,
+      "preset": "medium"
+    }
   },
   {
     "scene": "fireplace",
     "file": "App/Resources/fireplace-live-loop.mp4",
-    "bytes": 5129404,
-    "sha256": "3b2772db1bd162607799cfbd84c2b28a319a3a8d4d3b16bfda7a4bc7aa5264b0",
-    "codec": "h264",
+    "bytes": 2545025,
+    "sha256": "bff863fa313c4312e6c53d86e6f50070550e0642906bc6b4ca6d7ce28687039a",
+    "codec": "hevc",
     "width": 1920,
     "height": 1080,
     "fps": 24,
@@ -82,22 +95,26 @@
     "parts": [
       {
         "path": "Assets/SceneVideos/fireplace/part00.bin",
-        "bytes": 3145728,
-        "sha256": "f34365b7b2b968d57abba9a421aaf9bbf60edf1a5f4b0073072aaa8623187304"
-      },
-      {
-        "path": "Assets/SceneVideos/fireplace/part01.bin",
-        "bytes": 1983676,
-        "sha256": "d71059a2453d5ac3832253a81049f41ca0d687b796666077a947754c7db2cd95"
+        "bytes": 2545025,
+        "sha256": "bff863fa313c4312e6c53d86e6f50070550e0642906bc6b4ca6d7ce28687039a"
       }
-    ]
+    ],
+    "compression": {
+      "previous_codec": "h264",
+      "previous_bytes": 5129404,
+      "previous_sha256": "3b2772db1bd162607799cfbd84c2b28a319a3a8d4d3b16bfda7a4bc7aa5264b0",
+      "full_native_ssim": 0.979973,
+      "full_native_luma_ssim": 0.978567,
+      "crf": 32,
+      "preset": "medium"
+    }
   },
   {
     "scene": "ocean",
     "file": "App/Resources/ocean-live-loop.mp4",
-    "bytes": 5129397,
-    "sha256": "67e7d9c88e432d8ff79bcdd38d5a5abd0e7f3e90834b381bdfcb384d0097779b",
-    "codec": "h264",
+    "bytes": 788206,
+    "sha256": "620055827ebf545a92aae495e91f4c3b4788029c7378b69633545d535d7ccfbb",
+    "codec": "hevc",
     "width": 1920,
     "height": 1080,
     "fps": 24,
@@ -113,17 +130,21 @@
     "parts": [
       {
         "path": "Assets/SceneVideos/ocean/part00.bin",
-        "bytes": 3145728,
-        "sha256": "d24052d029a4257ff366937b94af2c6ccadbcb1c0e4566fface717586f9f9aae"
-      },
-      {
-        "path": "Assets/SceneVideos/ocean/part01.bin",
-        "bytes": 1983669,
-        "sha256": "f5fe3b70c3bdf2ce2b53bb9e9150b0e68670ae7b87c61f315909c739b2ac7019"
+        "bytes": 788206,
+        "sha256": "620055827ebf545a92aae495e91f4c3b4788029c7378b69633545d535d7ccfbb"
       }
     ],
     "motion_region": {
       "top_fraction": 0.66
+    },
+    "compression": {
+      "previous_codec": "h264",
+      "previous_bytes": 5129397,
+      "previous_sha256": "67e7d9c88e432d8ff79bcdd38d5a5abd0e7f3e90834b381bdfcb384d0097779b",
+      "full_native_ssim": 0.991643,
+      "full_native_luma_ssim": 0.988268,
+      "crf": 28,
+      "preset": "medium"
     }
   },
   {

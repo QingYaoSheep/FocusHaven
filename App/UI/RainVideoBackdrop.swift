@@ -114,6 +114,8 @@ struct RainVideoBackdrop: UIViewRepresentable {
                     #if DEBUG
                     if layer.isReadyForDisplay, url.lastPathComponent.hasSuffix("-hd-loop.mp4") {
                         Logger(subsystem:"com.focushaven.study",category:"HDSceneSmoke").notice("HD ready: \(url.lastPathComponent,privacy:.public)")
+                    } else if layer.isReadyForDisplay, url.lastPathComponent.hasSuffix("-live-loop.mp4") {
+                        Logger(subsystem:"com.focushaven.study",category:"StandardVideoSmoke").notice("Standard video ready: \(url.lastPathComponent,privacy:.public)")
                     }
                     #endif
                     CATransaction.begin()

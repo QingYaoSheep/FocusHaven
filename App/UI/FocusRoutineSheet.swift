@@ -19,16 +19,16 @@ struct FocusRoutineSheet:View {
             ScrollView {
                 VStack(alignment:.leading,spacing:18) {
                     VStack(alignment:.leading,spacing:7) {
-                        Text("开启专注").font(.largeTitle.weight(.semibold))
-                        Text("选择适合此刻的节奏，给自己一段不被打扰的时间。")
+                        Text("准备出发").font(.largeTitle.weight(.semibold))
+                        Text("为这一段旅途选个目标。你只需要一步一步向终点前进。")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
                         ForEach(FocusProgram.allCases) {program in programTile(program)}
                     }
                     VStack(alignment:.leading,spacing:10) {
-                        Text("本次专注意图").font(.headline)
-                        TextField("例如：只做眼前这一页",text:$intention,axis:.vertical)
+                        Text("目的地 · 本次目标").font(.headline)
+                        TextField("例如：完成数学练习册这一页",text:$intention,axis:.vertical)
                             .lineLimit(2...3).padding(12)
                             .background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:16))
                             .onChange(of:intention) {_,value in if value.count>80 {intention=String(value.prefix(80))}}
@@ -45,13 +45,13 @@ struct FocusRoutineSheet:View {
                         if selected.requiresConfirmation(store.session) {confirmRestart=true}
                         else {start()}
                     } label: {
-                        Label("开始 \(selected.minutes) 分钟专注",systemImage:"play.fill")
+                        Label("出发 · \(selected.minutes) 分钟",systemImage:"tram.fill")
                             .font(.headline).frame(maxWidth:.infinity).padding(.vertical,10)
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                         .disabled(store.session.isRunning)
                 }.padding(16)
             }.scrollDismissesKeyboard(.interactively)
-                .navigationTitle("专注仪式").navigationBarTitleDisplayMode(.inline)
+                .navigationTitle("规划旅途").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.cancellationAction) {Button("取消") {dismiss()}}}
         }.presentationDetents([.large])
             .confirmationDialog("替换已暂停的计时？",isPresented:$confirmRestart,titleVisibility:.visible) {

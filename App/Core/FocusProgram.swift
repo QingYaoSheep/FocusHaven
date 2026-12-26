@@ -50,9 +50,47 @@ enum FocusProgram:String,CaseIterable,Identifiable,Codable {
     }
 }
 
+/// Read-only projection: the trip is the existing timer, not a second clock.
+struct FocusJourney: Equatable {
+    enum Stage: String, Equatable {
+        case ready = "准备出发"
+        case traveling = "正在途中"
+        case paused = "旅途暂停"
+        case arrived = "已抵达"
+        case stopover = "中途停靠"
+        case free = "自由旅程"
+    }
+    let stage: Stage
+    let destination: String
+    let progress: Double?
+    let remainingSeconds: Int?
+    init(session: FocusSession, intention: String?, taskTitle: String?, at now: Date) {
+        let goal = [intention,taskTitle].compactMap { $0.flatMap(FocusProgram.cleanedIntention) }.first
+        if session.mode == .stopwatch {
+            stage = session.isRunning || session.elapsedAt(now) == 0 ? .free : .paused
+            destination = goal ?? "随心专注"
+            progress = nil
+            remainingSeconds = nil
+        } else {
+            progress = session.progress(at:now)
+            remainingSeconds = session.displaySeconds(at:now)
+            if session.mode == .pomodoro && session.phase != .focus {
+                stage = .stopover
+                destination = "下一段专注"
+            } else {
+                destination = goal ?? "完成本段专注"
+                if session.finishedCountdown { stage = .arrived }
+                else if session.isRunning { stage = .traveling }
+                else if session.elapsedAt(now) > 0 { stage = .paused }
+                else { stage = .ready }
+            }
+        }
+    }
+}
+
 enum ImmersiveDialStyle:String,CaseIterable,Identifiable {
-    case orbit,line,minimal
+    case journey,orbit,line,minimal
     var id:Self {self}
-    var title:String {switch self {case .orbit:"流光光环";case .line:"经典进度";case .minimal:"纯净数字"}}
-    var symbol:String {switch self {case .orbit:"circle.dotted";case .line:"line.horizontal.3";case .minimal:"number"}}
+    var title:String {switch self {case .journey:"专注旅途";case .orbit:"流光光环";case .line:"经典进度";case .minimal:"纯净数字"}}
+    var symbol:String {switch self {case .journey:"tram.fill";case .orbit:"circle.dotted";case .line:"line.horizontal.3";case .minimal:"number"}}
 }

@@ -16,7 +16,8 @@ def required_batch_shots():
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
-            "batch-completion-final",
+            "batch-completion-final", "quiet-focus", "quiet-sleep",
+            "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
         )
     }
     for scene in ("window", "creek", "rain"):
@@ -27,6 +28,24 @@ def required_batch_shots():
     return required
 
 
+def verify_capture(path: Path):
+    with Image.open(path) as source:
+        im = source.convert("RGB")
+    if min(im.size) <= 500:
+        raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
+    if path.stem.endswith("wind-down-curtain"):
+        if max(ImageStat.Stat(im).mean) >= 18:
+            raise ValueError(f"{path.name}: expected intentionally dark completion curtain")
+    else:
+        # Status bar icons and the home indicator alone can make a white
+        # launch screen look nonuniform. Evaluate actual content, not chrome.
+        w, h = im.size
+        content = im.crop((int(w*.05), int(h*.10), int(w*.95), int(h*.90)))
+        if max(ImageStat.Stat(content).stddev) <= 8:
+            raise ValueError(f"{path.name}: blank or low-information app content")
+    print(f"{path.name}: {im.size}, screenshot verified")
+
+
 def verify(directory: Path, *, batch=False):
     captures = {p.name: p for p in directory.glob("FocusHaven-*.png")}
     if not captures:
@@ -35,18 +54,8 @@ def verify(directory: Path, *, batch=False):
         missing = required_batch_shots() - captures.keys()
         if missing:
             raise ValueError("Missing required batch screenshots: " + ", ".join(sorted(missing)))
-    for name, path in sorted(captures.items()):
-        with Image.open(path) as source:
-            im = source.convert("RGB")
-        if min(im.size) <= 500:
-            raise ValueError(f"{name}: unexpectedly small screenshot {im.size}")
-        stats = ImageStat.Stat(im)
-        if path.stem.endswith("wind-down-curtain"):
-            if max(stats.mean) >= 18:
-                raise ValueError(f"{name}: expected intentionally dark completion curtain")
-        elif max(stats.stddev) <= 8:
-            raise ValueError(f"{name}: blank or low-information capture")
-        print(f"{name}: {im.size}, screenshot verified")
+    for _, path in sorted(captures.items()):
+        verify_capture(path)
     if batch:
         # Two actual frames must differ, not merely be two filenames. A tiny
         # difference is not asserted to prove good motion; inspect previews too.
@@ -62,8 +71,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--batch", action="store_true")
+    parser.add_argument("--single", action="store_true", help="Verify one screenshot during capture")
     args = parser.parse_args()
     try:
-        verify(args.directory, batch=args.batch)
+        if args.single:
+            verify_capture(args.directory)
+        else:
+            verify(args.directory, batch=args.batch)
     except (ValueError, OSError) as error:
         parser.exit(1, f"Simulator screenshot verification failed: {error}\n")

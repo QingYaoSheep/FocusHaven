@@ -2,12 +2,13 @@ import SwiftUI
 import UIKit
 
 /// Small, verified photographic stills. Loading previews never starts a video decoder.
-@MainActor private enum SceneThumbnailCache {
+@MainActor enum SceneThumbnailCache {
     private static let cache: NSCache<NSString,UIImage> = {
         let c=NSCache<NSString,UIImage>()
         c.countLimit=9; c.totalCostLimit=5*1024*1024
         return c
     }()
+    static func purge() { cache.removeAllObjects() }
     static func image(_ scene: AmbientScene,highDefinition:Bool) -> UIImage? {
         let name=highDefinition ? "preview-hd-\(scene.rawValue)":"preview-\(scene.rawValue)"
         let key=name as NSString
@@ -89,6 +90,7 @@ struct SceneGalleryPicker: View {
     let hasLocal: Bool
     let hasBilibili: Bool
     let motion: Bool
+    @Binding var quiet: Bool
     let select: (AmbientScene)->Void
     let offlineRain: ()->Void
     let highQualityRain: ()->Void
@@ -101,6 +103,23 @@ struct SceneGalleryPicker: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
+                    Toggle(isOn:$quiet) {
+                        Label("静听模式",systemImage:"headphones")
+                            .font(.headline)
+                    }.tint(selected.accent)
+                    Text("仅保留时间、目标和环境音；停止所有场景画面渲染，不改变选中的场景或声音。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if quiet {
+                        ForEach(AmbientScene.allCases) { scene in
+                            Button {select(scene)} label: {
+                                HStack {
+                                    Label(scene.title,systemImage:scene.symbol)
+                                    Spacer()
+                                    if selected == scene {Image(systemName:"checkmark").foregroundStyle(selected.accent)}
+                                }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
+                            }.buttonStyle(.glass)
+                        }
+                    } else {
                     HStack {
                         Text("实拍场景 · 离线循环").font(.caption).foregroundStyle(.secondary)
                         Spacer()
@@ -147,6 +166,7 @@ struct SceneGalleryPicker: View {
                         }
                         Text(online ? "当前使用B站官方播放器。计时与助眠截止不变。" : "切换背景保留当前专注计时和助眠截止。")
                             .font(.caption2).foregroundStyle(.secondary)
+                    }
                     }
                 }.padding(16)
             }.scrollIndicators(.hidden)

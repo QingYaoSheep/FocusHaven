@@ -61,6 +61,10 @@ batch_capture() {
     cat "$OUT/$family-$name.log"
     if ! grep -F "$expected" "$OUT/$family-$name.log"; then failures=$((failures+1)); fi
     if [[ "$category" == MixerSmoke ]] && ! grep -F "both layers playing" "$OUT/$family-$name.log"; then failures=$((failures+1)); fi
+    if [[ "$category" == QuietWindowSmoke ]]; then
+      if [[ "$name" == quiet-focus ]]; then stage=focus; else stage=sleep; fi
+      if ! grep -F "$stage scene render tree replaced by black window" "$OUT/$family-$name.log"; then failures=$((failures+1)); fi
+    fi
   fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
 }
@@ -127,7 +131,20 @@ while IFS=$'\t' read -r family device state model; do
       xcrun simctl io "$device" screenshot --display="$display" "$file" || true
     fi
   fi
-  if [[ ! -s "$file" ]]; then failures=$((failures+1)); else
+  # A status-bar-only launch screen is not valid proof of the UI. Allow
+  # a bounded warm-up/re-capture before failing the test, never reuse an old image.
+  for attempt in 1 2 3; do
+    if [[ -s "$file" ]] && python3 Scripts/verify_simulator_shots.py "$file" --single; then break; fi
+    echo "Initial UI not ready; retry $attempt"
+    sleep 4
+    rm -f "$file"
+    if [[ -n "${display:-}" ]]; then
+      xcrun simctl io "$device" screenshot --display="$display" "$file" || true
+    else
+      xcrun simctl io "$device" screenshot "$file" || true
+    fi
+  done
+  if [[ ! -s "$file" ]] || ! python3 Scripts/verify_simulator_shots.py "$file" --single; then failures=$((failures+1)); else
     # A host PID from simctl launch should still refer to this app after capture.
     if [[ "$pid" =~ ^[0-9]+$ ]] && ps -p "$pid" -o comm= | grep -F FocusHaven; then
       echo "Verified running $BUNDLE on $model"
@@ -303,7 +320,13 @@ while IFS=$'\t' read -r family device state model; do
         fi
         xcrun simctl terminate "$device" "$BUNDLE" || true
       else failures=$((failures+1)); fi
-      batch_capture focus-routine-running 8 FocusRoutineSmoke "deep focus routine started" --preview-focus-routine-run
+      batch_capture focus-routine-running 8 FocusRoutineSmoke "deep focus routine started; journey goal verified" --preview-focus-routine-run
+      # Actual AVPlayer readiness for every newly encoded standard HEVC scene.
+      for scene in window snow ocean fireplace; do
+        batch_capture "standard-$scene" 8 StandardVideoSmoke "Standard video ready: $scene-live-loop.mp4" --preview-immersive -scene.v1 "$scene" -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES -focus.quietWindow NO
+      done
+      batch_capture quiet-focus 7 QuietWindowSmoke "focus quiet window preserves timer, audio and selection" --preview-quiet-focus
+      batch_capture quiet-sleep 7 QuietWindowSmoke "sleep quiet window preserves timer, audio and selection" --preview-quiet-sleep
     fi
   fi
   if [[ "$state" != Booted ]]; then xcrun simctl shutdown "$device" || true; fi

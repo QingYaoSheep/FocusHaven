@@ -41,3 +41,5 @@ CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
 Adapted: native 3840x2160, trimmed, 24 fps, color grade, loop dissolve, silent H.264; adaptation and stills licensed CC BY-SA 4.0.
 
 Version 0.36: the two native 4K Wikimedia loops were recompressed to silent HEVC (hvc1), preserving dimensions, frame rate and duration. The same CC BY-SA 4.0 terms apply. All other footage and poster image commitments remain unchanged.
+
+Version 0.40: the standard window rain, snow night, fireplace and ocean loops were recompressed to silent HEVC (hvc1) with original dimensions, frame rate, duration and source credits preserved. These are lossy space-saving derivatives integrated into this focus app, not supplied as standalone stock media. The standard rainforest and creek footage, both previously optimized 4K loops, and all posters are unchanged.

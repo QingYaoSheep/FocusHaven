@@ -49,6 +49,12 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wind-down-dismissed"):
             self.validate(batch=True)
 
+    def test_missing_quiet_modes_fails(self):
+        self.batch()
+        (self.directory / "FocusHaven-iPhone-quiet-sleep.png").unlink()
+        with self.assertRaisesRegex(ValueError, "quiet-sleep"):
+            self.validate(batch=True)
+
     def test_identical_hd_frames_fail(self):
         self.batch()
         first = self.directory / "FocusHaven-iPhone-HD-window.png"
@@ -58,6 +64,13 @@ class ScreenshotGateTests(unittest.TestCase):
 
     def test_blank_non_curtain_fails(self):
         self.fixture("FocusHaven-iPhone.png")
+        with self.assertRaisesRegex(ValueError, "blank"):
+            self.validate()
+
+    def test_status_bar_only_is_not_app_content(self):
+        image = Image.new("RGB", (600, 800), (255, 255, 255))
+        ImageDraw.Draw(image).rectangle((30, 15, 170, 32), fill=(0, 0, 0))
+        image.save(self.directory / "FocusHaven-iPhone.png")
         with self.assertRaisesRegex(ValueError, "blank"):
             self.validate()
 

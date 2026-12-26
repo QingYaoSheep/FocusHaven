@@ -18,8 +18,9 @@ struct ImmersiveView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @AppStorage("appearance.immersiveDial") private var dialStyleKey=ImmersiveDialStyle.orbit.rawValue
-    private var dialStyle:ImmersiveDialStyle {ImmersiveDialStyle(rawValue:dialStyleKey) ?? .orbit}
+    @AppStorage("focus.quietWindow") private var quiet=false
+    @AppStorage("appearance.immersiveDial") private var dialStyleKey=ImmersiveDialStyle.journey.rawValue
+    private var dialStyle:ImmersiveDialStyle {ImmersiveDialStyle(rawValue:dialStyleKey) ?? .journey}
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @AppStorage("rain.bundledVideo") private var bundledVideo=true
@@ -32,7 +33,7 @@ struct ImmersiveView: View {
     #if DEBUG
     @State private var showcaseStarted=false
     #endif
-    private var elaborateMotion:Bool { MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
+    private var elaborateMotion:Bool { !quiet && MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     @State private var showChrome = true
     @State private var showSceneGallery=false
     @AppStorage("appearance.immersivePlan") private var widePlanVisible=true
@@ -43,7 +44,7 @@ struct ImmersiveView: View {
     #endif
 
     private var online: BilibiliVideoReference? {
-        guard useBilibili, scene == .rain else { return nil }
+        guard BackgroundRenderBudget.sceneLayersAllowed(quiet:quiet),useBilibili, scene == .rain else { return nil }
         return BilibiliVideoReference(bilibiliURL)
     }
 
@@ -54,7 +55,7 @@ struct ImmersiveView: View {
             let wide=size.width>=700
             let panelWidth=min(320,max(230,size.width*0.29))
             ZStack {
-                SceneBackdrop(scene: scene)
+                SceneBackdrop(scene: scene,quiet:quiet)
                 VStack(spacing:landscape ? 7:13) {
                     header(wide:wide).modifier(PanelReveal(visible:revealed,order:0,elaborate:elaborateMotion))
                     if wide && showChrome && widePlanVisible {
@@ -93,7 +94,7 @@ struct ImmersiveView: View {
                         }.frame(maxHeight:.infinity)
                     }
                     if showChrome {
-                        NowPlayingBar(immersive:true)
+                        NowPlayingBar(immersive:true,quiet:quiet)
                             .frame(maxWidth:landscape ? 580:500)
                             .transition(elaborateMotion ? .opacity.combined(with:.offset(y:10)) : .identity)
                     }
@@ -218,8 +219,8 @@ struct ImmersiveView: View {
         }
     }
     private var sceneTitle: some View {
-        Label(online == nil ? scene.title : "B 站雨声",
-              systemImage: online == nil ? scene.symbol:"play.rectangle")
+        Label(quiet ? "静听模式":(online == nil ? scene.title : "B 站雨声"),
+              systemImage: quiet ? "headphones":(online == nil ? scene.symbol:"play.rectangle"))
             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1)
     }
     private var scenePicker: some View {
@@ -236,7 +237,7 @@ struct ImmersiveView: View {
             .popover(isPresented:$showSceneGallery,arrowEdge:.top) {
                 SceneGalleryPicker(selected:scene,online:online != nil,
                     hasLocal:RainVideoStorage.url(for:rainVideoFilename) != nil,
-                    hasBilibili:BilibiliVideoReference(bilibiliURL) != nil,motion:elaborateMotion,
+                    hasBilibili:BilibiliVideoReference(bilibiliURL) != nil,motion:elaborateMotion,quiet:$quiet,
                     select:selectScene,
                     offlineRain:{photoScenes=true;bundledVideo=true;useBilibili=false;useRainVideo=false;selectScene(.rain)},
                     highQualityRain:{hdScenes=true;photoScenes=true;bundledVideo=false;useBilibili=false;useRainVideo=false;selectScene(.rain)},
@@ -347,22 +348,25 @@ struct ImmersiveView: View {
     }
 
     private func timerFace(maxFont:CGFloat) -> some View {
-        TimelineView(.animation(minimumInterval:elaborateMotion ? 1.0/30.0 : 0.20,paused:!store.session.isRunning || scenePhase != .active)) { timeline in
+        let style=quiet ? ImmersiveDialStyle.journey:dialStyle
+        return TimelineView(.animation(minimumInterval:quiet ? 1:(style == .journey ? 0.5:(elaborateMotion ? 1.0/30.0 : 0.20)),paused:!store.session.isRunning || scenePhase != .active)) { timeline in
             let seconds=store.session.displaySeconds(at:timeline.date)
-            let orbit=showChrome && dialStyle == .orbit
+            let orbit=showChrome && !quiet && style == .orbit
+            let journey=FocusJourney(session:store.session,intention:store.focusIntention,
+                                     taskTitle:store.selectedTask?.title,at:timeline.date)
             let diameter=min(verticalSizeClass == .compact ? 175:345,max(134,maxFont*2.84))
             let dialProgress=store.session.mode == .stopwatch
                 ? store.session.elapsedAt(timeline.date).truncatingRemainder(dividingBy:60)/60
                 : store.session.progress(at:timeline.date)
             VStack(spacing:9) {
-                if let intention=store.focusIntention,showChrome {
+                if let intention=store.focusIntention,showChrome,style != .journey {
                     Label(intention,systemImage:"sparkles").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
                         .lineLimit(1)
-                } else if let task=store.selectedTask, showChrome {
+                } else if let task=store.selectedTask, showChrome,style != .journey {
                     Label(task.title, systemImage:"scope").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
                         .lineLimit(1)
                 }
-                Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻":store.session.phase.title):store.session.mode.title)
+                Text(style == .journey ? "静 屿 旅 途" : (store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻":store.session.phase.title):store.session.mode.title))
                     .font(.system(.headline,design:.rounded).weight(.semibold)).tracking(2.6).foregroundStyle(.white)
                     .shadow(color:.black.opacity(0.8),radius:4)
                 Text(format(seconds))
@@ -371,7 +375,11 @@ struct ImmersiveView: View {
                     .contentTransition(.numericText())
                     .animation(elaborateMotion ? .easeOut(duration:0.20):nil,value:seconds)
                     .shadow(color:.black.opacity(0.4),radius:12)
-                if store.session.mode != .stopwatch && dialStyle == .line {
+                if style == .journey {
+                    JourneyRoute(journey:journey,accent:scene.accent,compact:verticalSizeClass == .compact)
+                        .padding(.horizontal,12)
+                }
+                if store.session.mode != .stopwatch && style == .line {
                     Capsule().fill(.white.opacity(0.13))
                         .overlay(alignment:.leading) {
                             GeometryReader { bar in
@@ -382,7 +390,7 @@ struct ImmersiveView: View {
                         }.frame(maxWidth:260).frame(height:elaborateMotion ? 5:4)
                         .accessibilityHidden(true)
                 }
-                if showChrome {
+                if showChrome,style != .journey {
                     Text(store.completionMessage ?? (store.session.isRunning ? "保持平静，慢慢向前":"准备好时再开始"))
                         .font(.caption).foregroundStyle(.white.opacity(0.74)).lineLimit(2)
                 }
@@ -395,7 +403,7 @@ struct ImmersiveView: View {
                             FocusDial(progress:dialProgress,accent:scene.accent,active:store.session.isRunning,elaborate:elaborateMotion)
                                 .frame(width:diameter,height:diameter)
                         }
-                        if elaborateMotion && store.session.isRunning {
+                        if elaborateMotion && store.session.isRunning && style != .journey {
                             // Static active-state glow; only time/progress moves repeatedly.
                             RadialGradient(colors:[scene.accent.opacity(0.11),.clear],center:.center,startRadius:0,endRadius:max(150,maxFont*1.38))
                         }

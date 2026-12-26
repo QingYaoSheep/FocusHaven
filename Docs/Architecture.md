@@ -1,4 +1,4 @@
-# FocusHaven — workspace architecture (0.37)
+# FocusHaven — workspace architecture (0.40)
 
 The product has two primary experiences: **focus** and **sleep**. Homework is a supporting checklist, not a separate productivity product.
 
@@ -45,3 +45,11 @@ The batch screenshot gate requires every expected iPhone and iPad capture, activ
 Resource pressure is centralized through BackgroundRenderBudget for offline/imported and Bilibili video lifecycles. The UI keeps the chosen scene, audio and timer independent, deallocates decoder/web view when suspended, and uses reduced/static photography as appropriate.
 
 DeadlineWakePolicy defines a single pure wake-delay policy for the focus and sleep modules. Visual timelines do not drive domain-state reconciliation: a stopwatch needs no deadline worker, a running countdown caps sleep at 60 seconds, and a steady sleep session caps sleep at 30 seconds until the fade window. Immediate clock-change reconciliation and task cancellation invalidate stale workers. Task edits and manual reorder publish one array mutation instead of several persistence writes.
+
+FocusJourney is a read-only projection of FocusSession and the optional local intention/selected task. There is no separate trip clock, map, location permission or fabricated distance. The same JourneyRoute renders the goal and actual progress on the dashboard and immersive screen, preserving timer transitions, audio and statistics. A stopwatch has no endpoint, a paused timer does not advance, and Pomodoro rest is a stopover.
+
+The v0.37 integrated smoke hit its 12-minute limit just as iPad started; the iPhone and release tests passed, but the full two-device gate did not complete. v0.38 gives the combined suite a 28-minute step budget with a 45-minute job cap, removes continue-on-error, and still uploads partial diagnostic previews on failure. The next batch must finish both device families, validate screenshots and report the true outcome.
+
+Quiet-window preferences belong to their separate focus/sleep presentation modes. BackgroundRenderBudget.sceneLayersAllowed gates the actual visual tree and online player, and SceneBackdrop renders only black, cancels transitions and purges photo caches. No preference changes timer, audio playback intent, chosen scene or stored quality. In quiet mode the route and sleep time update at one second; visual photo/video decoding and the animated breathing layer are not instantiated. Music metadata remains, but its periodic mini-bar progress is removed.
+
+The screenshot gate excludes the status bar and home indicator when checking nonblank app content; v0.37 actually produced one white launch screen despite a nonuniform status bar. A bounded initial capture retry allows genuine rendering, and failure remains explicit. New standard HEVC paths must produce real AVPlayerLayer readiness logs and corresponding screenshots, not just a parsed file.

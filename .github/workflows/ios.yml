@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,8 +41,8 @@ jobs:
       - name: iOS 27 simulator smoke and real screenshots
         if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[preview]') }}
         id: simulator
-        continue-on-error: true
-        timeout-minutes: 12
+        # A combined two-device suite must not silently turn a timeout into success.
+        timeout-minutes: 28
         env:
           FOCUSHAVEN_BATCH_SMOKE: ${{ contains(github.event.head_commit.message, '[batch-smoke]') }}
           FOCUSHAVEN_COMPLETION_SMOKE: ${{ contains(github.event.head_commit.message, '[completion]') }}
@@ -67,4 +67,6 @@ jobs:
         with:
           name: FocusHaven-simulator-previews
           path: build/simulator-shots/
+          # PNG and MP4 are already compressed; avoid additional runner CPU.
+          compression-level: 0
           if-no-files-found: warn

@@ -10,6 +10,7 @@ struct SleepStudioView:View {
     let scene:AmbientScene
     let elaborate:Bool
     let compact:Bool
+    let quiet:Bool
     let onPresets:()->Void
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
@@ -28,7 +29,7 @@ struct SleepStudioView:View {
                 }.buttonStyle(.glass).tint(scene.accent)
             }
             SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
-                           breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,diameter:compact ? 206:250)
+                           breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,quiet:quiet,diameter:compact ? 206:250)
                 .frame(maxWidth:.infinity)
             SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate)
             HStack(alignment:.center) {
@@ -50,13 +51,16 @@ struct SleepClockFace:View {
     let scene:AmbientScene
     let breathing:Bool
     let elaborate:Bool
+    var quiet=false
     let diameter:CGFloat
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimLead") private var lead=10
     var body:some View {
         ZStack {
-            RestOrbit(accent:scene.accent,enabled:breathing,elaborate:elaborate)
-                .frame(width:diameter,height:diameter)
+            if !quiet {
+                RestOrbit(accent:scene.accent,enabled:breathing,elaborate:elaborate)
+                    .frame(width:diameter,height:diameter)
+            }
             if sound.sleepTimer.isActive {
                 TimelineView(.periodic(from:.now,by:1)) {time in
                     face(seconds:sound.sleepTimer.remaining(at:time.date),
@@ -71,6 +75,7 @@ struct SleepClockFace:View {
     }
     private func face(seconds:Double,remaining:Double)->some View {
         ZStack {
+            if !quiet {
             Circle().stroke(.white.opacity(0.09),lineWidth:1.5)
             Circle().trim(from:0,to:remaining).stroke(
                 AngularGradient(colors:[scene.accent.opacity(0.22),scene.accent.opacity(0.85),.white.opacity(0.72)],
@@ -78,6 +83,7 @@ struct SleepClockFace:View {
                 style:StrokeStyle(lineWidth:3,lineCap:.round))
                 .rotationEffect(.degrees(-90))
                 .animation(elaborate ? .easeInOut(duration:0.26):nil,value:remaining)
+            }
             VStack(spacing:7) {
                 Image(systemName:"moon.stars.fill").font(.system(size:25,weight:.light))
                     .foregroundStyle(scene.accent)
@@ -87,7 +93,7 @@ struct SleepClockFace:View {
                     .contentTransition(.numericText())
                     .animation(elaborate ? .easeOut(duration:0.22):nil,value:Int(seconds.rounded(.up)))
                 Text(sound.isAwaitingResume ? "等待声音恢复":
-                     (sound.sleepTimer.isActive ? (autoDim && seconds<=Double(lead*60) ? "背景渐暗中":"至环境音停止"):
+                     (sound.sleepTimer.isActive ? (quiet ? "静听中 · 至环境音停止":(autoDim && seconds<=Double(lead*60) ? "背景渐暗中":"至环境音停止")):
                       (sound.sleepCompletedAt != nil ? "助眠已结束":"准备好时开始")))
                     .font(.caption).foregroundStyle(.secondary)
             }.padding(18)
@@ -222,6 +228,7 @@ struct SleepImmersiveView:View {
     @AppStorage("sleep.breathing") private var breathing=false
     @AppStorage("appearance.sleepDim") private var dim=0.24
     @AppStorage("sleep.blankOnComplete") private var blankOnComplete=false
+    @AppStorage("sleep.quietWindow") private var quiet=false
     private var curtainVisible:Bool {
         SleepWindDownPolicy.curtainVisible(enabled:blankOnComplete,completedAt:sound.sleepCompletedAt,dismissedAt:sound.dismissedSleepCurtainAt)
     }
@@ -233,12 +240,12 @@ struct SleepImmersiveView:View {
     @State private var windDownPreview=false
     #endif
     private var scene:AmbientScene {AmbientScene(rawValue:sceneKey) ?? .rain}
-    private var elaborate:Bool {MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower)}
+    private var elaborate:Bool {!quiet && MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower)}
     var body:some View {
         GeometryReader {g in
             ZStack {
-                SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil)
-                SleepDimmingLayer(sound:sound)
+                SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet)
+                if !quiet { SleepDimmingLayer(sound:sound) }
                 VStack(spacing:12) {
                     HStack {
                         Button {dismiss()} label: {Image(systemName:"arrow.down.right.and.arrow.up.left").frame(width:44,height:44)}
@@ -246,10 +253,11 @@ struct SleepImmersiveView:View {
                         Spacer()
                         if chrome {
                             Menu {
+                                Button(quiet ? "恢复动态背景":"开启静听模式",systemImage:"headphones") {quiet.toggle()}
                                 ForEach(AmbientScene.allCases) {item in
                                     Button(item.title,systemImage:item.symbol) {sceneKey=item.rawValue;sound.changeScene(item)}
                                 }
-                            } label: {Label(scene.title,systemImage:scene.symbol).font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)}
+                            } label: {Label(quiet ? "静听模式":scene.title,systemImage:quiet ? "headphones":scene.symbol).font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)}
                         }
                         Spacer()
                         Button {
@@ -259,7 +267,7 @@ struct SleepImmersiveView:View {
                     }
                     Spacer(minLength:4)
                     SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,breathing:breathing && sound.sleepCompletedAt == nil,
-                                   elaborate:elaborate,diameter:min(304,g.size.width*0.75,g.size.height*0.47))
+                                   elaborate:elaborate,quiet:quiet,diameter:min(304,g.size.width*0.75,g.size.height*0.47))
                     Spacer(minLength:4)
                     if chrome {
                         ViewThatFits(in:.vertical) {
@@ -269,7 +277,7 @@ struct SleepImmersiveView:View {
                         }.frame(maxWidth:430)
                             .padding(12).modifier(Panel())
                             .transition(elaborate ? .opacity.combined(with:.offset(y:14)):.identity)
-                        NowPlayingBar(immersive:true).frame(maxWidth:500)
+                        NowPlayingBar(immersive:true,quiet:quiet).frame(maxWidth:500)
                     }
                 }.padding(.horizontal,18).padding(.vertical,12)
             }

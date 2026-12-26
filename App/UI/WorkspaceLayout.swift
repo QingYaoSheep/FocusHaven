@@ -74,3 +74,20 @@ struct WorkspaceSwitcher:View {
         }
     }
 }
+
+
+/// Same opt-in control on both workspaces. This changes presentation only,
+/// never begins playback, alters sound volume, or resets a deadline.
+struct QuietWindowButton:View {
+    @Binding var enabled:Bool
+    let accent:Color
+    var body:some View {
+        Button { enabled.toggle() } label: {
+            Image(systemName:enabled ? "headphones":"headphones.circle")
+                .font(.headline).frame(width:42,height:42)
+                .foregroundStyle(enabled ? accent:.white)
+        }.buttonStyle(.glass)
+            .accessibilityLabel(enabled ? "退出静听模式":"开启静听模式")
+            .accessibilityValue(enabled ? "已开启":"已关闭")
+    }
+}

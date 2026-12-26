@@ -1,11 +1,15 @@
 import SwiftUI
 import UIKit
+#if DEBUG
+import OSLog
+#endif
 
 /// Offline cinematic scenes, original dynamic-weather fallback and user-authorized video.
 /// Respect system Reduce Motion, app visibility and energy-saving preferences.
 struct SceneBackdrop: View {
     var scene: AmbientScene
     var animate = true
+    var quiet = false
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
@@ -35,7 +39,18 @@ struct SceneBackdrop: View {
 
     var body: some View {
         Group {
-            if scene == .rain {
+            if !BackgroundRenderBudget.sceneLayersAllowed(quiet:quiet) {
+                Color.black.ignoresSafeArea().onAppear {
+                    #if DEBUG
+                    let log=Logger(subsystem:"com.focushaven.study",category:"QuietWindowSmoke")
+                    if ProcessInfo.processInfo.arguments.contains("--preview-quiet-focus") {
+                        log.notice("focus scene render tree replaced by black window")
+                    } else if ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep") {
+                        log.notice("sleep scene render tree replaced by black window")
+                    }
+                    #endif
+                }
+            } else if scene == .rain {
                 if useRainVideo, let url = RainVideoStorage.url(for: rainVideoFilename) {
                     // Imported video also relinquishes its decoder when inactive,
                     // in economy mode, or under thermal pressure.
@@ -64,9 +79,12 @@ struct SceneBackdrop: View {
         // A single AV decoder remains active. The brief outgoing layer is a
         // cached matching photographic frame, not a second video player.
         .transaction { $0.animation = nil }
-        .overlay { sceneTransitionLayer }
+        .overlay { if !quiet { sceneTransitionLayer } }
         .overlay { Color.black.opacity(min(max(sceneDim,0),0.4)).ignoresSafeArea().allowsHitTesting(false) }
         .onChange(of: scene) { oldScene, _ in beginTransition(from: oldScene) }
+        .onChange(of: quiet,initial:true) { _, enabled in
+            if enabled { clearTransition(); PhotoBackplateCache.purge(); SceneThumbnailCache.purge() }
+        }
         .onChange(of: scenePhase) { _, phase in if phase != .active { clearTransition() } }
         .onChange(of: reduceMotion) { _, reduced in if reduced { clearTransition() } }
         .onChange(of: economy) { _, enabled in
@@ -127,7 +145,7 @@ struct SceneBackdrop: View {
     }
     private func beginTransition(from old: AmbientScene) {
         transitionTask?.cancel()
-        guard animate, scenePhase == .active,!thermalPressure,
+        guard !quiet,animate, scenePhase == .active,!thermalPressure,
               MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower) else {
             clearTransition(); return
         }

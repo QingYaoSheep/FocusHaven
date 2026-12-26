@@ -170,3 +170,57 @@ struct CompletionHalo: View {
             }
     }
 }
+
+
+/// One quiet line and an actual time-driven waypoint. No map, location or
+/// autonomous moving animation; a paused session stays at exactly the same spot.
+struct JourneyRoute: View {
+    let journey: FocusJourney
+    let accent: Color
+    var compact = false
+    var body: some View {
+        VStack(spacing:compact ? 7:10) {
+            HStack(alignment:.firstTextBaseline,spacing:8) {
+                Text(journey.stage.rawValue)
+                    .font(.caption.weight(.medium)).foregroundStyle(accent)
+                Spacer(minLength:8)
+                Text(journey.destination).font(.subheadline.weight(.medium))
+                    .lineLimit(1).foregroundStyle(.white.opacity(0.94))
+            }
+            if let progress=journey.progress {
+                GeometryReader { geometry in
+                    let width=max(0,geometry.size.width-20)
+                    let x=10+width*CGFloat(progress)
+                    ZStack(alignment:.leading) {
+                        Capsule().fill(.white.opacity(0.20))
+                            .frame(width:width,height:2).offset(x:10)
+                        Capsule().fill(accent.opacity(0.9))
+                            .frame(width:width*CGFloat(progress),height:2).offset(x:10)
+                        ForEach([0.0,0.5,1.0],id:\.self) { stop in
+                            Circle().fill(progress >= stop ? accent:.white.opacity(0.3))
+                                .frame(width:stop == 1 ? 9:5,height:stop == 1 ? 9:5)
+                                .position(x:10+width*CGFloat(stop),y:geometry.size.height/2)
+                        }
+                        Image(systemName:journey.stage == .arrived ? "checkmark.circle.fill":"tram.fill")
+                            .font(.system(size:13,weight:.semibold))
+                            .foregroundStyle(journey.stage == .arrived ? accent:.black.opacity(0.84))
+                            .frame(width:22,height:22)
+                            .background(journey.stage == .arrived ? Color.black.opacity(0.5):accent,in:Circle())
+                            .position(x:min(max(x,11),max(11,geometry.size.width-11)),y:geometry.size.height/2)
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+                }.frame(height:24)
+                HStack {
+                    Text(journey.stage == .stopover ? "停靠":"出发")
+                    Spacer()
+                    Text(journey.stage == .arrived ? "完成":"终点").foregroundStyle(accent)
+                }.font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.63))
+            } else {
+                Text("不设终点，只专注此刻").font(.caption2).foregroundStyle(.white.opacity(0.66))
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }.frame(maxWidth:340)
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(journey.stage.rawValue+"，目的地："+journey.destination)
+            .accessibilityValue(journey.progress.map { "\(Int($0*100))%" } ?? "不设固定终点")
+    }
+}

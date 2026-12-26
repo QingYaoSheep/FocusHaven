@@ -479,6 +479,11 @@ enum PhotoDecodePolicy {
 /// Thermal and energy pressure are runtime conditions, never persisted
 /// as a change to the user's chosen scene or video quality.
 enum BackgroundRenderBudget {
+    /// An explicit quiet window removes all scene layers, not just video.
+    /// Visibility is an additional gate for online players on covered screens.
+    static func sceneLayersAllowed(quiet:Bool,visible:Bool = true)->Bool {
+        visible && !quiet
+    }
     static func videoAllowed(active:Bool,reduceMotion:Bool,economy:Bool,lowPower:Bool,thermalPressure:Bool)->Bool {
         active && !reduceMotion && !economy && !lowPower && !thermalPressure
     }

@@ -40,6 +40,7 @@ private struct MusicCover: View {
 
 struct NowPlayingBar: View {
     var immersive = false
+    var quiet = false
     @State private var authorization = MusicAuthorization.currentStatus
     @State private var queue = SystemMusicPlayer.shared.queue
     @State private var state = SystemMusicPlayer.shared.state
@@ -85,7 +86,7 @@ struct NowPlayingBar: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }.buttonStyle(.plain).disabled(authorization != .authorized)
-                    .animation(cinematicMotion && !reduceMotion && !economyMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled ? .easeOut(duration:0.22):nil,value:entry?.id)
+                    .animation(!quiet && cinematicMotion && !reduceMotion && !economyMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled ? .easeOut(duration:0.22):nil,value:entry?.id)
                     .accessibilityHint(authorization == .authorized ? "打开完整播放界面" : "")
                 if authorization == .authorized, entry != nil {
                     if !compact && !immersive {
@@ -117,7 +118,7 @@ struct NowPlayingBar: View {
                     }.buttonStyle(.glass)
                 }
             }
-            if !immersive, let entry, let duration = trackDuration(entry) {
+            if !immersive,!quiet, let entry, let duration = trackDuration(entry) {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
                         ProgressView(value: progress.fraction).tint(.white.opacity(0.80))

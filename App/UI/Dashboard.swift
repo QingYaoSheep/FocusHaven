@@ -23,6 +23,8 @@ struct Dashboard: View {
     @AppStorage("appearance.hdScenes") private var hdScenes = true
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     @AppStorage("appearance.economyRendering") private var economyMotion = false
+    @AppStorage("appearance.immersiveDial") private var focusDialKey=ImmersiveDialStyle.journey.rawValue
+    private var journeyDial:Bool { quietWindow || (ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey) == .journey }
     @State private var lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var dashboardRevealed = false
     @Namespace private var presetGlass
@@ -37,6 +39,14 @@ struct Dashboard: View {
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @AppStorage("workspace.mode") private var workspaceKey=FocusWorkspaceMode.focus.rawValue
+    @AppStorage("focus.quietWindow") private var focusQuiet=false
+    @AppStorage("sleep.quietWindow") private var sleepQuiet=false
+    private var quietWindow:Bool {workspace == .focus ? focusQuiet:sleepQuiet}
+    private var quietBinding:Binding<Bool> {
+        Binding(get:{quietWindow},set:{value in
+            if workspace == .focus {focusQuiet=value} else {sleepQuiet=value}
+        })
+    }
     private var workspace:FocusWorkspaceMode {FocusWorkspaceMode(rawValue:workspaceKey) ?? .focus}
     private var workspaceBinding:Binding<FocusWorkspaceMode> {
         Binding(get:{workspace},set:{workspaceKey=$0.rawValue})
@@ -53,6 +63,7 @@ struct Dashboard: View {
     @State private var didPreparePresetPreview = false
     @State private var didPrepareFocusRoutinePreview = false
     @State private var didPrepareFocusRoutineRun = false
+    @State private var didPrepareQuietPreview = false
     #endif
     @State private var pendingCustomMinutes: Int?
     @State private var pendingTimerConfiguration: PendingTimerConfiguration?
@@ -69,7 +80,7 @@ struct Dashboard: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var compact: Bool { horizontalSizeClass == .compact }
-    private var elaborateMotion: Bool { MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
+    private var elaborateMotion: Bool { !quietWindow && MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
     private var bilibiliReference: BilibiliVideoReference? { BilibiliVideoReference(bilibiliURL) }
     private var showingBilibili: Bool { scene == .rain && useBilibili && bilibiliReference != nil }
@@ -81,8 +92,8 @@ struct Dashboard: View {
             let wide = geometry.size.width >= 760
             ZStack {
                 if !immersive {
-                    SceneBackdrop(scene:scene,animate:workspace != .sleep || sound.sleepCompletedAt == nil)
-                    if workspace == .sleep {SleepDimmingLayer(sound:sound)}
+                    SceneBackdrop(scene:scene,animate:workspace != .sleep || sound.sleepCompletedAt == nil,quiet:quietWindow)
+                    if workspace == .sleep && !quietWindow {SleepDimmingLayer(sound:sound)}
                 } else { Color.black.ignoresSafeArea() }
                 VStack(spacing: 7) {
                 ScrollView {
@@ -107,7 +118,7 @@ struct Dashboard: View {
                             .transition(elaborateMotion ? .asymmetric(insertion:.opacity.combined(with:.offset(x:-16)),removal:.opacity):.identity)
                         } else {
                             WorkspaceColumns(width:geometry.size.width,wide:wide) {
-                                SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,compact:!wide,onPresets:{presetLibrary=true})
+                                SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true})
                                     .modifier(PanelReveal(visible:dashboardRevealed,order:2,elaborate:elaborateMotion))
                             } secondary: {
                                 environmentCard.modifier(PanelReveal(visible:dashboardRevealed,order:3,elaborate:elaborateMotion))
@@ -125,7 +136,7 @@ struct Dashboard: View {
                 .scrollIndicators(.hidden)
                 .clipped()
                 if !immersive {
-                    NowPlayingBar()
+                    NowPlayingBar(quiet:quietWindow)
                         .padding(.horizontal, wide ? 34 : 16)
                         .padding(.bottom, 4)
                         .frame(maxWidth: 1240)
@@ -152,6 +163,32 @@ struct Dashboard: View {
                 workspaceKey=FocusWorkspaceMode.sleep.rawValue
                 immersive=true
             }
+            if (ProcessInfo.processInfo.arguments.contains("--preview-quiet-focus") || ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep")), !didPrepareQuietPreview {
+                didPrepareQuietPreview=true
+                let sleeping=ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep")
+                workspaceKey=sleeping ? FocusWorkspaceMode.sleep.rawValue:FocusWorkspaceMode.focus.rawValue
+                Task { @MainActor in
+                    try? await Task.sleep(for:.seconds(2))
+                    guard !Task.isCancelled else { return }
+                    if sleeping {sound.startSleepTimer(minutes:30,scene:scene)}
+                    else {
+                        store.resetTimer()
+                        _=store.startProgram(.sprint,intention:"安静阅读")
+                        if !sound.hasPlaybackRequest {sound.toggle(scene:scene)}
+                    }
+                    let before=store.session
+                    let deadline=sound.sleepTimer.deadline
+                    let selection=sceneKey
+                    if sleeping {sleepQuiet=true} else {focusQuiet=true}
+                    if quietWindow && sound.hasPlaybackRequest && before == store.session &&
+                        deadline == sound.sleepTimer.deadline && selection == sceneKey {
+                        let log=Logger(subsystem:"com.focushaven.study",category:"QuietWindowSmoke")
+                        if sleeping {log.notice("sleep quiet window preserves timer, audio and selection")}
+                        else {log.notice("focus quiet window preserves timer, audio and selection")}
+                    }
+                    immersive=true
+                }
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-focus-routine-run"),!didPrepareFocusRoutineRun {
                 didPrepareFocusRoutineRun=true
                 workspaceKey=FocusWorkspaceMode.focus.rawValue
@@ -159,7 +196,11 @@ struct Dashboard: View {
                     try? await Task.sleep(for:.seconds(2))
                     guard !Task.isCancelled else {return}
                     if store.startProgram(.deep,intention:"专注阅读") {
-                        Logger(subsystem:"com.focushaven.study",category:"FocusRoutineSmoke").notice("deep focus routine started")
+                        focusDialKey=ImmersiveDialStyle.journey.rawValue
+                        let journey=FocusJourney(session:store.session,intention:store.focusIntention,taskTitle:nil,at:.now)
+                        if journey.stage == .traveling && journey.destination == "专注阅读" {
+                            Logger(subsystem:"com.focushaven.study",category:"FocusRoutineSmoke").notice("deep focus routine started; journey goal verified")
+                        }
                         immersive=true
                     }
                 }
@@ -373,17 +414,17 @@ struct Dashboard: View {
         VStack(spacing: compact ? 12 : 19) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("专注时刻").font(.title2.weight(.semibold))
+                    Text(journeyDial ? "专注旅途":"专注时刻").font(.title2.weight(.semibold))
                     Text(store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注 · 一次只做一件事" : store.session.phase.title + " · 恢复能量") : store.session.mode.title).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {focusRoutine=true} label: {
-                    Label("专注方案",systemImage:"sparkles").font(.caption.weight(.medium))
+                    Label("规划旅途",systemImage:"tram.fill").font(.caption.weight(.medium))
                         .padding(.horizontal,6).padding(.vertical,5)
                 }.buttonStyle(.glass).tint(scene.accent)
             }
             HStack(spacing:6) {
-                if let goal=store.focusIntention {
+                if let goal=store.focusIntention,!journeyDial {
                     Label(goal,systemImage:"scope").font(.caption.weight(.medium)).lineLimit(1).foregroundStyle(scene.accent)
                 } else {
                     Text("今日 \(store.session.completedRounds(on:.now)) 轮").font(.caption.monospacedDigit()).foregroundStyle(scene.accent)
@@ -458,13 +499,24 @@ struct Dashboard: View {
                     }.accessibilityLabel("更多计时预设")
                 }.disabled(store.session.isRunning).opacity(store.session.isRunning ? 0.55 : 1)
             }
-            TimelineView(.animation(minimumInterval: elaborateMotion ? 1.0/30.0 : 0.15,
+            TimelineView(.animation(minimumInterval: quietWindow ? 1:(journeyDial ? 0.5:(elaborateMotion ? 1.0/30.0 : 0.15)),
                                     paused: !store.session.isRunning || scenePhase != .active)) { timeline in
                 let seconds = store.session.displaySeconds(at: timeline.date)
                 let progress = store.session.mode == .stopwatch
                     ? store.session.elapsedAt(timeline.date).truncatingRemainder(dividingBy:60) / 60
                     : store.session.progress(at: timeline.date)
-                ZStack {
+                if journeyDial {
+                    VStack(spacing:12) {
+                        Text(timeString(seconds))
+                            .font(.system(size:compact ? 60:74,weight:.light,design:.rounded))
+                            .monospacedDigit().contentTransition(.numericText())
+                            .minimumScaleFactor(0.5).lineLimit(1)
+                            .accessibilityLabel("计时器").accessibilityValue(timeString(seconds))
+                        JourneyRoute(journey:FocusJourney(session:store.session,intention:store.focusIntention,
+                            taskTitle:store.selectedTask?.title,at:timeline.date),accent:scene.accent,compact:compact)
+                    }.padding(.vertical,8)
+                } else {
+                    ZStack {
                     FocusDial(progress:progress,accent:scene.accent,active:store.session.isRunning,elaborate:elaborateMotion)
                     VStack(spacing: 8) {
                         Text(timeString(seconds))
@@ -479,6 +531,7 @@ struct Dashboard: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("计时器")
                     .accessibilityValue(timeString(seconds))
+                }
             }.overlay {
                 CompletionHalo(token:store.completionPulseID,occurredAt:store.completionPulseAt,accent:scene.accent,enabled:elaborateMotion)
                     .frame(width:compact ? 163:208,height:compact ? 163:208)
@@ -509,10 +562,11 @@ struct Dashboard: View {
         VStack(alignment: .leading, spacing: compact ? 11 : 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("沉浸环境").font(.headline)
+                    Text(quietWindow ? "静听环境":"沉浸环境").font(.headline)
                     Text(sound.isAwaitingResume ? "声音已暂停 · 等待系统恢复" : (sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+" · "+$0.title+" 混合"} ?? (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title))).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                QuietWindowButton(enabled:quietBinding,accent:scene.accent)
                 Button {presetLibrary=true} label: {
                     Image(systemName:"bookmark").font(.headline).frame(width:42,height:42)
                 }.buttonStyle(.glass).accessibilityLabel("音景收藏")
@@ -521,6 +575,18 @@ struct Dashboard: View {
                         .font(.title3).frame(width: 44, height: 44)
                 }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
             }
+            if quietWindow {
+                HStack {
+                    Label("纯音频 · 无场景渲染",systemImage:"headphones").font(.caption).foregroundStyle(scene.accent)
+                    Spacer()
+                    Menu {
+                        ForEach(AmbientScene.allCases) { item in
+                            Button(item.title,systemImage:item.symbol) {sceneKey=item.rawValue;sound.changeScene(item)}
+                        }
+                    } label: {Label(scene.title,systemImage:"chevron.down").font(.caption)}
+                    .tint(scene.accent)
+                }
+            } else {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(AmbientScene.allCases) { item in
                     Button {
@@ -555,7 +621,7 @@ struct Dashboard: View {
                         Label("背景模式", systemImage: "chevron.down").font(.caption.weight(.medium))
                     }.disabled(importingVideo).tint(scene.accent)
                 }
-                if showingBilibili, let reference = bilibiliReference {
+                if showingBilibili, BackgroundRenderBudget.sceneLayersAllowed(quiet:quietWindow,visible:!immersive), let reference = bilibiliReference {
                     BilibiliVideoPanel(reference:reference,active:!immersive && scenePhase == .active)
                     HStack {
                         Button("更换视频") { showBilibiliPicker=true }.font(.caption)
@@ -593,6 +659,7 @@ struct Dashboard: View {
                             .font(.caption)
                     }.tint(scene.accent)
                 }
+            }
             }
             HStack(spacing: 10) {
                 Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
@@ -838,7 +905,9 @@ struct TimerSettings: View {
     @AppStorage("appearance.hdScenes") private var hdScenes = true
     @AppStorage("appearance.economyRendering") private var economyRendering = false
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
-    @AppStorage("appearance.immersiveDial") private var immersiveDial=ImmersiveDialStyle.orbit.rawValue
+    @AppStorage("appearance.immersiveDial") private var immersiveDial=ImmersiveDialStyle.journey.rawValue
+    @AppStorage("focus.quietWindow") private var focusQuiet=false
+    @AppStorage("sleep.quietWindow") private var sleepQuiet=false
     var body: some View {
         NavigationStack {
             Form {
@@ -853,6 +922,9 @@ struct TimerSettings: View {
                 Section("倒计时") { Stepper("\(draft.countdown) 分钟", value: $draft.countdown, in: 1...240) }
                 Section("目标") { Stepper("每日专注 \(goalMinutes) 分钟", value: $goalMinutes, in: 15...480, step: 15) }
                 Section("视觉") {
+                    Toggle("专注静听模式",isOn:$focusQuiet)
+                    Toggle("助眠静听模式",isOn:$sleepQuiet)
+                    Text("纯黑背景保留计时与声音控件；不启动视频、天气动效或照片解码，也不会自动播放声音。").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Text("卡片雾化")
                         Slider(value: $panelFrost, in: 0.22...0.85)
@@ -870,7 +942,7 @@ struct TimerSettings: View {
                     Toggle("原生高清场景",isOn:$hdScenes).disabled(!photoScenes)
                     Text("窗雨和溪流升级原生 3840×2160 实拍循环，雾林使用高清实拍摄影与实时雨雾。关闭可恢复原场景；低电量仍优先节能。")
                         .font(.caption).foregroundStyle(.secondary)
-                    Picker("全屏计时盘",selection:$immersiveDial) {
+                    Picker("专注计时样式",selection:$immersiveDial) {
                         ForEach(ImmersiveDialStyle.allCases) {style in Label(style.title,systemImage:style.symbol).tag(style.rawValue)}
                     }
                     Toggle("流光动效",isOn:$cinematicMotion)
