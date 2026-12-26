@@ -70,7 +70,38 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     private(set) var sleepTimer = SleepTimerState()
     private(set) var sleepCompletedAt:Date?
     private(set) var dismissedSleepCurtainAt:Date?
-    func dismissSleepCurtain() {dismissedSleepCurtainAt=sleepCompletedAt}
+    private var sleepNightWindow = SleepNightWindowState()
+    private(set) var sleepNightWindowMinutes = 0
+    var isSleepNightWindowVisible: Bool { sleepNightWindow.visible }
+
+    func setSleepNightWindowMinutes(_ minutes: Int) {
+        let lead = SleepNightWindowState.normalizedLead(minutes)
+        guard sleepNightWindowMinutes != lead else { return }
+        sleepNightWindowMinutes = lead
+        UserDefaults.standard.set(lead, forKey: "sleep.nightWindowLead")
+        refreshSleepNightWindow()
+        rescheduleSleepWake()
+    }
+
+    /// Restore this session's scenery without changing audio or manual quiet mode.
+    func restoreSleepNightWindow() {
+        let deadline = sleepTimer.deadline ?? sleepCompletedAt
+        var restored = sleepNightWindow
+        restored.restore(deadline: deadline)
+        if restored != sleepNightWindow { sleepNightWindow = restored }
+    }
+
+    func dismissSleepCurtain() {
+        dismissedSleepCurtainAt = sleepCompletedAt
+        restoreSleepNightWindow()
+    }
+
+    private func refreshSleepNightWindow(at now: Date = .now) {
+        var updated = sleepNightWindow
+        updated.reconcile(deadline: sleepTimer.deadline, completedAt: sleepCompletedAt,
+                          leadMinutes: sleepNightWindowMinutes, now: now)
+        if updated != sleepNightWindow { sleepNightWindow = updated }
+    }
     private var interruption = AmbientInterruptionState()
     private var sourceSelection = AmbientSourceSelection()
     var overrideScene: AmbientScene? { sourceSelection.independentKey.flatMap(AmbientScene.init(rawValue:)) }
@@ -96,6 +127,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         }
     }
     init() {
+        sleepNightWindowMinutes = SleepNightWindowState.normalizedLead(UserDefaults.standard.integer(forKey: "sleep.nightWindowLead"))
         if let saved = UserDefaults.standard.object(forKey: "ambient.volume") as? Double { volume = min(max(saved, 0), 1) }
         if let saved = UserDefaults.standard.object(forKey: "ambient.sleepFadeSeconds") as? Int,
            Self.supportedSleepFades.contains(saved) { sleepFadeSeconds = saved }
@@ -165,6 +197,18 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         rescheduleSleepWake()
         Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("precise sleep deadline started")
     }
+    /// Simulator preview: cross the actual 2-minute boundary after five seconds.
+    /// Nothing here is persisted, and the sleep loop follows the normal path.
+    func previewSleepNightWindow(scene:AmbientScene) {
+        sleepNightWindowMinutes = 2
+        startSleepTimer(minutes: 6, scene: scene)
+        guard hasPlaybackRequest else { return }
+        let now = Date.now
+        sleepTimer.start(minutes: 6, at: now.addingTimeInterval(-235))
+        tickSleep(now: now)
+        rescheduleSleepWake()
+    }
+
     /// CI-only playback check; both real offline recordings must have a player.
     func validateMixerPreview(scene:AmbientScene) async {
         let log=Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
@@ -182,7 +226,11 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     func toggle(scene: AmbientScene) {
         tickSleep()
         if hasPlaybackRequest { stop() }
-        else {sleepCompletedAt=nil;play(resolvedSource(visual:scene))}
+        else {
+            if sleepCompletedAt != nil { sleepNightWindow.reset() }
+            sleepCompletedAt=nil
+            play(resolvedSource(visual:scene))
+        }
     }
     func changeScene(_ scene: AmbientScene) {
         // A scene change is never a new playback request. If the sleep deadline
@@ -360,14 +408,20 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         if !hasPlaybackRequest { play(resolvedSource(visual:scene)) }
         guard hasPlaybackRequest else { return }
         sleepCompletedAt=nil
+        sleepNightWindow.reset()
         sleepTimer.start(minutes: minutes)
+        refreshSleepNightWindow()
         applyGain()
         rescheduleSleepWake()
     }
     /// A long, steady sleep session needs only occasional reconciliation until
     /// the fading interval; the final second still follows the absolute deadline.
     private func nextSleepDelay() -> TimeInterval? {
-        DeadlineWakePolicy.sleepDelay(deadline:sleepTimer.deadline,now:.now,fadeSeconds:sleepFadeSeconds)
+        let now = Date.now
+        guard let audioDelay = DeadlineWakePolicy.sleepDelay(deadline:sleepTimer.deadline,now:now,fadeSeconds:sleepFadeSeconds) else { return nil }
+        let visualDelay = sleepNightWindow.nextBoundaryDelay(deadline: sleepTimer.deadline,
+                                                            leadMinutes: sleepNightWindowMinutes, now: now)
+        return min(audioDelay, visualDelay ?? audioDelay)
     }
     private func rescheduleSleepWake() {
         sleepTask?.cancel()
@@ -389,13 +443,17 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     func cancelSleepTimer() {
         sleepTask?.cancel(); sleepTask = nil
         sleepTimer.cancel()
+        sleepNightWindow.reset()
         applyGain(fade: 0.3)
     }
     func tickSleep(now: Date = .now) {
         guard sleepTimer.isActive else { return }
+        refreshSleepNightWindow(at: now)
         if let completedDeadline = sleepTimer.completionDeadline(at: now) {
+            let nightWindowAtCutoff = sleepNightWindow
             stop()
             sleepCompletedAt=completedDeadline
+            sleepNightWindow = nightWindowAtCutoff
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-wind-down"),!hasPlaybackRequest,
                player == nil,layerPlayer == nil {

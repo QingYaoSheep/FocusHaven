@@ -33,6 +33,7 @@ struct SleepDimmingLayer:View {
 }
 
 struct SleepWindDownSettings:View {
+    let sound:AmbientSound
     let accent:Color
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimFinal") private var final=0.78
@@ -52,14 +53,43 @@ struct SleepWindDownSettings:View {
                         Text("\(Int(final*100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
+                SleepNightWindowPicker(sound:sound).tint(accent)
+                Text("夜旅静听只关闭背景渲染，继续播放环境音；可为本次恢复背景，不改变手动静听。")
+                    .font(.caption2).foregroundStyle(.secondary)
                 Toggle("结束时进入纯黑屏",isOn:$blank).tint(accent)
-                Text("仅在助眠全屏生效，轻触即可恢复。不会锁定设备，也不改系统亮度。")
+                Text("结束黑屏仅在助眠全屏生效，轻触恢复。不会锁定设备，也不改系统亮度。")
                     .font(.caption2).foregroundStyle(.secondary)
             }.padding(.top,7)
         } label: {
             Label("渐暗与结束方式",systemImage:"moon.haze.fill")
                 .font(.subheadline.weight(.medium))
         }.tint(accent)
+    }
+}
+
+struct SleepNightWindowPicker:View {
+    let sound:AmbientSound
+    var body:some View {
+        Picker("夜旅自动静听",selection:Binding(get:{sound.sleepNightWindowMinutes},
+                                                   set:{sound.setSleepNightWindowMinutes($0)})) {
+            ForEach(SleepNightWindowState.leadOptions,id:\.self) { minutes in
+                Text(minutes == 0 ? "关闭": "最后 \(minutes) 分钟").tag(minutes)
+            }
+        }
+    }
+}
+
+/// An automatic window can be dismissed for this deadline without writing
+/// the manual quiet preference or changing playback.
+struct SleepNightWindowRestoreButton:View {
+    let sound:AmbientSound
+    let accent:Color
+    var body:some View {
+        Button {sound.restoreSleepNightWindow()} label: {
+            Image(systemName:"photo").font(.headline).frame(width:42,height:42)
+                .foregroundStyle(accent)
+        }.buttonStyle(.glass)
+            .accessibilityLabel("本次恢复背景")
     }
 }
 

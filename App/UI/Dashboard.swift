@@ -24,10 +24,7 @@ struct Dashboard: View {
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     @AppStorage("appearance.economyRendering") private var economyMotion = false
     @AppStorage("appearance.immersiveDial") private var focusDialKey=ImmersiveDialStyle.journey.rawValue
-    private var journeyDial:Bool { quietWindow || store.session.activeRoute != nil || (ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey) == .journey }
     @State private var lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
-    @State private var dashboardRevealed = false
-    @Namespace private var presetGlass
     @Namespace private var sceneGlass
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @State private var showBilibiliPicker = false
@@ -41,9 +38,10 @@ struct Dashboard: View {
     @AppStorage("workspace.mode") private var workspaceKey=FocusWorkspaceMode.focus.rawValue
     @AppStorage("focus.quietWindow") private var focusQuiet=false
     @AppStorage("sleep.quietWindow") private var sleepQuiet=false
-    private var quietWindow:Bool {workspace == .focus ? focusQuiet:sleepQuiet}
+    private var automaticSleepWindow:Bool {workspace == .sleep && sound.isSleepNightWindowVisible}
+    private var quietWindow:Bool {workspace == .focus ? focusQuiet:(sleepQuiet || automaticSleepWindow)}
     private var quietBinding:Binding<Bool> {
-        Binding(get:{quietWindow},set:{value in
+        Binding(get:{workspace == .focus ? focusQuiet:sleepQuiet},set:{value in
             if workspace == .focus {focusQuiet=value} else {sleepQuiet=value}
         })
     }
@@ -63,6 +61,7 @@ struct Dashboard: View {
     @State private var didPrepareTimerPreview = false
     @State private var didPrepareCompletionPreview = false
     @State private var didPrepareSleepWorkspacePreview = false
+    @State private var didPrepareNightWindowPreview = false
     @State private var didPreparePresetPreview = false
     @State private var didPrepareFocusRoutinePreview = false
     @State private var didPrepareFocusRoutineRun = false
@@ -77,11 +76,7 @@ struct Dashboard: View {
     @State private var newTask = ""
     @State private var editedTask: StudyTask?
     @State private var creatingTask = false
-    @AppStorage("tasks.sort") private var taskSortKey = StudyTaskSort.manual.rawValue
-    private var taskSort: StudyTaskSort { StudyTaskSort(rawValue: taskSortKey) ?? .manual }
     @State private var taskFilter: TaskFilter = .today
-    @State private var confirmClear = false
-    @FocusState private var taskInputFocused: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -90,74 +85,51 @@ struct Dashboard: View {
     private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
     private var bilibiliReference: BilibiliVideoReference? { BilibiliVideoReference(bilibiliURL) }
     private var showingBilibili: Bool { scene == .rain && useBilibili && bilibiliReference != nil }
-    private var visibleTasks: [StudyTask] { taskSort.ordered(store.visibleTasks(taskFilter)) }
-    private var doneCount: Int { visibleTasks.filter(\.isDone).count }
 
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 760
-            ZStack {
+            WindowlineWorkspaceShell(wide:wide) {
                 if !immersive {
                     SceneBackdrop(scene:scene,animate:workspace != .sleep || sound.sleepCompletedAt == nil,quiet:quietWindow)
-                    if workspace == .sleep && !quietWindow {SleepDimmingLayer(sound:sound)}
-                } else { Color.black.ignoresSafeArea() }
-                VStack(spacing: 7) {
-                ScrollView {
-                    VStack(spacing: wide ? 24 : 12) {
-                        header.modifier(PanelReveal(visible:dashboardRevealed,order:0,elaborate:elaborateMotion))
-                        WorkspaceSwitcher(mode:workspaceBinding,accent:scene.accent,elaborate:elaborateMotion,
-                                          focusRunning:store.session.isRunning,sleepRunning:sound.sleepTimer.isActive)
-                            .modifier(PanelReveal(visible:dashboardRevealed,order:1,elaborate:elaborateMotion))
-                        if workspace == .focus {
-                            WorkspaceColumns(width:geometry.size.width,wide:wide) {
-                                VStack(spacing:wide ? 16:12) {
-                                    timerCard.modifier(PanelReveal(visible:dashboardRevealed,order:2,elaborate:elaborateMotion))
-                                    environmentCard.modifier(PanelReveal(visible:dashboardRevealed,order:3,elaborate:elaborateMotion))
-                                }
-                            } secondary: {
-                                VStack(spacing:wide ? 16:12) {
-                                    taskCard.modifier(PanelReveal(visible:dashboardRevealed,order:3,elaborate:elaborateMotion))
-                                    FocusStatsCard(session:store.session,tasks:store.tasks,goal:goalMinutes,accent:scene.accent)
-                                        .modifier(PanelReveal(visible:dashboardRevealed,order:4,elaborate:elaborateMotion))
-                                }
+                    if !quietWindow {
+                        WindowlineSceneScrim(sleeping:workspace == .sleep)
+                        if workspace == .sleep {SleepDimmingLayer(sound:sound)}
+                    }
+                } else {Color.black.ignoresSafeArea()}
+            } toolbar: {
+                windowlineToolbar
+            } content: {
+                if workspace == .focus {
+                    WorkspaceColumns(width:geometry.size.width,wide:wide) {
+                        VStack(spacing:wide ? 17:11) {
+                            focusHero(wide:wide)
+                            focusPreparation
+                            if wide {environmentCard} else {environmentLane}
+                        }
+                    } secondary: {
+                        VStack(spacing:12) {
+                            if wide {planRail} else {
+                                WindowlineFold(title:"学习计划",summary:"下一站的任务",symbol:"list.bullet",
+                                               accent:scene.accent,elaborate:elaborateMotion,
+                                               initiallyExpanded:showPlannerInPreview) {planRail}
                             }
-                            .transition(elaborateMotion ? .asymmetric(insertion:.opacity.combined(with:.offset(x:-16)),removal:.opacity):.identity)
-                        } else {
-                            WorkspaceColumns(width:geometry.size.width,wide:wide) {
-                                SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true})
-                                    .modifier(PanelReveal(visible:dashboardRevealed,order:2,elaborate:elaborateMotion))
-                            } secondary: {
-                                environmentCard.modifier(PanelReveal(visible:dashboardRevealed,order:3,elaborate:elaborateMotion))
-                            }
-                            .transition(elaborateMotion ? .asymmetric(insertion:.opacity.combined(with:.offset(x:16)),removal:.opacity):.identity)
+                            todayRail
                         }
                     }
-                    .padding(.horizontal, wide ? 34 : 16)
-                    .padding(.top, compact ? 9 : 18)
-                    .padding(.bottom, 12)
-                    .frame(maxWidth: 1240)
-                    .frame(maxWidth: .infinity)
+                } else {
+                    WorkspaceColumns(width:geometry.size.width,wide:wide) {
+                        SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,
+                                        compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true})
+                    } secondary: {
+                        if wide {environmentCard} else {environmentLane}
+                    }
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .scrollIndicators(.hidden)
-                .clipped()
-                if !immersive {
-                    NowPlayingBar(quiet:quietWindow)
-                        .padding(.horizontal, wide ? 34 : 16)
-                        .padding(.bottom, 4)
-                        .frame(maxWidth: 1240)
-                        .frame(maxWidth: .infinity)
-                }
-                }
+            } player: {
+                if !immersive {NowPlayingBar(quiet:quietWindow)}
             }
         }
         .onAppear {
-            if !dashboardRevealed {
-                Task { @MainActor in
-                    await Task.yield()
-                    dashboardRevealed = true
-                }
-            }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-sleep-workspace") {
                 workspaceKey=FocusWorkspaceMode.sleep.rawValue
@@ -168,6 +140,48 @@ struct Dashboard: View {
             if ProcessInfo.processInfo.arguments.contains("--preview-sleep-immersive") {
                 workspaceKey=FocusWorkspaceMode.sleep.rawValue
                 immersive=true
+            }
+            if ProcessInfo.processInfo.arguments.contains("--preview-night-window"), !didPrepareNightWindowPreview {
+                didPrepareNightWindowPreview = true
+                workspaceKey=FocusWorkspaceMode.sleep.rawValue
+                Task { @MainActor in
+                    try? await Task.sleep(for:.seconds(2))
+                    guard !Task.isCancelled else { return }
+                    let focusSnapshot = store.session
+                    let sceneSnapshot = sceneKey
+                    let manualQuiet = sleepQuiet
+                    let log = Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
+                    sound.previewSleepNightWindow(scene:scene)
+                    let deadline = sound.sleepTimer.deadline
+                    try? await Task.sleep(for:.seconds(7))
+                    guard !Task.isCancelled else { return }
+                    guard sound.isSleepNightWindowVisible && sound.hasPlaybackRequest && deadline != nil &&
+                        deadline == sound.sleepTimer.deadline && focusSnapshot == store.session &&
+                        sceneSnapshot == sceneKey && sleepQuiet == manualQuiet && !manualQuiet else {
+                        log.error("night window failed to preserve playback, sleep deadline, focus or manual quiet")
+                        return
+                    }
+                    log.notice("night window kept audio, deadlines and scene unchanged")
+                    if ProcessInfo.processInfo.arguments.contains("--preview-night-window-restore") {
+                        // DEBUG only: hold the real black window for a slow simulator
+                        // capture, then invoke exactly the user-visible restore action.
+                        try? await Task.sleep(for:.seconds(35))
+                        guard !Task.isCancelled, sound.isSleepNightWindowVisible,
+                              sound.hasPlaybackRequest, deadline == sound.sleepTimer.deadline else {
+                            log.error("night window restore preconditions not met")
+                            return
+                        }
+                        let beforeRestoreFocus = store.session
+                        sound.restoreSleepNightWindow()
+                        try? await Task.sleep(for:.milliseconds(500))
+                        guard !Task.isCancelled else { return }
+                        if !sound.isSleepNightWindowVisible && sound.hasPlaybackRequest &&
+                           deadline == sound.sleepTimer.deadline && sceneSnapshot == sceneKey &&
+                           sleepQuiet == manualQuiet && store.session == beforeRestoreFocus {
+                            log.notice("night window restored this session without changing audio, deadline or manual quiet")
+                        } else { log.error("night window restore changed state or did not restore") }
+                    }
+                }
             }
             if (ProcessInfo.processInfo.arguments.contains("--preview-quiet-focus") || ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep")), !didPrepareQuietPreview {
                 didPrepareQuietPreview=true
@@ -223,18 +237,21 @@ struct Dashboard: View {
             if (ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket") ||
                 ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run")), !didPrepareFocusTicketPreview {
                 didPrepareFocusTicketPreview = true
+                let log = Logger(subsystem: "com.focushaven.study", category: "FocusTicketSmoke")
+                log.notice("ticket debug hook entered")
                 workspaceKey = FocusWorkspaceMode.focus.rawValue
                 Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled else { return }
-                    let log = Logger(subsystem: "com.focushaven.study", category: "FocusTicketSmoke")
+                    do { try await Task.sleep(for: .seconds(2)) }
+                    catch { log.error("ticket launch wait cancelled"); return }
+                    log.notice("ticket launch wait completed")
                     // Deterministic ID avoids filling the six slots across preview launches.
                     guard let ticket = FocusTicket(id: UUID(uuidString: "09EAE63E-D62E-45BF-ACFD-E47CF223F035")!,
-                                                   title: "数学晚自习", minutes: 37, goal: "完成三道解析几何题") else { return }
+                                                   title: "数学晚自习", minutes: 37, goal: "完成三道解析几何题") else { log.error("ticket factory failed"); return }
                     let before = store.session
                     let playback = sound.hasPlaybackRequest
                     let sleepDeadline = sound.sleepTimer.deadline
-                    guard store.saveTicket(ticket), store.session == before,
+                    guard store.saveTicket(ticket) else { log.error("ticket save rejected"); return }
+                    guard store.session == before,
                           sound.hasPlaybackRequest == playback, sound.sleepTimer.deadline == sleepDeadline else {
                         log.error("ticket save changed active session or audio")
                         return
@@ -243,65 +260,108 @@ struct Dashboard: View {
                     if ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run") {
                         // Debug-only explicit departure; production confirmation remains intact.
                         if store.session.isRunning { store.resetTimer() }
-                        guard store.startTicket(ticket.id, intention: ticket.goal) else { return }
+                        let ticketStart = Date.now
+                        guard store.startTicket(ticket.id, intention: ticket.goal) else { log.error("startTicket rejected"); return }
                         let journey = FocusJourney(session: store.session, intention: store.focusIntention, taskTitle: nil, at: .now)
                         if store.session.mode == .countdown && store.session.countdownMinutes == ticket.minutes &&
-                           journey.stage == .traveling && journey.destination == ticket.goal && sound.hasPlaybackRequest == playback {
+                           store.session.activeRoute == nil && store.session.isRunning &&
+                           (store.session.deadline.map { $0 > .now && abs($0.timeIntervalSince(ticketStart) - Double(ticket.minutes * 60)) < 10 } ?? false) &&
+                           journey.stage == .traveling && journey.destination == ticket.goal &&
+                           sound.hasPlaybackRequest == playback && sound.sleepTimer.deadline == sleepDeadline {
                             log.notice("custom ticket started with real countdown and private goal")
                             immersive = true
-                        }
+                        } else { log.error("ticket did not install expected deadline, goal and independent audio state") }
                     } else { focusRoutine = true }
                 }
             }
             if ProcessInfo.processInfo.arguments.contains("--preview-multi-route"), !didPrepareMultiRoutePreview {
                 didPrepareMultiRoutePreview = true
+                let log = Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                log.notice("multi-route debug hook entered")
                 workspaceKey = FocusWorkspaceMode.focus.rawValue
                 Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled,
-                          let plan = FocusRoutePlan(goal: "完成两组数学练习", studyMinutes: [1,2], stopMinutes: 1) else { return }
-                    let log = Logger(subsystem: "com.focushaven.study", category: "MultiRouteSmoke")
+                    do {try await Task.sleep(for:.seconds(2))}
+                    catch {log.error("multi-route launch wait cancelled");return}
+                    log.notice("multi-route launch wait completed")
+                    guard let plan = FocusRoutePlan(goal:"完成两组数学练习",studyMinutes:[1,2],stopMinutes:1) else {
+                        log.error("multi-route test plan could not validate")
+                        return
+                    }
                     let oldAudio = sound.hasPlaybackRequest
                     let oldSleep = sound.sleepTimer.deadline
-                    // Debug-only representative countdown: real first deadline
-                    // is five seconds away, then the app must wait for a tap.
+                    log.notice("multi-route before reset")
                     store.resetTimer()
-                    guard store.startRoute(plan, at: Date.now.addingTimeInterval(-55)) else { return }
-                    immersive = true
+                    log.notice("multi-route after reset")
+                    // Debug-only representative countdown using the production clock.
+                    let now = Date.now
+                    guard store.startRoute(plan,at:now.addingTimeInterval(-55)) else {
+                        log.error("multi-route startRoute rejected")
+                        return
+                    }
+                    guard let deadline = store.session.deadline, deadline > Date.now,
+                          store.session.isRunning, store.session.activeRoute?.segmentIndex == 0 else {
+                        log.error("multi-route did not install a future running first-station deadline")
+                        return
+                    }
                     log.notice("multi-route departed on real deadline")
-                    try? await Task.sleep(for: .seconds(8))
-                    guard !Task.isCancelled else { return }
-                    store.tick()
-                    guard !store.session.isRunning, store.session.finishedCountdown,
-                          store.session.routeActionTitle == "开始停靠", store.session.activeRoute?.segmentIndex == 0,
-                          sound.hasPlaybackRequest == oldAudio, sound.sleepTimer.deadline == oldSleep else {
-                        log.error("route failed to wait before stop")
+                    immersive = true
+                    // Observe, never manually tick. Only the production foreground
+                    // reconciler may put the journey into its completed waiting state.
+                    let limit = deadline.addingTimeInterval(12)
+                    while !store.session.finishedCountdown && Date.now < limit {
+                        do {try await Task.sleep(for:.milliseconds(250))}
+                        catch {log.error("multi-route natural deadline wait cancelled");return}
+                    }
+                    guard Date.now >= deadline, !store.session.isRunning, store.session.deadline == nil, store.session.finishedCountdown,
+                          store.session.routeActionTitle == "开始停靠",store.session.activeRoute?.segmentIndex == 0,
+                          let lastRecord = store.session.history?.last,
+                          abs(lastRecord.end.timeIntervalSince(deadline)) < 0.02,
+                          abs(lastRecord.end.timeIntervalSince(lastRecord.start) - 60) < 0.02,
+                          sound.hasPlaybackRequest == oldAudio,sound.sleepTimer.deadline == oldSleep else {
+                        log.error("route failed to wait before stop at the naturally reconciled deadline")
                         return
                     }
                     log.notice("multi-route waiting at first station; audio and sleep unchanged")
                     let recorded = store.session.history
-                    // Simulate the user's explicit continuation, not background advance.
+                    // The explicit action happens only after natural completion.
                     store.toggleTimer()
-                    if store.session.isRunning, !store.session.isStudyPhase,
-                       store.session.activeRoute?.current?.isStop == true, store.session.history == recorded {
+                    if store.session.isRunning,!store.session.isStudyPhase,
+                       store.session.activeRoute?.current?.isStop == true,store.session.history == recorded {
                         log.notice("multi-route explicit stop started; study history unchanged")
-                    } else { log.error("multi-route stop did not start correctly") }
+                    } else {log.error("multi-route stop did not start correctly")}
                 }
             }
             if (ProcessInfo.processInfo.arguments.contains("--preview-quick-shortcut") ||
                 ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut")), !didPrepareShortcutPreview {
                 didPrepareShortcutPreview = true
+                let log = Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke")
+                log.notice("shortcut debug hook entered")
                 Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled else { return }
+                    do { try await Task.sleep(for: .seconds(2)) }
+                    catch { log.error("shortcut launch wait cancelled"); return }
+                    log.notice("shortcut launch wait completed")
+                    let limit = Date.now.addingTimeInterval(12)
+                    while scenePhase != .active && Date.now < limit {
+                        do { try await Task.sleep(for:.milliseconds(250)) }
+                        catch { log.error("shortcut active wait cancelled"); return }
+                    }
+                    guard scenePhase == .active else { log.error("shortcut foreground was not active"); return }
                     store.resetTimer()
-                    if ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut"),
-                       let plan = FocusRoutePlan(goal: "保护正在进行的旅途", studyMinutes: [15,25], stopMinutes: 5) {
-                        _ = store.startRoute(plan)
+                    log.notice("shortcut debug reset for fixture")
+                    if ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut") {
+                        guard let plan = FocusRoutePlan(goal: "保护正在进行的旅途", studyMinutes: [15,25], stopMinutes: 5),
+                              store.startRoute(plan), store.session.isRunning,
+                              store.session.activeRoute?.segmentIndex == 0,
+                              (store.session.deadline.map { $0 > .now } ?? false) else {
+                            log.error("shortcut protected route fixture failed")
+                            return
+                        }
+                        log.notice("shortcut protected route fixture started")
                     }
                     // Exercise the same one-shot handoff as the AppIntent;
                     // this is not a system Siri or Shortcuts-app invocation.
                     shortcutBridge.enqueue(.startClassic)
+                    log.notice("shortcut request enqueued for foreground consumption")
                     consumeShortcut()
                 }
             }
@@ -489,40 +549,88 @@ struct Dashboard: View {
         } message: { Text(sound.errorMessage ?? "") }
     }
 
-    private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Image(systemName: "leaf.fill").foregroundStyle(scene.accent)
-                    Text("FOCUS HAVEN").tracking(3).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.white.opacity(0.72))
-                }
-                Text("静屿").font(.system(size: compact ? 29 : 35, weight: .semibold, design: .rounded))
-                HStack(spacing:6) {
-                    Text(Date.now,format:.dateTime.month(.wide).day().weekday(.wide))
-                    Text("·")
-                    Text(workspace == .focus ? "专注当下":"安静入夜").foregroundStyle(scene.accent)
-                }.font(compact ? .caption:.subheadline).foregroundStyle(.secondary)
+    /// Keeps the brand, workspace selection and existing fullscreen/settings
+    /// actions in one toolbar, with a second row only when width requires it.
+    private var windowlineToolbar:some View {
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:8) {
+                windowlineBrand
+                Spacer(minLength:0)
+                windowlineWorkspaceSwitch
+                Spacer(minLength:0)
+                windowlineToolbarActions
             }
-            Spacer()
-            Button { immersive = true } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.title3).frame(width: 47, height: 47)
-            }.buttonStyle(.glass).accessibilityLabel(workspace == .sleep ? "进入助眠沉浸模式":"进入专注沉浸模式")
-            Button { settings = true } label: {
-                Image(systemName: "slider.horizontal.3").font(.title3).frame(width: 47, height: 47)
-            }.buttonStyle(.glass).accessibilityLabel("计时与通知设置")
+            VStack(spacing:7) {
+                HStack {
+                    windowlineBrand
+                    Spacer()
+                    windowlineToolbarActions
+                }
+                windowlineWorkspaceSwitch.frame(maxWidth:.infinity)
+            }
+        }
+    }
+
+    private var windowlineBrand:some View {
+        HStack(spacing:6) {
+            Image(systemName:"leaf.fill").font(.subheadline).foregroundStyle(scene.accent)
+            Text("静屿").font(.headline.weight(.semibold)).fixedSize()
+        }.accessibilityElement(children:.combine)
+    }
+
+    private var windowlineWorkspaceSwitch:some View {
+        WindowlineModeSwitch(mode:workspaceBinding,accent:scene.accent,elaborate:elaborateMotion,
+                             focusRunning:store.session.isRunning,sleepRunning:sound.sleepTimer.isActive)
+    }
+
+    private var windowlineToolbarActions:some View {
+        GlassEffectContainer(spacing:6) {
+            HStack(spacing:4) {
+                Button {immersive=true} label: {
+                    Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)
+                }.buttonStyle(.glass)
+                    .accessibilityLabel(workspace == .sleep ? "进入助眠沉浸模式":"进入专注沉浸模式")
+                Button {settings=true} label: {
+                    Image(systemName:"slider.horizontal.3").frame(width:44,height:44)
+                }.buttonStyle(.glass).accessibilityLabel("计时与通知设置")
+            }
         }
     }
 
     /// The shortcut is consumed on the active view only. No private goal is
     /// passed to Siri and no existing countdown, pause, or audio is replaced.
     private func consumeShortcut() {
-        guard scenePhase == .active, let request = shortcutBridge.take() else { return }
+        #if DEBUG
+        let previewShortcut = ProcessInfo.processInfo.arguments.contains("--preview-quick-shortcut") ||
+            ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut")
+        let shortcutLog:Logger? = previewShortcut ? Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke") : nil
+        #endif
+        guard scenePhase == .active else {
+            #if DEBUG
+            shortcutLog?.notice("shortcut consumer inactive; request not consumed")
+            #endif
+            return
+        }
+        guard let request = shortcutBridge.take() else {
+            #if DEBUG
+            shortcutLog?.notice("shortcut consumer no pending request")
+            #endif
+            return
+        }
         store.tick()
-        guard let decision = request.decision(for: store.session, now: .now) else { return }
+        guard let decision = request.decision(for: store.session, now: .now) else {
+            #if DEBUG
+            shortcutLog?.error("shortcut decision expired or invalid")
+            #endif
+            return
+        }
         // Never dismiss an editor or discard unsaved work to fulfill a shortcut.
         if settings || presetLibrary || focusRoutine || creatingTask || editedTask != nil ||
             customDurationPanel || showBilibiliPicker || showVideoImporter {
             shortcutNotice = "请先完成当前编辑，再使用快捷指令。"
+            #if DEBUG
+            shortcutLog?.error("shortcut blocked by active editor")
+            #endif
             return
         }
         let before = store.session
@@ -548,17 +656,27 @@ struct Dashboard: View {
             }
             #if DEBUG
             if store.session == before && sound.hasPlaybackRequest == beforeAudio && sound.sleepTimer.deadline == beforeSleep {
-                Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke").notice("shortcut kept existing journey and audio unchanged")
-            }
+                shortcutLog?.notice("shortcut kept existing journey and audio unchanged")
+            } else { shortcutLog?.error("shortcut failed to preserve the existing journey") }
             #endif
         case .startClassic:
-            guard store.startProgram(.classic,intention:"") else { return }
+            #if DEBUG
+            let shortcutStart = Date.now
+            #endif
+            guard store.startProgram(.classic,intention:"") else {
+                #if DEBUG
+                shortcutLog?.error("shortcut startProgram rejected")
+                #endif
+                return
+            }
             let deadline = store.session.deadline
             #if DEBUG
-            if store.session.isRunning && store.session.focusMinutes == 25 &&
+            if store.session.mode == .pomodoro && store.session.phase == .focus &&
+               store.session.isRunning && store.session.focusMinutes == 25 && store.session.activeRoute == nil &&
+               (deadline.map { $0 > .now && abs($0.timeIntervalSince(shortcutStart) - 1500) < 10 } ?? false) &&
                sound.hasPlaybackRequest == beforeAudio && sound.sleepTimer.deadline == beforeSleep {
-                Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke").notice("shortcut started 25 minute focus without changing sound or sleep")
-            }
+                shortcutLog?.notice("shortcut started 25 minute focus without changing sound or sleep")
+            } else { shortcutLog?.error("shortcut did not install the expected 25 minute deadline or changed audio") }
             #endif
             Task { @MainActor in
                 if leaveImmersive { try? await Task.sleep(for:.milliseconds(400)) }
@@ -568,170 +686,45 @@ struct Dashboard: View {
         }
     }
 
-    private var timerCard: some View {
-        VStack(spacing: compact ? 12 : 19) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(journeyDial ? "专注旅途":"专注时刻").font(.title2.weight(.semibold))
-                    Text(store.session.activeRoute?.stationLabel ?? (store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注 · 一次只做一件事" : store.session.phase.title + " · 恢复能量") : store.session.mode.title)).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {focusRoutine=true} label: {
-                    Label("规划旅途",systemImage:"tram.fill").font(.caption.weight(.medium))
-                        .padding(.horizontal,6).padding(.vertical,5)
-                }.buttonStyle(.glass).tint(scene.accent)
-            }
-            if let shortcutNotice {
+    private func focusHero(wide:Bool) -> some View {
+        VStack(spacing:5) {
+            if let notice=shortcutNotice {
                 HStack {
-                    Text(shortcutNotice).font(.caption).foregroundStyle(scene.accent)
+                    Text(notice).font(.caption).foregroundStyle(scene.accent)
                     Spacer()
-                    Button { self.shortcutNotice = nil } label: { Image(systemName:"xmark").font(.caption) }
-                        .buttonStyle(.plain).accessibilityLabel("关闭快捷指令提示")
+                    Button {shortcutNotice=nil} label: {
+                        Image(systemName:"xmark").frame(width:44,height:44)
+                    }.buttonStyle(.plain).accessibilityLabel("关闭快捷指令提示")
                 }
             }
-            HStack(spacing:6) {
-                if let goal=store.focusIntention,!journeyDial {
-                    Label(goal,systemImage:"scope").font(.caption.weight(.medium)).lineLimit(1).foregroundStyle(scene.accent)
-                } else {
-                    Text("今日 \(store.session.completedRounds(on:.now)) 轮").font(.caption.monospacedDigit()).foregroundStyle(scene.accent)
-                }
-                Spacer()
-            }
-            if store.session.mode == .pomodoro {
-                HStack(spacing: 7) {
-                    ForEach(0..<store.session.rules.roundsPerLongBreak, id: \.self) { i in
-                        Capsule()
-                            .fill(i < store.session.cycleProgress ? scene.accent : Color.white.opacity(0.12))
-                            .frame(height: 3)
-                    }
-                    Text("\(store.session.cycleProgress)/\(store.session.rules.roundsPerLongBreak)")
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                }.accessibilityLabel("当前番茄组进度")
-            }
-            if let task = store.selectedTask {
-                HStack(spacing: 7) {
-                    Image(systemName: "scope").foregroundStyle(scene.accent)
-                    Text(task.title).font(.caption.weight(.medium)).lineLimit(1)
-                    Spacer()
-                    Button { store.selectTask(nil) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 28, height: 28) }
-                        .buttonStyle(.plain).accessibilityLabel("取消关联任务")
-                }.padding(.horizontal, 10).padding(.vertical, 3)
-                    .background(scene.accent.opacity(0.09), in: Capsule())
-            }
-            if store.session.activeRoute == nil {
-            Picker("计时模式", selection: Binding(get: { store.session.mode }, set: { requestMode($0) })) {
-                ForEach(TimerMode.allCases) { mode in Text(mode.title).tag(mode) }
-            }.pickerStyle(.segmented).disabled(store.session.isRunning)
-                .accessibilityHint(store.session.isRunning ? "暂停计时后可切换模式" : "")
-            if store.session.mode != .stopwatch {
-                let quick = store.session.quickPresetMinutes
-                HStack(spacing: 8) {
-                    ForEach(quick, id: \.self) { minutes in
-                        let selected = Int(store.session.duration / 60) == minutes
-                        Button {
-                            requestPreset(minutes)
-                        } label: {
-                            Text("\(minutes)m")
-                                .font(.caption.monospacedDigit().weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, compact ? 6 : 8)
-                                .background {
-                                    ZStack {
-                                    Capsule().fill(.white.opacity(0.05))
-                                    if selected {
-                                        if elaborateMotion {
-                                            Capsule().fill(scene.accent.opacity(0.20))
-                                                .matchedGeometryEffect(id:"active-preset",in:presetGlass)
-                                        } else {
-                                            Capsule().fill(scene.accent.opacity(0.20))
-                                        }
-                                    }
-                                    }
-                                }
-                                .foregroundStyle(selected ? scene.accent : Color.white.opacity(0.67))
-                        }.buttonStyle(.plain)
-                            .accessibilityLabel("\(minutes) 分钟")
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                    Menu {
-                        ForEach(store.session.additionalPresetMinutes, id: \.self) { minutes in
-                            Button("\(minutes) 分钟") { requestPreset(minutes) }
-                        }
-                        Button("自定义分钟数…", systemImage: "slider.horizontal.3") { customDurationPanel = true }
-                    } label: {
-                        Image(systemName:"ellipsis").font(.caption.weight(.semibold))
-                            .frame(width: 32,height: 28)
-                            .background(Color.white.opacity(0.06),in: Capsule())
-                            .foregroundStyle(scene.accent)
-                    }.accessibilityLabel("更多计时预设")
-                }.disabled(store.session.isRunning).opacity(store.session.isRunning ? 0.55 : 1)
-            }
-            } else {
-                Text("每一站结束后，由你决定何时继续。重置可结束当前路线。")
-                    .font(.caption2).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
-            }
-            TimelineView(.animation(minimumInterval: quietWindow ? 1:(journeyDial ? 0.5:(elaborateMotion ? 1.0/30.0 : 0.15)),
-                                    paused: !store.session.isRunning || scenePhase != .active)) { timeline in
-                let seconds = store.session.displaySeconds(at: timeline.date)
-                let progress = store.session.mode == .stopwatch
-                    ? store.session.elapsedAt(timeline.date).truncatingRemainder(dividingBy:60) / 60
-                    : store.session.progress(at: timeline.date)
-                if journeyDial {
-                    VStack(spacing:12) {
-                        Text(timeString(seconds))
-                            .font(.system(size:compact ? 60:74,weight:.light,design:.rounded))
-                            .monospacedDigit().contentTransition(.numericText())
-                            .minimumScaleFactor(0.5).lineLimit(1)
-                            .accessibilityLabel("计时器").accessibilityValue(timeString(seconds))
-                        JourneyRoute(journey:FocusJourney(session:store.session,intention:store.focusIntention,
-                            taskTitle:store.selectedTask?.title,at:timeline.date),accent:scene.accent,compact:compact)
-                    }.padding(.vertical,8)
-                } else {
-                    ZStack {
-                    FocusDial(progress:progress,accent:scene.accent,active:store.session.isRunning,elaborate:elaborateMotion)
-                    VStack(spacing: 8) {
-                        Text(timeString(seconds))
-                            .font(.system(size: seconds >= 3600 ? (compact ? 31 : 39) : (compact ? 43 : 52), weight: .light, design: .rounded))
-                            .monospacedDigit().contentTransition(.numericText()).minimumScaleFactor(0.6).lineLimit(1)
-                            .animation(elaborateMotion ? .easeOut(duration:0.22) : nil,value:seconds)
-                        Text(store.session.isRunning ? "进行中" : (store.session.finishedCountdown ? "已完成" : "准备好时开始"))
-                            .font(.caption).foregroundStyle(.secondary)
-                            .contentTransition(.opacity)
-                    }.padding(22)
-                }.frame(width: compact ? 163 : 208, height: compact ? 163 : 208)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("计时器")
-                    .accessibilityValue(timeString(seconds))
-                }
-            }.overlay {
-                CompletionHalo(token:store.completionPulseID,occurredAt:store.completionPulseAt,accent:scene.accent,enabled:elaborateMotion)
-                    .frame(width:compact ? 163:208,height:compact ? 163:208)
-            }
-            if let completion = store.completionMessage {
-                Text(completion).font(.subheadline).foregroundStyle(scene.accent)
-            }
-            if store.session.mode == .pomodoro && store.session.phase != .focus {
-                Button("跳过休息") { store.skipRest() }.font(.caption).foregroundStyle(scene.accent)
-            }
-            GlassEffectContainer(spacing: 15) {
-                HStack(spacing: 15) {
-                    Button {
-                        withAnimation(elaborateMotion ? .spring(response:0.28,dampingFraction:1.0) : nil) { store.toggleTimer() }
-                    } label: {
-                        Group {
-                            if let action = store.session.routeActionTitle {
-                                Label(action, systemImage: "tram.fill")
-                            } else {
-                                PolishedTimerButtonLabel(running:store.session.isRunning,elaborate:elaborateMotion)
-                            }
-                        }.font(.headline).frame(maxWidth: .infinity).padding(.vertical, compact ? 6 : 10)
-                    }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
-                    Button { store.resetTimer() } label: {
-                        Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
-                    }.buttonStyle(.glass).accessibilityLabel(store.session.activeRoute != nil ? "结束当前旅途" : "重置")
-                }
-            }
-        }.padding(compact ? 16 : 21).modifier(Panel())
+            WindowlineFocusHero(session:store.session,intention:store.focusIntention,
+                                taskTitle:store.selectedTask?.title,accent:scene.accent,wide:wide,
+                                quiet:quietWindow,elaborate:elaborateMotion,
+                                style:ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey,
+                                completion:store.completionMessage,pulseID:store.completionPulseID,
+                                pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},
+                                onReset:{store.resetTimer()},onSkipRest:{store.skipRest()})
+        }
+    }
+
+    private var focusPreparation:some View {
+        WindowlineFocusPreparation(session:store.session,task:store.selectedTask,accent:scene.accent,
+                                   elaborate:elaborateMotion,onRoutine:{focusRoutine=true},
+                                   onMode:requestMode,onPreset:requestPreset,
+                                   onCustom:{customDurationPanel=true},onClearTask:{store.selectTask(nil)})
+    }
+
+    private var environmentLane:some View {
+        WindowlineFold(title:quietWindow ? "静听音景":"窗景与环境音",
+                       summary:sound.isAwaitingResume ? "等待声音恢复":sound.resolvedSource(visual:scene).title,
+                       symbol:"headphones",accent:scene.accent,elaborate:elaborateMotion) {
+            Button {sound.toggle(scene:scene)} label: {
+                Image(systemName:sound.isPlaying ? "speaker.wave.2.fill":"speaker.slash.fill")
+                    .frame(width:44,height:44)
+            }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
+        } details: {
+            environmentCard
+        }
     }
 
     private var environmentCard: some View {
@@ -742,7 +735,11 @@ struct Dashboard: View {
                     Text(sound.isAwaitingResume ? "声音已暂停 · 等待系统恢复" : (sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+" · "+$0.title+" 混合"} ?? (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title))).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                QuietWindowButton(enabled:quietBinding,accent:scene.accent)
+                 if automaticSleepWindow && !sleepQuiet {
+                     SleepNightWindowRestoreButton(sound:sound,accent:scene.accent)
+                 } else {
+                     QuietWindowButton(enabled:quietBinding,accent:scene.accent)
+                 }
                 Button {presetLibrary=true} label: {
                     Image(systemName:"bookmark").font(.headline).frame(width:42,height:42)
                 }.buttonStyle(.glass).accessibilityLabel("音景收藏")
@@ -753,7 +750,8 @@ struct Dashboard: View {
             }
             if quietWindow {
                 HStack {
-                    Label("纯音频 · 无场景渲染",systemImage:"headphones").font(.caption).foregroundStyle(scene.accent)
+                     Label(automaticSleepWindow ? "夜旅静听 · 无场景渲染":"纯音频 · 无场景渲染",systemImage:"headphones")
+                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     Menu {
                         ForEach(AmbientScene.allCases) { item in
@@ -850,163 +848,32 @@ struct Dashboard: View {
         }.padding(compact ? 15 : 19).modifier(Panel())
     }
 
-    private var taskCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("学习计划").font(.title3.bold())
-                    Text("把大目标拆成小步骤").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text("\(doneCount)/\(visibleTasks.count)").font(.subheadline.monospacedDigit()).foregroundStyle(scene.accent)
-            }
-            Picker("任务筛选", selection: $taskFilter) {
-                ForEach(TaskFilter.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
-            ProgressView(value: visibleTasks.isEmpty ? 0 : Double(doneCount) / Double(visibleTasks.count)).tint(scene.accent)
-            if !visibleTasks.isEmpty {
-                workloadSummary
-            }
-            HStack(spacing: 9) {
-                TextField("添加作业或目标…", text: $newTask)
-                    .focused($taskInputFocused).submitLabel(.done).onSubmit(addTask)
-                    .padding(13).background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 14))
-                Button(action: addTask) {
-                    Image(systemName: "plus").font(.title3.weight(.medium)).frame(width: 44, height: 44)
-                }.buttonStyle(.glass).disabled(newTask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityLabel("添加任务")
-            }
-            Button {
-                creatingTask = true
-                editedTask = StudyTask(title: newTask.trimmingCharacters(in: .whitespacesAndNewlines))
-                taskInputFocused = false
-            } label: {
-                Label("详细添加计划", systemImage: "list.bullet.rectangle.portrait").font(.caption.weight(.medium))
-            }.tint(scene.accent)
-            if visibleTasks.isEmpty {
-                VStack(spacing: 9) {
-                    Image(systemName: "checklist").font(.system(size: 29, weight: .light)).foregroundStyle(scene.accent)
-                    Text(taskFilter == .upcoming ? "暂时没有未来计划" : "从第一个小目标开始").font(.subheadline.weight(.medium))
-                    Text("比如完成一道物理题").font(.caption).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity).padding(.vertical, 33)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(visibleTasks) { task in
-                        HStack(spacing: 12) {
-                            Button {
-                                withAnimation(reduceMotion ? nil : .snappy) { store.toggle(task.id) }
-                            } label: {
-                                Image(systemName: task.isDone ? "checkmark.circle.fill" : "circle")
-                                    .contentTransition(elaborateMotion ? .symbolEffect(.replace) : .identity)
-                                    .font(.title2).foregroundStyle(task.isDone ? scene.accent : .white.opacity(0.55))
-                                    .frame(width: 34, height: 44)
-                            }.buttonStyle(.plain).accessibilityLabel(task.isDone ? "标记未完成：\(task.title)" : "完成：\(task.title)")
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(task.title).strikethrough(task.isDone).foregroundStyle(task.isDone ? .secondary : .primary).font(.subheadline)
-                                HStack(spacing: 6) {
-                                    if let subject = task.subject {
-                                        Text(subject.rawValue).foregroundStyle(scene.accent)
-                                    }
-                                    if store.session.selectedTaskID == task.id {
-                                        Image(systemName: "scope").foregroundStyle(scene.accent).accessibilityLabel("当前专注任务")
-                                    }
-                                    if task.important == true {
-                                        Image(systemName: "flag.fill").foregroundStyle(.orange).accessibilityLabel("重要")
-                                    }
-                                    if let date = task.dueDate {
-                                        Label {
-                                            Text(date, format: .dateTime.month().day())
-                                        } icon: { Image(systemName: "calendar") }
-                                        .foregroundStyle(task.isOverdue() ? Color.orange : Color.white.opacity(0.6))
-                                    }
-                                }.font(.caption2).lineLimit(1)
-                                taskTimeProgress(task)
-                                if let notes = task.notes, !notes.isEmpty {
-                                    Text(notes).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                            }
-                            Spacer(minLength: 7)
-                            Menu {
-                                if !task.isDone {
-                                    if store.session.selectedTaskID == task.id {
-                                        Button("取消专注关联", systemImage: "xmark.circle") { store.selectTask(nil) }
-                                    } else {
-                                        Button("设为当前专注", systemImage: "scope") { store.selectTask(task.id) }
-                                    }
-                                }
-                                Button("编辑", systemImage: "pencil") { creatingTask = false; editedTask = task }
-                                if taskSort == .manual {
-                                    Button("置顶", systemImage: "arrow.up.to.line") {
-                                        withAnimation(reduceMotion ? nil : .snappy) { store.moveToTop(task.id) }
-                                    }
-                                }
-                                Button("删除", systemImage: "trash", role: .destructive) {
-                                    withAnimation(reduceMotion ? nil : .snappy) { store.delete(task.id) }
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis").frame(width: 35, height: 44)
-                            }.tint(scene.accent).accessibilityLabel("任务选项")
-                        }
-                        if task.id != visibleTasks.last?.id { Divider().overlay(.white.opacity(0.04)) }
-                    }
-                }
-            }
-            if doneCount > 0 {
-                Button("清除当前列表已完成任务") { confirmClear = true }
-                    .confirmationDialog("清除当前列表中的已完成任务？", isPresented: $confirmClear, titleVisibility: .visible) {
-                        Button("清除", role: .destructive) {
-                            let ids = Set(visibleTasks.filter(\.isDone).map(\.id))
-                            withAnimation(reduceMotion ? nil : .snappy) { store.clearCompleted(identifiers: ids) }
-                        }
-                        Button("取消", role: .cancel) {}
-                    }
-                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }.padding(20).modifier(Panel())
+    private var planRail:some View {
+        WindowlineStudyPlanRail(store:store,newTask:$newTask,taskFilter:$taskFilter,
+                                accent:scene.accent,elaborate:elaborateMotion) {task,creating in
+            creatingTask=creating
+            editedTask=task
+        }
     }
-    private var workloadSummary: some View {
-        TimelineView(.periodic(from: .now, by: store.session.isRunning ? 30 : 60)) { t in
-            let workload = StudyWorkload(tasks: visibleTasks, session: store.session, at: t.date)
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(workloadLabel(workload))
-                        .font(.caption.weight(.medium)).foregroundStyle(scene.accent)
-                    if workload.unestimatedTasks > 0 {
-                        Text("\(workload.unestimatedTasks) 项未估时").font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 2)
-                Menu {
-                    Picker("排序", selection: $taskSortKey) {
-                        ForEach(StudyTaskSort.allCases) { sort in Text(sort.rawValue).tag(sort.rawValue) }
-                    }
-                } label: {
-                    Label(taskSort.rawValue, systemImage: "arrow.up.arrow.down").font(.caption)
-                }.tint(scene.accent)
+
+    private var todayRail:some View {
+        TimelineView(.periodic(from:.now,by:store.session.isRunning ? 30:60)) { timeline in
+            let minutes=Int(store.session.focusSeconds(on:timeline.date,asOf:timeline.date)/60)
+            WindowlineFold(title:"今日专注",summary:"\(minutes) / \(goalMinutes) 分钟",symbol:"chart.bar",
+                           accent:scene.accent,elaborate:elaborateMotion) {
+                FocusStatsCard(session:store.session,tasks:store.tasks,goal:goalMinutes,accent:scene.accent)
             }
         }
     }
-    private func workloadLabel(_ workload: StudyWorkload) -> String {
-        if workload.estimatedTasks == 0 {
-            return workload.unestimatedTasks == 0 ? "当前列表已完成" : "未设置预计时间"
-        }
-        return workload.remainingMinutes == 0 ? "预计时长已用完" : "预计还需 \(workload.remainingMinutes) 分钟"
+
+    private var showPlannerInPreview:Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("--preview-planner")
+        #else
+        return false
+        #endif
     }
-    private func taskTimeProgress(_ task: StudyTask) -> some View {
-        TimelineView(.periodic(from: .now, by: store.session.isRunning ? 30 : 60)) { time in
-            let seconds = store.session.taskSeconds(for: task.id, asOf: time.date)
-            let minutes = Int(seconds / 60)
-            if let estimate = task.validEstimatedMinutes {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("已专注 \(minutes) / 预计 \(estimate) 分钟")
-                        .font(.caption2).foregroundStyle(scene.accent.opacity(0.9))
-                    ProgressView(value: min(1, seconds / Double(estimate * 60))).tint(scene.accent)
-                        .accessibilityLabel("预计专注时长进度")
-                }
-            } else if minutes > 0 {
-                Text("已专注 \(minutes) 分钟").font(.caption2).foregroundStyle(scene.accent.opacity(0.8))
-            }
-        }
-    }
+
     private func requestMode(_ mode: TimerMode) {
         guard store.session.activeRoute == nil, !store.session.isRunning, store.session.mode != mode else { return }
         requestTimerConfiguration(.mode(mode))
@@ -1029,16 +896,7 @@ struct Dashboard: View {
             }
         }
     }
-    private func addTask() {
-        withAnimation(reduceMotion ? nil : .snappy) {
-            store.addTask(newTask)
-            if taskFilter == .upcoming { taskFilter = .today }
-        }
-        newTask = ""
-    }
-    private func timeString(_ seconds: Int) -> String {
-        seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60) : String(format: "%02d:%02d", seconds / 60, seconds % 60)
-    }
+
 }
 struct Panel: ViewModifier {
     @AppStorage("appearance.panelFrost") private var frost = 0.42

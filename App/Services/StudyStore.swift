@@ -80,6 +80,12 @@ import OSLog
         let id=UUID()
         tickerID=id
         tickerDeadline=deadline
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-multi-route") {
+            Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                .notice("multi-route deadline registered with foreground ticker")
+        }
+        #endif
         tickerTask=Task { @MainActor [weak self] in
             while !Task.isCancelled, self?.tickerID == id,
                   self?.session.deadline == deadline {

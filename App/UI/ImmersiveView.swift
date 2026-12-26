@@ -17,7 +17,6 @@ struct ImmersiveView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @AppStorage("focus.quietWindow") private var quiet=false
     @AppStorage("appearance.immersiveDial") private var dialStyleKey=ImmersiveDialStyle.journey.rawValue
     private var dialStyle:ImmersiveDialStyle {ImmersiveDialStyle(rawValue:dialStyleKey) ?? .journey}
@@ -53,54 +52,32 @@ struct ImmersiveView: View {
             let size=geometry.size
             let landscape=size.width>size.height*1.15
             let wide=size.width>=700
-            let panelWidth=min(320,max(230,size.width*0.29))
+            let short=size.height<510
+            let planVisible=showChrome && (wide ? widePlanVisible:compactPlanVisible)
             ZStack {
-                SceneBackdrop(scene: scene,quiet:quiet)
-                VStack(spacing:landscape ? 7:13) {
-                    header(wide:wide).modifier(PanelReveal(visible:revealed,order:0,elaborate:elaborateMotion))
-                    if wide && showChrome && widePlanVisible {
-                        HStack(spacing:16) {
-                            immersiveContent(size:CGSize(width:max(300,size.width-panelWidth-62),height:size.height))
-                                .frame(maxWidth:.infinity,maxHeight:.infinity)
-                            planPanel
-                                .frame(width:panelWidth).frame(maxHeight:.infinity)
-                                .transition(elaborateMotion ? .move(edge:.trailing).combined(with:.opacity):.identity)
+                SceneBackdrop(scene:scene,quiet:quiet)
+                if !quiet { WindowlineSceneScrim(sleeping:false) }
+                VStack(spacing:short ? 5:10) {
+                    header(wide:wide)
+                        .modifier(PanelReveal(visible:revealed,order:0,elaborate:elaborateMotion))
+                    if planVisible && (wide || landscape) {
+                        HStack(spacing:12) {
+                            immersiveContent
+                            planPanel(compact:short).frame(width:wide ? min(340,size.width*0.32):min(248,size.width*0.38))
                         }.frame(maxHeight:.infinity)
-                    } else if !wide && !landscape && showChrome && compactPlanVisible {
-                        // On a phone, reserve space instead of masking the digits.
-                        let height=min(275,max(190,size.height*0.31))
-                        VStack(spacing:10) {
-                            planPanel
-                                .frame(width:min(340,max(220,size.width*0.84)),height:height)
-                                .frame(maxWidth:.infinity,alignment:.trailing)
-                                .transition(elaborateMotion ? .move(edge:.trailing).combined(with:.opacity):.identity)
-                            immersiveContent(size:CGSize(width:size.width,height:max(280,size.height-height-90)))
-                                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    } else if planVisible {
+                        VStack(spacing:8) {
+                            immersiveContent
+                            planPanel(compact:true).frame(height:min(242,max(142,size.height*0.30)))
                         }.frame(maxHeight:.infinity)
                     } else {
-                        ZStack(alignment:.trailing) {
-                            immersiveContent(size:size)
-                                .frame(maxWidth:.infinity,maxHeight:.infinity)
-                            if !wide && showChrome && compactPlanVisible {
-                                Color.black.opacity(0.28).contentShape(Rectangle())
-                                    .onTapGesture {togglePlan(wide:false)}
-                                    .accessibilityHidden(true)
-                                    .transition(.opacity)
-                                planPanel
-                                    .frame(width:min(320,max(220,size.width*0.78)))
-                                    .frame(maxHeight:.infinity)
-                                    .transition(elaborateMotion ? .move(edge:.trailing).combined(with:.opacity):.identity)
-                            }
-                        }.frame(maxHeight:.infinity)
+                        immersiveContent
                     }
-                    if showChrome {
-                        NowPlayingBar(immersive:true,quiet:quiet)
-                            .frame(maxWidth:landscape ? 580:500)
-                            .transition(elaborateMotion ? .opacity.combined(with:.offset(y:10)) : .identity)
-                    }
+                    NowPlayingBar(immersive:true,quiet:quiet,summaryOnly:!showChrome)
+                        .frame(maxWidth:500)
                 }
-                .padding(.horizontal,landscape ? 21:18)
-                .padding(.vertical,landscape ? 6:13)
+                .padding(.horizontal,short ? 12:18)
+                .padding(.vertical,short ? 4:11)
                 .frame(maxWidth:1400,maxHeight:.infinity)
             }
         }
@@ -167,40 +144,30 @@ struct ImmersiveView: View {
     }
 
     private func header(wide:Bool) -> some View {
-        ZStack {
-            HStack(spacing:10) {
-                Button { dismiss() } label: {
-                    Image(systemName:"arrow.down.right.and.arrow.up.left").font(.headline).frame(width:42,height:42)
-                }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
+        WindowlineImmersiveToolbar {
+            Button {dismiss()} label: {
+                Image(systemName:"arrow.down.right.and.arrow.up.left").frame(width:44,height:44)
+            }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
+        } center: {
+            if showChrome {scenePicker} else {sceneTitle}
+        } trailing: {
+            HStack(spacing:5) {
                 if showChrome {
                     Button {togglePlan(wide:wide)} label: {
-                        Image(systemName:"list.bullet.clipboard")
-                            .font(.headline).frame(width:42,height:42)
+                        Image(systemName:"list.bullet.clipboard").frame(width:44,height:44)
                             .foregroundStyle((wide ? widePlanVisible:compactPlanVisible) ? scene.accent:.white)
-                    }.buttonStyle(.glass).accessibilityLabel((wide ? widePlanVisible:compactPlanVisible) ? "隐藏学习计划":"显示学习计划")
+                    }.buttonStyle(.glass)
+                        .accessibilityLabel((wide ? widePlanVisible:compactPlanVisible) ? "隐藏学习计划":"显示学习计划")
                 }
-                Spacer(minLength:2)
+                if showChrome || quiet {QuietWindowButton(enabled:$quiet,accent:scene.accent)}
                 Button {
-                    withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) {showChrome.toggle()}
+                    withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0):nil) {showChrome.toggle()}
                 } label: {
-                    Image(systemName:showChrome ? "eye.slash":"eye").font(.headline).frame(width:42,height:42)
-                        .contentTransition(elaborateMotion ? .symbolEffect(.replace) : .identity)
+                    Image(systemName:showChrome ? "eye.slash":"eye").frame(width:44,height:44)
+                        .contentTransition(elaborateMotion ? .symbolEffect(.replace):.identity)
                 }.buttonStyle(.glass).accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
-                if showChrome {
-                    Button {sound.toggle(scene:scene)} label: {
-                        Image(systemName:sound.isAwaitingResume ? "speaker.badge.exclamationmark" :
-                                (sound.isPlaying ? "speaker.wave.2.fill":"speaker.slash.fill"))
-                            .font(.headline).frame(width:42,height:42)
-                            .contentTransition(elaborateMotion ? .symbolEffect(.replace) : .identity)
-                    }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
-                        .transition(elaborateMotion ? .scale(scale:0.75).combined(with:.opacity) : .identity)
-                }
             }
-            Group {
-                if showChrome { scenePicker }
-                else { sceneTitle }
-            }.frame(maxWidth:120)
-        }.frame(height:48)
+        }
     }
 
     private func togglePlan(wide:Bool) {
@@ -208,14 +175,18 @@ struct ImmersiveView: View {
             if wide {widePlanVisible.toggle()} else {compactPlanVisible.toggle()}
         }
     }
-    private var planPanel:some View {
-        ImmersivePlanPanel(store:store,accent:scene.accent,elaborate:elaborateMotion)
+    private func planPanel(compact:Bool)->some View {
+        ImmersivePlanPanel(store:store,accent:scene.accent,elaborate:elaborateMotion,compact:compact)
     }
-    @ViewBuilder private func immersiveContent(size:CGSize)->some View {
-        let landscape=size.width>size.height*1.15
-        VStack(spacing:landscape ? 7:13) {
-            if let reference=online {onlineLayout(reference,size:size,landscape:landscape)}
-            else {nativeLayout(size:size,landscape:landscape)}
+    private var immersiveContent:some View {
+        GeometryReader { geometry in
+            let size=geometry.size
+            let horizontal=size.width>size.height*1.15
+            let tight=size.height<415
+            Group {
+                if let reference=online {onlineLayout(reference,size:size,landscape:horizontal)}
+                else {nativeLayout(size:size,landscape:horizontal,tight:tight)}
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }
     }
     private var sceneTitle: some View {
@@ -257,211 +228,125 @@ struct ImmersiveView: View {
         sound.changeScene(item)
     }
 
-    @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool) -> some View {
-        if landscape && showChrome {
-            HStack(alignment:.center,spacing:28) {
-                timerFace(maxFont:min(146,size.width*0.13,size.height*0.32))
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-                VStack(spacing:8) {
-                    timerControls
-                    soundControls
-                    audioFooter
-                }.frame(maxWidth:min(310,size.width*0.42))
+    @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool,tight:Bool)->some View {
+        if landscape && tight && showChrome {
+            HStack(spacing:12) {
+                readout(size:CGSize(width:size.width*0.54,height:size.height),tight:true)
+                    .frame(maxWidth:.infinity)
+                focusDock(maxHeight:size.height).frame(width:min(325,max(168,size.width*0.45)))
+            }
+        } else if showChrome {
+            ViewThatFits(in:.vertical) {
+                VStack(spacing:tight ? 8:16) {
+                    readout(size:size,tight:tight)
+                    focusDock(maxHeight:nil).frame(maxWidth:440)
+                }.frame(maxWidth:.infinity)
+                ScrollView {
+                    VStack(spacing:8) {
+                        readout(size:size,tight:true)
+                        focusDock(maxHeight:nil).frame(maxWidth:440)
+                    }.frame(maxWidth:.infinity)
+                }.scrollIndicators(.hidden)
+            }
+        } else {
+            readout(size:size,tight:tight)
+        }
+    }
+
+    // The official, interactive player lives in its own layout slot. Neither
+    // timer controls, planning nor the music summary overlap its chrome.
+    @ViewBuilder private func onlineLayout(_ reference:BilibiliVideoReference,size:CGSize,landscape:Bool)->some View {
+        if landscape && size.width>=450 {
+            HStack(spacing:10) {
+                VStack(spacing:6) {
+                    BilibiliVideoPanel(reference:reference,active:scenePhase == .active)
+                    offlineButton
+                }.frame(width:size.width*0.53)
+                ScrollView {
+                    VStack(spacing:8) {
+                        readout(size:CGSize(width:size.width*0.43,height:size.height),tight:true)
+                        if showChrome {focusDock(maxHeight:nil)}
+                    }
+                }.scrollIndicators(.hidden)
             }.frame(maxHeight:.infinity)
         } else {
-            Spacer(minLength:0)
-            timerFace(maxFont:min(164,size.width*(showChrome ? 0.23:0.27),size.height*0.31))
-            Spacer(minLength:0)
-            if showChrome {
-                ViewThatFits(in:.vertical) {
-                    VStack(spacing:13) {
-                        timerControls
-                        soundControls
-                        audioFooter
-                    }
-                    ScrollView { VStack(spacing:10) {
-                        timerControls
-                        soundControls
-                        audioFooter
-                    } }.frame(maxHeight:180).scrollIndicators(.hidden)
-                }
+            ScrollView {
+                VStack(spacing:10) {
+                    BilibiliVideoPanel(reference:reference,active:scenePhase == .active)
+                        .frame(maxWidth:800)
+                    offlineButton
+                    readout(size:size,tight:size.height<440)
+                    if showChrome {focusDock(maxHeight:nil).frame(maxWidth:440)}
+                }.frame(maxWidth:.infinity)
+            }.scrollIndicators(.hidden)
+        }
+    }
+
+    private func readout(size:CGSize,tight:Bool)->some View {
+        WindowlineFocusReadout(session:store.session,intention:store.focusIntention,
+            taskTitle:store.selectedTask?.title,accent:scene.accent,quiet:quiet,elaborate:elaborateMotion,
+            style:dialStyle,completion:store.completionMessage,pulseID:store.completionPulseID,
+            pulseAt:store.completionPulseAt,
+            clockSize:max(39,min(126,size.width*(showChrome ? 0.205:0.25),size.height*0.35)),
+            tight:tight,contextVisible:showChrome)
+        .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
+    }
+
+    private func focusDock(maxHeight:CGFloat?)->some View {
+        WindowlineImmersiveDock {
+            if let maxHeight {
+                ScrollView {focusDockContents}
+                    .scrollIndicators(.hidden).frame(maxHeight:maxHeight)
+            } else {
+                focusDockContents
             }
         }
     }
 
-    @ViewBuilder private func onlineLayout(_ reference:BilibiliVideoReference,size:CGSize,landscape:Bool) -> some View {
-        if landscape {
-            HStack(alignment:.center,spacing:14) {
-                VStack(spacing:6) {
-                    BilibiliVideoPanel(reference:reference,active:scenePhase == .active)
-                    if showChrome { offlineButton }
-                }.frame(maxWidth:size.width*(showChrome ? 0.56:0.68),maxHeight:.infinity)
-                VStack(spacing:7) {
-                    Spacer(minLength:0)
-                    timerFace(maxFont:min(100,size.width*0.105,size.height*0.30))
-                    Spacer(minLength:0)
-                    if showChrome {
-                        timerControls
-                        if sound.isPlaying { soundControls }
-                        audioFooter
-                    }
-                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+    private var focusDockContents:some View {
+        VStack(spacing:7) {
+            WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
+                onToggle:{store.toggleTimer()},onReset:{store.resetTimer()},onSkipRest:{store.skipRest()})
+            HStack(spacing:8) {
+                Button {sound.toggle(scene:scene)} label: {
+                    Image(systemName:sound.isAwaitingResume ? "speaker.badge.exclamationmark" :
+                            (sound.isPlaying ? "speaker.wave.2.fill":"speaker.slash.fill"))
+                        .frame(width:44,height:44)
+                }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
+                Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("环境音音量")
+                Button {presetLibrary=true} label: {
+                    Image(systemName:"bookmark").frame(width:44,height:44)
+                }.buttonStyle(.glass).accessibilityLabel("音景收藏")
             }
-        } else {
-            ScrollView {
-                VStack(spacing:14) {
-                    BilibiliVideoPanel(reference:reference,active:scenePhase == .active)
-                        .frame(maxWidth:950)
-                    if showChrome { offlineButton }
-                    timerFace(maxFont:min(112,size.width*0.22,size.height*0.18))
-                        .padding(.vertical,8)
-                    if showChrome {
-                        timerControls
-                        soundControls
-                        audioFooter
-                    }
-                }.frame(maxWidth:.infinity)
-            }.scrollIndicators(.hidden).defaultScrollAnchor(.center)
-        }
-    }
-    private var audioFooter:some View {
-        HStack(spacing:8) {
-            AmbientSourceControl(sound:sound,scene:scene)
-            SleepTimerControl(sound:sound,scene:scene)
-            Button {presetLibrary=true} label: {
-                Image(systemName:"bookmark").font(.caption).padding(10)
-            }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule()).accessibilityLabel("音景收藏")
-            Menu {
-                Picker("计时盘样式",selection:$dialStyleKey) {
-                    ForEach(ImmersiveDialStyle.allCases) {style in Label(style.title,systemImage:style.symbol).tag(style.rawValue)}
+            ScrollView(.horizontal) {
+                HStack(spacing:7) {
+                    AmbientSourceControl(sound:sound,scene:scene)
+                    SleepTimerControl(sound:sound,scene:scene)
+                    Menu {
+                        Picker("计时盘样式",selection:$dialStyleKey) {
+                            ForEach(ImmersiveDialStyle.allCases) {style in
+                                Label(style.title,systemImage:style.symbol).tag(style.rawValue)
+                            }
+                        }
+                    } label: {
+                        Image(systemName:dialStyle.symbol).frame(width:44,height:44)
+                            .glassEffect(.regular.interactive(),in:Capsule())
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel("全屏计时盘样式").accessibilityValue(dialStyle.title)
                 }
-            } label: {
-                Image(systemName:dialStyle.symbol).font(.caption).padding(10)
-            }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
-                .accessibilityLabel("全屏计时盘样式").accessibilityValue(dialStyle.title)
+            }.scrollIndicators(.hidden)
+            if sound.isAwaitingResume {
+                Text("环境音暂停 · 点击扬声器可取消恢复").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
+
     private var offlineButton: some View {
         Button {photoScenes=true;bundledVideo=true;useBilibili=false;useRainVideo=false} label: {
             Label("切回离线雨林",systemImage:"leaf").font(.caption.weight(.medium))
         }.buttonStyle(.glass)
     }
 
-    private func timerFace(maxFont:CGFloat) -> some View {
-        let style=(quiet || store.session.activeRoute != nil) ? ImmersiveDialStyle.journey:dialStyle
-        return TimelineView(.animation(minimumInterval:quiet ? 1:(style == .journey ? 0.5:(elaborateMotion ? 1.0/30.0 : 0.20)),paused:!store.session.isRunning || scenePhase != .active)) { timeline in
-            let seconds=store.session.displaySeconds(at:timeline.date)
-            let orbit=showChrome && !quiet && style == .orbit
-            let journey=FocusJourney(session:store.session,intention:store.focusIntention,
-                                     taskTitle:store.selectedTask?.title,at:timeline.date)
-            let diameter=min(verticalSizeClass == .compact ? 175:345,max(134,maxFont*2.84))
-            let dialProgress=store.session.mode == .stopwatch
-                ? store.session.elapsedAt(timeline.date).truncatingRemainder(dividingBy:60)/60
-                : store.session.progress(at:timeline.date)
-            VStack(spacing:9) {
-                if let intention=store.focusIntention,showChrome,style != .journey {
-                    Label(intention,systemImage:"sparkles").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
-                        .lineLimit(1)
-                } else if let task=store.selectedTask, showChrome,style != .journey {
-                    Label(task.title, systemImage:"scope").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
-                        .lineLimit(1)
-                }
-                Text(style == .journey ? "静 屿 旅 途" : (store.session.mode == .pomodoro ? (store.session.phase == .focus ? "专注此刻":store.session.phase.title):store.session.mode.title))
-                    .font(.system(.headline,design:.rounded).weight(.semibold)).tracking(2.6).foregroundStyle(.white)
-                    .shadow(color:.black.opacity(0.8),radius:4)
-                if let route = store.session.activeRoute {
-                    Text(route.stationLabel).font(.caption.weight(.medium))
-                        .foregroundStyle(scene.accent)
-                }
-                Text(format(seconds))
-                    .font(.system(size:max(35,orbit ? min(maxFont,diameter*0.32):maxFont),weight:.light,design:.rounded))
-                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.50)
-                    .contentTransition(.numericText())
-                    .animation(elaborateMotion ? .easeOut(duration:0.20):nil,value:seconds)
-                    .shadow(color:.black.opacity(0.4),radius:12)
-                if style == .journey {
-                    JourneyRoute(journey:journey,accent:scene.accent,compact:verticalSizeClass == .compact)
-                        .padding(.horizontal,12)
-                }
-                if store.session.mode != .stopwatch && style == .line {
-                    Capsule().fill(.white.opacity(0.13))
-                        .overlay(alignment:.leading) {
-                            GeometryReader { bar in
-                                Capsule().fill(LinearGradient(colors:[scene.accent.opacity(0.66),scene.accent,.white.opacity(0.92)],startPoint:.leading,endPoint:.trailing))
-                                    .frame(width:bar.size.width*store.session.progress(at:timeline.date))
-                                    .shadow(color:elaborateMotion && store.session.isRunning ? scene.accent.opacity(0.48):.clear,radius:4)
-                            }
-                        }.frame(maxWidth:260).frame(height:elaborateMotion ? 5:4)
-                        .accessibilityHidden(true)
-                }
-                if showChrome,style != .journey {
-                    Text(store.completionMessage ?? (store.session.isRunning ? "保持平静，慢慢向前":"准备好时再开始"))
-                        .font(.caption).foregroundStyle(.white.opacity(0.74)).lineLimit(2)
-                }
-            }.frame(maxWidth:orbit ? diameter*0.82:.infinity,minHeight:orbit ? diameter:0)
-                .padding(.horizontal,8).padding(.vertical,orbit ? 0:13)
-                .background {
-                    ZStack {
-                        RadialGradient(colors:[.black.opacity(0.22),.black.opacity(0.11),.clear],center:.center,startRadius:8,endRadius:max(150,maxFont*1.60))
-                        if orbit {
-                            FocusDial(progress:dialProgress,accent:scene.accent,active:store.session.isRunning,elaborate:elaborateMotion)
-                                .frame(width:diameter,height:diameter)
-                        }
-                        if elaborateMotion && store.session.isRunning && style != .journey {
-                            // Static active-state glow; only time/progress moves repeatedly.
-                            RadialGradient(colors:[scene.accent.opacity(0.11),.clear],center:.center,startRadius:0,endRadius:max(150,maxFont*1.38))
-                        }
-                    }.modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
-                        .allowsHitTesting(false)
-                }
-                .frame(maxWidth:.infinity)
-                .accessibilityElement(children:.combine)
-        }.overlay {
-            CompletionHalo(token:store.completionPulseID,occurredAt:store.completionPulseAt,accent:scene.accent,enabled:elaborateMotion)
-                .frame(width:min(260,maxFont*2.3),height:min(260,maxFont*2.3))
-        }
-    }
-
-    private var timerControls: some View {
-        GlassEffectContainer(spacing:10) {
-            HStack(spacing:10) {
-                Button {
-                    withAnimation(elaborateMotion ? .spring(response:0.28,dampingFraction:1.0) : nil) {store.toggleTimer()}
-                } label: {
-                    Group {
-                        if let action = store.session.routeActionTitle {
-                            Label(action, systemImage: "tram.fill")
-                        } else {
-                            PolishedTimerButtonLabel(running:store.session.isRunning,elaborate:elaborateMotion)
-                        }
-                    }.font(.headline).frame(maxWidth:168).frame(height:44)
-                }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
-                Button {store.resetTimer()} label: {
-                    Image(systemName:"arrow.counterclockwise").frame(width:44,height:44)
-                }.buttonStyle(.glass).accessibilityLabel(store.session.activeRoute != nil ? "结束当前旅途" : "重置计时")
-                if store.session.mode == .pomodoro && store.session.phase != .focus {
-                    Button {store.skipRest()} label: {
-                        Image(systemName:"forward.end.fill").frame(width:44,height:44)
-                    }.buttonStyle(.glass).accessibilityLabel("跳过休息")
-                }
-            }.frame(maxWidth:320)
-        }
-    }
-    @ViewBuilder private var soundControls: some View {
-        if sound.isAwaitingResume {
-            Text("环境音暂停 · 点击扬声器可取消恢复").font(.caption).foregroundStyle(.secondary)
-        } else if sound.isPlaying {
-            HStack {
-                Image(systemName:"speaker.fill").font(.caption)
-                Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("环境音音量")
-                Image(systemName:"speaker.wave.3.fill").font(.caption)
-            }.foregroundStyle(.white.opacity(0.72)).frame(maxWidth:260)
-        }
-    }
-    private func format(_ seconds:Int)->String {
-        seconds>=3600 ? String(format:"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60):
-            String(format:"%02d:%02d",seconds/60,seconds%60)
-    }
 }
 
 /// Shares the exact planner data with the dashboard; no duplicate task state.
@@ -469,24 +354,28 @@ private struct ImmersivePlanPanel:View {
     @Bindable var store:StudyStore
     let accent:Color
     let elaborate:Bool
+    let compact:Bool
     @State private var filter:TaskFilter = .today
     @AppStorage("tasks.sort") private var taskSortKey=StudyTaskSort.manual.rawValue
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var tasks:[StudyTask] {
         (StudyTaskSort(rawValue:taskSortKey) ?? .manual).ordered(store.visibleTasks(filter))
     }
-    private var checked:Int {tasks.filter(\.isDone).count}
     var body:some View {
-        VStack(alignment:.leading,spacing:12) {
+        let tasks=self.tasks
+        let checked=tasks.filter(\.isDone).count
+        VStack(alignment:.leading,spacing:compact ? 6:10) {
             HStack(spacing:8) {
                 Image(systemName:"list.bullet.clipboard").foregroundStyle(accent)
                 Text("学习计划").font(.headline)
                 Spacer(minLength:0)
                 Text("\(checked)/\(tasks.count)").font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(accent)
             }
-            ProgressView(value:tasks.isEmpty ? 0:Double(checked)/Double(tasks.count))
-                .tint(accent).accessibilityLabel("学习任务完成进度")
-                .accessibilityValue("\(checked)项，共\(tasks.count)项")
+            if !compact {
+                ProgressView(value:tasks.isEmpty ? 0:Double(checked)/Double(tasks.count))
+                    .tint(accent).accessibilityLabel("学习任务完成进度")
+                    .accessibilityValue("\(checked)项，共\(tasks.count)项")
+            }
             Picker("学习计划范围",selection:$filter) {
                 Text("今日").tag(TaskFilter.today)
                 Text("未来").tag(TaskFilter.upcoming)
@@ -496,8 +385,10 @@ private struct ImmersivePlanPanel:View {
                 VStack(spacing:8) {
                     Image(systemName:"checklist").font(.title2).foregroundStyle(accent)
                     Text("暂无\(filter.rawValue)任务").font(.subheadline.weight(.medium))
-                    Text("在首页添加作业，沉浸模式中即可快速完成。")
-                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if !compact {
+                        Text("在首页添加作业，沉浸模式中即可快速完成。")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
                     if filter != .all {
                         Button("查看全部") { filter = .all }
                             .font(.caption.weight(.medium)).buttonStyle(.glass)
@@ -510,7 +401,7 @@ private struct ImmersivePlanPanel:View {
                     }
                 }.scrollIndicators(.hidden)
             }
-        }.padding(14)
+        }.padding(compact ? 8:14)
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             .foregroundStyle(.white)
             .background {

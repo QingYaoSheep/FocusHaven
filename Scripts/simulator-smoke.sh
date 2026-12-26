@@ -55,11 +55,24 @@ wait_for_marker() {
   local category="$1" pid="$2" marker="$3" logfile="$4" seconds="$5"
   local until=$((SECONDS+seconds))
   while :; do
-    xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$logfile" 2>&1 || true
+    if ! xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$logfile" 2>&1; then
+      printf 'Log query failed (%s, PID %s)\n' "$category" "$pid" >> "$logfile.query-errors"
+      cat "$logfile" >> "$logfile.query-errors"
+    fi
     if grep -F "FocusHaven[$pid:" "$logfile" | grep -F "$marker"; then return 0; fi
     if (( SECONDS >= until )); then
       echo "Timed out waiting for $category: $marker (PID $pid)" >&2
       cat "$logfile"
+      # Diagnostics are intentionally NOT accepted by the screenshot gate.
+      # Capture the original process's state, not a fresh launch or stale marker.
+      local diag="${logfile%.log}-timeout-${pid}"
+      ps -p "$pid" -o pid,stat,etime,comm > "$diag-process.txt" 2>&1 || true
+      xcrun simctl spawn "$device" launchctl list > "$diag-launchctl.txt" 2>&1 || true
+      xcrun simctl spawn "$device" log show --last 3m --info --style compact --predicate 'process == "FocusHaven"' > "$diag-runtime.log" 2>&1 || true
+      xcrun simctl io "$device" screenshot "$diag.png" || true
+      if [[ "$pid" =~ ^[0-9]+$ ]] && ps -p "$pid" -o comm= | grep -F FocusHaven; then
+        /usr/bin/sample "$pid" 1 1 -file "$diag-sample.txt" || true
+      fi
       return 1
     fi
     sleep 2
@@ -83,10 +96,28 @@ batch_capture() {
       return
     fi
     sleep 2
-  elif [[ "$category" == FocusTicketSmoke || "$category" == MultiRouteSmoke || "$category" == ShortcutSmoke ]]; then
+  elif [[ "$category" == MultiRouteSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    # Separate UI startup budget from the actual deadline/reconcile budget.
+    if ! wait_for_marker "$category" "$pid" "multi-route debug hook entered" "$logpath" 45 ||
+       ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 30; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
+  elif [[ "$category" == NightWindowSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     sleep 4
-    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 40; then
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 40 ||
+       ! wait_for_marker "$category" "$pid" "night window scene render tree removed" "$logpath" 15; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
+  elif [[ "$category" == FocusTicketSmoke || "$category" == ShortcutSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    local entered
+    if [[ "$category" == FocusTicketSmoke ]]; then entered="ticket debug hook entered"; else entered="shortcut debug hook entered"; fi
+    if ! wait_for_marker "$category" "$pid" "$entered" "$logpath" 45 ||
+       ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 30; then
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
@@ -109,9 +140,23 @@ batch_capture() {
     if [[ "$category" == FocusTicketSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "ticket saved without changing session or audio"); then
       failures=$((failures+1))
     fi
-    if [[ "$category" == MultiRouteSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "multi-route waiting at first station; audio and sleep unchanged"); then
+    if [[ "$category" == MultiRouteSmoke ]]; then
+      for marker in "multi-route departed on real deadline" "multi-route deadline registered with foreground ticker" "multi-route waiting at first station; audio and sleep unchanged"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then
+          failures=$((failures+1))
+        fi
+      done
+    fi
+    if [[ "$category" == NightWindowSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "night window scene render tree removed"); then
       failures=$((failures+1))
     fi
+  fi
+  if [[ "$category" == NightWindowSmoke && "$family" == iPhone && "$name" == night-window-immersive ]]; then
+    if wait_for_marker "$category" "$pid" "night window restored this session without changing audio, deadline or manual quiet" "$OUT/night-window-restore.log" 45 &&
+       wait_for_marker "$category" "$pid" "night window live scene branch mounted after restore" "$OUT/night-window-restore.log" 15; then
+      sleep 2
+      xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-night-window-restored.png" || failures=$((failures+1))
+    else failures=$((failures+1)); fi
   fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
 }
@@ -150,6 +195,8 @@ while IFS=$'\t' read -r family device state model; do
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-settings)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_PLANNER_SMOKE:-false}" == true ]]; then
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-planner)" || { failures=$((failures+1)); continue; }
+  elif [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
+    launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -workspace.mode focus -focus.quietWindow NO -sleep.quietWindow NO)" || { failures=$((failures+1));continue; }
   elif ! launch="$(xcrun simctl launch "$device" "$BUNDLE")"; then
     failures=$((failures+1)); continue
   fi
@@ -333,7 +380,16 @@ while IFS=$'\t' read -r family device state model; do
     batch_capture sleep-home 6 "" "" --preview-sleep-workspace
     batch_capture sleep-sanctuary 8 SleepWorkspaceSmoke "sleep active focus untouched" --preview-sleep-immersive --preview-sleep-running
     batch_capture multi-route 12 MultiRouteSmoke "multi-route explicit stop started; study history unchanged" --preview-multi-route
+    # The automatic night window must remove the scene on a real countdown
+    # while the manual quiet preference remains disabled.
     if [[ "$family" == iPhone ]]; then
+      batch_capture night-window-immersive 12 NightWindowSmoke "night window kept audio, deadlines and scene unchanged" --preview-sleep-immersive --preview-night-window --preview-night-window-restore -sleep.quietWindow NO
+    else
+      batch_capture night-window-immersive 12 NightWindowSmoke "night window kept audio, deadlines and scene unchanged" --preview-sleep-immersive --preview-night-window -sleep.quietWindow NO
+    fi
+
+    if [[ "$family" == iPhone ]]; then
+      batch_capture night-window-home 12 NightWindowSmoke "night window kept audio, deadlines and scene unchanged" --preview-night-window -sleep.quietWindow NO
       # Sleep cutoff and opt-in dark screen, verified against actual audio state.
       if wind_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" --preview-sleep-immersive --preview-wind-down)"; then
         echo "$wind_launch"; wind_pid="${wind_launch##*: }"

@@ -20,7 +20,7 @@ class ScreenshotGateTests(unittest.TestCase):
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
         image = Image.new("RGB", (600, 800), color)
         if patterned:
-            if "-quiet-" in name:
+            if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
             else:
                 ImageDraw.Draw(image).rectangle((0, 0, 300, 800), fill=(160, 160, 160))
@@ -52,6 +52,18 @@ class ScreenshotGateTests(unittest.TestCase):
         self.batch("iPhone")
         with self.assertRaisesRegex(ValueError, "Unexpected device"):
             self.validate(batch=True,family="iPad")
+
+    def test_missing_night_window_rejected(self):
+        self.batch("iPad")
+        (self.directory / "FocusHaven-iPad-night-window-immersive.png").unlink()
+        with self.assertRaisesRegex(ValueError,"night-window"):
+            self.validate(batch=True,family="iPad")
+
+    def test_missing_night_restore_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-night-window-restored.png").unlink()
+        with self.assertRaisesRegex(ValueError,"night-window-restored"):
+            self.validate(batch=True,family="iPhone")
 
     def test_missing_route_rejected(self):
         self.batch("iPad")

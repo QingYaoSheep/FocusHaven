@@ -9,7 +9,7 @@ def required_batch_shots(family=None):
     required = {
         f"FocusHaven-{family}{suffix}.png"
         for family in ("iPhone", "iPad")
-        for suffix in ("", "-immersive", "-sleep-home", "-sleep-sanctuary", "-multi-route")
+        for suffix in ("", "-immersive", "-sleep-home", "-sleep-sanctuary", "-multi-route", "-night-window-immersive")
     }
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"
@@ -18,6 +18,7 @@ def required_batch_shots(family=None):
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "quiet-focus", "quiet-sleep",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
+            "night-window-home", "night-window-restored",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
         )
     }
@@ -47,7 +48,7 @@ def verify_capture(path: Path):
         content = im.crop((int(w*.05), int(h*.10), int(w*.95), int(h*.90)))
         if max(ImageStat.Stat(content).stddev) <= 8:
             raise ValueError(f"{path.name}: blank or low-information app content")
-        if path.stem.endswith(("quiet-focus", "quiet-sleep")):
+        if path.stem.endswith(("quiet-focus", "quiet-sleep", "night-window-immersive")):
             # Quiet mode must actually show the black background. Inspect the
             # side margins where the timer/control text does not dominate.
             left = im.crop((int(w*.02), int(h*.15), int(w*.13), int(h*.70)))

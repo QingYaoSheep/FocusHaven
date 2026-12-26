@@ -15,7 +15,7 @@ struct WorkspaceColumns<Primary:View,Secondary:View>:View {
         if wide {
             HStack(alignment:.top,spacing:22) {
                 primary.frame(maxWidth:.infinity)
-                secondary.frame(width:min(390,width*0.39))
+                secondary.frame(width:min(378,max(308,width*0.37)))
             }
         } else {
             VStack(spacing:12) {primary;secondary}
@@ -84,10 +84,231 @@ struct QuietWindowButton:View {
     var body:some View {
         Button { enabled.toggle() } label: {
             Image(systemName:enabled ? "headphones":"headphones.circle")
-                .font(.headline).frame(width:42,height:42)
+                .font(.headline).frame(width:44,height:44)
                 .foregroundStyle(enabled ? accent:.white)
         }.buttonStyle(.glass)
             .accessibilityLabel(enabled ? "退出静听模式":"开启静听模式")
             .accessibilityValue(enabled ? "已开启":"已关闭")
+    }
+}
+
+
+// MARK: Windowline workspace
+
+/// A continuous scene behind a genuine scroll area. The toolbar and music
+/// strip occupy their own safe-area space, so neither can cover controls.
+struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Player:View>:View {
+    let wide:Bool
+    let backdrop:Backdrop
+    let toolbar:Toolbar
+    let content:Content
+    let player:Player
+
+    init(wide:Bool,@ViewBuilder backdrop:()->Backdrop,@ViewBuilder toolbar:()->Toolbar,
+         @ViewBuilder content:()->Content,@ViewBuilder player:()->Player) {
+        self.wide=wide; self.backdrop=backdrop(); self.toolbar=toolbar()
+        self.content=content(); self.player=player()
+    }
+
+    var body:some View {
+        ZStack {
+            ZStack {backdrop}
+            VStack(spacing:0) {
+                toolbar
+                    .padding(.horizontal,wide ? 32:16)
+                    .padding(.top,7).padding(.bottom,9)
+                    .frame(maxWidth:1240).frame(maxWidth:.infinity)
+                ScrollView {
+                    content
+                        .padding(.horizontal,wide ? 32:16)
+                        .padding(.top,wide ? 14:8).padding(.bottom,14)
+                        .frame(maxWidth:1240).frame(maxWidth:.infinity)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .scrollIndicators(.hidden)
+                .clipped()
+                player
+                    .padding(.horizontal,wide ? 32:16)
+                    .padding(.top,5).padding(.bottom,4)
+                    .frame(maxWidth:1240).frame(maxWidth:.infinity)
+            }
+        }
+    }
+}
+
+/// An inexpensive color-only scrim; all actual scenery still belongs to
+/// SceneBackdrop. It never owns a raster, blur, video or animation.
+struct WindowlineSceneScrim:View {
+    let sleeping:Bool
+
+    var body:some View {
+        LinearGradient(stops:[
+            .init(color:.black.opacity(sleeping ? 0.68:0.57),location:0),
+            .init(color:.black.opacity(sleeping ? 0.48:0.33),location:0.21),
+            .init(color:.black.opacity(sleeping ? 0.31:0.12),location:0.51),
+            .init(color:.black.opacity(sleeping ? 0.82:0.74),location:1)
+        ],startPoint:.top,endPoint:.bottom)
+        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct WindowlineHeroShade:View {
+    var body:some View {
+        RoundedRectangle(cornerRadius:24).fill(
+            LinearGradient(colors:[.black.opacity(0.32),.clear,.black.opacity(0.31)],
+                           startPoint:.top,endPoint:.bottom)
+        ).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct WindowlineEyebrow:View {
+    let title:String
+    let symbol:String
+
+    var body:some View {
+        Label(title,systemImage:symbol)
+            .font(.caption.weight(.semibold))
+            .tracking(2)
+            .foregroundStyle(.white.opacity(0.76))
+    }
+}
+
+struct WindowlineModeSwitch:View {
+    @Binding var mode:FocusWorkspaceMode
+    let accent:Color
+    let elaborate:Bool
+    let focusRunning:Bool
+    let sleepRunning:Bool
+
+    var body:some View {
+        GlassEffectContainer(spacing:5) {
+            HStack(spacing:4) {
+                ForEach(FocusWorkspaceMode.allCases) { item in
+                    let selected = mode == item
+                    let running = item == .focus ? focusRunning:sleepRunning
+                    Button {
+                        withAnimation(elaborate ? .easeInOut(duration:0.23):nil) {mode=item}
+                    } label: {
+                        HStack(spacing:5) {
+                            Image(systemName:item.symbol).font(.caption.weight(.semibold))
+                            Text(item.title).font(.subheadline.weight(.semibold)).fixedSize()
+                            if running { Circle().fill(accent).frame(width:5,height:5) }
+                        }.padding(.horizontal,8).frame(minHeight:44)
+                            .foregroundStyle(selected ? .white:.white.opacity(0.65))
+                            .background(selected ? Color.white.opacity(0.12):Color.clear,in:Capsule())
+                            .contentShape(Capsule())
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel(item.title+"空间")
+                        .accessibilityValue(running ? "进行中":"未运行")
+                        .accessibilityAddTraits(selected ? .isSelected:[])
+                }
+            }.padding(.horizontal,3)
+                .glassEffect(.regular.interactive(),in:Capsule())
+        }
+    }
+}
+
+/// A disclosure unmounts its details when closed. On phones this keeps image
+/// decoders and per-task timeline views idle until the person opens the lane.
+struct WindowlineFold<Details:View,Accessory:View>:View {
+    let title:String
+    let summary:String
+    let symbol:String
+    let accent:Color
+    let elaborate:Bool
+    @State private var expanded:Bool
+    private let accessory:()->Accessory
+    private let details:()->Details
+
+    init(title:String,summary:String,symbol:String,accent:Color,elaborate:Bool,
+         initiallyExpanded:Bool=false,@ViewBuilder accessory:@escaping ()->Accessory,
+         @ViewBuilder details:@escaping ()->Details) {
+        self.title=title;self.summary=summary;self.symbol=symbol
+        self.accent=accent;self.elaborate=elaborate
+        _expanded=State(initialValue:initiallyExpanded)
+        self.accessory=accessory;self.details=details
+    }
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:expanded ? 10:0) {
+            HStack(spacing:8) {
+                Button {
+                    withAnimation(elaborate ? .easeInOut(duration:0.22):nil) {expanded.toggle()}
+                } label: {
+                    HStack(spacing:10) {
+                        Image(systemName:symbol).font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.73)).frame(width:22)
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            if !summary.isEmpty {
+                                Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength:4)
+                        Image(systemName:expanded ? "chevron.up":"chevron.down")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(accent)
+                    }.frame(minHeight:46).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(title)
+                    .accessibilityValue(expanded ? "已展开":"已折叠")
+                accessory()
+            }
+            if expanded {details()}
+        }.padding(.horizontal,13).padding(.vertical,5)
+            .background(.black.opacity(0.32),in:RoundedRectangle(cornerRadius:19))
+            .overlay {RoundedRectangle(cornerRadius:19).strokeBorder(.white.opacity(0.10),lineWidth:1).allowsHitTesting(false)}
+    }
+}
+
+extension WindowlineFold where Accessory == EmptyView {
+    init(title:String,summary:String,symbol:String,accent:Color,elaborate:Bool,
+         initiallyExpanded:Bool=false,@ViewBuilder details:@escaping ()->Details) {
+        self.init(title:title,summary:summary,symbol:symbol,accent:accent,elaborate:elaborate,
+                  initiallyExpanded:initiallyExpanded,accessory:{EmptyView()},details:details)
+    }
+}
+
+
+/// Shared fullscreen chrome. Exit/restore stay reachable with no overlay on a
+/// video player or over the plan rail, even while the dock is hidden.
+struct WindowlineImmersiveToolbar<Leading:View,Center:View,Trailing:View>:View {
+    let leading:Leading
+    let center:Center
+    let trailing:Trailing
+
+    init(@ViewBuilder leading:()->Leading,@ViewBuilder center:()->Center,@ViewBuilder trailing:()->Trailing) {
+        self.leading=leading();self.center=center();self.trailing=trailing()
+    }
+
+    var body:some View {
+        GlassEffectContainer(spacing:5) {
+            HStack(spacing:5) {
+                leading
+                Spacer(minLength:0)
+                center.frame(maxWidth:172).layoutPriority(1)
+                Spacer(minLength:0)
+                trailing
+            }.frame(minHeight:46)
+        }
+    }
+}
+
+/// Local containment for interactive controls, not a second backdrop/decoder.
+struct WindowlineImmersiveDock<Content:View>:View {
+    let content:Content
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    init(@ViewBuilder content:()->Content) {self.content=content()}
+
+    var body:some View {
+        Group {
+            if reduceTransparency {
+                content.padding(8)
+                    .background(Color(white:0.10),in:RoundedRectangle(cornerRadius:20))
+            } else {
+                content.padding(8)
+                    .glassEffect(.regular,in:RoundedRectangle(cornerRadius:20))
+            }
+        }
     }
 }

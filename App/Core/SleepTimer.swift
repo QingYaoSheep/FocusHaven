@@ -108,6 +108,75 @@ enum FocusWorkspaceMode:String,CaseIterable,Identifiable,Hashable,Codable {
     var subtitle:String {self == .focus ? "向目标靠近":"让思绪慢下来"}
 }
 
+/// View-only state for the automatic black window. The real sleep deadline
+/// identifies the session; a restore is never a change to manual quiet mode.
+struct SleepNightWindowState: Equatable {
+    static let leadOptions = [0, 2, 5, 10, 15]
+    private(set) var visible = false
+    private(set) var restoredDeadline: Date?
+
+    static func normalizedLead(_ minutes: Int) -> Int {
+        leadOptions.contains(minutes) ? minutes : 0
+    }
+
+    private func threshold(deadline: Date?, leadMinutes: Int) -> Date? {
+        let lead = Self.normalizedLead(leadMinutes)
+        guard let deadline, deadline != restoredDeadline, lead > 0 else { return nil }
+        return deadline.addingTimeInterval(-Double(lead * 60))
+    }
+
+    /// Wake the existing sleep loop at the visual boundary, not on a second clock.
+    func nextBoundaryDelay(deadline: Date?, leadMinutes: Int, now: Date) -> TimeInterval? {
+        guard let threshold = threshold(deadline: deadline, leadMinutes: leadMinutes) else { return nil }
+        let delay = threshold.timeIntervalSince(now)
+        return delay > 0 ? delay : nil
+    }
+
+    mutating func reconcile(deadline: Date?, completedAt: Date?, leadMinutes: Int, now: Date) {
+        if let deadline {
+            visible = threshold(deadline: deadline, leadMinutes: leadMinutes).map { now >= $0 } ?? false
+        } else {
+            // Keep an already black window at the natural cutoff to avoid a
+            // flash of scenery. Settings changed after completion cannot create one.
+            visible = visible && completedAt != nil && completedAt != restoredDeadline &&
+                Self.normalizedLead(leadMinutes) > 0
+        }
+    }
+
+    mutating func restore(deadline: Date?) {
+        guard visible, let deadline else { return }
+        restoredDeadline = deadline
+        visible = false
+    }
+
+    mutating func reset() { self = Self() }
+}
+
+/// A low-motion summary of the actual sleep session, not a second countdown.
+enum SleepNightJourneyStage: Equatable {
+    case ready, listening, dimming, quiet, fading, finished
+
+    static func resolve(active: Bool, completed: Bool, remaining: TimeInterval,
+                        quiet: Bool, dimming: Bool, fadeSeconds: Int) -> Self {
+        if completed { return .finished }
+        guard active else { return .ready }
+        if fadeSeconds > 0, remaining <= Double(fadeSeconds) { return .fading }
+        if quiet { return .quiet }
+        return dimming ? .dimming : .listening
+    }
+
+    var subtitle: String {
+        switch self {
+        case .ready: "准备好时开始"
+        case .listening: "夜旅进行中 · 至环境音停止"
+        case .dimming: "背景渐暗中"
+        case .quiet: "静听中 · 至环境音停止"
+        case .fading: "环境音渐弱"
+        case .finished: "夜旅已结束"
+        }
+    }
+}
+
 /// Presentation follows the audio timer's existing deadline; it never creates
 /// another timer or changes device brightness.
 enum SleepWindDownStage:Equatable {

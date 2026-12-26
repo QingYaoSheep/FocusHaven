@@ -178,14 +178,18 @@ struct JourneyRoute: View {
     let journey: FocusJourney
     let accent: Color
     var compact = false
+    var showsHeader = true
+    var trackWidth: CGFloat = 340
     var body: some View {
         VStack(spacing:compact ? 7:10) {
-            HStack(alignment:.firstTextBaseline,spacing:8) {
-                Text(journey.stage.rawValue)
-                    .font(.caption.weight(.medium)).foregroundStyle(accent)
-                Spacer(minLength:8)
-                Text(journey.destination).font(.subheadline.weight(.medium))
-                    .lineLimit(1).foregroundStyle(.white.opacity(0.94))
+            if showsHeader {
+                HStack(alignment:.firstTextBaseline,spacing:8) {
+                    Text(journey.stage.rawValue)
+                        .font(.caption.weight(.medium)).foregroundStyle(accent)
+                    Spacer(minLength:8)
+                    Text(journey.destination).font(.subheadline.weight(.medium))
+                        .lineLimit(1).foregroundStyle(.white.opacity(0.94))
+                }
             }
             if let progress=journey.progress {
                 GeometryReader { geometry in
@@ -218,9 +222,9 @@ struct JourneyRoute: View {
                 Text("不设终点，只专注此刻").font(.caption2).foregroundStyle(.white.opacity(0.66))
                     .frame(maxWidth:.infinity,alignment:.leading)
             }
-        }.frame(maxWidth:340)
+        }.frame(maxWidth:trackWidth)
             .accessibilityElement(children:.ignore)
-            .accessibilityLabel(journey.stage.rawValue+"，目的地："+journey.destination)
+            .accessibilityLabel(showsHeader ? journey.stage.rawValue+"，目的地："+journey.destination:"旅程进度")
             .accessibilityValue(journey.progress.map { "\(Int($0*100))%" } ?? "不设固定终点")
     }
 }

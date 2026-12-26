@@ -41,6 +41,7 @@ private struct MusicCover: View {
 struct NowPlayingBar: View {
     var immersive = false
     var quiet = false
+    var summaryOnly = false
     @State private var authorization = MusicAuthorization.currentStatus
     @State private var queue = SystemMusicPlayer.shared.queue
     @State private var state = SystemMusicPlayer.shared.state
@@ -60,75 +61,92 @@ struct NowPlayingBar: View {
     private var entry: MusicPlayer.Queue.Entry? { authorization == .authorized ? queue.currentEntry : nil }
 
     var body: some View {
-        VStack(spacing: 7) {
-            HStack(spacing: compact ? 10 : 13) {
-                Button {
-                    if authorization == .authorized { expanded = true }
-                } label: {
+        Group {
+            if summaryOnly {
+                HStack(spacing:8) {
+                    Image(systemName:"music.note").accessibilityHidden(true)
+                    Text(entry?.title ?? (authorization == .authorized ? "尚未播放歌曲":"Apple Music 未连接"))
+                        .lineLimit(1)
+                    if let artist=entry?.subtitle,!artist.isEmpty {
+                        Text("· "+artist).lineLimit(1).foregroundStyle(.secondary)
+                    }
+                }.font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.79))
+                    .padding(.horizontal,12).padding(.vertical,5)
+                    .background(.black.opacity(0.42),in:Capsule())
+                    .accessibilityElement(children:.combine)
+            } else {
+                VStack(spacing: 7) {
                     HStack(spacing: compact ? 10 : 13) {
-                        MusicCover(artwork: entry?.artwork, size: coverSize)
-                            .id(entry?.id ?? "no-entry")
-                            .transition(.opacity)
-                        VStack(alignment: .leading, spacing: 4) {
-                            if !immersive {
-                                Text("APPLE MUSIC")
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                    .tracking(1.6).foregroundStyle(.white.opacity(0.55))
+                        Button {
+                            if authorization == .authorized { expanded = true }
+                        } label: {
+                            HStack(spacing: compact ? 10 : 13) {
+                                MusicCover(artwork: entry?.artwork, size: coverSize)
+                                    .id(entry?.id ?? "no-entry")
+                                    .transition(.opacity)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if !immersive {
+                                        Text("APPLE MUSIC")
+                                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                            .tracking(1.6).foregroundStyle(.white.opacity(0.55))
+                                    }
+                                    if authorization == .authorized {
+                                        Text(entry?.title ?? "尚未播放歌曲").font(.subheadline.bold()).lineLimit(1)
+                                        Text(entry?.subtitle ?? "在 Apple Music 开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    } else {
+                                        Text("连接 Apple Music").font(.subheadline.bold())
+                                        Text(authorization == .denied || authorization == .restricted ? "请在系统设置允许音乐访问" : "实时显示当前播放歌曲")
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            if authorization == .authorized {
-                                Text(entry?.title ?? "尚未播放歌曲").font(.subheadline.bold()).lineLimit(1)
-                                Text(entry?.subtitle ?? "在 Apple Music 开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            } else {
-                                Text("连接 Apple Music").font(.subheadline.bold())
-                                Text(authorization == .denied || authorization == .restricted ? "请在系统设置允许音乐访问" : "实时显示当前播放歌曲")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }.buttonStyle(.plain).disabled(authorization != .authorized)
+                            .animation(!quiet && cinematicMotion && !reduceMotion && !economyMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled ? .easeOut(duration:0.22):nil,value:entry?.id)
+                            .accessibilityHint(authorization == .authorized ? "打开完整播放界面" : "")
+                        if authorization == .authorized, entry != nil {
+                            if !compact && !immersive {
+                                Button { Task { await skip(previous: true) } } label: {
+                                    Image(systemName: "backward.end.fill").frame(width: 38, height: 44)
+                                }.buttonStyle(.plain).accessibilityLabel("上一首")
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }.buttonStyle(.plain).disabled(authorization != .authorized)
-                    .animation(!quiet && cinematicMotion && !reduceMotion && !economyMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled ? .easeOut(duration:0.22):nil,value:entry?.id)
-                    .accessibilityHint(authorization == .authorized ? "打开完整播放界面" : "")
-                if authorization == .authorized, entry != nil {
-                    if !compact && !immersive {
-                        Button { Task { await skip(previous: true) } } label: {
-                            Image(systemName: "backward.end.fill").frame(width: 38, height: 44)
-                        }.buttonStyle(.plain).accessibilityLabel("上一首")
-                    }
-                    Button { Task { await togglePlayback() } } label: {
-                        Image(systemName: state.playbackStatus == .playing ? "pause.fill" : "play.fill")
-                            .font(.title3).frame(width: 44, height: 44)
-                    }.buttonStyle(.glass).accessibilityLabel(state.playbackStatus == .playing ? "暂停音乐" : "播放音乐")
-                    Button { Task { await skip(previous: false) } } label: {
-                        Image(systemName: "forward.end.fill").frame(width: 38, height: 44)
-                    }.buttonStyle(.plain).accessibilityLabel("下一首")
-                } else if authorization == .notDetermined {
-                    Button {
-                        guard !requestingAccess else { return }
-                        requestingAccess = true
-                        Task {
-                            authorization = await MusicAuthorization.request()
-                            requestingAccess = false
+                            Button { Task { await togglePlayback() } } label: {
+                                Image(systemName: state.playbackStatus == .playing ? "pause.fill" : "play.fill")
+                                    .font(.title3).frame(width: 44, height: 44)
+                            }.buttonStyle(.glass).accessibilityLabel(state.playbackStatus == .playing ? "暂停音乐" : "播放音乐")
+                            Button { Task { await skip(previous: false) } } label: {
+                                Image(systemName: "forward.end.fill").frame(width: 38, height: 44)
+                            }.buttonStyle(.plain).accessibilityLabel("下一首")
+                        } else if authorization == .notDetermined {
+                            Button {
+                                guard !requestingAccess else { return }
+                                requestingAccess = true
+                                Task {
+                                    authorization = await MusicAuthorization.request()
+                                    requestingAccess = false
+                                }
+                            } label: {
+                                if requestingAccess { ProgressView() } else { Text("连接") }
+                            }.buttonStyle(.glass).disabled(requestingAccess)
+                        } else if authorization == .denied {
+                            Button("设置") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                            }.buttonStyle(.glass)
                         }
-                    } label: {
-                        if requestingAccess { ProgressView() } else { Text("连接") }
-                    }.buttonStyle(.glass).disabled(requestingAccess)
-                } else if authorization == .denied {
-                    Button("设置") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                    }.buttonStyle(.glass)
-                }
-            }
-            if !immersive,!quiet, let entry, let duration = trackDuration(entry) {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
-                        ProgressView(value: progress.fraction).tint(.white.opacity(0.80))
-                            .accessibilityLabel("歌曲播放进度")
-                            .accessibilityValue("\(PlaybackProgress.label(progress.current)) / \(PlaybackProgress.label(progress.duration))")
+                    }
+                    if !immersive,!quiet, let entry, let duration = trackDuration(entry) {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            if let progress = PlaybackProgress(current: player.playbackTime, duration: duration) {
+                                ProgressView(value: progress.fraction).tint(.white.opacity(0.80))
+                                    .accessibilityLabel("歌曲播放进度")
+                                    .accessibilityValue("\(PlaybackProgress.label(progress.current)) / \(PlaybackProgress.label(progress.duration))")
+                            }
+                        }
                     }
                 }
+                .padding(immersive ? 8 : (compact ? 10 : 13)).glassEffect(.regular, in: RoundedRectangle(cornerRadius:immersive ? 20:24))
             }
         }
-        .padding(immersive ? 8 : (compact ? 10 : 13)).glassEffect(.regular, in: RoundedRectangle(cornerRadius:immersive ? 20:24))
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { authorization = MusicAuthorization.currentStatus }
         }

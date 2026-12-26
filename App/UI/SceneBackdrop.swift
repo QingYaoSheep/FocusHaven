@@ -22,6 +22,9 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.photoScenes") private var photoScenes = true
     @AppStorage("appearance.economyRendering") private var economy = false
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
+    #if DEBUG
+    @State private var debugNightWasBlack = false
+    #endif
     @State private var previousScene: AmbientScene?
     @State private var transitionOpacity = 0.0
     @State private var transitionScale = 1.0
@@ -47,10 +50,16 @@ struct SceneBackdrop: View {
                         log.notice("focus scene render tree replaced by black window")
                     } else if ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep") {
                         log.notice("sleep scene render tree replaced by black window")
+                    } else if ProcessInfo.processInfo.arguments.contains("--preview-night-window") {
+                        debugNightWasBlack = true
+                        Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
+                            .notice("night window scene render tree removed")
                     }
                     #endif
                 }
-            } else if scene == .rain {
+            } else {
+                Group {
+                if scene == .rain {
                 if useRainVideo, let url = RainVideoStorage.url(for: rainVideoFilename) {
                     // Imported video also relinquishes its decoder when inactive,
                     // in economy mode, or under thermal pressure.
@@ -72,8 +81,17 @@ struct SceneBackdrop: View {
                                           highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure)
             } else if scene == .window || scene == .creek || scene == .fireplace {
                 ExtendedSceneRenderer(scene: scene, animate: weatherAnimated && !thermalPressure)
-            } else {
-                simpleBackdrop
+                } else {
+                    simpleBackdrop
+                }
+                }.onAppear {
+                    #if DEBUG
+                    if debugNightWasBlack && ProcessInfo.processInfo.arguments.contains("--preview-night-window-restore") {
+                        Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
+                            .notice("night window live scene branch mounted after restore")
+                    }
+                    #endif
+                }
             }
         }
         // A single AV decoder remains active. The brief outgoing layer is a
