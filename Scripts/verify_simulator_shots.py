@@ -21,7 +21,8 @@ def required_batch_shots(family=None):
             "night-window-home", "night-window-restored", "night-timeline", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
             "rain-landscape", "rain-portrait", "rain-portrait-second",
-            "train-landscape", "train-portrait", "train-portrait-second", "local-movie-fit", "local-movie-train",
+            "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
+            "local-movie-fit", "local-movie-train",
         )
     }
     for scene in ("window", "creek", "rain"):
@@ -43,7 +44,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-local-movie-fit","-local-movie-train")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
@@ -107,6 +108,27 @@ def verify_train_portrait_weather(a, b):
         print(f"train-portrait window background {left:.2f}–{right:.2f}: {max(fractions):.3%} changed pixels")
 
 
+def verify_train_still(a, b):
+    # Use the same unobstructed native window-side regions as the successful
+    # dynamic gate. Central ticking timer changes are deliberately irrelevant.
+    if a.size != b.size:
+        raise ValueError("train-still: expected two same-size actual portrait frames")
+    w,h=a.size
+    aperture_w=min(w*.86,h*.74*.78)
+    aperture_h=min(h*.74,aperture_w/.61)
+    x,y=(w-aperture_w)/2,(h-aperture_h)*.32
+    red,green,blue=ImageChops.difference(a,b).split()
+    maximum=ImageChops.lighter(ImageChops.lighter(red,green),blue)
+    for left,right in ((.10,.24),(.76,.90)):
+        for top,bottom in ((.12,.30),(.34,.47)):
+            roi=maximum.crop((int(x+aperture_w*left),int(y+aperture_h*top),
+                              int(x+aperture_w*right),int(y+aperture_h*bottom)))
+            fraction=sum(roi.histogram()[4:])/(roi.width*roi.height)
+            if fraction > .0015:
+                raise ValueError("train-still: unexpected moving background in static photo aperture")
+            print(f"train-still window background {left:.2f}–{right:.2f}, {top:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
+
+
 def verify(directory: Path, *, batch=False, family=None):
     captures = {p.name: p for p in directory.glob("FocusHaven-*.png")}
     if family is not None:
@@ -135,6 +157,8 @@ def verify(directory: Path, *, batch=False, family=None):
                     verify_rain_portrait_weather(a,b)
                 if stem == "FocusHaven-iPhone-train-portrait":
                     verify_train_portrait_weather(a,b)
+        with Image.open(captures["FocusHaven-iPhone-train-still.png"]) as first, Image.open(captures["FocusHaven-iPhone-train-still-second.png"]) as second:
+            verify_train_still(first.convert("RGB"),second.convert("RGB"))
 
 
 if __name__ == "__main__":

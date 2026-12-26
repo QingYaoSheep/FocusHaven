@@ -462,6 +462,7 @@ struct SleepImmersiveView:View {
     @AppStorage("appearance.sleepDim") private var dim=0.24
     @AppStorage("sleep.blankOnComplete") private var blankOnComplete=false
     @AppStorage("sleep.quietWindow") private var manualQuiet=false
+    @AppStorage("sleep.stillScene") private var still=false
     private var automaticNightWindow:Bool {sound.isSleepNightWindowVisible}
     private var quiet:Bool {manualQuiet || automaticNightWindow}
     private var curtainVisible:Bool {
@@ -484,7 +485,7 @@ struct SleepImmersiveView:View {
             let short=size.height<510
             let horizontal=size.width>size.height*1.15
             ZStack {
-                SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet)
+                SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still)
                 if !quiet {
                     WindowlineSceneScrim(sleeping:true)
                     SleepDimmingLayer(sound:sound)
@@ -633,13 +634,16 @@ struct SleepImmersiveView:View {
     }
 
     private var sleepSceneTitle:some View {
-        Label(quiet ? "静听模式":scene.title,systemImage:quiet ? "headphones":scene.symbol)
+        Label(quiet ? "静听模式":(still ? "静景":scene.title),systemImage:quiet ? "headphones":(still ? "photo":scene.symbol))
             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1)
     }
 
     private var sleepSceneMenu:some View {
         Menu {
             Button(manualQuiet ? "关闭手动静听":"开启手动静听",systemImage:"headphones") {manualQuiet.toggle()}
+            if !quiet {
+                Button(still ? "恢复动态背景":"静景 · 只保留照片",systemImage:"photo") {still.toggle()}
+            }
             SleepNightWindowPicker(sound:sound)
             ForEach(AmbientScene.allCases) {item in
                 Button(item.title,systemImage:item.symbol) {sceneKey=item.rawValue;sound.changeScene(item)}

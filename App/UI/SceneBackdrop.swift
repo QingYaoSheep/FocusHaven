@@ -10,6 +10,7 @@ struct SceneBackdrop: View {
     var scene: AmbientScene
     var animate = true
     var quiet = false
+    var still = false
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
@@ -48,7 +49,7 @@ struct SceneBackdrop: View {
 
     var body: some View {
         Group {
-            if !BackgroundRenderBudget.sceneLayersAllowed(quiet:quiet) {
+            if BackgroundRenderBudget.sceneMode(quiet:quiet,still:still) == .hidden {
                 Color.black.ignoresSafeArea().onAppear {
                     #if DEBUG
                     let log=Logger(subsystem:"com.focushaven.study",category:"QuietWindowSmoke")
@@ -63,6 +64,12 @@ struct SceneBackdrop: View {
                     }
                     #endif
                 }
+            } else if BackgroundRenderBudget.sceneMode(quiet:quiet,still:still) == .still {
+                // Photo-only: no media URL lookup, AV/Web player or weather
+                // Timeline/Canvas branch. The chosen dynamic source is retained.
+                PhotographicSceneRenderer(scene:scene,animate:false,
+                    highDefinition:scene == .rain || HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),
+                    forcedEfficient:thermalPressure,directionAwareRain:scene == .rain,staticOnly:true)
             } else {
                 Group {
                 if scene == .rain {
@@ -104,12 +111,13 @@ struct SceneBackdrop: View {
         // A single AV decoder remains active. The brief outgoing layer is a
         // cached matching photographic frame, not a second video player.
         .transaction { $0.animation = nil }
-        .overlay { if !quiet { sceneTransitionLayer } }
+        .overlay { if !quiet && !still { sceneTransitionLayer } }
         .overlay { Color.black.opacity(min(max(sceneDim,0),0.4)).ignoresSafeArea().allowsHitTesting(false) }
         .onChange(of: scene) { oldScene, _ in beginTransition(from: oldScene) }
         .onChange(of: quiet,initial:true) { _, enabled in
             if enabled { clearTransition(); PhotoBackplateCache.purge(); SceneThumbnailCache.purge() }
         }
+        .onChange(of: still) { _, _ in clearTransition() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { clearTransition() } }
         .onChange(of: reduceMotion) { _, reduced in if reduced { clearTransition() } }
         .onChange(of: economy) { _, enabled in
@@ -206,7 +214,7 @@ struct SceneBackdrop: View {
     }
     private func beginTransition(from old: AmbientScene) {
         transitionTask?.cancel()
-        guard !quiet,animate, scenePhase == .active,!thermalPressure,
+        guard !quiet,!still,animate, scenePhase == .active,!thermalPressure,
               MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower) else {
             clearTransition(); return
         }

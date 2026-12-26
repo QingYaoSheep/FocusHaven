@@ -209,7 +209,11 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token=""
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token=""
+  if [[ "$name" == train-portrait ]]; then
+    if ! still_scene_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --still-scene-token "$still_scene_token"
+  fi
   if [[ "$category" == LocalMovieSmoke ]]; then
     if ! local_movie_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --local-movie-token "$local_movie_token"
@@ -382,6 +386,27 @@ batch_capture() {
       if ! xcrun simctl io "$device" screenshot "$second" ||
          ! python3 Scripts/verify_simulator_shots.py "$second" --single; then
         failures=$((failures+1))
+      elif [[ "$name" == train-portrait ]]; then
+        local still_container still_folder still_first="$OUT/FocusHaven-$family-train-still.png"
+        local still_second="$OUT/FocusHaven-$family-train-still-second.png"
+        if still_container="$(xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+          still_folder="$still_container/tmp/still-scene-$still_scene_token"
+          if mkdir -p "$still_folder" &&
+             printf '%s %s dynamic\n' "$pid" "$still_scene_token" > "$still_folder/.dynamic.tmp" &&
+             mv "$still_folder/.dynamic.tmp" "$still_folder/dynamic" &&
+             wait_for_marker "$category" "$pid" "train still actual native photo aperture mounted without weather timeline" "$OUT/$family-$name.log" 45 &&
+             xcrun simctl io "$device" screenshot "$still_first" &&
+             python3 Scripts/verify_simulator_shots.py "$still_first" --single; then
+            sleep 2
+            if xcrun simctl io "$device" screenshot "$still_second" &&
+               python3 Scripts/verify_simulator_shots.py "$still_second" --single &&
+               printf '%s %s still\n' "$pid" "$still_scene_token" > "$still_folder/.still.tmp" &&
+               mv "$still_folder/.still.tmp" "$still_folder/still" &&
+               wait_for_marker "$category" "$pid" "train still and dynamic restoration preserved actual focus sleep audio source and other workspace preference" "$OUT/$family-$name.log" 45; then
+              :
+            else failures=$((failures+1)); fi
+          else failures=$((failures+1)); fi
+        else failures=$((failures+1)); fi
       fi
     fi
   fi
@@ -393,6 +418,13 @@ batch_capture() {
     fi
     if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
     if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$expected"; then failures=$((failures+1)); fi
+    if [[ "$category" == RainOrientationSmoke && "$name" == train-portrait ]]; then
+      for marker in "train still actual native photo aperture mounted without weather timeline" \
+          "train still restored actual dynamic photo weather branch" \
+          "train still and dynamic restoration preserved actual focus sleep audio source and other workspace preference"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
+    fi
     if [[ "$category" == RainOrientationSmoke && ( "$name" == rain-landscape || "$name" == train-landscape ) ]]; then
       for marker in "rain landscape stage clock and primary action are within safe viewport" "rain landscape covered poster render tree removed"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
@@ -415,7 +447,8 @@ batch_capture() {
       done
     fi
     if [[ "$category" == LocalMovieSmoke ]]; then
-      for marker in "imported movie actual portrait layer displays complete original landscape frame" \
+      for marker in "actual local movie transaction kept old copy on failure and stale intent then committed verified replacement" \
+          "imported movie actual portrait layer displays complete original landscape frame" \
           "imported movie explicit fill covers actual viewport on the same player and layer" \
           "imported movie complete frame restored on the same actual player and layer" \
           "local movie actual cabin complete frame matches native aperture on original player and layer" \

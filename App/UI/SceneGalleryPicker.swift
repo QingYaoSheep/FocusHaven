@@ -91,6 +91,7 @@ struct SceneGalleryPicker: View {
     let hasBilibili: Bool
     let motion: Bool
     @Binding var quiet: Bool
+    @Binding var still: Bool
     let select: (AmbientScene)->Void
     let offlineRain: ()->Void
     let highQualityRain: ()->Void
@@ -136,6 +137,10 @@ struct SceneGalleryPicker: View {
                             }.buttonStyle(.glass)
                         }
                     } else {
+                    Toggle(isOn:$still) {
+                        Label("静景 · 只保留照片",systemImage:"photo")
+                            .font(.subheadline.weight(.medium))
+                    }.tint(selected.accent)
                     if showsTrainChoice {
                         Toggle(isOn:$trainJourney) {
                             Label("列车窗景与竖直旅途",systemImage:"tram.fill")
@@ -143,7 +148,7 @@ struct SceneGalleryPicker: View {
                         }.tint(selected.accent)
                     }
                     HStack {
-                        Text("实拍场景 · 离线循环").font(.caption).foregroundStyle(.secondary)
+                        Text(still ? "当前场景 · 静态照片":"实拍场景 · 离线循环").font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         Button {hdScenes.toggle()} label: {
                             Label(hdScenes ? "高清已开启":"标准画质",systemImage:hdScenes ? "4k.tv.fill":"tv")
@@ -164,6 +169,10 @@ struct SceneGalleryPicker: View {
                             }
                         }
                     }
+                    if still {
+                        Text("暂停动态背景，保留原视频来源和画幅；关闭静景即可恢复。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else {
                     VStack(alignment:.leading,spacing:9) {
                         Text("雨林视频来源").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Button { offlineRain() } label: {
@@ -195,6 +204,7 @@ struct SceneGalleryPicker: View {
                         }
                         Text(online ? "当前使用B站官方播放器。计时与助眠截止不变。" : "切换背景保留当前专注计时和助眠截止。")
                             .font(.caption2).foregroundStyle(.secondary)
+                    }
                     }
                     }
                 }.padding(16)

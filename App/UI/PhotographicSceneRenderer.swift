@@ -5,6 +5,34 @@ import OSLog
 import UIKit
 import ImageIO
 
+#if DEBUG
+/// One existing real train-portrait process verifies photo-only mount and
+/// restoration of the actual animated weather tree, without a second launch.
+@MainActor final class StillScenePreviewEvidence {
+    static let shared=StillScenePreviewEvidence()
+    private var phase=0
+    func begin() {phase=1}
+    func expectDynamic() {if phase == 2 {phase=3}}
+    func observe(staticOnly:Bool,weatherPlaying:Bool) {
+        let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+        if phase == 1,staticOnly,!weatherPlaying {
+            phase=2
+            log.notice("train still actual native photo aperture mounted without weather timeline")
+        } else if phase == 3,!staticOnly,weatherPlaying {
+            phase=4
+            log.notice("train still restored actual dynamic photo weather branch")
+        }
+    }
+    func wait(for expected:Int) async -> Bool {
+        for _ in 0..<100 {
+            if phase == expected {return true}
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return false}
+        }
+        return false
+    }
+}
+#endif
+
 enum PhotographicRainLight: String,CaseIterable,Identifiable {
     case overcast,daylight,night
     var id:Self {self}
@@ -33,9 +61,13 @@ struct PhotographicSceneRenderer: View {
     var highDefinition = false
     var forcedEfficient = false
     var directionAwareRain = false
+    var staticOnly = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @Environment(\.displayScale) private var displayScale
+    #if DEBUG
+    @Environment(\.trainApertureEvidence) private var trainApertureEvidence
+    #endif
     @AppStorage("appearance.economyRendering") private var economy = false
     @AppStorage("rain.intensity") private var intensity = 1
     @AppStorage("appearance.rainLighting") private var lightKey=PhotographicRainLight.overcast.rawValue
@@ -46,15 +78,16 @@ struct PhotographicSceneRenderer: View {
         GeometryReader { geometry in
             let size=geometry.size
             let portrait=RainViewportMediaPolicy.isPortrait(width:Double(size.width),height:Double(size.height))
-            let playing=animate && !reduceMotion && phase == .active
+            let playing = !staticOnly && animate && !reduceMotion && phase == .active
             let efficient=lowPower || economy || forcedEfficient
             let maxPixel=PhotoDecodePolicy.cacheMaxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:efficient)
             let kind=portrait ? "portrait":"landscape"
             let ordinaryName="photo-\(scene.rawValue)-\(kind)"
             let name=highDefinition ? "photo-hd-\(scene.rawValue)-\(kind)":ordinaryName
             let preferred=PhotoBackplateCache.image(named:name,maxPixel:maxPixel)
+            let decoded=preferred ?? PhotoBackplateCache.image(named:ordinaryName,maxPixel:maxPixel)
             ZStack {
-                if let picture=preferred ?? PhotoBackplateCache.image(named:ordinaryName,maxPixel:maxPixel) {
+                if let picture=decoded {
                     // Use proportional fit with a subdued forest-colored surround
                     // if filling an unusually narrow or square viewport would
                     // discard over 30% of the native photograph.
@@ -69,6 +102,7 @@ struct PhotographicSceneRenderer: View {
                     // Keep the app usable even if an installation has a missing resource.
                     fallback
                 }
+                if !staticOnly {
                 TimelineView(.animation(minimumInterval:efficient ? 1.0/15:1.0/30,paused:!playing)) { timeline in
                     let t=playing ? timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:3600):0
                     Canvas { ctx, canvas in
@@ -83,11 +117,19 @@ struct PhotographicSceneRenderer: View {
                         }
                     }
                 }
+                }
                 // Layered ambient lighting and readable text without flattening the whole image.
                 LinearGradient(colors:[.black.opacity(0.20),.clear,.black.opacity(0.41)],startPoint:.top,endPoint:.bottom)
                 RadialGradient(colors:[.clear,.black.opacity(0.22)],center:.center,startRadius:min(size.width,size.height)*0.22,endRadius:max(size.width,size.height)*0.70)
             }.frame(width:size.width,height:size.height).clipped()
             #if DEBUG
+            .onChange(of:staticOnly ? 1:(playing ? 2:0),initial:true) { _, _ in
+                guard ProcessInfo.processInfo.arguments.contains("--still-scene-token"),
+                      scene == .rain,portrait,decoded != nil,
+                      let expected=trainApertureEvidence,
+                      abs(size.width-expected.width)<1.5,abs(size.height-expected.height)<1.5 else {return}
+                StillScenePreviewEvidence.shared.observe(staticOnly:staticOnly,weatherPlaying:playing)
+            }
             .onChange(of:directionAwareRain && scene == .rain && highDefinition && portrait && playing &&
                       name == "photo-hd-rain-portrait" && preferred != nil && size.width>0 && size.height>size.width,initial:true) { _, ready in
                 if ready && ProcessInfo.processInfo.arguments.contains("--preview-rain-portrait") {
@@ -111,7 +153,7 @@ struct PhotographicSceneRenderer: View {
     }
 
     @ViewBuilder private var fallback: some View {
-        if scene == .rain { RainforestRenderer(animate:animate) }
+        if scene == .rain && !staticOnly { RainforestRenderer(animate:animate) }
         else { LinearGradient(colors:[scene.accent.opacity(0.25),.black],startPoint:.top,endPoint:.bottom) }
     }
     private func rand(_ i:Int)->CGFloat {

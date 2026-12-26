@@ -1,4 +1,5 @@
 import SwiftUI
+import Observation
 #if DEBUG
 import OSLog
 #endif
@@ -19,39 +20,101 @@ enum RainVideoStorage {
             }
         }
     }
-    static func folder() throws -> URL {
-        guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { throw ImportError.noFolder }
-        let directory = root.appendingPathComponent("BackgroundMovies", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
+    static func fileStore() throws -> LocalMovieFileTransaction {
+        guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw ImportError.noFolder
+        }
+        return LocalMovieFileTransaction(directory: root.appendingPathComponent("BackgroundMovies", isDirectory: true))
     }
     static func url(for filename: String) -> URL? {
-        guard !filename.isEmpty, filename == (filename as NSString).lastPathComponent,
-              filename.hasPrefix("rain-"), let directory = try? folder() else { return nil }
-        let path = directory.appendingPathComponent(filename)
-        return FileManager.default.fileExists(atPath: path.path) ? path : nil
+        (try? fileStore())?.existingURL(for: filename)
     }
-    static func importMovie(from source: URL, replacing previous: String) async throws -> String {
+
+    /// Security scope is open through the complete copy, with no previous
+    /// filename involved. Verify the actual app copy before returning it.
+    static func prepareMovie(from source: URL) async throws -> String {
         let accessible = source.startAccessingSecurityScopedResource()
         defer { if accessible { source.stopAccessingSecurityScopedResource() } }
         let fileSize = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard fileSize > 0 else { throw ImportError.invalidVideo }
-        guard fileSize <= 300 * 1024 * 1024 else { throw ImportError.tooLarge }
-        let asset = AVURLAsset(url: source)
+        guard fileSize <= LocalMovieFileTransaction.maximumBytes else { throw ImportError.tooLarge }
+        let ext = source.pathExtension.lowercased()
+        guard ["mp4", "mov", "m4v"].contains(ext) else { throw ImportError.invalidVideo }
+        let files = try fileStore()
+        let operation = Task.detached(priority: .userInitiated) {
+            try files.prepareCopy(from: source, expectedBytes: fileSize, fileExtension: ext,
+                                  checkCancellation: { try Task.checkCancellation() })
+        }
+        let filename = try await withTaskCancellationHandler(operation: {
+            try await operation.value
+        }, onCancel: {
+            operation.cancel()
+        })
+        var verified = false
+        defer { if !verified { try? files.removeOwnedCopy(filename) } }
+        try Task.checkCancellation()
+        guard let candidate = files.existingURL(for: filename) else { throw ImportError.invalidVideo }
+        let asset = AVURLAsset(url: candidate)
         let playable = try await asset.load(.isPlayable)
         let tracks = try await asset.loadTracks(withMediaType: .video)
+        try Task.checkCancellation()
         guard playable, !tracks.isEmpty else { throw ImportError.invalidVideo }
-        let ext = source.pathExtension.lowercased()
-        guard ["mp4","mov","m4v"].contains(ext) else { throw ImportError.invalidVideo }
-        let name = "rain-" + UUID().uuidString + "." + ext
-        let destination = try folder().appendingPathComponent(name)
-        // Copy while the security scope is still open; do not access any other document.
-        try await Task.detached(priority: .userInitiated) {
-            try FileManager.default.copyItem(at: source, to: destination)
-        }.value
-        // Only remove our app-owned previous copy once replacement has been stored.
-        if let old = url(for: previous), old != destination { try? FileManager.default.removeItem(at: old) }
-        return name
+        verified = true
+        return filename
+    }
+}
+
+/// Shared only for this short-lived file transaction; user preferences still
+/// live in the original AppStorage keys. No clock or sound action is here.
+@MainActor @Observable final class RainVideoFileCoordinator {
+    static let shared = RainVideoFileCoordinator()
+    private var lease = LocalMovieTransactionLease()
+    var isBusy: Bool { lease.isBusy }
+    static var currentFilename: String {
+        UserDefaults.standard.string(forKey: "rain.videoFilename") ?? ""
+    }
+
+    /// Returns a warning only if the new, verified selection was committed but
+    /// an explicitly authorized old-copy removal failed. Do not roll back the
+    /// selected usable new file or silently delete unrelated copies.
+    func replace(from source: URL, expected: String, removeConfirmed: Bool,
+                 commit: (String) -> Void) async throws -> String? {
+        guard let token = lease.begin(expected: expected, actual: Self.currentFilename) else {
+            throw LocalMovieFileTransaction.Failure.changedSelection
+        }
+        defer { lease.finish(token) }
+        let files = try RainVideoStorage.fileStore()
+        let oldExists = files.existingURL(for: expected) != nil
+        guard !oldExists || removeConfirmed else { throw LocalMovieFileTransaction.Failure.confirmationRequired }
+        let candidate = try await RainVideoStorage.prepareMovie(from: source)
+        var committed = false
+        defer {
+            if !committed, Self.currentFilename != candidate {
+                try? files.removeOwnedCopy(candidate)
+            }
+        }
+        try Task.checkCancellation()
+        guard lease.permitsCommit(token, actual: Self.currentFilename) else {
+            throw LocalMovieFileTransaction.Failure.changedSelection
+        }
+        commit(candidate)
+        guard Self.currentFilename == candidate else { throw LocalMovieFileTransaction.Failure.changedSelection }
+        committed = true
+        if oldExists, removeConfirmed {
+            do { try files.removeOwnedCopy(expected) }
+            catch { return "新视频已导入；旧应用副本未能移除，原文件不受影响。" }
+        }
+        return nil
+    }
+
+    func remove(expected: String, commit: () -> Void) throws {
+        guard let token = lease.begin(expected: expected, actual: Self.currentFilename) else {
+            throw LocalMovieFileTransaction.Failure.changedSelection
+        }
+        defer { lease.finish(token) }
+        let files = try RainVideoStorage.fileStore()
+        try files.removeOwnedCopy(expected)
+        commit()
     }
 }
 

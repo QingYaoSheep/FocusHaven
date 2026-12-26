@@ -28,6 +28,7 @@ struct FocusJourneyBackdrop:View {
     let scene:AmbientScene
     let quiet:Bool
     var immersiveSurface=false
+    var still=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("rain.useVideo") private var useLocal=false
     @AppStorage("rain.useBilibili") private var useOnline=false
@@ -45,12 +46,12 @@ struct FocusJourneyBackdrop:View {
                 // A user switching from whole screen to the window updates
                 // only its actual native aperture, not its player identity.
                 TrainCabinBackdrop(immersiveSurface:immersiveSurface,enabled:localCabin) {
-                    SceneBackdrop(scene:scene,quiet:quiet)
+                    SceneBackdrop(scene:scene,quiet:quiet,still:still)
                 }
             } else if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                                                     localVideo:useLocal,onlineVideo:useOnline) {
-                TrainCabinBackdrop(immersiveSurface:immersiveSurface) {SceneBackdrop(scene:scene,quiet:false)}
-            } else {SceneBackdrop(scene:scene,quiet:quiet)}
+                TrainCabinBackdrop(immersiveSurface:immersiveSurface) {SceneBackdrop(scene:scene,quiet:false,still:still)}
+            } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
 }

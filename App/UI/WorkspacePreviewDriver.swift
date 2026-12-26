@@ -81,6 +81,7 @@ struct WorkspacePreviewFlags {
     @Binding var sceneKey:String
     @Binding var sleepQuiet:Bool
     @Binding var focusQuiet:Bool
+    @Binding var focusStill:Bool
     @Binding var focusDialKey:String
     @Binding var focusRoutine:Bool
     @Binding var presetLibrary:Bool
@@ -122,6 +123,51 @@ struct WorkspacePreviewFlags {
         return false
     }
 
+    private func waitForStillCapture(_ stage:String) async -> Bool {
+        let args=ProcessInfo.processInfo.arguments
+        guard let index=args.firstIndex(of:"--still-scene-token"),index+1<args.count,
+              UUID(uuidString:args[index+1]) != nil else {return false}
+        let token=args[index+1]
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("still-scene-"+token,isDirectory:true)
+        let ack=folder.appendingPathComponent(stage)
+        let expected="\(getpid()) \(token) \(stage)\n"
+        for _ in 0..<900 {
+            if (try? String(contentsOf:ack,encoding:.utf8)) == expected {return true}
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return false}
+        }
+        return false
+    }
+    private func verifyStillSceneAfterDynamicCapture() async {
+        let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+        guard await waitForStillCapture("dynamic") else {log.error("train still fixture missed original dynamic capture");return}
+        guard !focusStill,!focusQuiet,store.session.isRunning else {log.error("train still original focus state invalid");return}
+        let originalFocus=store.session,originalSleep=sound.sleepTimer
+        let request=sound.hasPlaybackRequest,playing=sound.isPlaying,originalScene=sceneKey
+        let video=useRainVideo,online=useBilibili,filename=rainVideoFilename,presentation=localMoviePresentationKey
+        let otherStill=UserDefaults.standard.bool(forKey:"sleep.stillScene")
+        let evidence=StillScenePreviewEvidence.shared
+        evidence.begin()
+        focusStill=true
+        defer {focusStill=false}
+        guard await evidence.wait(for:2),await waitForStillCapture("still"),
+              focusStill,!focusQuiet,store.session == originalFocus,sound.sleepTimer == originalSleep,
+              sound.hasPlaybackRequest == request,sound.isPlaying == playing,sceneKey == originalScene,
+              useRainVideo == video,useBilibili == online,rainVideoFilename == filename,localMoviePresentationKey == presentation,
+              UserDefaults.standard.bool(forKey:"sleep.stillScene") == otherStill else {
+            log.error("train still photo phase or original shared state not verified");return
+        }
+        evidence.expectDynamic()
+        focusStill=false
+        guard await evidence.wait(for:4),!focusStill,
+              store.session == originalFocus,sound.sleepTimer == originalSleep,
+              sound.hasPlaybackRequest == request,sound.isPlaying == playing,sceneKey == originalScene,
+              useRainVideo == video,useBilibili == online,rainVideoFilename == filename,localMoviePresentationKey == presentation,
+              UserDefaults.standard.bool(forKey:"sleep.stillScene") == otherStill else {
+            log.error("train dynamic restoration or independent original state not verified");return
+        }
+        log.notice("train still and dynamic restoration preserved actual focus sleep audio source and other workspace preference")
+    }
+
     func run() {
         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),!flags.didPrepareLocalMovieFit {
             flags.didPrepareLocalMovieFit=true
@@ -152,10 +198,15 @@ struct WorkspacePreviewFlags {
                     log.error("local movie fixture source unavailable");return
                 }
                 do {
-                    let filename=try await RainVideoStorage.importMovie(from:source,replacing:"")
-                    guard !Task.isCancelled,RainVideoStorage.url(for:filename) != nil else {return}
-                    let probe=LocalMovieGeometrySmoke.shared
-                    probe.begin(filename:filename)
+                    // Only this fixture-generated app copy is ever explicitly
+                    // retired by the following checks. Do not delete any prior
+                    // selection from another launch or any bundled original.
+                    let previousFixture=try await RainVideoStorage.prepareMovie(from:source)
+                    guard !Task.isCancelled,RainVideoStorage.url(for:previousFixture) != nil else {
+                        try? RainVideoStorage.fileStore().removeOwnedCopy(previousFixture)
+                        return
+                    }
+                    rainVideoFilename=previousFixture
                     store.resetTimer()
                     store.setMode(.countdown)
                     store.configure(focus:25,rest:5,countdown:25)
@@ -166,10 +217,55 @@ struct WorkspacePreviewFlags {
                     guard focusBefore.isRunning,sleepBefore.isActive,requestedBefore,playingBefore else {
                         log.error("local movie fixture independent timers or sound not active");return
                     }
-                    localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
-                    rainVideoFilename=filename
-                    useBilibili=false
-                    useRainVideo=true
+                    let files=try RainVideoStorage.fileStore()
+                    let beforeNames=Set(try FileManager.default.contentsOfDirectory(atPath:files.directory.path))
+                    let invalid=FileManager.default.temporaryDirectory.appendingPathComponent("focushaven-invalid-"+UUID().uuidString+".mp4")
+                    try Data([0,1,2,3]).write(to:invalid)
+                    defer { try? FileManager.default.removeItem(at:invalid) }
+                    let coordinator=RainVideoFileCoordinator.shared
+                    var rejectedCommit=false
+                    do {
+                        _=try await coordinator.replace(from:invalid,expected:previousFixture,removeConfirmed:true) { _ in
+                            rejectedCommit=true
+                        }
+                        log.error("invalid copied movie unexpectedly accepted");return
+                    } catch {}
+                    let afterFailure=Set(try FileManager.default.contentsOfDirectory(atPath:files.directory.path))
+                    guard !rejectedCommit,beforeNames == afterFailure,
+                          rainVideoFilename == previousFixture,
+                          RainVideoStorage.url(for:previousFixture) != nil,
+                          store.session == focusBefore,sound.sleepTimer == sleepBefore,
+                          sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore else {
+                        log.error("failed actual local movie replacement changed selection files or independent state");return
+                    }
+                    do {
+                        _=try await coordinator.replace(from:source,expected:"",removeConfirmed:true) { _ in
+                            rejectedCommit=true
+                        }
+                        log.error("stale local movie fixture expected pointer unexpectedly accepted");return
+                    } catch {}
+                    guard !rejectedCommit,rainVideoFilename == previousFixture,
+                          RainVideoStorage.url(for:previousFixture) != nil else {
+                        log.error("stale confirmed local movie operation changed active copy");return
+                    }
+                    let probe=LocalMovieGeometrySmoke.shared
+                    let warning=try await coordinator.replace(from:source,expected:previousFixture,removeConfirmed:true) { name in
+                        probe.begin(filename:name)
+                        rainVideoFilename=name
+                        localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+                        useBilibili=false
+                        useRainVideo=true
+                    }
+                    let filename=rainVideoFilename
+                    guard warning == nil,filename != previousFixture,
+                          RainVideoStorage.url(for:filename) != nil,
+                          RainVideoStorage.url(for:previousFixture) == nil,
+                          FileManager.default.fileExists(atPath:source.path),
+                          store.session == focusBefore,sound.sleepTimer == sleepBefore,
+                          sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore else {
+                        log.error("actual local movie commit or explicit old fixture removal failed");return
+                    }
+                    log.notice("actual local movie transaction kept old copy on failure and stale intent then committed verified replacement")
                     guard await probe.wait(for:1) else {log.error("actual complete local movie frame not verified");return}
                     localMoviePresentationKey=LocalMoviePresentation.fill.rawValue
                     guard await probe.wait(for:2) else {log.error("actual local fill or player identity not verified");return}
@@ -308,6 +404,7 @@ struct WorkspacePreviewFlags {
                 let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                 if ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
                     workspaceKey=FocusWorkspaceMode.focus.rawValue;immersive=false
+                    focusStill=false
                     let audio=sound.hasPlaybackRequest,sleep=sound.sleepTimer.deadline
                     let now=Date.now
                     // A representative in-progress route in DEBUG. The real
@@ -329,6 +426,9 @@ struct WorkspacePreviewFlags {
                         windowScene.windows.first(where:{$0.isKeyWindow})?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
                         windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:rainLandscape ? .landscape:.portrait)) { error in
                             log.error("rain geometry request denied: \(error.localizedDescription,privacy:.public)")
+                        }
+                        if rainPortrait,ProcessInfo.processInfo.arguments.contains("--still-scene-token") {
+                            await verifyStillSceneAfterDynamicCapture()
                         }
                         return
                     }

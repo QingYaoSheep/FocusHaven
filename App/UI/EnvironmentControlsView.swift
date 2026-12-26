@@ -29,10 +29,12 @@ struct EnvironmentControlsView: View {
     let automaticSleepWindow:Bool
     let manualSleepQuiet:Bool
     let quietBinding:Binding<Bool>
+    let stillBinding:Binding<Bool>
     let immersive:Bool
     let importingVideo:Bool
     let onPresets:()->Void
     let onImportVideo:()->Void
+    let onRemoveVideo:()->Void
     let onBilibiliPicker:()->Void
     var showsTrainChoice=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
@@ -107,6 +109,9 @@ struct EnvironmentControlsView: View {
                     .tint(scene.accent)
                 }
             } else {
+            Toggle(isOn:stillBinding) {
+                Label("静景 · 只保留照片",systemImage:"photo").font(.subheadline.weight(.medium))
+            }.tint(scene.accent)
             if showsTrainChoice {
                 Toggle(isOn:$trainJourney) {
                     Label("列车窗景与竖直旅途",systemImage:"tram.fill").font(.subheadline.weight(.medium))
@@ -123,7 +128,10 @@ struct EnvironmentControlsView: View {
                     }.buttonStyle(.plain).accessibilityLabel(item.title).accessibilityAddTraits(scene == item ? .isSelected : [])
                 }
             }
-            if scene == .rain {
+            if stillBinding.wrappedValue {
+                Text("仅显示当前场景的静态照片；动态视频、实时天气与联网播放器停止，原背景设置保留。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if scene == .rain {
                 HStack {
                     Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · "+localMoviePresentation.title(cabinAvailable:showsTrainChoice && trainJourney) : (photoScenes ? (bundledVideo ? "自适应动态雨林 · 离线" : (hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气")) : "原生绘制 · 离线")), systemImage: "viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
@@ -145,6 +153,11 @@ struct EnvironmentControlsView: View {
                             }
                         }
                         Button("导入本地雨林视频", systemImage: "folder") { onImportVideo() }
+                        if RainVideoStorage.url(for: rainVideoFilename) != nil {
+                            Button(role: .destructive) { onRemoveVideo() } label: {
+                                Label("移除导入的视频副本", systemImage: "trash")
+                            }
+                        }
                         if bilibiliReference != nil {
                             Button("已添加的 B 站视频",systemImage:"play.rectangle") { useRainVideo=false;useBilibili=true }
                         }

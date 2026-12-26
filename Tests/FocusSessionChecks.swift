@@ -314,6 +314,94 @@ import Foundation
         assertEqual(live.completedFocusSessions,0,"planning creates no completion or history credit")
     }
 
+    static func checkLocalMovieTransactions() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent("focushaven-movie-check-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) } // Test-only directory, created above.
+        let source = root.appendingPathComponent("original.mp4")
+        let original = Data([1, 7, 3, 9, 4, 2])
+        try original.write(to: source)
+        let directory = root.appendingPathComponent("BackgroundMovies")
+        let files = LocalMovieFileTransaction(directory: directory)
+        assertEqual(files.existingURL(for: "rain-not-a-valid-identity.mp4"), nil, "invalid lookup")
+        assertEqual(manager.fileExists(atPath: directory.path), false, "read-only lookup creates no directory")
+        let first = try files.prepareCopy(from: source, expectedBytes: original.count, fileExtension: "mp4")
+        guard let prior = files.existingURL(for: first) else { fatalError("actual first app copy missing") }
+        assertEqual(LocalMovieFileTransaction.ownsFilename(first), true, "generated legacy-compatible identity")
+        assertEqual(try Data(contentsOf: prior), original, "exact first copied bytes")
+        assertEqual(try Data(contentsOf: source), original, "user original unchanged")
+        let originalNames = try manager.contentsOfDirectory(atPath: directory.path)
+        assertEqual(originalNames, [first], "no staging orphan after success")
+
+        do {
+            _ = try files.prepareCopy(from: source, expectedBytes: original.count + 1, fileExtension: "mp4")
+            fatalError("size mismatch accepted")
+        } catch {}
+        assertEqual(try manager.contentsOfDirectory(atPath: directory.path), [first], "failed copy leaves prior only")
+        assertEqual(try Data(contentsOf: prior), original, "failed copy preserves selected old bytes")
+
+        // Exercise cancellation before copying, after creating the staging
+        // file, and just after the atomic final move.
+        enum TestCancellation: Error { case cancelled }
+        for cancelledAt in 1...3 {
+            var calls = 0
+            do {
+                _ = try files.prepareCopy(from: source, expectedBytes: original.count, fileExtension: "mp4",
+                                          checkCancellation: {
+                    calls += 1
+                    if calls == cancelledAt { throw TestCancellation.cancelled }
+                })
+                fatalError("cancelled copy accepted")
+            } catch TestCancellation.cancelled {}
+            assertEqual(try manager.contentsOfDirectory(atPath: directory.path), [first], "cancellation cleans only this candidate")
+            assertEqual(try Data(contentsOf: prior), original, "cancellation preserves old file")
+        }
+
+        let second = try files.prepareCopy(from: source, expectedBytes: original.count, fileExtension: "mov")
+        guard let replacement = files.existingURL(for: second) else { fatalError("replacement copy missing") }
+        assertEqual(first == second, false, "replacement never overwrites old path")
+        assertEqual(try Data(contentsOf: replacement), original, "new candidate validated")
+        assertEqual(try Data(contentsOf: prior), original, "old remains until selected commit")
+
+        // Stale confirmation and concurrent windows are rejected before any
+        // removal or committing an obsolete pointer.
+        var lease = LocalMovieTransactionLease()
+        assertEqual(lease.begin(expected: first, actual: second), nil, "stale selection cannot begin")
+        guard let token = lease.begin(expected: first, actual: first) else { fatalError("valid lease missing") }
+        assertEqual(lease.isBusy, true, "shared owner busy")
+        assertEqual(lease.begin(expected: first, actual: first), nil, "second window excluded")
+        assertEqual(lease.permitsCommit(token, actual: second), false, "changed selection blocks old commit")
+        lease.finish(UUID())
+        assertEqual(lease.isBusy, true, "foreign completion cannot release lease")
+        assertEqual(lease.permitsCommit(token, actual: first), true, "exact unchanged pointer permits commit")
+        // Simulate the caller assigning the verified second copy before
+        // explicit old removal. Never let preparation remove it itself.
+        var selected = first
+        if lease.permitsCommit(token, actual: selected) {
+            selected = second
+            try files.removeOwnedCopy(first)
+        }
+        lease.finish(token)
+        assertEqual(selected, second, "new pointer selected before old removal")
+        assertEqual(files.existingURL(for: first), nil, "only explicitly retired old copy removed")
+        assertEqual(try Data(contentsOf: replacement), original, "new selected copy survives")
+        assertEqual(lease.isBusy, false, "owner released")
+
+        let linkName = "rain-" + UUID().uuidString + ".mp4"
+        let link = directory.appendingPathComponent(linkName)
+        try manager.createSymbolicLink(at: link, withDestinationURL: source)
+        assertEqual(files.existingURL(for: linkName), nil, "symlink is never an owned regular copy")
+        do { try files.removeOwnedCopy(linkName); fatalError("symbolic link accepted") } catch {}
+        do { try files.removeOwnedCopy("../original.mp4"); fatalError("traversal accepted") } catch {}
+        assertEqual(try Data(contentsOf: source), original, "forbidden deletion cannot affect original")
+        assertEqual(manager.fileExists(atPath: link.path), true, "unknown symlink untouched")
+        try files.removeOwnedCopy(second)
+        assertEqual(files.existingURL(for: second), nil, "explicit valid copy removal")
+        assertEqual(try Data(contentsOf: source), original, "original survives explicit copy removal")
+        assertEqual(try manager.contentsOfDirectory(atPath: directory.path), [linkName], "no unrequested deletion")
+    }
+
     static func checkLocalMovieFraming() {
         assertEqual(LocalMoviePresentation(stored:"invalid"),.complete,"unknown or old preference defaults to entire source")
         assertEqual(LocalMoviePresentation(stored:"fill"),.fill,"explicit fill remains available")
@@ -902,6 +990,7 @@ import Foundation
         try checkContinuationCue(at:base)
         checkTrainJourney(at:base)
         checkLocalMovieFraming()
+        try checkLocalMovieTransactions()
         checkRoutePlanningPreview()
         checkSleepCancellation(at:base)
         checkExactSleepCutoff()
@@ -1411,6 +1500,11 @@ import Foundation
         assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:false,foreground:true,needsTime:true),false,"covered running presenter pauses its display schedule")
         assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:true,foreground:false,needsTime:true),false,"inactive app readout must not poll")
         assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:true,foreground:true,needsTime:false),false,"idle fixed readout needs no ticks")
+        assertEqual(BackgroundRenderBudget.sceneMode(quiet:false,still:false),.dynamic,"default remains original dynamic")
+        assertEqual(BackgroundRenderBudget.sceneMode(quiet:false,still:true),.still,"explicit photo-only selection")
+        assertEqual(BackgroundRenderBudget.sceneMode(quiet:true,still:true),.hidden,"quiet wins without overwriting still preference")
+        assertEqual(BackgroundRenderBudget.sceneMode(quiet:false,still:true,visible:false),.hidden,"covered still scene is hidden")
+        assertEqual(BackgroundRenderBudget.sceneMode(quiet:false,still:false,visible:false),.hidden,"covered dynamic scene is hidden")
         assertEqual(BackgroundRenderBudget.sceneLayersAllowed(quiet:false),true,"normal scene allowed")
         assertEqual(BackgroundRenderBudget.sceneLayersAllowed(quiet:true),false,"quiet removes all photo video and weather layers")
         assertEqual(BackgroundRenderBudget.sceneLayersAllowed(quiet:false,visible:false),false,"covered online scene prohibited")

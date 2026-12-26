@@ -782,6 +782,13 @@ enum PhotoDecodePolicy {
 /// Thermal and energy pressure are runtime conditions, never persisted
 /// as a change to the user's chosen scene or video quality.
 enum BackgroundRenderBudget {
+    enum SceneMode: Equatable { case hidden, still, dynamic }
+    /// User still-scene choice never overrides quiet, actual visibility or the
+    /// existing runtime motion/energy policy. It selects a distinct photo-only tree.
+    static func sceneMode(quiet: Bool, still: Bool, visible: Bool = true) -> SceneMode {
+        if quiet || !visible { return .hidden }
+        return still ? .still : .dynamic
+    }
     /// An explicit quiet window removes all scene layers, not just video.
     /// Visibility is an additional gate for online players on covered screens.
     static func sceneLayersAllowed(quiet:Bool,visible:Bool = true)->Bool {

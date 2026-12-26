@@ -20,6 +20,7 @@ struct ImmersiveView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicType
     @AppStorage("focus.quietWindow") private var quiet=false
+    @AppStorage("focus.stillScene") private var still=false
     @AppStorage("appearance.immersiveDial") private var dialStyleKey=ImmersiveDialStyle.journey.rawValue
     private var dialStyle:ImmersiveDialStyle {ImmersiveDialStyle(rawValue:dialStyleKey) ?? .journey}
     @AppStorage("rain.useBilibili") private var useBilibili = false
@@ -46,7 +47,7 @@ struct ImmersiveView: View {
     #endif
 
     private var online: BilibiliVideoReference? {
-        guard BackgroundRenderBudget.sceneLayersAllowed(quiet:quiet),useBilibili, scene == .rain else { return nil }
+        guard BackgroundRenderBudget.sceneMode(quiet:quiet,still:still) == .dynamic,useBilibili, scene == .rain else { return nil }
         return BilibiliVideoReference(bilibiliURL)
     }
 
@@ -58,7 +59,7 @@ struct ImmersiveView: View {
             let short=size.height<510
             let planVisible=showChrome && (wide ? widePlanVisible:compactPlanVisible)
             ZStack {
-                FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true)
+                FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still)
                 if !quiet { WindowlineSceneScrim(sleeping:false) }
                 VStack(spacing:short ? 5:10) {
                     header(wide:wide)
@@ -198,8 +199,8 @@ struct ImmersiveView: View {
         }
     }
     private var sceneTitle: some View {
-        Label(quiet ? "静听":(online == nil ? scene.title : "B 站雨声"),
-              systemImage: quiet ? "headphones":(online == nil ? scene.symbol:"play.rectangle"))
+        Label(quiet ? "静听":(still ? "静景":(online == nil ? scene.title : "B 站雨声")),
+              systemImage: quiet ? "headphones":(still ? "photo":(online == nil ? scene.symbol:"play.rectangle")))
             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1).minimumScaleFactor(0.8)
     }
     private var scenePicker: some View {
@@ -212,11 +213,11 @@ struct ImmersiveView: View {
             }.padding(.horizontal,4).frame(minHeight:44)
         }.buttonStyle(.plain)
             .accessibilityLabel("切换沉浸背景")
-            .accessibilityValue(quiet ? "静听模式":(online == nil ? scene.title : "B 站雨声"))
+            .accessibilityValue(quiet ? "静听模式":(still ? "静态照片":(online == nil ? scene.title : "B 站雨声")))
             .popover(isPresented:$showSceneGallery,arrowEdge:.top) {
                 SceneGalleryPicker(selected:scene,online:online != nil,
                     hasLocal:RainVideoStorage.url(for:rainVideoFilename) != nil,
-                    hasBilibili:BilibiliVideoReference(bilibiliURL) != nil,motion:elaborateMotion,quiet:$quiet,
+                    hasBilibili:BilibiliVideoReference(bilibiliURL) != nil,motion:elaborateMotion,quiet:$quiet,still:$still,
                     select:selectScene,
                     offlineRain:{photoScenes=true;bundledVideo=true;useBilibili=false;useRainVideo=false;selectScene(.rain)},
                     highQualityRain:{hdScenes=true;photoScenes=true;bundledVideo=false;useBilibili=false;useRainVideo=false;selectScene(.rain)},

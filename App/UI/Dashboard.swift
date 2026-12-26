@@ -33,6 +33,33 @@ private enum PendingTimerConfiguration {
     case mode(TimerMode), duration(Int)
 }
 
+private struct LocalMovieImportIntent {
+    let expected: String
+    let removeConfirmed: Bool
+}
+
+private enum PendingLocalMovieAction {
+    case replace(String), remove(String)
+    var title: String {
+        switch self {
+        case .replace: "替换应用内的视频副本？"
+        case .remove: "移除应用内的视频副本？"
+        }
+    }
+    var actionTitle: String {
+        switch self {
+        case .replace: "选择新视频并替换旧副本"
+        case .remove: "移除应用副本"
+        }
+    }
+    var message: String {
+        switch self {
+        case .replace: "新影片完整导入并选中后，才会移除旧的静屿应用副本。若取消或导入失败，仍保留旧副本。不会修改原视频文件。"
+        case .remove: "仅移除静屿保存的已导入副本，不修改原视频文件；若当前使用本地视频，将回到之前的离线背景设置。环境音和计时保持不变。"
+        }
+    }
+}
+
 #if DEBUG
 /// Test-only evidence; never used to drive or restore production navigation.
 private struct HomewardSmokeSnapshot:Equatable {
@@ -67,13 +94,24 @@ struct Dashboard: View {
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @State private var showBilibiliPicker = false
     @State private var showVideoImporter = false
-    @State private var importingVideo = false
+    @State private var movieFiles = RainVideoFileCoordinator.shared
+    @State private var localMovieImportIntent: LocalMovieImportIntent?
+    @State private var pendingLocalMovieAction: PendingLocalMovieAction?
+    private var importingVideo: Bool { movieFiles.isBusy }
     @State private var videoImportError: String?
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @AppStorage("workspace.mode") private var workspaceKey=FocusWorkspaceMode.focus.rawValue
     @AppStorage("focus.quietWindow") private var focusQuiet=false
     @AppStorage("sleep.quietWindow") private var sleepQuiet=false
+    @AppStorage("focus.stillScene") private var focusStill=false
+    @AppStorage("sleep.stillScene") private var sleepStill=false
+    private var stillScene:Bool { workspace == .focus ? focusStill:sleepStill }
+    private var stillBinding:Binding<Bool> {
+        Binding(get:{stillScene},set:{value in
+            if workspace == .focus {focusStill=value} else {sleepStill=value}
+        })
+    }
     private var automaticSleepWindow:Bool {workspace == .sleep && sound.isSleepNightWindowVisible}
     private var quietWindow:Bool {workspace == .focus ? focusQuiet:(sleepQuiet || automaticSleepWindow)}
     private var quietBinding:Binding<Bool> {
@@ -126,8 +164,8 @@ struct Dashboard: View {
             let shortWide=WindowlineLayoutPolicy.usesSideDock(width:Double(geometry.size.width),height:Double(geometry.size.height))
             WindowlineWorkspaceShell(wide:wide,shortWide:shortWide,hasSidePanel:shortWide && utility != nil) {
                 if !immersive {
-                    if workspace == .focus {FocusJourneyBackdrop(scene:scene,quiet:quietWindow)}
-                    else {SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quietWindow)}
+                    if workspace == .focus {FocusJourneyBackdrop(scene:scene,quiet:quietWindow,still:stillScene)}
+                    else {SceneBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quietWindow,still:stillScene)}
                     if !quietWindow {
                         WindowlineSceneScrim(sleeping:workspace == .sleep)
                         if workspace == .sleep {SleepDimmingLayer(sound:sound)}
@@ -153,7 +191,7 @@ struct Dashboard: View {
             #if DEBUG
             WorkspacePreviewDriver(store:store,sound:sound,presets:presets,shortcutBridge:shortcutBridge,
                 flags:$previewFlags,workspaceKey:$workspaceKey,immersive:$immersive,sceneKey:$sceneKey,
-                sleepQuiet:$sleepQuiet,focusQuiet:$focusQuiet,focusDialKey:$focusDialKey,
+                sleepQuiet:$sleepQuiet,focusQuiet:$focusQuiet,focusStill:$focusStill,focusDialKey:$focusDialKey,
                 focusRoutine:$focusRoutine,presetLibrary:$presetLibrary,customDurationPanel:$customDurationPanel,
                 useRainVideo:$useRainVideo,useBilibili:$useBilibili,rainVideoFilename:$rainVideoFilename,
                 localMoviePresentationKey:$localMoviePresentationKey,
@@ -192,24 +230,44 @@ struct Dashboard: View {
             }
         }
         .fileImporter(isPresented: $showVideoImporter, allowedContentTypes: [.movie]) { result in
+            let intent = localMovieImportIntent
+            localMovieImportIntent = nil
             switch result {
             case .success(let url):
-                importingVideo = true
-                let previous = rainVideoFilename
-                Task {
+                guard let intent else { return }
+                Task { @MainActor in
                     do {
-                        rainVideoFilename = try await RainVideoStorage.importMovie(from: url, replacing: previous)
-                        // A newly chosen film defaults to its full source image.
-                        localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
-                        useBilibili = false
-                        useRainVideo = true
-                    } catch { videoImportError = error.localizedDescription }
-                    importingVideo = false
+                        videoImportError = try await movieFiles.replace(from: url, expected: intent.expected,
+                                                                      removeConfirmed: intent.removeConfirmed) { filename in
+                            // Commit the original AppStorage pointer before
+                            // any explicitly authorized old-copy deletion.
+                            rainVideoFilename = filename
+                            localMoviePresentationKey = LocalMoviePresentation.complete.rawValue
+                            useBilibili = false
+                            useRainVideo = true
+                        }
+                    } catch is CancellationError {
+                        // The new candidate is released; keep the current selection.
+                    } catch {
+                        videoImportError = error.localizedDescription
+                    }
                 }
             case .failure(let error):
-                videoImportError = error.localizedDescription
+                let nsError = error as NSError
+                if nsError.domain != NSCocoaErrorDomain || nsError.code != NSUserCancelledError {
+                    videoImportError = error.localizedDescription
+                }
             }
         }
+        .confirmationDialog(pendingLocalMovieAction?.title ?? "视频副本", isPresented:
+            Binding(get: { pendingLocalMovieAction != nil }, set: { if !$0 { pendingLocalMovieAction = nil } }),
+            titleVisibility: .visible, presenting: pendingLocalMovieAction) { action in
+            Button(action.actionTitle, role: .destructive) {
+                pendingLocalMovieAction = nil
+                confirmLocalMovieAction(action)
+            }
+            Button("取消", role: .cancel) { pendingLocalMovieAction = nil }
+        } message: { action in Text(action.message) }
         .alert("视频背景", isPresented: Binding(get: { videoImportError != nil }, set: { if !$0 { videoImportError = nil } })) {
             Button("好", role: .cancel) { videoImportError = nil }
         } message: { Text(videoImportError ?? "") }
@@ -352,7 +410,7 @@ struct Dashboard: View {
 
     private var homewardEditorOpen:Bool {
         settings || presetLibrary || focusRoutine || editedTask != nil ||
-        customDurationPanel || showBilibiliPicker || showVideoImporter || pendingTimerConfiguration != nil
+        customDurationPanel || showBilibiliPicker || showVideoImporter || pendingLocalMovieAction != nil || pendingTimerConfiguration != nil
     }
     private func homewardTrace(_ message:String) {
         #if DEBUG
@@ -588,7 +646,7 @@ struct Dashboard: View {
         }
         // Never dismiss an editor or discard unsaved work to fulfill a shortcut.
         if settings || presetLibrary || focusRoutine || creatingTask || editedTask != nil ||
-            customDurationPanel || showBilibiliPicker || showVideoImporter {
+            customDurationPanel || showBilibiliPicker || showVideoImporter || pendingLocalMovieAction != nil {
             shortcutNotice = "请先完成当前编辑，再使用快捷指令。"
             #if DEBUG
             shortcutLog?.error("shortcut blocked by active editor")
@@ -823,9 +881,45 @@ struct Dashboard: View {
             useBilibili:$useBilibili,rainVideoFilename:rainVideoFilename,bilibiliURL:bilibiliURL,
             compact:compact,elaborateMotion:elaborateMotion,quietWindow:quietWindow,
             automaticSleepWindow:automaticSleepWindow,manualSleepQuiet:sleepQuiet,
-            quietBinding:quietBinding,immersive:immersive,importingVideo:importingVideo,
-            onPresets:{presetLibrary=true},onImportVideo:{showVideoImporter=true},
+            quietBinding:quietBinding,stillBinding:stillBinding,immersive:immersive,importingVideo:importingVideo,
+            onPresets:{presetLibrary=true},onImportVideo:requestLocalMovieImport,
+            onRemoveVideo:requestLocalMovieRemoval,
             onBilibiliPicker:{showBilibiliPicker=true},showsTrainChoice:workspace == .focus)
+    }
+
+    private func requestLocalMovieImport() {
+        guard !importingVideo, !showVideoImporter else { return }
+        let expected = rainVideoFilename
+        if RainVideoStorage.url(for: expected) != nil {
+            pendingLocalMovieAction = .replace(expected)
+        } else {
+            openLocalMovieImporter(expected: expected, removeConfirmed: false)
+        }
+    }
+    private func requestLocalMovieRemoval() {
+        guard !importingVideo, RainVideoStorage.url(for: rainVideoFilename) != nil else { return }
+        pendingLocalMovieAction = .remove(rainVideoFilename)
+    }
+    private func openLocalMovieImporter(expected: String, removeConfirmed: Bool) {
+        guard !importingVideo, RainVideoFileCoordinator.currentFilename == expected else {
+            videoImportError = LocalMovieFileTransaction.Failure.changedSelection.localizedDescription
+            return
+        }
+        localMovieImportIntent = LocalMovieImportIntent(expected: expected, removeConfirmed: removeConfirmed)
+        showVideoImporter = true
+    }
+    private func confirmLocalMovieAction(_ action: PendingLocalMovieAction) {
+        switch action {
+        case .replace(let expected):
+            openLocalMovieImporter(expected: expected, removeConfirmed: true)
+        case .remove(let expected):
+            do {
+                try movieFiles.remove(expected: expected) {
+                    rainVideoFilename = ""
+                    useRainVideo = false
+                }
+            } catch { videoImportError = error.localizedDescription }
+        }
     }
 
     private var planRail:some View {

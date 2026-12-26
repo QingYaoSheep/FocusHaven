@@ -61,6 +61,28 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected device"):
             self.validate(batch=True,family="iPad")
 
+    def test_missing_train_still_second_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-train-still-second.png").unlink()
+        with self.assertRaisesRegex(ValueError,"train-still-second"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_train_still_moving_background_rejected(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-train-still-second.png"
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((130,165,160,188),fill=(210,190,170))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"unexpected moving background"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_train_still_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-train-still.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
     def test_missing_reset_protection_rejected(self):
         self.batch("iPhone")
         (self.directory / "FocusHaven-iPhone-reset-protection.png").unlink()
