@@ -8,7 +8,7 @@ import unittest
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Scripts"))
-from verify_simulator_shots import required_batch_shots, verify
+from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair
 
 
 class ScreenshotGateTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png")) else (600, 800), color)
         if patterned:
             if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
@@ -76,6 +76,40 @@ class ScreenshotGateTests(unittest.TestCase):
         image.save(path)
         with self.assertRaisesRegex(ValueError,"unexpected moving background"):
             self.validate(batch=True,family="iPhone")
+
+    def test_train_still_actual_lower_right_region_rejects_motion(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-train-still-second.png"
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        # Shared new lower-right background ROI is inside this area.
+        ImageDraw.Draw(image).rectangle((445,275,485,300),fill=(220,200,180))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"unexpected moving background"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_train_still_old_ticking_digit_area_not_background(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-train-still-second.png"
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        # The former lower-right extent included real digits, not leaves.
+        ImageDraw.Draw(image).rectangle((440,315,485,340),fill=(240,240,240))
+        image.save(path)
+        self.validate(batch=True,family="iPhone")
+
+    def test_targeted_rain_pair_rejects_wrong_native_shape(self):
+        a=Image.new("RGB",(600,800),(30,40,50))
+        b=Image.new("RGB",(800,600),(40,45,55))
+        with self.assertRaisesRegex(ValueError,"native portrait pair"):
+            verify_rain_portrait_pair(a,b)
+
+    def test_targeted_rain_pair_rejects_center_only_change(self):
+        a=Image.new("RGB",(600,800),(30,40,50))
+        b=a.copy()
+        ImageDraw.Draw(b).rectangle((250,320,350,480),fill=(220,220,220))
+        with self.assertRaisesRegex(ValueError,"both unobstructed background sides"):
+            verify_rain_portrait_pair(a,b)
 
     def test_blank_train_still_rejected(self):
         self.batch("iPhone")
@@ -136,6 +170,58 @@ class ScreenshotGateTests(unittest.TestCase):
         (self.directory / "FocusHaven-iPad-immersive-clean.png").unlink()
         with self.assertRaisesRegex(ValueError,"immersive-clean"):
             self.validate(batch=True,family="iPad")
+
+    def test_missing_pure_focus_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-focus-pure.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-pure"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_pure_sleep_rejected(self):
+        self.batch("iPad")
+        (self.directory / "FocusHaven-iPad-sleep-pure.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-pure"):
+            self.validate(batch=True,family="iPad")
+
+    def test_blank_pure_focus_rejected(self):
+        self.batch("iPad")
+        self.fixture("FocusHaven-iPad-focus-pure.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPad")
+
+    def test_wrong_pure_sleep_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,80,500,500),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-sleep-pure.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_ax5_toolbar_focus_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-focus-pure-large.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-pure-large"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_ax5_toolbar_sleep_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-sleep-pure-large.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_continuation_editor_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-multi-route-editor-landscape.png").unlink()
+        with self.assertRaisesRegex(ValueError,"multi-route-editor-landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_continuation_editor_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(600,800),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,80,500,700),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-multi-route-editor-landscape.png")
+        with self.assertRaisesRegex(ValueError,"landscape"):
+            self.validate(batch=True,family="iPhone")
 
     def test_missing_utility_panel_rejected(self):
         self.batch("iPhone")

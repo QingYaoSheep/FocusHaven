@@ -11,6 +11,9 @@ struct ImmersiveView: View {
     let presets:ScenePresetStore
     let onPrepareSleep:(FocusArrivalSnapshot)->Void
     @State private var presetLibrary=false
+    // This previously lived inside the responsive dock. A rotation, plan
+    // reflow or keyboard resize must not replace an in-progress draft.
+    @State private var continuationRequest:FocusSession?
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
@@ -37,6 +40,13 @@ struct ImmersiveView: View {
     #endif
     private var elaborateMotion:Bool { !quiet && MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     @State private var showChrome = true
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var pureFocusMounted:FocusPureControlIntent.Action?
+    @State private var previewFocusDockMounted=false
+    @State private var previewToolbarStress=false
+    @State private var previewContinuationPlanBaseline:[Bool]?
+    @State private var previewContinuationEditorVerified=false
+    #endif
     @State private var showSceneGallery=false
     @AppStorage("appearance.immersivePlan") private var widePlanVisible=false
     @State private var soundDetails=false
@@ -88,8 +98,27 @@ struct ImmersiveView: View {
             }
         }
         .statusBarHidden(true)
+        #if DEBUG && targetEnvironment(simulator)
+        .task {await runPureFocusCapture()}
+        #endif
         .sheet(isPresented:$presetLibrary) {
             ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.focus)
+        }
+        .sheet(isPresented:Binding(get:{continuationRequest != nil},set:{if !$0 {continuationRequest=nil}}),onDismiss:{
+            #if DEBUG && targetEnvironment(simulator)
+            if previewContinuationEditorVerified,
+               previewContinuationPlanBaseline == [showChrome,widePlanVisible,compactPlanVisible,soundDetails] {
+                store.previewContinuationModalVerified=true
+            }
+            #endif
+        }) {
+            if let request=continuationRequest {
+                FocusContinuationEditor(request:request,onSave:{store.updateContinuationCue($0,ifUnchanged:$1)})
+                    #if DEBUG && targetEnvironment(simulator)
+                    .previewResize(onVerified:{previewContinuationEditorVerified=true})
+                    #endif
+                    .presentationDetents([.medium,.large])
+            }
         }
         .onAppear {
             if !revealed {
@@ -152,10 +181,17 @@ struct ImmersiveView: View {
         } message: {Text(sound.errorMessage ?? "")}
     }
 
+    private var toolbarStressCategory:String? {
+        #if DEBUG && targetEnvironment(simulator)
+        return previewToolbarStress ? "FocusStageSmoke":nil
+        #else
+        return nil
+        #endif
+    }
     private func header(wide:Bool) -> some View {
-        WindowlineImmersiveToolbar {
+        WindowlineImmersiveToolbar(stressCategory:toolbarStressCategory) {
             Button {dismiss()} label: {
-                Image(systemName:"arrow.down.right.and.arrow.up.left").frame(width:44,height:44)
+                Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出沉浸模式")
         } center: {
             if showChrome {scenePicker} else {sceneTitle}
@@ -163,20 +199,140 @@ struct ImmersiveView: View {
             HStack(spacing:5) {
                 if showChrome {
                     Button {togglePlan(wide:wide)} label: {
-                        Image(systemName:"list.bullet.clipboard").frame(width:44,height:44)
+                        Image(systemName:"list.bullet.clipboard").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
                             .foregroundStyle((wide ? widePlanVisible:compactPlanVisible) ? scene.accent:.white)
                     }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
                         .accessibilityLabel((wide ? widePlanVisible:compactPlanVisible) ? "隐藏学习计划":"显示学习计划")
+                }
+                if !showChrome,let intent=FocusPureControlIntent(session:store.session) {
+                    pureFocusAction(intent)
                 }
                 if showChrome || quiet {QuietWindowButton(enabled:$quiet,accent:scene.accent)}
                 Button {
                     withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0):nil) {showChrome.toggle()}
                 } label: {
-                    Image(systemName:showChrome ? "eye.slash":"eye").frame(width:44,height:44)
+                    Image(systemName:showChrome ? "eye.slash":"eye").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
                         .contentTransition(elaborateMotion ? .symbolEffect(.replace):.identity)
                 }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        // The actual toolbar alone receives AX5 and a constrained real
+        // width. The ordinary image and live readout remain separate.
+        .environment(\.dynamicTypeSize,previewToolbarStress ? .accessibility5:dynamicType)
+        .frame(width:previewToolbarStress ? 220:nil)
+        #endif
+    }
+
+    private func pureFocusAction(_ intent:FocusPureControlIntent)->some View {
+        Button {store.performPureControl(intent)} label: {
+            Image(systemName:intent.action == .pause ? "pause.fill":"play.fill")
+                .font(.system(size:18,weight:.semibold)).frame(width:44,height:44)
+                .foregroundStyle(scene.accent)
+        }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
+            .accessibilityLabel(intent.action == .pause ? "暂停当前计时":"继续当前计时")
+            .accessibilityHint("保留当前旅途与音景")
+            #if DEBUG && targetEnvironment(simulator)
+            .task(id:intent.action) {
+                if PureControlsCaptureBridge.requested {pureFocusMounted=intent.action}
+            }
+            .onDisappear {pureFocusMounted=nil}
+            #endif
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func runPureFocusCapture() async {
+        guard ProcessInfo.processInfo.arguments.contains("--preview-clean-stage"),
+              let bridge=PureControlsCaptureBridge() else {return}
+        let category="FocusStageSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        // The previous real normal-chrome image is captured first. Give the
+        // slow host a finite window without changing any product timer.
+        guard await bridge.wait(seconds:240,condition:{bridge.received("original-captured")}),
+              showChrome,previewFocusDockMounted,store.session.isRunning,
+              sound.prepareMixerPreview(scene:scene) else {
+            bridge.fail("original focus stage or real running session missing",category:category);return
+        }
+        let original=store.session
+        let originalScene=sceneKey,originalQuiet=quiet,originalStill=still
+        sound.startSleepTimer(minutes:30,scene:scene)
+        guard await bridge.wait(seconds:20,condition:{sound.previewSleepControlAudio() != nil}),
+              let audio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive,
+              store.session==original else {
+            bridge.fail("independent real sleep and audio setup missing",category:category);return
+        }
+        let sleep=sound.sleepTimer
+        func unaffected()->Bool {
+            sound.sleepTimer==sleep && sound.previewSleepControlAudio()==audio &&
+                sceneKey==originalScene && quiet==originalQuiet && still==originalStill
+        }
+        showChrome=false
+        guard await bridge.wait(seconds:25,condition:{
+            !showChrome && !previewFocusDockMounted && pureFocusMounted == .pause
+        }),store.session==original,unaffected(),
+              let pause=FocusPureControlIntent(session:store.session),pause.action == .pause else {
+            bridge.fail("actual hidden focus pause action missing",category:category);return
+        }
+        let pausedAt=Date.now
+        var paused=original
+        paused.pause(at:pausedAt)
+        guard store.performPureControl(pause,at:pausedAt),store.session==paused,!paused.isRunning,
+              !paused.finishedCountdown,paused.elapsed>0,unaffected(),
+              await bridge.wait(seconds:25,condition:{pureFocusMounted == .resume && !previewFocusDockMounted && !showChrome}),
+              bridge.publish("pure-ready") else {
+            bridge.fail("actual hidden focus pause or resume action invalid",category:category);return
+        }
+        log.notice("pure focus actual hidden dock and mounted resume reflect exact real pause")
+        guard await bridge.wait(seconds:120,condition:{bridge.received("pure-captured")}),
+              store.session==paused,unaffected(),!showChrome,!previewFocusDockMounted,
+              pureFocusMounted == .resume else {
+            bridge.fail("pure focus screenshot did not preserve real paused stage",category:category);return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--pure-toolbar-stress") {
+            previewToolbarStress=true
+            guard await bridge.wait(seconds:25,condition:{
+                bridge.received("toolbar-stress-layout") && pureFocusMounted == .resume &&
+                    !previewFocusDockMounted && !showChrome
+            }),store.session==paused,unaffected(),bridge.publish("stress-ready"),
+                  await bridge.wait(seconds:120,condition:{bridge.received("stress-captured")}),
+                  previewToolbarStress,pureFocusMounted == .resume,store.session==paused,unaffected() else {
+                bridge.fail("focus AX5 narrow toolbar capture was not real paused stage",category:category);return
+            }
+            previewToolbarStress=false
+            guard await bridge.wait(seconds:25,condition:{pureFocusMounted == .resume && !showChrome}),
+                  store.session==paused,unaffected() else {
+                bridge.fail("focus normal size did not preserve paused stage",category:category);return
+            }
+            log.notice("pure focus AX5 constrained toolbar screenshot acknowledged without changing real paused session")
+        }
+        guard let resume=FocusPureControlIntent(session:store.session),resume.action == .resume else {
+            bridge.fail("actual pure focus resume intent absent",category:category);return
+        }
+        let resumedAt=Date.now
+        var resumed=paused
+        resumed.start(at:resumedAt)
+        guard store.performPureControl(resume,at:resumedAt),store.session==resumed,
+              resumed.isRunning,unaffected(),
+              await bridge.wait(seconds:25,condition:{
+                  pureFocusMounted == .pause && !showChrome &&
+                      bridge.received("calm-focus-\(resumedAt.timeIntervalSinceReferenceDate)")
+              }) else {
+            bridge.fail("actual pure focus resume changed timer or independent night",category:category);return
+        }
+        showChrome=true
+        guard await bridge.wait(seconds:25,condition:{previewFocusDockMounted && pureFocusMounted==nil}),
+              store.session==resumed,unaffected() else {
+            bridge.fail("restoring original focus controls changed state",category:category);return
+        }
+        log.notice("pure focus actual pause and resume kept independent sleep audio scene and restored normal dock")
+        _=bridge.publish("complete")
+    }
+    #endif
+
+    private func requestContinuation(_ request:FocusSession) {
+        guard showChrome,continuationRequest == nil,request == store.session,
+              request.canEditContinuationCue else {return}
+        continuationRequest=request
     }
 
     private func togglePlan(wide:Bool) {
@@ -201,7 +357,8 @@ struct ImmersiveView: View {
     private var sceneTitle: some View {
         Label(quiet ? "静听":(still ? "静景":(online == nil ? scene.title : "B 站雨声")),
               systemImage: quiet ? "headphones":(still ? "photo":(online == nil ? scene.symbol:"play.rectangle")))
-            .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1).minimumScaleFactor(0.8)
+            .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
+            .lineLimit(dynamicType.isAccessibilitySize ? 3:2)
     }
     private var scenePicker: some View {
         Button {
@@ -315,6 +472,12 @@ struct ImmersiveView: View {
                 focusDockContents
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            if PureControlsCaptureBridge.requested {previewFocusDockMounted=true}
+        }
+        .onDisappear {previewFocusDockMounted=false}
+        #endif
     }
 
     private var focusDockContents:some View {
@@ -322,10 +485,23 @@ struct ImmersiveView: View {
             WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
                 onToggle:{store.toggleTimer()},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
                 onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
-                onSaveContinuation:{store.updateContinuationCue($0,ifUnchanged:$1)},
+                onEditContinuation:requestContinuation,
                 onContinuationMounted:{ displayed in
                     #if DEBUG
                     store.reportPreviewContinuationMounted(displayed)
+                    #if targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.arguments.contains("--preview-continuation-resize"),
+                       previewContinuationPlanBaseline == nil,displayed == store.session,
+                       displayed.canEditContinuationCue,displayed.finishedCountdown,
+                       displayed.activeRoute?.segmentIndex == 0 {
+                        previewContinuationPlanBaseline=[showChrome,widePlanVisible,compactPlanVisible,soundDetails]
+                        Task { @MainActor in
+                            await Task.yield()
+                            guard !Task.isCancelled else {return}
+                            requestContinuation(displayed)
+                        }
+                    }
+                    #endif
                     #endif
                 })
             HStack(spacing:8) {

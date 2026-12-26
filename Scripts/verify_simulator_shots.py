@@ -9,14 +9,16 @@ def required_batch_shots(family=None):
     required = {
         f"FocusHaven-{family}{suffix}.png"
         for family in ("iPhone", "iPad")
-        for suffix in ("", "-immersive", "-immersive-clean", "-utility-plan", "-sleep-home", "-sleep-sanctuary", "-multi-route", "-night-window-immersive")
+        for suffix in ("", "-immersive", "-immersive-clean", "-focus-pure", "-utility-plan", "-sleep-home", "-sleep-sanctuary", "-sleep-pure", "-multi-route", "-night-window-immersive")
     }
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
+            "focus-pure-large", "sleep-pure-large",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep", "multi-route-shortened",
+            "multi-route-editor-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
@@ -42,9 +44,9 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
@@ -88,45 +90,60 @@ def verify_rain_portrait_weather(a, b):
         print(f"rain-portrait background {left:.2f}–{right:.2f}: {max(fractions):.3%} changed pixels")
 
 
-def verify_train_portrait_weather(a, b):
-    # Test inside the true proportional aperture, not the static train seat
-    # or outside cabin walls. The central ticking timer is not motion evidence.
-    w, h = a.size
-    aperture_w = min(w*.86, h*.74*.78)
-    aperture_h = min(h*.74, aperture_w/.61)
-    x, y = (w-aperture_w)/2, (h-aperture_h)*.32
-    red, green, blue = ImageChops.difference(a,b).split()
-    maximum = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    for left,right in ((.10,.24),(.76,.90)):
-        fractions=[]
-        for top,bottom in ((.12,.30),(.34,.47)):
-            roi=maximum.crop((int(x+aperture_w*left),int(y+aperture_h*top),
-                              int(x+aperture_w*right),int(y+aperture_h*bottom)))
-            fractions.append(sum(roi.histogram()[4:])/(roi.width*roi.height))
-        if max(fractions)<.003:
-            raise ValueError("train-portrait: expected actual weather changes inside both window-side regions")
-        print(f"train-portrait window background {left:.2f}–{right:.2f}: {max(fractions):.3%} changed pixels")
+def verify_rain_portrait_pair(first, second):
+    if first.size != second.size or first.height <= first.width:
+        raise ValueError("rain-portrait: expected same-size native portrait pair")
+    if ImageChops.difference(first, second).getbbox() is None:
+        raise ValueError("rain-portrait: expected two distinct same-size frames")
+    verify_rain_portrait_weather(first, second)
 
 
-def verify_train_still(a, b):
-    # Use the same unobstructed native window-side regions as the successful
-    # dynamic gate. Central ticking timer changes are deliberately irrelevant.
-    if a.size != b.size:
-        raise ValueError("train-still: expected two same-size actual portrait frames")
-    w,h=a.size
+def train_window_regions(image):
+    # The original upper regions stay exactly fixed. In genuine v0.84
+    # 1320x2868 still images, the original lower-right band included the
+    # large changing last digit (8.75565%); the window leaves did not move.
+    # Reserve two separated regions on each side, shift the lower bands
+    # inward from the rail/outward from title, and stop above the clock.
+    # Actual v0.84 lower rectangles (228,954,387,1066), (989,954,1148,1066).
+    w,h=image.size
     aperture_w=min(w*.86,h*.74*.78)
     aperture_h=min(h*.74,aperture_w/.61)
     x,y=(w-aperture_w)/2,(h-aperture_h)*.32
+    groups=(("left",((.10,.24,.12,.30),(.12,.26,.34,.40))),
+            ("right",((.76,.90,.12,.30),(.79,.93,.34,.40))))
+    for side,bands in groups:
+        yield side, [(l,r,t,b,(int(x+aperture_w*l),int(y+aperture_h*t),
+                                    int(x+aperture_w*r),int(y+aperture_h*b))) for l,r,t,b in bands]
+
+
+def verify_train_portrait_weather(a, b):
+    # Exactly the four shared unobstructed regions, not the timer or seat.
+    red, green, blue=ImageChops.difference(a,b).split()
+    maximum=ImageChops.lighter(ImageChops.lighter(red,green),blue)
+    for side,bands in train_window_regions(a):
+        fractions=[]
+        for _,_,_,_,box in bands:
+            roi=maximum.crop(box)
+            fractions.append(sum(roi.histogram()[4:])/(roi.width*roi.height))
+        if max(fractions)<.003:
+            raise ValueError("train-portrait: expected actual weather changes inside both window-side regions")
+        print(f"train-portrait window background {side}: {max(fractions):.3%} changed pixels")
+
+
+def verify_train_still(a, b):
+    # Same four real background regions as dynamic; every region must still
+    # pass the original strict 0.15% threshold, not an average.
+    if a.size != b.size:
+        raise ValueError("train-still: expected two same-size actual portrait frames")
     red,green,blue=ImageChops.difference(a,b).split()
     maximum=ImageChops.lighter(ImageChops.lighter(red,green),blue)
-    for left,right in ((.10,.24),(.76,.90)):
-        for top,bottom in ((.12,.30),(.34,.47)):
-            roi=maximum.crop((int(x+aperture_w*left),int(y+aperture_h*top),
-                              int(x+aperture_w*right),int(y+aperture_h*bottom)))
+    for side,bands in train_window_regions(a):
+        for l,r,t,bottom,box in bands:
+            roi=maximum.crop(box)
             fraction=sum(roi.histogram()[4:])/(roi.width*roi.height)
             if fraction > .0015:
                 raise ValueError("train-still: unexpected moving background in static photo aperture")
-            print(f"train-still window background {left:.2f}–{right:.2f}, {top:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
+            print(f"train-still window background {side} {l:.2f}–{r:.2f}, {t:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
 
 
 def verify(directory: Path, *, batch=False, family=None):
@@ -154,7 +171,7 @@ def verify(directory: Path, *, batch=False, family=None):
                 if a.size != b.size or ImageChops.difference(a, b).getbbox() is None:
                     raise ValueError(f"{stem}: expected two distinct same-size frames")
                 if stem == "FocusHaven-iPhone-rain-portrait":
-                    verify_rain_portrait_weather(a,b)
+                    verify_rain_portrait_pair(a,b)
                 if stem == "FocusHaven-iPhone-train-portrait":
                     verify_train_portrait_weather(a,b)
         with Image.open(captures["FocusHaven-iPhone-train-still.png"]) as first, Image.open(captures["FocusHaven-iPhone-train-still-second.png"]) as second:
@@ -167,9 +184,15 @@ if __name__ == "__main__":
     parser.add_argument("--batch", action="store_true")
     parser.add_argument("--family", choices=("iPhone","iPad"), help="Enforce the selected matrix device")
     parser.add_argument("--single", action="store_true", help="Verify one screenshot during capture")
+    parser.add_argument("--rain-portrait-pair",type=Path,help="Verify the actual second native portrait before capture acknowledgment")
     args = parser.parse_args()
     try:
-        if args.single:
+        if args.rain_portrait_pair is not None:
+            verify_capture(args.directory)
+            verify_capture(args.rain_portrait_pair)
+            with Image.open(args.directory) as first, Image.open(args.rain_portrait_pair) as second:
+                verify_rain_portrait_pair(first.convert("RGB"),second.convert("RGB"))
+        elif args.single:
             verify_capture(args.directory)
         else:
             verify(args.directory, batch=args.batch, family=args.family)

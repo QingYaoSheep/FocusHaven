@@ -77,11 +77,15 @@ struct SleepClockFace:View {
     var quiet=false
     let diameter:CGFloat
     var windowline=false
+    var pure=false
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimLead") private var lead=10
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
+    private var digitMotion:Bool {
+        ReadoutRefreshPolicy.animatesReadout(elaborate:elaborate,quiet:quiet,pure:pure)
+    }
     var body:some View {
         ZStack {
             if !quiet && (!windowline || breathing) {
@@ -103,6 +107,20 @@ struct SleepClockFace:View {
             }
         }.frame(width:diameter,height:dynamicType.isAccessibilitySize ? nil:diameter)
             .frame(minHeight:diameter)
+            #if DEBUG
+            .onChange(of:pure && !digitMotion && ReadoutRefreshPolicy.allowsPeriodicUpdates(
+                visible:readoutVisible,foreground:phase == .active,needsTime:sound.sleepTimer.isActive),initial:true) {_,calmActive in
+                if calmActive,ProcessInfo.processInfo.arguments.contains("--pure-controls-token") {
+                    Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke")
+                        .notice("actual pure active sleep readout requests one second with continuous motion disabled")
+                    #if targetEnvironment(simulator)
+                    Task { @MainActor in
+                        if let bridge=PureControlsCaptureBridge() {_=bridge.publish("calm-sleep-readout")}
+                    }
+                    #endif
+                }
+            }
+            #endif
     }
     private func face(seconds:Double,remaining:Double)->some View {
         let stage = SleepNightJourneyStage.resolve(active:sound.sleepTimer.isActive,
@@ -133,8 +151,8 @@ struct SleepClockFace:View {
                 Text(SleepRoutine.label(seconds:seconds))
                     .font(JourneyClockStyle.font(size:diameter*(windowline ? 0.33:0.22),compact:!windowline))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                    .contentTransition(elaborate && !quiet ? .numericText(countsDown:true):.identity)
-                    .animation(elaborate && !quiet ? .easeOut(duration:0.14):nil,value:SleepRoutine.displaySeconds(seconds))
+                    .contentTransition(digitMotion ? .numericText(countsDown:true):.identity)
+                    .animation(digitMotion ? .easeOut(duration:0.14):nil,value:SleepRoutine.displaySeconds(seconds))
                 // Very short landscape windows have room for one secondary
                 // line. Keep interruption status there; the spoken value still
                 // includes both status and the absolute cutoff.
@@ -446,6 +464,9 @@ struct SleepSessionControls:View {
 struct SleepImmersiveView:View {
     @Bindable var sound:AmbientSound
     let presets:ScenePresetStore
+    // Read-only independent focus evidence for the simulator, never an
+    // action dependency of the sleep workspace.
+    let focusSnapshot:@MainActor ()->FocusSession
     @State private var presetLibrary=false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -470,6 +491,9 @@ struct SleepImmersiveView:View {
     #if DEBUG && targetEnvironment(simulator)
     @State private var windDownCurtainMounted=false
     @State private var windDownActiveReadoutMounted=false
+    @State private var pureSleepMounted=false
+    @State private var previewSleepDockMounted=false
+    @State private var previewToolbarStress=false
     #endif
     private var scene:AmbientScene {AmbientScene(rawValue:sceneKey) ?? .rain}
     private var elaborate:Bool {!quiet && MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower)}
@@ -529,6 +553,7 @@ struct SleepImmersiveView:View {
             .animation(elaborate ? .easeInOut(duration:0.8):nil,value:curtainVisible)
             #if DEBUG && targetEnvironment(simulator)
             .task {await runWindDownCapture()}
+            .task {await runPureSleepCapture()}
             #endif
             .sheet(isPresented:$presetLibrary) {
                 ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.sleep)
@@ -595,16 +620,24 @@ struct SleepImmersiveView:View {
     }
     #endif
 
+    private var toolbarStressCategory:String? {
+        #if DEBUG && targetEnvironment(simulator)
+        return previewToolbarStress ? "SleepWorkspaceSmoke":nil
+        #else
+        return nil
+        #endif
+    }
     private var sleepToolbar:some View {
-        WindowlineImmersiveToolbar {
+        WindowlineImmersiveToolbar(stressCategory:toolbarStressCategory) {
             Button {dismiss()} label: {
-                Image(systemName:"arrow.down.right.and.arrow.up.left").frame(width:44,height:44)
+                Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出助眠全屏")
         } center: {
             if automaticNightWindow {
                 Button {sound.restoreSleepNightWindow()} label: {
                     Label(manualQuiet ? "结束自动静听":"本次恢复背景",systemImage:"photo")
-                        .font(.caption.weight(.medium)).lineLimit(1).frame(minHeight:44)
+                        .font(.caption.weight(.medium)).lineLimit(dynamicType.isAccessibilitySize ? 3:2)
+                        .multilineTextAlignment(.center).frame(minHeight:44)
                 }.buttonStyle(.glass).tint(scene.accent)
                     .accessibilityHint(manualQuiet ? "手动静听仍会保留":"只恢复本次背景，不改变音量或计时")
             } else if chrome {
@@ -614,22 +647,118 @@ struct SleepImmersiveView:View {
             }
         } trailing: {
             HStack(spacing:5) {
+                if !chrome,!curtainVisible,let intent=sound.pureStopIntent {
+                    pureSleepAction(intent)
+                }
                 if manualQuiet {
                     QuietWindowButton(enabled:$manualQuiet,accent:scene.accent)
                 }
                 Button {
                     withAnimation(elaborate ? .spring(response:0.36,dampingFraction:0.9):nil) {chrome.toggle()}
                 } label: {
-                    Image(systemName:chrome ? "eye.slash":"eye").frame(width:44,height:44)
+                    Image(systemName:chrome ? "eye.slash":"eye").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
                         .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
                 }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel(chrome ? "隐藏助眠控件":"显示助眠控件")
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .environment(\.dynamicTypeSize,previewToolbarStress ? .accessibility5:dynamicType)
+        .frame(width:previewToolbarStress ? 220:nil)
+        #endif
     }
+
+    private func pureSleepAction(_ intent:SleepPureStopIntent)->some View {
+        Button {sound.performPureStop(intent)} label: {
+            Image(systemName:"stop.fill").font(.system(size:18,weight:.semibold))
+                .frame(width:44,height:44).foregroundStyle(scene.accent)
+        }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
+            .accessibilityLabel(intent.includesSchedule ? "立即停止环境音与本次助眠计时":
+                                (sound.isAwaitingResume ? "取消环境音自动恢复":"立即停止环境音"))
+            .accessibilityHint("不影响专注计时或 Apple Music")
+            #if DEBUG && targetEnvironment(simulator)
+            .task {
+                if PureControlsCaptureBridge.requested {pureSleepMounted=true}
+            }
+            .onDisappear {pureSleepMounted=false}
+            #endif
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func runPureSleepCapture() async {
+        guard ProcessInfo.processInfo.arguments.contains("--preview-sleep-running"),
+              let bridge=PureControlsCaptureBridge() else {return}
+        let category="SleepWorkspaceSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        guard await bridge.wait(seconds:240,condition:{bridge.received("original-captured")}),
+              chrome,previewSleepDockMounted,!curtainVisible,
+              sound.sleepTimer.isActive,let audio=sound.previewSleepControlAudio() else {
+            bridge.fail("original real night and audio missing",category:category);return
+        }
+        let originalFocus=focusSnapshot(),originalSleep=sound.sleepTimer
+        let originalScene=sceneKey,originalQuiet=manualQuiet,originalStill=still
+        func unchangedPreferences()->Bool {
+            focusSnapshot()==originalFocus && sceneKey==originalScene &&
+                manualQuiet==originalQuiet && still==originalStill &&
+                sound.overrideScene==audio.overrideSource && sound.layerScene==audio.configuredLayer &&
+                sound.volume==audio.volume && sound.blendFraction==audio.blend &&
+                sound.sleepFadeSeconds==audio.fade && sound.sleepNightWindowMinutes==audio.nightLead
+        }
+        guard originalFocus.isRunning else {
+            bridge.fail("independent actual focus interval missing",category:category);return
+        }
+        chrome=false
+        guard await bridge.wait(seconds:25,condition:{
+            !chrome && pureSleepMounted && !previewSleepDockMounted && bridge.received("calm-sleep-readout")
+        }),sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio,
+              unchangedPreferences(),!curtainVisible,bridge.publish("pure-ready") else {
+            bridge.fail("actual pure night stop action not mounted",category:category);return
+        }
+        log.notice("pure sleep actual hidden dock and mounted stop preserve real active cutoff and both players")
+        guard await bridge.wait(seconds:120,condition:{bridge.received("pure-captured")}),
+              !chrome,pureSleepMounted,!previewSleepDockMounted,!curtainVisible,
+              sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio,
+              unchangedPreferences() else {
+            bridge.fail("pure sleep screenshot did not preserve real active deadline",category:category);return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--pure-toolbar-stress") {
+            previewToolbarStress=true
+            guard await bridge.wait(seconds:25,condition:{
+                bridge.received("toolbar-stress-layout") && pureSleepMounted &&
+                    !previewSleepDockMounted && !chrome
+            }),sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio,
+                  unchangedPreferences(),!curtainVisible,bridge.publish("stress-ready"),
+                  await bridge.wait(seconds:120,condition:{bridge.received("stress-captured")}),
+                  previewToolbarStress,pureSleepMounted,!curtainVisible,sound.sleepTimer==originalSleep,
+                  sound.previewSleepControlAudio()==audio,unchangedPreferences() else {
+                bridge.fail("sleep AX5 narrow toolbar capture was not real active stage",category:category);return
+            }
+            previewToolbarStress=false
+            guard await bridge.wait(seconds:25,condition:{pureSleepMounted && !chrome}),
+                  sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio,unchangedPreferences() else {
+                bridge.fail("sleep normal size did not preserve active stage",category:category);return
+            }
+            log.notice("pure sleep AX5 constrained toolbar screenshot acknowledged without changing real night deadline")
+        }
+        guard let intent=sound.pureStopIntent,
+              sound.performPureStop(intent),sound.previewSleepControlStopped(),
+              sound.pureStopIntent==nil,unchangedPreferences(),
+              await bridge.wait(seconds:25,condition:{!pureSleepMounted && !chrome}) else {
+            bridge.fail("actual pure night stop did not release both players or changed focus",category:category);return
+        }
+        chrome=true
+        guard await bridge.wait(seconds:25,condition:{previewSleepDockMounted && !pureSleepMounted}),
+              sound.previewSleepControlStopped(),unchangedPreferences(),!curtainVisible else {
+            bridge.fail("restoring night controls changed focus or restarted audio",category:category);return
+        }
+        log.notice("pure sleep actual stop released both players without false completion and retained focus restored normal dock")
+        _=bridge.publish("complete")
+    }
+    #endif
 
     private var sleepSceneTitle:some View {
         Label(quiet ? "静听模式":(still ? "静景":scene.title),systemImage:quiet ? "headphones":(still ? "photo":scene.symbol))
-            .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1)
+            .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
+            .lineLimit(dynamicType.isAccessibilitySize ? 3:2)
     }
 
     private var sleepSceneMenu:some View {
@@ -688,7 +817,7 @@ struct SleepImmersiveView:View {
             WindowlineEyebrow(title:"静夜旅程",symbol:"moon.stars")
             SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
                 breathing:breathing && sound.sleepCompletedAt == nil,
-                elaborate:elaborate,quiet:quiet,diameter:max(112,diameter),windowline:true)
+                elaborate:elaborate,quiet:quiet,diameter:max(112,diameter),windowline:true,pure:!chrome)
         }.frame(maxWidth:.infinity)
     }
 
@@ -701,6 +830,12 @@ struct SleepImmersiveView:View {
                 sleepDockContents
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            if PureControlsCaptureBridge.requested {previewSleepDockMounted=true}
+        }
+        .onDisappear {previewSleepDockMounted=false}
+        #endif
     }
 
     private var sleepDockContents:some View {

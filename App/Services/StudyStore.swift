@@ -64,6 +64,7 @@ import OSLog
     #if DEBUG
     private let completionLog = Logger(subsystem:"com.focushaven.study",category:"CompletionSmoke")
     @ObservationIgnored var previewContinuationMounted=false
+    @ObservationIgnored var previewContinuationModalVerified=false
     // The original fixture, actual sleep cover and newly mounted focus stage
     // share this DEBUG-only snapshot; no captured SwiftUI Binding is evidence.
     @ObservationIgnored var previewLiveActivityReturnBaseline:LiveActivityReturnSmokeSnapshot?
@@ -355,6 +356,15 @@ import OSLog
             session.start(at: now)
             scheduleCurrentTimer(at: now)
         }
+    }
+    /// Reconcile the absolute deadline before validating the action seen by
+    /// the user. A stale Pause can never become a departure or skip a rest.
+    @discardableResult func performPureControl(_ intent:FocusPureControlIntent,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        guard intent.permits(current:session,at:now) else {return false}
+        toggleTimer(now:now)
+        return true
     }
     @discardableResult func updateContinuationCue(_ text:String?,ifUnchanged expected:FocusSession,at now:Date = .now)->Bool {
         tick(now:now)

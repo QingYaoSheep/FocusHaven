@@ -506,6 +506,12 @@ struct WorkspacePreviewFlags {
             flags.didRequestRainOrientation=true
             Task { @MainActor in
                 let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                if ProcessInfo.processInfo.arguments.contains("--standalone-rain-portrait-token") {
+                    // This existing ordinary fixture must never inherit
+                    // a previous test's static/quiet choice or cover.
+                    workspaceKey=FocusWorkspaceMode.focus.rawValue;immersive=false
+                    focusQuiet=false;focusStill=false
+                }
                 if ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
                     workspaceKey=FocusWorkspaceMode.focus.rawValue;immersive=false
                     focusQuiet=false
@@ -715,6 +721,18 @@ struct WorkspacePreviewFlags {
                     log.error("multi-route test plan could not validate")
                     return
                 }
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--preview-continuation-resize") {
+                    store.previewContinuationModalVerified=false
+                    guard sound.prepareMixerPreview(scene:scene) else {
+                        log.error("continuation modal independent audio fixture setup failed");return
+                    }
+                    sound.startSleepTimer(minutes:30,scene:scene)
+                    guard sound.sleepTimer.isActive,sound.isPlaying else {
+                        log.error("continuation modal actual independent sleep missing");return
+                    }
+                }
+                #endif
                 let oldAudio = sound.hasPlaybackRequest
                 let oldSleep = sound.sleepTimer.deadline
                 log.notice("multi-route before reset")
@@ -769,6 +787,41 @@ struct WorkspacePreviewFlags {
                 guard store.previewContinuationMounted,store.session.continuationCue == cue else {
                     log.error("actual waiting-route cue control did not mount");return
                 }
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--preview-continuation-resize") {
+                    let before=LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)
+                    let arrival=store.arrivalSnapshot
+                    guard let audio=sound.previewSleepControlAudio(),before.sleep.isActive else {
+                        log.error("continuation modal original dual actual audio missing");return
+                    }
+                    let clock=ContinuousClock()
+                    let limit=clock.now.advanced(by:.seconds(220))
+                    var clear=false
+                    while !Task.isCancelled,clock.now<limit {
+                        if store.previewContinuationModalVerified,
+                           let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                            .first(where:{$0.activationState == .foregroundActive}),
+                           scene.effectiveGeometry.interfaceOrientation.isPortrait,
+                           let window=scene.windows.first(where:{
+                               $0.rootViewController?.presentedViewController?.viewIfLoaded?.window != nil
+                           }),
+                           window.bounds.height>window.bounds.width,
+                           let cover=window.rootViewController?.presentedViewController,
+                           cover.viewIfLoaded?.window != nil,cover.presentedViewController == nil {
+                            clear=true;break
+                        }
+                        do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+                    }
+                    let after=LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)
+                    guard clear,before==after,store.arrivalSnapshot==arrival,
+                          sound.previewSleepControlAudio()==audio,immersive,
+                          store.session.continuationCue==cue,
+                          oldAudio==sound.hasPlaybackRequest,oldSleep==sound.sleepTimer.deadline else {
+                        log.error("continuation cancel did not preserve real fullscreen route sleep and dual player identities");return
+                    }
+                    log.notice("actual continuation cancelled after portrait return retained original cue focus sleep and both players")
+                }
+                #endif
                 let recorded = store.session.history
                 // The explicit action happens only after natural completion.
                 store.toggleTimer()
@@ -904,6 +957,18 @@ struct WorkspacePreviewFlags {
             Task { @MainActor in
                 try? await Task.sleep(for:.seconds(2))
                 guard !Task.isCancelled else {return}
+                #if targetEnvironment(simulator)
+                if PureControlsCaptureBridge.requested {
+                    // This fixture alone needs an independently real running
+                    // focus interval and both actual players before the old
+                    // sleep sanctuary image, not a substitute sleep clock.
+                    if !store.session.isRunning {store.resetTimer();store.toggleTimer()}
+                    guard store.session.isRunning,sound.prepareMixerPreview(scene:scene) else {
+                        Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke").error("pure sleep real fixture setup failed")
+                        return
+                    }
+                }
+                #endif
                 let previous=store.session
                 sound.startSleepTimer(minutes:30,scene:scene)
                 if sound.isPlaying && sound.sleepTimer.isActive && store.session==previous {

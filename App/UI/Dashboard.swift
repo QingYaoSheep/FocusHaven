@@ -137,6 +137,9 @@ struct Dashboard: View {
     @State private var pendingCustomMinutes: Int?
     @State private var pendingTimerConfiguration: PendingTimerConfiguration?
     @State private var immersive = false
+    // The original modal request belongs to the stable home surface rather
+    // than a hero moved between the vertical and side-dock layouts.
+    @State private var continuationRequest:FocusSession?
     // This is only a pending user navigation choice, not an audio or timer state.
     @State private var pendingHomeward:FocusArrivalSnapshot?
     // Only a short-lived system-surface navigation choice; no business state.
@@ -208,9 +211,11 @@ struct Dashboard: View {
         }
         .onChange(of: workspaceKey) { _, _ in
             utility=nil
+            if workspace != .focus {continuationRequest=nil}
             if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
             if workspace != .sleep,pendingLiveActivityReturn != nil {pendingLiveActivityReturn=nil}
         }
+        .onChange(of:immersive) {_,covered in if covered {continuationRequest=nil}}
         .onChange(of: shortcutBridge.pending?.id) { _, _ in consumeShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -272,6 +277,12 @@ struct Dashboard: View {
             Button("好", role: .cancel) { videoImportError = nil }
         } message: { Text(videoImportError ?? "") }
         .sheet(isPresented:$presetLibrary) {ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:workspace)}
+        .sheet(isPresented:Binding(get:{continuationRequest != nil},set:{if !$0 {continuationRequest=nil}})) {
+            if let request=continuationRequest {
+                FocusContinuationEditor(request:request,onSave:{store.updateContinuationCue($0,ifUnchanged:$1)})
+                    .presentationDetents([.medium,.large])
+            }
+        }
         .sheet(isPresented:$focusRoutine,onDismiss:{
             if enterFocusAfterRoutine {enterFocusAfterRoutine=false;immersive=true}
         }) {
@@ -283,7 +294,7 @@ struct Dashboard: View {
             finishPendingCoverNavigation(confirmed:true)
         }) {
             if workspace == .sleep {
-                SleepImmersiveView(sound:sound,presets:presets)
+                SleepImmersiveView(sound:sound,presets:presets,focusSnapshot:{store.session})
                     #if DEBUG
                     .onAppear {
                         if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return"),
@@ -865,9 +876,15 @@ struct Dashboard: View {
                                 pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},
                                 onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
                                 onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
-                                onSaveContinuation:{store.updateContinuationCue($0,ifUnchanged:$1)},short:short,
+                                onEditContinuation:requestContinuation,short:short,
                                 resetPreviewDeadline:resetProtectionPreviewDeadline)
         }
+    }
+
+    private func requestContinuation(_ request:FocusSession) {
+        guard workspace == .focus,!immersive,continuationRequest == nil,
+              request == store.session,request.canEditContinuationCue else {return}
+        continuationRequest=request
     }
 
     private var focusPreparation:some View {

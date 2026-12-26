@@ -1906,6 +1906,66 @@ import Foundation
         let openRequest=FocusShortcutRequest(action:.showJourney,issuedAt:shortcutNow)
         assertEqual(openRequest.decision(for:waiting,now:shortcutNow),.keepCurrent,"return shortcut does not auto-advance")
         assertEqual(openRequest.decision(for:FocusSession(),now:shortcutNow),.plan,"return without active timer opens planning")
+        // One readout schedule: only the explicitly animated normal surface
+        // requests half-second progress; the real deadline stays elsewhere.
+        assertEqual(ReadoutRefreshPolicy.focusInterval(elaborate:true,quiet:false,pure:false),0.5,"normal motion remains smooth")
+        assertEqual(ReadoutRefreshPolicy.focusInterval(elaborate:true,quiet:false,pure:true),1,"pure requests only one second")
+        assertEqual(ReadoutRefreshPolicy.focusInterval(elaborate:true,quiet:true,pure:false),1,"quiet requests one second")
+        assertEqual(ReadoutRefreshPolicy.focusInterval(elaborate:false,quiet:false,pure:false),1,"reduced motion requests one second")
+        assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:true,quiet:false,pure:true),false,"pure digit and rail transitions disabled")
+        assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:true,quiet:false,pure:false),true,"normal digit motion preserved")
+        assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:MotionPolicy.allowsElaborate(enabled:true,reduceMotion:true,economy:false,lowPower:false),
+                                                        quiet:false,pure:false),false,"reduce motion controls continuous readout")
+        assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:MotionPolicy.allowsElaborate(enabled:true,reduceMotion:false,economy:true,lowPower:false),
+                                                        quiet:false,pure:false),false,"economy controls continuous readout")
+        assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:MotionPolicy.allowsElaborate(enabled:true,reduceMotion:false,economy:false,lowPower:true),
+                                                        quiet:false,pure:false),false,"low power controls continuous readout")
+
+        // Measured toolbar packing reserves both real control groups first.
+        assertEqual(ImmersiveToolbarPacking.choose(width:404,leading:44,center:130,trailing:142,gap:5),
+                    .inline,"normal native fullscreen retains single row")
+        assertEqual(ImmersiveToolbarPacking.choose(width:284,leading:44,center:110,trailing:142,gap:5),
+                    .stacked,"narrow restore text gets a full row")
+        assertEqual(ImmersiveToolbarPacking.choose(width:404,leading:44,center:250,trailing:142,gap:5),
+                    .stacked,"large dynamic text never compresses controls")
+        assertEqual(ImmersiveToolbarPacking.choose(width:190,leading:44,center:110,trailing:142,gap:5),
+                    .splitControls,"extremely narrow window separates control groups")
+        assertEqual(ImmersiveToolbarPacking.choose(width:196,leading:44,center:0,trailing:142,gap:5),
+                    .inline,"inclusive exact width")
+        assertEqual(ImmersiveToolbarPacking.choose(width:.nan,leading:44,center:110,trailing:142,gap:5),
+                    .splitControls,"invalid width is not inline")
+
+        // Minimal pure fullscreen actions cannot turn into departures or repeats.
+        var pureFocus=FocusSession()
+        assertEqual(FocusPureControlIntent(session:pureFocus),nil,"pure idle exposes no departure")
+        pureFocus.start(at:base)
+        let purePause=FocusPureControlIntent(session:pureFocus)!
+        assertEqual(purePause.action,.pause,"pure running exposes pause")
+        assertEqual(purePause.permits(current:pureFocus,at:base.addingTimeInterval(10)),true,"pure exact pause")
+        assertEqual(purePause.permits(current:pureFocus,at:pureFocus.deadline!),false,"expired pure pause rejected")
+        pureFocus.pause(at:base.addingTimeInterval(10))
+        let pureResume=FocusPureControlIntent(session:pureFocus)!
+        assertEqual(pureResume.action,.resume,"pure paused exposes resume")
+        assertEqual(purePause.permits(current:pureFocus,at:base.addingTimeInterval(11)),false,"stale pure pause never resumes")
+        pureFocus.start(at:base.addingTimeInterval(12))
+        assertEqual(pureResume.permits(current:pureFocus,at:base.addingTimeInterval(13)),false,"stale pure resume never pauses")
+        assertEqual(FocusPureControlIntent(session:waiting),nil,"pure waiting route exposes no continuation")
+        var pureWatch=FocusSession()
+        pureWatch.changeMode(.stopwatch,at:base)
+        pureWatch.start(at:base)
+        pureWatch.pause(at:base.addingTimeInterval(1))
+        assertEqual(FocusPureControlIntent(session:pureWatch)?.action,.resume,"real stopwatch pause can resume")
+        var pureSleep=SleepTimerState()
+        assertEqual(SleepPureStopIntent(revision:0,timer:pureSleep,hasPlaybackRequest:false),nil,"pure silent night cannot start audio")
+        let unscheduledStop=SleepPureStopIntent(revision:1,timer:pureSleep,hasPlaybackRequest:true)!
+        assertEqual(unscheduledStop.includesSchedule,false,"only sound stop has no fictitious timer")
+        assertEqual(unscheduledStop.permits(currentRevision:1,timer:pureSleep,hasPlaybackRequest:true,at:base),true,"pure unscheduled request can stop")
+        assertEqual(unscheduledStop.permits(currentRevision:2,timer:pureSleep,hasPlaybackRequest:true,at:base),false,"old audio stop cannot clear new request")
+        pureSleep.start(minutes:30,at:base)
+        let scheduledStop=SleepPureStopIntent(revision:3,timer:pureSleep,hasPlaybackRequest:true)!
+        assertEqual(scheduledStop.includesSchedule,true,"scheduled stop explicitly includes actual timer")
+        assertEqual(scheduledStop.permits(currentRevision:3,timer:pureSleep,hasPlaybackRequest:false,at:base),true,"active timer is stoppable even without playback")
+        assertEqual(scheduledStop.permits(currentRevision:3,timer:pureSleep,hasPlaybackRequest:true,at:pureSleep.deadline!),false,"natural sleep deadline wins pure stop")
         print("FocusSession, SleepTimer, StudyTask, Music playback and backup checks passed")
     }
 }

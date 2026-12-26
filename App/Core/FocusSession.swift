@@ -101,6 +101,31 @@ struct FocusStopoverAdvanceIntent: Equatable {
     }
 }
 
+/// Only a live interval or a genuine paused interval is controllable
+/// from the quiet fullscreen toolbar. A ready/waiting/finished station
+/// never acquires a hidden departure or repeat action.
+struct FocusPureControlIntent: Equatable {
+    enum Action: Equatable {case pause,resume}
+    private let original:FocusSession
+    let action:Action
+
+    init?(session:FocusSession) {
+        guard !session.finishedCountdown else {return nil}
+        if session.isRunning {
+            action = .pause
+        } else if session.elapsed.isFinite,session.elapsed>0,
+                  session.mode == .stopwatch || session.elapsed<session.duration {
+            action = .resume
+        } else {return nil}
+        original=session
+    }
+
+    func permits(current:FocusSession,at now:Date)->Bool {
+        current == original && now.timeIntervalSinceReferenceDate.isFinite &&
+            (current.deadline.map {now<$0} ?? true)
+    }
+}
+
 /// Settings are a draft until Save; changing unrelated settings cannot reset a timer.
 struct TimerSettingsDraft: Equatable {
     var focus: Int
@@ -671,6 +696,18 @@ enum CompletionFeedbackPolicy {
 enum WindowlineLayoutPolicy {
     static func usesSideDock(width:Double,height:Double)->Bool {
         width.isFinite && height.isFinite && width>=520 && height>0 && height<540 && width>height*1.15
+    }
+}
+
+/// The toolbar spends width on real 44-point controls before it asks a
+/// scene title or restore action to share their row. No second view owner.
+enum ImmersiveToolbarPacking:Equatable {
+    case inline,stacked,splitControls
+    static func choose(width:Double,leading:Double,center:Double,trailing:Double,gap:Double)->Self {
+        guard [width,leading,center,trailing,gap].allSatisfy({$0.isFinite && $0>=0}) else {return .splitControls}
+        if leading+center+trailing+gap*2<=width {return .inline}
+        if leading+trailing+gap<=width {return .stacked}
+        return .splitControls
     }
 }
 

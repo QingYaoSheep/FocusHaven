@@ -32,7 +32,7 @@ struct WindowlineFocusHero: View {
     let onReset: (FocusResetIntent,Bool)->Bool
     let onSkipRest: () -> Void
     let onAdvanceStop:(FocusStopoverAdvanceIntent,Bool)->Bool
-    let onSaveContinuation:(String?,FocusSession)->Bool
+    let onEditContinuation:(FocusSession)->Void
     var short=false
     var resetPreviewDeadline:Date?=nil
 
@@ -45,7 +45,7 @@ struct WindowlineFocusHero: View {
                                    clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
-                                   onSaveContinuation:onSaveContinuation,resetPreviewDeadline:resetPreviewDeadline)
+                                   onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline)
         }
         .padding(.horizontal,short ? 4:(wide ? 24:10))
         .padding(.vertical,short ? 2:(wide ? 24:12))
@@ -92,9 +92,15 @@ struct WindowlineFocusReadout: View {
     private var refreshesClock:Bool {
         ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:readoutVisible,foreground:phase == .active,needsTime:session.isRunning)
     }
+    private var readoutMotion:Bool {
+        ReadoutRefreshPolicy.animatesReadout(elaborate:elaborate,quiet:quiet,pure:!contextVisible)
+    }
+    private var updateInterval:TimeInterval {
+        ReadoutRefreshPolicy.focusInterval(elaborate:elaborate,quiet:quiet,pure:!contextVisible)
+    }
 
     var body:some View {
-        TimelineView(.animation(minimumInterval:quiet ? 1:0.5,paused:!refreshesClock)) { context in
+        TimelineView(.animation(minimumInterval:updateInterval,paused:!refreshesClock)) { context in
             let now=refreshesClock ? context.date:.now
             let journey=FocusJourney(session:session,intention:intention,taskTitle:taskTitle,at:now)
             let progress=session.mode == .stopwatch
@@ -104,7 +110,7 @@ struct WindowlineFocusReadout: View {
                 journeyStyle:effectiveStyle == .journey,hasProgress:journey.progress != nil,largeAccessibility:dynamicType.isAccessibilitySize)
             HStack(alignment:.center,spacing:tight ? 8:14) {
             if sideRail {
-                VerticalJourneyRail(journey:journey,accent:accent,tight:tight,elaborate:elaborate)
+                VerticalJourneyRail(journey:journey,accent:accent,tight:tight,elaborate:readoutMotion)
                     .frame(width:tight ? 52:(clockSize>=94 ? 72:58))
                     .landscapeEvidence(.rail)
             }
@@ -112,8 +118,8 @@ struct WindowlineFocusReadout: View {
                 if (contextVisible && effectiveStyle != .minimal) || effectiveStyle == .journey {
                     Label(journey.statusTitle,systemImage:journey.statusSymbol)
                         .font(.subheadline.weight(.semibold)).foregroundStyle(accent)
-                        .contentTransition(elaborate ? .opacity:.identity)
-                        .animation(elaborate ? .easeOut(duration:0.22):nil,value:journey.statusTitle)
+                        .contentTransition(readoutMotion ? .opacity:.identity)
+                        .animation(readoutMotion ? .easeOut(duration:0.22):nil,value:journey.statusTitle)
                     Text(arrival?.kind.isTerminal == true && arrival?.isCurrent(for:session) == true
                          ? (arrival?.destination ?? journey.destination):journey.destination)
                         .font(dynamicType.isAccessibilitySize
@@ -135,7 +141,7 @@ struct WindowlineFocusReadout: View {
                 case .journey:
                     JourneyRoute(journey:journey,accent:accent,compact:tight || clockSize < 94,
                                  showsHeader:false,trackWidth:clockSize >= 94 ? 480:340,
-                                 elaborate:elaborate,showsHorizontalRail:!sideRail)
+                                 elaborate:readoutMotion,showsHorizontalRail:!sideRail)
                         .frame(maxWidth:.infinity,alignment:.center)
                 case .line:
                     if session.mode != .stopwatch {
@@ -171,6 +177,20 @@ struct WindowlineFocusReadout: View {
             if visibleRunning,ProcessInfo.processInfo.arguments.contains("--preview-clean-stage") {
                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
                     .notice("visible immersive focus readout using real running session")
+            }
+        }
+        .onChange(of:immersiveSurface && refreshesClock && !contextVisible && !readoutMotion && updateInterval == 1,initial:true) { _, calmRunning in
+            if calmRunning,ProcessInfo.processInfo.arguments.contains("--pure-controls-token") {
+                Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
+                    .notice("actual pure running focus readout requests one second with continuous motion disabled")
+                #if targetEnvironment(simulator)
+                if let startedAt=session.startedAt {
+                    let phase="calm-focus-\(startedAt.timeIntervalSinceReferenceDate)"
+                    Task { @MainActor in
+                        if let bridge=PureControlsCaptureBridge() {_=bridge.publish(phase)}
+                    }
+                }
+                #endif
             }
         }
         .onChange(of:!immersiveSurface && !readoutVisible && session.isRunning && !refreshesClock,initial:true) { _, coveredRunning in
@@ -239,15 +259,15 @@ struct WindowlineFocusReadout: View {
         let fontSize=max(28,orbit ? min(requested,ringSize*0.40):requested)
         return ZStack {
             if orbit {
-                FocusDial(progress:progress,accent:accent,active:session.isRunning,elaborate:elaborate)
+                FocusDial(progress:progress,accent:accent,active:session.isRunning,elaborate:readoutMotion)
                     .frame(width:ringSize,height:ringSize)
                     .accessibilityHidden(true)
             }
             Text(time)
                 .font(JourneyClockStyle.font(size:fontSize,compact:tight || orbit))
                 .monospacedDigit()
-                .contentTransition(elaborate ? .numericText(countsDown:session.mode != .stopwatch):.identity)
-                .animation(elaborate ? .easeOut(duration:0.14):nil,value:time)
+                .contentTransition(readoutMotion ? .numericText(countsDown:session.mode != .stopwatch):.identity)
+                .animation(readoutMotion ? .easeOut(duration:0.14):nil,value:time)
                 // Numeric time must remain on one line even at the largest
                 // accessibility size or after a stopwatch passes an hour.
                 .lineLimit(1).minimumScaleFactor(dynamicType.isAccessibilitySize ? 0.22:(orbit ? 0.32:0.43))
@@ -280,11 +300,10 @@ struct WindowlineFocusActions:View {
     let onReset:(FocusResetIntent,Bool)->Bool
     let onSkipRest:()->Void
     let onAdvanceStop:(FocusStopoverAdvanceIntent,Bool)->Bool
-    let onSaveContinuation:(String?,FocusSession)->Bool
+    let onEditContinuation:(FocusSession)->Void
     var onContinuationMounted:((FocusSession)->Void)?=nil
     var resetPreviewDeadline:Date?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
-    @State private var continuationRequest:FocusSession?
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
     @State private var pendingEarlyStop:FocusStopoverAdvanceIntent?
@@ -334,12 +353,6 @@ struct WindowlineFocusActions:View {
             }
         }
         .onDisappear {pendingEarlyStop=nil}
-        .sheet(isPresented:Binding(get:{continuationRequest != nil},set:{if !$0 {continuationRequest=nil}})) {
-            if let request=continuationRequest {
-                FocusContinuationEditor(request:request,onSave:onSaveContinuation)
-                    .presentationDetents([.medium,.large])
-            }
-        }
         #if DEBUG
         .onChange(of:resetPreviewDeadline,initial:true) { _, deadline in
             if let deadline,deadline == session.deadline,session.isRunning,!didPreviewResetProtection,
@@ -353,7 +366,7 @@ struct WindowlineFocusActions:View {
     }
 
     private var continuationAction:some View {
-        Button {continuationRequest=session} label: {
+        Button {onEditContinuation(session)} label: {
             HStack(spacing:6) {
                 Image(systemName:session.continuationCue == nil ? "bookmark":"bookmark.fill")
                     .foregroundStyle(accent)
@@ -522,12 +535,21 @@ struct WindowlineFocusActions:View {
 
 /// A single optional note for the next real action, never an automatic
 /// interruption prompt or another task list.
-private struct FocusContinuationEditor:View {
+/// One draft lives in the stable surface's sheet, never in a reflowing
+/// toolbar or duplicated focus dock.
+struct FocusContinuationEditor:View {
     let request:FocusSession
     let onSave:(String?,FocusSession)->Bool
     @State private var draft:String
     @State private var rejected=false
     @Environment(\.dismiss) private var dismiss
+    #if DEBUG && targetEnvironment(simulator)
+    @FocusState private var previewFocused:Bool
+    private var previewResizeVerified:(()->Void)?
+    func previewResize(onVerified:@escaping ()->Void)->Self {
+        var copy=self;copy.previewResizeVerified=onVerified;return copy
+    }
+    #endif
 
     init(request:FocusSession,onSave:@escaping (String?,FocusSession)->Bool) {
         self.request=request;self.onSave=onSave
@@ -541,6 +563,9 @@ private struct FocusContinuationEditor:View {
                     TextField("例如：继续第14题第二问",text:$draft,axis:.vertical)
                         .lineLimit(2...4)
                         .accessibilityLabel("本次停靠的下一步")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .focused($previewFocused)
+                        #endif
                     Text("\(draft.count)/\(FocusSession.continuationCueLimit) 字")
                         .font(.caption).foregroundStyle(draft.count>FocusSession.continuationCueLimit ? Color.red:Color.secondary)
                     Text("只保存在当前停靠，不新建计划；继续、换目标或结束后清除，不随学习备份导出。")
@@ -564,7 +589,131 @@ private struct FocusContinuationEditor:View {
                 }
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {await verifyContinuationResize()}
+        #endif
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func modalScene()->(UIWindowScene,UIWindow,UIViewController)? {
+        guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+            .first(where:{$0.activationState == .foregroundActive}) else {return nil}
+        // A keyboard can own focus; identify the actual app window with
+        // both the original cover and the presented native sheet.
+        for window in scene.windows.sorted(by:{$0.isKeyWindow && !$1.isKeyWindow}) {
+            guard let root=window.rootViewController,let cover=root.presentedViewController else {continue}
+            var top=cover
+            while let child=top.presentedViewController {top=child}
+            if top !== cover,top.viewIfLoaded?.window != nil {return (scene,window,top)}
+        }
+        return nil
+    }
+    @MainActor private func focusedTextInput(_ view:UIView)->(any UITextInput)? {
+        if view.isFirstResponder,let input=view as? any UITextInput {return input}
+        for child in view.subviews {
+            if let input=focusedTextInput(child) {return input}
+        }
+        return nil
+    }
+    @MainActor private func modalInput()->(any UITextInput)? {
+        guard let top=modalScene()?.2,let view=top.viewIfLoaded else {return nil}
+        return focusedTextInput(view)
+    }
+    @MainActor private func nativeText(_ input:any UITextInput)->String? {
+        guard let range=input.textRange(from:input.beginningOfDocument,to:input.endOfDocument) else {return nil}
+        return input.text(in:range)
+    }
+    @MainActor private func modalText()->String? {
+        guard let input=modalInput() else {return nil}
+        return nativeText(input)
+    }
+    @MainActor private func actualOrientation(landscape:Bool)->Bool {
+        guard let (scene,window,_)=modalScene() else {return false}
+        let size=window.bounds.size
+        let orientation=scene.effectiveGeometry.interfaceOrientation
+        if landscape {return orientation.isLandscape && size.width>size.height}
+        return orientation.isPortrait && size.height>size.width
+    }
+    @MainActor private func requestOrientation(landscape:Bool) {
+        guard let (scene,window,top)=modalScene() else {return}
+        window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        top.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations:landscape ? .landscape:.portrait)) {error in
+            Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                .error("continuation modal real geometry request denied: \(error.localizedDescription,privacy:.public)")
+        }
+    }
+    @MainActor private func verifyContinuationResize() async {
+        guard ProcessInfo.processInfo.arguments.contains("--preview-continuation-resize"),
+              let onVerified=previewResizeVerified,
+              let bridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-") else {return}
+        let category="MultiRouteSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        // A recreated editor must never manufacture a fresh test draft after
+        // the original was lost. The per-launch latch remains outside it.
+        guard !bridge.received("continuation-started"),bridge.publish("continuation-started"),
+              let original=request.continuationCue,draft==original,
+              await bridge.wait(seconds:25,condition:{self.actualOrientation(landscape:false)}) else {
+            bridge.fail("original native portrait editor missing or recreated",category:category);return
+        }
+        previewFocused=true
+        guard await bridge.wait(seconds:25,condition:{self.modalText()==original}),
+              let input=modalInput(),nativeText(input)==original,
+              let insertion=input.textRange(from:input.endOfDocument,to:input.endOfDocument) else {
+            bridge.fail("actual native editor original text or input responder missing",category:category);return
+        }
+        log.notice("actual continuation native text input focused in real sheet")
+        let suffix="，未保存草稿"
+        let edited=original+suffix
+        guard edited.count<=FocusSession.continuationCueLimit else {
+            bridge.fail("fixture draft exceeds local cue limit",category:category);return
+        }
+        // Public UIKit insertion, not an assignment to the test's SwiftUI
+        // state. Both actual field text and binding must receive the edit.
+        input.selectedTextRange=insertion
+        input.insertText(suffix)
+        guard await bridge.wait(seconds:15,condition:{self.modalText()==edited && draft==edited}) else {
+            bridge.fail("real native insertion did not update the original draft binding",category:category);return
+        }
+        log.notice("actual continuation native text insertion matched draft binding")
+        requestOrientation(landscape:true)
+        guard await bridge.wait(seconds:30,condition:{self.actualOrientation(landscape:true)}),
+              draft==edited else {
+            bridge.fail("native landscape lost continuation modal or unsaved draft",category:category);return
+        }
+        // UIKit may move keyboard focus during adaptive presentation. If
+        // needed, refocus the same preserved field; no fake keyboard pixels.
+        if modalInput() == nil {
+            previewFocused=false
+            do {try await Task.sleep(for:.milliseconds(150))} catch {return}
+            previewFocused=true
+        }
+        guard await bridge.wait(seconds:25,condition:{self.modalText()==edited && self.actualOrientation(landscape:true)}),
+              draft==edited,bridge.publish("continuation-ready"),
+              await bridge.wait(seconds:120,condition:{bridge.received("continuation-captured")}),
+              actualOrientation(landscape:true),modalText()==edited,draft==edited else {
+            bridge.fail("landscape native editor capture did not retain unsaved focused draft",category:category);return
+        }
+        log.notice("actual continuation draft persisted in native landscape sheet")
+        previewFocused=false
+        requestOrientation(landscape:false)
+        guard await bridge.wait(seconds:30,condition:{self.actualOrientation(landscape:false)}),
+              draft==edited else {
+            bridge.fail("portrait return lost unsaved continuation draft",category:category);return
+        }
+        previewFocused=true
+        guard await bridge.wait(seconds:25,condition:{self.modalText()==edited && self.actualOrientation(landscape:false)}),
+              draft==edited else {
+            bridge.fail("portrait native field did not retain actual edited text",category:category);return
+        }
+        previewFocused=false
+        log.notice("actual continuation unsaved draft survived native portrait return")
+        // The exact real Cancel action, never Save, then the parent waits for
+        // actual onDismiss and unchanged stored session before proceeding.
+        onVerified()
+        dismiss()
+    }
+    #endif
 
     private func submit(_ text:String?) {
         if onSave(text,request) {dismiss()}

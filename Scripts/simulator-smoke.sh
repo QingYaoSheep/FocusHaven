@@ -71,6 +71,11 @@ refresh_case_log() {
   # Slow native rotation can spend >60s on host log queries alone. Keep
   # the original launch marker in reach without accepting another PID.
   if [[ "$category" == RainOrientationSmoke ]]; then lookback=3m; fi
+  # The two captured pure-size phases may outlive the normal two-minute
+  # log window. Only this named launch gets a larger bounded lookback;
+  # accepted markers still require its exact PID and successful query.
+  if [[ -n "${pure_controls_token:-}" ]]; then lookback=6m; fi
+  if [[ -n "${stopover_token:-}" && "$category" == MultiRouteSmoke ]]; then lookback=8m; fi
   if bounded_host "$budget" xcrun simctl spawn "$device" log show --last "$lookback" --info --style compact \
       --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$query" 2>&1; then
     if [[ -f "$logfile" ]]; then
@@ -124,20 +129,20 @@ wait_for_marker() {
 # Wind-down is time-sensitive: poll per-launch app-sandbox acknowledgements
 # instead of blocking the critical capture window on a unified-log query.
 wind_wait_phase() {
-  local dir="$1" pid="$2" token="$3" phase="$4" seconds="$5"
+  local dir="$1" pid="$2" token="$3" phase="$4" seconds="$5" label="${6:-Wind-down}"
   local until=$((SECONDS+seconds))
   while (( SECONDS < until )); do
     if [[ -s "$dir/failure" ]] && [[ "$(cat "$dir/failure")" == "$pid $token failure" ]]; then
-      echo "Wind-down app rejected phase $phase (PID $pid)" >&2
+      echo "$label app rejected phase $phase (PID $pid)" >&2
       return 1
     fi
     if [[ -s "$dir/$phase" ]] && [[ "$(cat "$dir/$phase")" == "$pid $token $phase" ]]; then
-      echo "Wind-down app verified $phase (PID $pid)"
+      echo "$label app verified $phase (PID $pid)"
       return 0
     fi
     sleep 0.25
   done
-  echo "Wind-down phase timeout: $phase (PID $pid)" >&2
+  echo "$label phase timeout: $phase (PID $pid)" >&2
   return 1
 }
 wind_send_phase() {
@@ -212,14 +217,39 @@ run_wind_down_case() {
   xcrun simctl terminate "$device" "$BUNDLE" || true
   [[ "$passed" == true ]]
 }
+capture_pure_toolbar_stress() {
+  local folder="$1" pid="$2" token="$3" target="$4"
+  if [[ "$family" != iPhone ]]; then return 0; fi
+  if wind_wait_phase "$folder" "$pid" "$token" stress-ready 45 "AX5 toolbar" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$target" &&
+     python3 Scripts/verify_simulator_shots.py "$target" --single &&
+     wind_send_phase "$folder" "$pid" "$token" stress-captured; then
+    return 0
+  fi
+  # A failed phase cannot stand in for a required, known-stage image.
+  if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+  return 1
+}
+
 batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token=""
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false
+  if [[ "$name" == rain-portrait ]]; then
+    if ! rain_portrait_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --standalone-rain-portrait-token "$rain_portrait_token"
+  fi
+  if [[ "$name" == immersive-clean || "$name" == sleep-sanctuary ]]; then
+    if ! pure_controls_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --pure-controls-token "$pure_controls_token"
+    # One actual iPhone narrow/AX5 toolbar phase follows the ordinary
+    # pure image in the same running process. iPad ordinary gates remain.
+    if [[ "$family" == iPhone ]]; then set -- "$@" --pure-toolbar-stress; fi
+  fi
   if [[ "$name" == multi-route && "$family" == iPhone ]]; then
     if ! stopover_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
-    set -- "$@" --stopover-token "$stopover_token"
+    set -- "$@" --stopover-token "$stopover_token" --preview-continuation-resize
   fi
   if [[ "$name" == train-portrait ]]; then
     if ! still_scene_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
@@ -254,9 +284,32 @@ batch_capture() {
     sleep 2
   elif [[ "$category" == MultiRouteSmoke ]]; then
     logpath="$OUT/$family-$name.log"
-    # Separate UI startup budget from the actual deadline/reconcile budget.
-    if ! wait_for_marker "$category" "$pid" "multi-route debug hook entered" "$logpath" 45 ||
-       ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 30; then
+    # Separate UI startup, optional real modal resize and the original
+    # actual deadline/reconcile budget. No previous route proof is replaced.
+    if ! wait_for_marker "$category" "$pid" "multi-route debug hook entered" "$logpath" 45; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    local stop_budget=30
+    if [[ -n "$stopover_token" ]]; then
+      local editor_container editor_folder editor_target="$OUT/FocusHaven-$family-multi-route-editor-landscape.png"
+      if editor_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+        editor_folder="$editor_container/tmp/early-stop-$stopover_token"
+        if wind_wait_phase "$editor_folder" "$pid" "$stopover_token" continuation-ready 120 "Continuation editor" &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$editor_target" &&
+           python3 Scripts/verify_simulator_shots.py "$editor_target" --single &&
+           wind_send_phase "$editor_folder" "$pid" "$stopover_token" continuation-captured; then
+          # Only after returning to true portrait and cancelling may the
+          # existing fixture explicitly start its original actual stop.
+          stop_budget=65
+        else
+          if [[ -s "$editor_target" ]]; then mv "$editor_target" "$OUT/$family-multi-route-editor-unverified.png"; fi
+          failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+        fi
+      else
+        failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    fi
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" "$stop_budget"; then
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
@@ -284,6 +337,14 @@ batch_capture() {
       done
     fi
     sleep 2
+  elif [[ "$category" == SleepWorkspaceSmoke && -n "$pure_controls_token" ]]; then
+    logpath="$OUT/$family-$name.log"
+    for marker in "$expected" "actual sleep cutoff label mounted"; do
+      if ! wait_for_marker "$category" "$pid" "$marker" "$logpath" 40; then
+        failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    done
+    sleep 2
   elif [[ "$category" == MixerSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
@@ -298,10 +359,27 @@ batch_capture() {
     sleep 2
   elif [[ "$category" == RainOrientationSmoke ]]; then
     logpath="$OUT/$family-$name.log"
-    # Native video/photo evidence remains mandatory. This budget includes
-    # actual window activation and host unified-log service latency.
-    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 120; then
-      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    # The v0.84 standalone portrait actually emitted its native marker;
+    # two host log queries timed out before the two captures. Only that
+    # case uses a real mounted-renderer, same-PID/token file receipt.
+    if [[ -n "$rain_portrait_token" ]]; then
+      local portrait_container
+      if portrait_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+        portrait_folder="$portrait_container/tmp/rain-portrait-$rain_portrait_token"
+      fi
+      if [[ -z "$portrait_folder" ]] ||
+         ! wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-ready 100 "Native portrait"; then
+        failures=$((failures+1))
+        bounded_host 15 xcrun simctl io "$device" screenshot "$OUT/$family-$name-unverified.png" || true
+        refresh_case_log "$category" "$pid" "$logpath" 20 || true
+        bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+        return
+      fi
+    else
+      # All other direction/video/photo cases retain their actual log gates.
+      if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 120; then
+        failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
     fi
     if [[ "$name" == rain-landscape || "$name" == train-landscape ]]; then
       for marker in "rain landscape stage clock and primary action are within safe viewport" "rain landscape covered poster render tree removed"; do
@@ -366,6 +444,32 @@ batch_capture() {
     if [[ -n "${display:-}" ]] && ! bounded_host 45 xcrun simctl io "$device" screenshot --display="$display" "$target"; then rm -f "$target"; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
+  if [[ -n "$pure_controls_token" ]]; then
+    local pure_container pure_folder pure_name pure_target stress_target
+    if [[ "$name" == immersive-clean ]]; then pure_name=focus-pure; else pure_name=sleep-pure; fi
+    pure_target="$OUT/FocusHaven-$family-$pure_name.png"
+    stress_target="$OUT/FocusHaven-$family-$pure_name-large.png"
+    # Keep the old real screenshot and markers. Hidden dock evidence and
+    # the captured new phase must come from this same mounted process.
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       pure_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      pure_folder="$pure_container/tmp/pure-controls-$pure_controls_token"
+      if mkdir -p "$pure_folder" &&
+         wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" original-captured &&
+         wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" pure-ready 90 "Pure controls" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$pure_target" &&
+         python3 Scripts/verify_simulator_shots.py "$pure_target" --single &&
+         wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" pure-captured &&
+         capture_pure_toolbar_stress "$pure_folder" "$pid" "$pure_controls_token" "$stress_target" &&
+         wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" complete 90 "Pure controls"; then
+        :
+      else
+        failures=$((failures+1))
+        if [[ -s "$pure_target" ]]; then mv "$pure_target" "$OUT/$family-$pure_name-unverified.png"; fi
+        if [[ -s "$stress_target" ]]; then mv "$stress_target" "${stress_target%.png}-unverified.png"; fi
+      fi
+    else failures=$((failures+1)); fi
+  fi
   if [[ "$category" == MultiRouteSmoke && "$family" == iPhone ]]; then
     local stop_container stop_folder early_target="$OUT/FocusHaven-$family-multi-route-shortened.png"
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
@@ -420,6 +524,14 @@ batch_capture() {
       if ! bounded_host 45 xcrun simctl io "$device" screenshot "$second" ||
          ! python3 Scripts/verify_simulator_shots.py "$second" --single; then
         failures=$((failures+1))
+      elif [[ -n "$rain_portrait_token" ]]; then
+        # The same strict native two-side weather comparison is checked
+        # before acknowledgment as well as at the final batch gate.
+        if python3 Scripts/verify_simulator_shots.py "$target" --rain-portrait-pair "$second" &&
+           wind_send_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-pair-captured &&
+           wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" complete 35 "Native portrait"; then
+          portrait_phase_complete=true
+        else failures=$((failures+1)); fi
       elif [[ "$name" == train-portrait ]]; then
         local still_container still_folder still_first="$OUT/FocusHaven-$family-train-still.png"
         local still_second="$OUT/FocusHaven-$family-train-still-second.png"
@@ -445,15 +557,32 @@ batch_capture() {
     fi
   fi
   if [[ -n "$category" ]]; then
-    # Require a fresh successful post-capture query, without erasing earlier
-    # real same-PID evidence from this launch. A host timeout is a failure.
-    local refresh_budget=30
-    if [[ "$category" == RainOrientationSmoke ]]; then refresh_budget=45; fi
-    if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" "$refresh_budget"; then
-      failures=$((failures+1))
+    if [[ -n "$rain_portrait_token" ]]; then
+      # The exact actual native renderer, same PID, geometry-stable pair
+      # and acknowledged strict ROI are the standalone gate. The original
+      # unified-log marker is still emitted; its flaky query is diagnostic.
+      if [[ "$portrait_phase_complete" != true ]]; then
+        failures=$((failures+1))
+        if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-unverified.png"; fi
+        if [[ -s "$OUT/FocusHaven-$family-$name-second.png" ]]; then
+          mv "$OUT/FocusHaven-$family-$name-second.png" "$OUT/$family-$name-second-unverified.png"
+        fi
+      fi
+      if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
+        echo "Standalone portrait unified-log diagnostic unavailable; actual renderer pair receipt is independent."
+      fi
+      if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
+    else
+      # Every other existing case still requires a fresh successful query
+      # and the same exact PID marker. No weakening of those gates.
+      local refresh_budget=30
+      if [[ "$category" == RainOrientationSmoke || -n "$pure_controls_token" ]]; then refresh_budget=45; fi
+      if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" "$refresh_budget"; then
+        failures=$((failures+1))
+      fi
+      if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
+      if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$expected"; then failures=$((failures+1)); fi
     fi
-    if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
-    if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$expected"; then failures=$((failures+1)); fi
     if [[ "$category" == RainOrientationSmoke && "$name" == train-portrait ]]; then
       for marker in "train window three-way chooser mounted actual quiet black scene" \
           "train still actual native photo aperture mounted without weather timeline" \
@@ -481,6 +610,29 @@ batch_capture() {
     fi
     if [[ "$category" == FocusStageSmoke && "$name" == immersive-clean ]]; then
       for marker in "visible immersive focus readout using real running session" "covered home focus readout has periodic schedule paused" "clean immersive train cabin mounted"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
+    fi
+    if [[ -n "$pure_controls_token" ]]; then
+      local pure_markers=()
+      if [[ "$name" == immersive-clean ]]; then
+        pure_markers=("pure focus actual hidden dock and mounted resume reflect exact real pause"
+                      "actual pure running focus readout requests one second with continuous motion disabled"
+                      "pure focus actual pause and resume kept independent sleep audio scene and restored normal dock")
+      else
+        pure_markers=("pure sleep actual hidden dock and mounted stop preserve real active cutoff and both players"
+                      "actual pure active sleep readout requests one second with continuous motion disabled"
+                      "pure sleep actual stop released both players without false completion and retained focus restored normal dock")
+      fi
+      if [[ "$family" == iPhone ]]; then
+        pure_markers+=("actual AX5 constrained toolbar placed all three groups without overlap")
+        if [[ "$name" == immersive-clean ]]; then
+          pure_markers+=("pure focus AX5 constrained toolbar screenshot acknowledged without changing real paused session")
+        else
+          pure_markers+=("pure sleep AX5 constrained toolbar screenshot acknowledged without changing real night deadline")
+        fi
+      fi
+      for marker in "${pure_markers[@]}"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
@@ -549,7 +701,12 @@ batch_capture() {
       done
       if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "actual stopover deadline label mounted"; then failures=$((failures+1)); fi
       if [[ "$family" == iPhone ]]; then
-        for marker in "actual early stopover secondary action mounted" \
+        for marker in "actual continuation native text input focused in real sheet" \
+            "actual continuation native text insertion matched draft binding" \
+            "actual continuation draft persisted in native landscape sheet" \
+            "actual continuation unsaved draft survived native portrait return" \
+            "actual continuation cancelled after portrait return retained original cue focus sleep and both players" \
+            "actual early stopover secondary action mounted" \
             "actual early stopover native confirmation presented" \
             "actual confirmed early stopover started next study without changing prior history or independent sleep and audio" \
             "actual shortened stop rail keeps unspent planned portion unfilled"; do

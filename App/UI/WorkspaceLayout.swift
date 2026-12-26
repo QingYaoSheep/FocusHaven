@@ -99,7 +99,7 @@ struct QuietWindowButton:View {
     var body:some View {
         Button { enabled.toggle() } label: {
             Image(systemName:enabled ? "headphones":"headphones.circle")
-                .font(.headline).frame(width:44,height:44)
+                .font(.system(size:18,weight:.semibold)).frame(width:44,height:44)
                 .foregroundStyle(enabled ? accent:.white)
         }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
             .accessibilityLabel(enabled ? "退出静听模式":"开启静听模式")
@@ -501,23 +501,179 @@ struct WindowlineImmersiveToolbar<Leading:View,Center:View,Trailing:View>:View {
     let leading:Leading
     let center:Center
     let trailing:Trailing
+    private let stressCategory:String?
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
-    init(@ViewBuilder leading:()->Leading,@ViewBuilder center:()->Center,@ViewBuilder trailing:()->Trailing) {
+    init(stressCategory:String?=nil,@ViewBuilder leading:()->Leading,@ViewBuilder center:()->Center,@ViewBuilder trailing:()->Trailing) {
         self.leading=leading();self.center=center();self.trailing=trailing()
+        self.stressCategory=stressCategory
     }
 
     var body:some View {
         GlassEffectContainer(spacing:5) {
-            HStack(spacing:5) {
-                leading
-                Spacer(minLength:0)
-                center.frame(maxWidth:172).layoutPriority(1)
-                Spacer(minLength:0)
-                trailing
-            }.frame(minHeight:46)
+            WindowlineToolbarLayout(stressCategory:dynamicType == .accessibility5 ? stressCategory:nil) {
+                HStack(spacing:0) {leading}
+                HStack(spacing:0) {center}
+                HStack(spacing:0) {trailing}
+            }
         }
     }
 }
+
+/// Intrinsic measurement, not a guessed text width. One Layout retains
+/// the real menu, glass buttons and action identity during a width change.
+/// The title/restore control gets its own row when it cannot fit naturally.
+private struct WindowlineToolbarLayout:Layout {
+    let stressCategory:String?
+    private let gap:CGFloat=5
+    private let minimumRow:CGFloat=46
+    private struct Plan {
+        let packing:ImmersiveToolbarPacking
+        let sizes:[CGSize]
+        let origins:[CGPoint]
+        let size:CGSize
+    }
+
+    private func proposal(_ size:CGSize)->ProposedViewSize {
+        ProposedViewSize(width:size.width,height:size.height)
+    }
+
+    private func plan(width offered:CGFloat?,subviews:Subviews)->Plan? {
+        guard subviews.count==3 else {return nil}
+        let left=subviews[0].sizeThatFits(.unspecified)
+        let naturalCenter=subviews[1].sizeThatFits(.unspecified)
+        let right=subviews[2].sizeThatFits(.unspecified)
+        let idealWidth=left.width+naturalCenter.width+right.width+gap*2
+        let width=offered.map {$0.isFinite ? max(0,$0):idealWidth} ?? idealWidth
+        let packing=ImmersiveToolbarPacking.choose(width:Double(width),leading:Double(left.width),
+            center:Double(naturalCenter.width),trailing:Double(right.width),gap:Double(gap))
+        let center=packing == .inline ? naturalCenter:
+            subviews[1].sizeThatFits(ProposedViewSize(width:width,height:nil))
+        let sizes=[left,center,right]
+        switch packing {
+        case .inline:
+            let row=max(minimumRow,left.height,center.height,right.height)
+            let minCenter=left.width+gap
+            let maxCenter=width-right.width-gap-center.width
+            let cx=min(max((width-center.width)/2,minCenter),maxCenter)
+            return Plan(packing:packing,sizes:sizes,origins:[
+                CGPoint(x:0,y:(row-left.height)/2),
+                CGPoint(x:cx,y:(row-center.height)/2),
+                CGPoint(x:width-right.width,y:(row-right.height)/2)],
+                size:CGSize(width:width,height:row))
+        case .stacked:
+            let top=max(minimumRow,left.height,right.height)
+            let bottom=max(28,center.height)
+            return Plan(packing:packing,sizes:sizes,origins:[
+                CGPoint(x:0,y:(top-left.height)/2),
+                CGPoint(x:(width-center.width)/2,y:top+gap+(bottom-center.height)/2),
+                CGPoint(x:width-right.width,y:(top-right.height)/2)],
+                size:CGSize(width:width,height:top+gap+bottom))
+        case .splitControls:
+            // A very narrow resizable window keeps the exit and complete
+            // trailing group reachable, before a full-width readable label.
+            let first=max(minimumRow,left.height)
+            let second=max(minimumRow,right.height)
+            let bottom=max(28,center.height)
+            return Plan(packing:packing,sizes:sizes,origins:[
+                CGPoint(x:0,y:(first-left.height)/2),
+                CGPoint(x:(width-center.width)/2,y:first+gap+second+gap+(bottom-center.height)/2),
+                CGPoint(x:max(0,width-right.width),y:first+gap+(second-right.height)/2)],
+                size:CGSize(width:width,height:first+gap+second+gap+bottom))
+        }
+    }
+
+    func makeCache(subviews:Subviews)->Bool {false}
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Bool)->CGSize {
+        plan(width:proposal.width,subviews:subviews)?.size ?? .zero
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Bool) {
+        guard let placement=plan(width:bounds.width,subviews:subviews) else {return}
+        for index in 0..<3 {
+            let origin=placement.origins[index]
+            subviews[index].place(at:CGPoint(x:bounds.minX+origin.x,y:bounds.minY+origin.y),
+                anchor:.topLeading,proposal:self.proposal(placement.sizes[index]))
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        // The live Layout itself measures and places the actual three
+        // subviews; this is not a predicted/mock screenshot rectangle.
+        if let stressCategory,!cache,placement.packing != .inline,
+           bounds.width>200,bounds.width<=230.5 {
+            let frames=(0..<3).map {index in
+                CGRect(origin:placement.origins[index],size:placement.sizes[index])
+            }
+            let inside=frames.allSatisfy {rect in
+                rect.minX>=(-0.5) && rect.minY>=(-0.5) &&
+                    rect.maxX<=bounds.width+0.5 && rect.maxY<=bounds.height+0.5
+            }
+            let separated = !frames[0].intersects(frames[1]) &&
+                !frames[0].intersects(frames[2]) && !frames[1].intersects(frames[2])
+            if inside,separated,frames[0].height>=44,frames[2].height>=44,
+               frames[0].width>=44,frames[2].width>=88,
+               frames[1].width>0,frames[1].height>0,
+               frames[1].minY>=max(frames[0].maxY,frames[2].maxY),
+               bounds.height<200 {
+                cache=true
+                Logger(subsystem:"com.focushaven.study",category:stressCategory)
+                    .notice("actual AX5 constrained toolbar placed all three groups without overlap")
+                // No SwiftUI state write from Layout; the debug phase file
+                // is sent once from the main actor after real placement.
+                Task { @MainActor in
+                    if let bridge=PureControlsCaptureBridge() {_=bridge.publish("toolbar-stress-layout")}
+                }
+            }
+        }
+        #endif
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+/// Host and mounted SwiftUI actions exchange only per-launch, same-PID
+/// evidence. Nothing is persisted or run in the shipped application.
+@MainActor struct PureControlsCaptureBridge {
+    static var requested:Bool {
+        ProcessInfo.processInfo.arguments.contains("--pure-controls-token")
+    }
+    private let token:String
+    private let directory:URL
+    private let pid:Int32
+    init?(argument:String="--pure-controls-token",directoryPrefix:String="pure-controls-") {
+        let args=ProcessInfo.processInfo.arguments
+        guard let i=args.firstIndex(of:argument),args.indices.contains(i+1),
+              let uuid=UUID(uuidString:args[i+1]),uuid.uuidString.lowercased()==args[i+1] else {return nil}
+        token=args[i+1]
+        pid=ProcessInfo.processInfo.processIdentifier
+        directory=FileManager.default.temporaryDirectory.appendingPathComponent(directoryPrefix+token,isDirectory:true)
+        do {try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)}
+        catch {return nil}
+    }
+    private func payload(_ phase:String)->String {"\(pid) \(token) \(phase)\n"}
+    func publish(_ phase:String)->Bool {
+        do {
+            try Data(payload(phase).utf8).write(to:directory.appendingPathComponent(phase),options:.atomic)
+            return true
+        } catch {return false}
+    }
+    func received(_ phase:String)->Bool {
+        (try? String(contentsOf:directory.appendingPathComponent(phase),encoding:.utf8)) == payload(phase)
+    }
+    func wait(seconds:TimeInterval,condition:()->Bool) async -> Bool {
+        // Monotonic test timeout is not the focus or sleep deadline.
+        let clock=ContinuousClock()
+        let end=clock.now.advanced(by:.seconds(seconds))
+        while !Task.isCancelled && clock.now<end {
+            if condition() {return true}
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return false}
+        }
+        return false
+    }
+    func fail(_ message:String,category:String) {
+        Logger(subsystem:"com.focushaven.study",category:category)
+            .error("native capture handshake failed: \(message,privacy:.public)")
+        _=publish("failure")
+    }
+}
+#endif
 
 /// Local containment for interactive controls, not a second backdrop/decoder.
 struct WindowlineImmersiveDock<Content:View>:View {

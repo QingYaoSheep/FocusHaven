@@ -490,6 +490,18 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         if observedOutputCategory != .unknown {observedOutputCategory = .unknown}
         isPlaying = false
     }
+    var pureStopIntent:SleepPureStopIntent? {
+        SleepPureStopIntent(revision:sleepScheduleRevision,timer:sleepTimer,hasPlaybackRequest:hasPlaybackRequest)
+    }
+    @discardableResult func performPureStop(_ intent:SleepPureStopIntent,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        // Do not erase an already-due natural completion or its black curtain.
+        if sleepTimer.isExpired(at:now) {tickSleep(now:now)}
+        guard intent.permits(currentRevision:sleepScheduleRevision,timer:sleepTimer,
+                             hasPlaybackRequest:hasPlaybackRequest,at:now) else {return false}
+        stop()
+        return true
+    }
     func stop() {
         sleepCompletedAt=nil;dismissedSleepCurtainAt=nil
         interruption.cancel()

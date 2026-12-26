@@ -32,6 +32,14 @@ enum ReadoutRefreshPolicy {
     static func allowsPeriodicUpdates(visible:Bool,foreground:Bool,needsTime:Bool)->Bool {
         visible && foreground && needsTime
     }
+    /// Distinct from a user's selected exterior or optional sleep breathing:
+    /// this only quiets continuous numeric/route presentation.
+    static func animatesReadout(elaborate:Bool,quiet:Bool,pure:Bool)->Bool {
+        elaborate && !quiet && !pure
+    }
+    static func focusInterval(elaborate:Bool,quiet:Bool,pure:Bool)->TimeInterval {
+        animatesReadout(elaborate:elaborate,quiet:quiet,pure:pure) ? 0.5:1
+    }
 }
 
 /// Track commanded playback separately from redraws; a new player resets intent.

@@ -93,6 +93,12 @@ struct PhotographicSceneRenderer: View {
             let name=highDefinition ? "photo-hd-\(scene.rawValue)-\(kind)":ordinaryName
             let preferred=PhotoBackplateCache.image(named:name,maxPixel:maxPixel)
             let decoded=preferred ?? PhotoBackplateCache.image(named:ordinaryName,maxPixel:maxPixel)
+            #if DEBUG
+            // The same native branch powers the original log marker and the
+            // independent real capture receipt. No fixture renderer or mock.
+            let portraitWeatherReady=directionAwareRain && scene == .rain && highDefinition && portrait && playing &&
+                name=="photo-hd-rain-portrait" && preferred != nil && size.width>0 && size.height>size.width
+            #endif
             ZStack {
                 if let picture=decoded {
                     // Use proportional fit with a subdued forest-colored surround
@@ -137,13 +143,19 @@ struct PhotographicSceneRenderer: View {
                       abs(size.width-expected.width)<1.5,abs(size.height-expected.height)<1.5 else {return}
                 StillScenePreviewEvidence.shared.observe(staticOnly:staticOnly,weatherPlaying:playing)
             }
-            .onChange(of:directionAwareRain && scene == .rain && highDefinition && portrait && playing &&
-                      name == "photo-hd-rain-portrait" && preferred != nil && size.width>0 && size.height>size.width,initial:true) { _, ready in
+            .onChange(of:portraitWeatherReady,initial:true) { _, ready in
                 if ready && ProcessInfo.processInfo.arguments.contains("--preview-rain-portrait") {
                     Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                         .notice("rain portrait native photo and weather branch mounted")
                 }
             }
+            #if targetEnvironment(simulator)
+            .task(id:portraitWeatherReady ? size:.zero) {
+                guard portraitWeatherReady,trainApertureEvidence==nil,
+                      ProcessInfo.processInfo.arguments.contains("--standalone-rain-portrait-token") else {return}
+                await acknowledgeStandalonePortrait()
+            }
+            #endif
             #endif
         }
         .onAppear {
@@ -158,6 +170,40 @@ struct PhotographicSceneRenderer: View {
         }
         .accessibilityHidden(true).allowsHitTesting(false)
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func standaloneNativePortrait()->Bool {
+        let defaults=UserDefaults.standard
+        guard defaults.string(forKey:"workspace.mode")=="focus",
+              defaults.string(forKey:"scene.v1")=="rain",
+              !defaults.bool(forKey:"focus.quietWindow"),!defaults.bool(forKey:"focus.stillScene"),
+              !defaults.bool(forKey:"appearance.trainJourney"),
+              !defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              defaults.bool(forKey:"rain.bundledVideo"),defaults.bool(forKey:"appearance.photoScenes"),
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}),
+              scene.effectiveGeometry.interfaceOrientation.isPortrait,
+              let window=scene.windows.first(where:{$0.isKeyWindow && $0.rootViewController?.presentedViewController==nil}) else {return false}
+        return window.bounds.height>window.bounds.width
+    }
+    @MainActor private func acknowledgeStandalonePortrait() async {
+        guard let bridge=PureControlsCaptureBridge(argument:"--standalone-rain-portrait-token",
+                                                    directoryPrefix:"rain-portrait-") else {return}
+        let category="RainOrientationSmoke"
+        // The task belongs to the actual decoded, animated native geometry;
+        // loss of the branch/size cancels it. Never accept a new mount using
+        // a previous mount's screenshots, even within the same process.
+        guard await bridge.wait(seconds:25,condition:{self.standaloneNativePortrait()}),
+              !bridge.received("portrait-ready"),bridge.publish("portrait-ready"),
+              await bridge.wait(seconds:120,condition:{bridge.received("portrait-pair-captured")}),
+              !Task.isCancelled,standaloneNativePortrait() else {
+            bridge.fail("standalone native portrait mount or captured pair changed",category:category);return
+        }
+        Logger(subsystem:"com.focushaven.study",category:category)
+            .notice("standalone native portrait photo weather acknowledged both same-PID actual frames")
+        _=bridge.publish("complete")
+    }
+    #endif
 
     @ViewBuilder private var fallback: some View {
         if scene == .rain && !staticOnly { RainforestRenderer(animate:animate) }

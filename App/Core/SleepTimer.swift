@@ -53,6 +53,24 @@ struct SleepTimerState: Equatable {
 }
 
 
+/// The pure night toolbar offers one stop, never a hidden audio start.
+struct SleepPureStopIntent: Equatable {
+    private let revision:UInt64
+    private let original:SleepTimerState
+    var includesSchedule:Bool {original.isActive}
+
+    init?(revision:UInt64,timer:SleepTimerState,hasPlaybackRequest:Bool) {
+        guard timer.isActive || hasPlaybackRequest else {return nil}
+        self.revision=revision
+        self.original=timer
+    }
+    func permits(currentRevision:UInt64,timer:SleepTimerState,hasPlaybackRequest:Bool,at now:Date)->Bool {
+        revision == currentRevision && original == timer &&
+            (timer.isActive || hasPlaybackRequest) && now.timeIntervalSinceReferenceDate.isFinite &&
+            !timer.isExpired(at:now)
+    }
+}
+
 /// A relative start is an explicit action tied to the schedule revision
 /// shown on the original button/menu or editor; it cannot replace a timer.
 struct SleepRelativeStartDraft: Equatable {
