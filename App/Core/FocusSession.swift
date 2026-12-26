@@ -660,11 +660,19 @@ enum LocalMoviePresentation:String,CaseIterable,Identifiable {
     func frame(width:Double,height:Double,sourceWidth:Double,sourceHeight:Double)->CGRect? {
         guard width.isFinite,height.isFinite,sourceWidth.isFinite,sourceHeight.isFinite,
               width>0,height>0,sourceWidth>0,sourceHeight>0 else {return nil}
-        let scale=fitsOriginal ? min(width/sourceWidth,height/sourceHeight):
-            max(width/sourceWidth,height/sourceHeight)
-        let w=sourceWidth*scale,h=sourceHeight*scale
-        guard w.isFinite,h.isFinite,w>0,h>0 else {return nil}
-        return CGRect(x:CGFloat((width-w)/2),y:CGFloat((height-h)/2),width:CGFloat(w),height:CGFloat(h))
+        let horizontalScale: Double = width / sourceWidth
+        let verticalScale: Double = height / sourceHeight
+        let scale: Double = fitsOriginal ? min(horizontalScale, verticalScale) : max(horizontalScale, verticalScale)
+        let w: Double = sourceWidth * scale
+        let h: Double = sourceHeight * scale
+        guard w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
+        let originX: Double = (width - w) / 2.0
+        let originY: Double = (height - h) / 2.0
+        let x: CGFloat = CGFloat(originX)
+        let y: CGFloat = CGFloat(originY)
+        let renderedWidth: CGFloat = CGFloat(w)
+        let renderedHeight: CGFloat = CGFloat(h)
+        return CGRect(x: x, y: y, width: renderedWidth, height: renderedHeight)
     }
 }
 
