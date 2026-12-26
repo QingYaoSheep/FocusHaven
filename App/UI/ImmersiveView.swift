@@ -321,6 +321,7 @@ struct ImmersiveView: View {
         VStack(spacing:8) {
             WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
                 onToggle:{store.toggleTimer()},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
+                onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
                 onSaveContinuation:{store.updateContinuationCue($0,ifUnchanged:$1)},
                 onContinuationMounted:{ displayed in
                     #if DEBUG

@@ -94,6 +94,39 @@ import Foundation
         assertEqual(WorkspaceActivitySignal.sleep(sleep,at:base),nil,"cancelled sleep is not an active cutoff")
     }
 
+    static func checkRelativeSleepPreparationAndStart() {
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=TimeZone(secondsFromGMT:8*3600)!
+        let reference=calendar.date(from:DateComponents(year:2026,month:12,day:27,hour:23,minute:50))!
+        guard let example=SleepRelativePreparation(minutes:30,reference:reference) else {fatalError("valid preparation missing")}
+        assertEqual(example.minutes,30,"example respects selected duration")
+        assertEqual(example.exampleStop,reference.addingTimeInterval(1800),"example is conditional clock arithmetic")
+        assertEqual(calendar.isDate(reference,inSameDayAs:example.exampleStop),false,"example crosses actual midnight")
+        assertEqual(example.label(calendar:calendar).contains("若"),true,"example is explicitly conditional")
+        assertEqual(example.label(calendar:calendar).contains("12月28日 00:20"),true,"cross-day example explicitly shows next date")
+        assertEqual(SleepRelativePreparation(minutes:0,reference:reference)?.minutes,1,"old invalid stored duration clamped for display")
+        assertEqual(SleepRelativePreparation(minutes:30,reference:Date(timeIntervalSinceReferenceDate:.infinity)),nil,"nonfinite example rejected")
+        var timer=SleepTimerState()
+        let draft=SleepRelativeStartDraft(revision:4,minutes:30)
+        let actualTap=reference.addingTimeInterval(47)
+        let actualDeadline=actualTap.addingTimeInterval(1800)
+        assertEqual(timer.deadline,nil,"preparation never starts a timer")
+        assertEqual(draft.resolvedDeadline(currentRevision:4,timer:timer,now:actualTap),actualDeadline,"actual relative deadline derives from explicit tap, not prior example")
+        assertEqual(draft.resolvedDeadline(currentRevision:5,timer:timer,now:actualTap),nil,"stale idle draft cannot restart")
+        assertEqual(SleepRelativeStartDraft(revision:4,minutes:0).resolvedDeadline(currentRevision:4,timer:timer,now:actualTap),nil,"out of range relative duration refused")
+        assertEqual(SleepRelativeStartDraft(revision:4,minutes:181).resolvedDeadline(currentRevision:4,timer:timer,now:actualTap),nil,"over three hours relative duration refused")
+        assertEqual(timer.start(until:actualDeadline,at:actualTap),true,"same existing real absolute timer installed")
+        let before=timer
+        assertEqual(draft.resolvedDeadline(currentRevision:4,timer:timer,now:actualTap),nil,"active relative draft cannot silently replace actual cutoff")
+        assertEqual(draft.resolvedDeadline(currentRevision:4,timer:timer,now:actualDeadline),nil,"due timer must reconcile, not restart via stale start")
+        assertEqual(timer,before,"relative draft cannot mutate active clock")
+        timer.cancel()
+        assertEqual(draft.resolvedDeadline(currentRevision:6,timer:timer,now:actualTap),nil,"intervening cancel invalidates old menu even idle")
+        let fresh=SleepRelativeStartDraft(revision:6,minutes:1)
+        assertEqual(fresh.resolvedDeadline(currentRevision:6,timer:timer,now:actualTap),actualTap.addingTimeInterval(60),"new explicit start after cancel")
+        assertEqual(timer.deadline,nil,"no second actual timer")
+    }
+
     static func checkExactSleepCutoff() {
         var calendar=Calendar(identifier:.gregorian)
         calendar.timeZone=TimeZone(secondsFromGMT:8*3600)!
@@ -728,6 +761,92 @@ import Foundation
         assertEqual(transport.events().last, "remove", "failure still permits conservative cleanup")
     }
 
+    static func checkShortenedStopover(at base:Date) throws {
+        guard let plan=FocusRoutePlan(goal:"实际学习",studyMinutes:[1,2,1],stopMinutes:1) else {fatalError("route plan")}
+        var session=FocusSession()
+        assertEqual(session.startRoute(plan,at:base),true,"actual first study")
+        assertEqual(FocusStopoverAdvanceIntent(session:session,at:base),nil,"cannot skip study")
+        assertEqual(session.reconcile(at:base.addingTimeInterval(60)),true,"first actual study completed")
+        assertEqual(FocusStopoverAdvanceIntent(session:session,at:base.addingTimeInterval(60)),nil,"waiting study is not stop")
+        session.start(at:base.addingTimeInterval(61))
+        let oldHistory=session.history,oldCount=session.completedFocusSessions
+        let firstRequest=FocusStopoverAdvanceIntent(session:session,at:base.addingTimeInterval(70))!
+        let before=session
+        assertEqual(session.endStopoverEarly(ifUnchanged:firstRequest,confirmed:false,at:base.addingTimeInterval(71)),false,"requires explicit confirmation")
+        assertEqual(session,before,"unconfirmed stop leaves exact real state")
+        session.pause(at:base.addingTimeInterval(72))
+        assertEqual(session.endStopoverEarly(ifUnchanged:firstRequest,confirmed:true,at:base.addingTimeInterval(73)),false,"stale running request cannot advance paused stop")
+        let paused=FocusStopoverAdvanceIntent(session:session,at:base.addingTimeInterval(75))!
+        let tap=base.addingTimeInterval(80)
+        assertEqual(session.endStopoverEarly(ifUnchanged:paused,confirmed:true,at:tap),true,"explicit precise paused-stop continuation")
+        assertEqual(session.activeRoute?.segmentIndex,2,"advance to actual next study")
+        assertEqual(session.activeRoute?.actualShortenedStop(at:1),11,"record precise actual prior stop seconds only")
+        assertEqual(session.activeRoute?.plan,plan,"plan itself preserved")
+        assertEqual(session.history,oldHistory,"prior study history unchanged")
+        assertEqual(session.completedFocusSessions,oldCount,"no invented completed study or Pomodoro")
+        assertEqual(session.isRunning,true,"new study actually starts")
+        assertEqual(session.finishedCountdown,false,"no natural completion manufactured")
+        assertEqual(session.deadline,tap.addingTimeInterval(120),"actual next study owns new absolute deadline")
+        let route=FocusRoutePresentation(session:session)
+        let shortened=route.legs[1]
+        assertEqual(shortened.state,.shortened,"past short stop not marked complete")
+        assertEqual(shortened.shortenedSeconds,11,"real other than planned stop duration")
+        assertEqual(shortened.filledEnd(at:1)<shortened.end,true,"unspent portion of even past planned rail remains unfilled")
+        let expected=shortened.start+(shortened.end-shortened.start)*(11.0/60.0)
+        assertEqual(abs(shortened.filledEnd(at:1)-expected)<0.000001,true,"actual proportional stop fill")
+        assertEqual(route.legs[0].state,.completed,"actual earlier study remains complete")
+        assertEqual(route.legs[2].state,.current,"actual next study is current")
+        assertEqual(route.accessibilityStops.contains("提前结束"),true,"accessible rail distinguishes actual early stop")
+        assertEqual(route.accessibilityStops.contains("11 秒"),true,"spoken real stop time")
+        assertEqual(FocusStopoverAdvanceIntent(session:session,at:tap),nil,"cannot skip newly started study")
+
+        // The optional route metadata survives both local Codable session and
+        // validated backup, while prior legacy routes simply decode nil.
+        let data=try JSONEncoder().encode(session)
+        let recovered=try JSONDecoder().decode(FocusSession.self,from:data)
+        assertEqual(recovered,session,"actual shortened route session roundtrip")
+        let backup=StudyBackup(session:session,tasks:[],dailyGoalMinutes:120,at:tap)
+        let restored=try StudyBackup.decode(backup.encoded())
+        assertEqual(restored.session.activeRoute?.actualShortenedStop(at:1),11,"validated portable route preserves abbreviated stop evidence")
+        let untouched=FocusRouteState(plan:plan)
+        let legacy=try JSONEncoder().encode(untouched)
+        assertEqual(try JSONDecoder().decode(FocusRouteState.self,from:legacy),untouched,"legacy absent optional evidence accepted")
+        let routeData=try JSONEncoder().encode(session.activeRoute!)
+        var corrupted=try JSONSerialization.jsonObject(with:routeData) as! [String:Any]
+        corrupted["shortenedStopSeconds"]=["0":1.0] // a study leg, not a stop
+        let bad=try JSONDecoder().decode(FocusRouteState.self,from:JSONSerialization.data(withJSONObject:corrupted))
+        assertEqual(bad.isValid,false,"untrusted study-index early evidence invalid")
+        corrupted["shortenedStopSeconds"]=["1":60.0]
+        let falseFull=try JSONDecoder().decode(FocusRouteState.self,from:JSONSerialization.data(withJSONObject:corrupted))
+        assertEqual(falseFull.isValid,false,"full planned stop cannot be recorded as shortened")
+        corrupted["shortenedStopSeconds"]=["3":1.0]
+        let badFuture=try JSONDecoder().decode(FocusRouteState.self,from:JSONSerialization.data(withJSONObject:corrupted))
+        assertEqual(badFuture.isValid,false,"future stop metadata cannot be fabricated")
+
+        var natural=FocusSession()
+        assertEqual(natural.startRoute(plan,at:base),true,"natural course setup")
+        _=natural.reconcile(at:base.addingTimeInterval(60))
+        natural.start(at:base.addingTimeInterval(61))
+        let naturalRequest=FocusStopoverAdvanceIntent(session:natural,at:base.addingTimeInterval(90))!
+        assertEqual(natural.endStopoverEarly(ifUnchanged:naturalRequest,confirmed:true,at:base.addingTimeInterval(121)),false,"actual cutoff wins even before reconcile")
+        assertEqual(natural.reconcile(at:base.addingTimeInterval(121)),true,"natural cutoff is reconciled")
+        assertEqual(natural.endStopoverEarly(ifUnchanged:naturalRequest,confirmed:true,at:base.addingTimeInterval(122)),false,"old dialog cannot replace natural waiting")
+        assertEqual(FocusRoutePresentation(session:natural).legs[1].state,.completed,"natural stop is genuinely complete")
+        assertEqual(natural.activeRoute?.shortenedStopSeconds,nil,"natural stop has no fake shortened evidence")
+
+        _=session.reconcile(at:tap.addingTimeInterval(120))
+        session.start(at:tap.addingTimeInterval(121))
+        _=session.reconcile(at:tap.addingTimeInterval(181))
+        session.start(at:tap.addingTimeInterval(182))
+        _=session.reconcile(at:tap.addingTimeInterval(242))
+        assertEqual(session.activeRoute?.isLast,true,"real terminal station")
+        assertEqual(session.finishedCountdown,true,"natural terminal study")
+        assertEqual(session.activeRoute?.actualShortenedStop(at:1),11,"prior shortened stop remains distinguishable through real terminal")
+        session.start(at:tap.addingTimeInterval(243))
+        assertEqual(session.activeRoute?.segmentIndex,0,"repeat is a fresh real route")
+        assertEqual(session.activeRoute?.shortenedStopSeconds,nil,"new journey does not inherit previous shortened evidence")
+    }
+
     static func checkJourneyRoutePresentation(at base:Date) {
         var single=FocusSession()
         single.changeMode(.countdown,at:base)
@@ -761,6 +880,11 @@ import Foundation
         assertEqual(ready.routePresentation.glance?.currentDetail,"计划 2 分钟","actual planned duration, not remaining")
         assertEqual(ready.routePresentation.glance?.nextTitle,"接下来 · 第1站停靠","next real timed stop")
         assertEqual(ready.routePresentation.glance?.nextDetail,"计划 1 分钟","actual stop duration")
+        assertEqual(ready.routePresentation.glance?.compactCurrentTitle,"第1/3站","compact actual current and station count only once")
+        assertEqual(ready.routePresentation.glance?.compactCurrentDetail,"计划2分","compact still labels actual planned duration")
+        assertEqual(ready.routePresentation.glance?.compactNextTitle,"下一步 · 停靠","compact next stop avoids duplicate station number")
+        assertEqual(ready.routePresentation.glance?.compactNextDetail,"计划1分","compact next actual stop duration")
+        assertEqual(ready.routePresentation.glance?.accessibleSummary.contains("计划 1 分钟"),true,"full original accessibility remains")
         assertEqual(legs.map(\.end),[0.25,0.375,0.75,0.875,1],"actual planned proportions, not evenly invented stations")
         multi.pause(at:base.addingTimeInterval(60))
         let pause=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(120))
@@ -775,6 +899,8 @@ import Foundation
         assertEqual(station.routePresentation.legs.map(\.state),[.completed,.future,.future,.future,.future],"first station only complete")
         assertEqual(station.routePresentation.glance?.currentTitle,"第1站完成","finished current station does not disappear before explicit onward action")
         assertEqual(station.routePresentation.glance?.nextTitle,"接下来 · 第1站停靠","waiting still points to actual next stage")
+        assertEqual(station.routePresentation.glance?.compactCurrentTitle,"第1/3站完成","compact waiting still marks real current completed")
+        assertEqual(station.routePresentation.glance?.compactNextTitle,"下一步 · 停靠","compact wait does not advance station ahead")
         multi.start(at:base.addingTimeInterval(270))
         let stop=FocusJourney(session:multi,intention:nil,taskTitle:nil,at:base.addingTimeInterval(300))
         assertEqual(stop.statusTitle,"停靠休息","actual timed stop")
@@ -786,6 +912,8 @@ import Foundation
         assertEqual(pausedStop.progress,stop.progress,"paused stop exact position")
         assertEqual(stop.routePresentation.glance?.currentTitle,"第1站停靠","current stop distinct from study")
         assertEqual(stop.routePresentation.glance?.nextTitle,"接下来 · 第2站","next study station remains visible")
+        assertEqual(stop.routePresentation.glance?.compactCurrentTitle,"第1站停靠","compact current stop distinct from study")
+        assertEqual(stop.routePresentation.glance?.compactNextTitle,"下一站 · 第2站","compact actual next study station")
         assertEqual(pausedStop.routePresentation.glance,stop.routePresentation.glance,"pause cannot change itinerary")
         var finalRoute=FocusSession()
         let direct=FocusRoutePlan(goal:"阅读",studyMinutes:[1,1],stopMinutes:0)!
@@ -797,11 +925,14 @@ import Foundation
         nextJourney=FocusJourney(session:finalRoute,intention:nil,taskTitle:nil,at:base.addingTimeInterval(130))
         assertEqual(nextJourney.routePresentation.glance?.nextTitle,"本段完成即抵达","zero before reconcile is not arrival")
         assertEqual(nextJourney.routePresentation.glance?.terminalArrived,false,"no fake terminal")
+        assertEqual(nextJourney.routePresentation.glance?.compactNextTitle,"本段完成即抵达","compact zero before real reconcile is not arrival")
         assertEqual(finalRoute.reconcile(at:base.addingTimeInterval(130)),true,"last station natural arrival")
         nextJourney=FocusJourney(session:finalRoute,intention:nil,taskTitle:nil,at:base.addingTimeInterval(130))
         assertEqual(nextJourney.routePresentation.glance?.currentTitle,"已抵达 · 第2站","terminal actual arrival")
         assertEqual(nextJourney.routePresentation.glance?.currentDetail,"全程 2 站已完成","terminal actual route count")
         assertEqual(nextJourney.routePresentation.glance?.nextTitle,nil,"no fake next destination")
+        assertEqual(nextJourney.routePresentation.glance?.compactCurrentTitle,"第2/2站 · 已抵达","compact terminal only after actual last station")
+        assertEqual(nextJourney.routePresentation.glance?.compactNextTitle,nil,"compact terminal does not invent onward stage")
 
         var pomodoro=FocusSession()
         pomodoro.configure(focus:1,rest:1,countdown:1,at:base)
@@ -984,6 +1115,7 @@ import Foundation
         checkNotificationRaces(at: base)
         checkRealArrivalReceipts(at: base)
         checkJourneyRoutePresentation(at: base)
+        try checkShortenedStopover(at:base)
         checkSleepTimeline(at:base)
         checkActualEndpoints(at:base)
         checkResetProtection(at:base)
@@ -994,6 +1126,7 @@ import Foundation
         checkRoutePlanningPreview()
         checkSleepCancellation(at:base)
         checkExactSleepCutoff()
+        checkRelativeSleepPreparationAndStart()
         checkWorkspaceActivitySignal(at:base)
         checkPrivateLiveActivity(at:base)
         let bv = "BV1B7411m7LV"
@@ -1500,6 +1633,21 @@ import Foundation
         assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:false,foreground:true,needsTime:true),false,"covered running presenter pauses its display schedule")
         assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:true,foreground:false,needsTime:true),false,"inactive app readout must not poll")
         assertEqual(ReadoutRefreshPolicy.allowsPeriodicUpdates(visible:true,foreground:true,needsTime:false),false,"idle fixed readout needs no ticks")
+        let dynamicWindow=WindowScenePreference(quiet:false,still:false)
+        let stillWindow=dynamicWindow.selecting(.still)
+        assertEqual(dynamicWindow.choice,.dynamic,"default visible dynamic mode")
+        assertEqual(stillWindow,WindowScenePreference(quiet:false,still:true),"direct still selects only existing flags")
+        let coveredStill=stillWindow.selecting(.quiet)
+        assertEqual(coveredStill,WindowScenePreference(quiet:true,still:true),"quick quiet remembers prior photo setting")
+        assertEqual(coveredStill.choice,.quiet,"manual black has presentation priority")
+        assertEqual(coveredStill.selecting(.still),stillWindow,"direct quiet to still restores photo without dynamic")
+        assertEqual(coveredStill.selecting(.dynamic),dynamicWindow,"direct quiet to dynamic clears only two flags")
+        let coveredDynamic=dynamicWindow.selecting(.quiet)
+        assertEqual(coveredDynamic,WindowScenePreference(quiet:true,still:false),"quick quiet preserves prior dynamic")
+        assertEqual(coveredDynamic.selecting(.still),stillWindow,"direct quiet to still from dynamic")
+        assertEqual(coveredStill.selecting(.quiet),coveredStill,"repeated quiet cannot erase remembered still")
+        assertEqual(BackgroundRenderBudget.sceneMode(quiet:true,still:stillWindow.still),.hidden,"automatic black wins even if visible preference is still")
+        assertEqual(BackgroundRenderBudget.sceneMode(quiet:false,still:stillWindow.still),.still,"automatic restore reads original current preference")
         assertEqual(BackgroundRenderBudget.sceneMode(quiet:false,still:false),.dynamic,"default remains original dynamic")
         assertEqual(BackgroundRenderBudget.sceneMode(quiet:false,still:true),.still,"explicit photo-only selection")
         assertEqual(BackgroundRenderBudget.sceneMode(quiet:true,still:true),.hidden,"quiet wins without overwriting still preference")

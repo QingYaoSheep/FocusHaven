@@ -108,6 +108,80 @@ struct QuietWindowButton:View {
 }
 
 
+/// Shared native selection; no new AppStorage key or independent scene owner.
+/// Update the covered still preference before releasing manual quiet so a
+/// direct quiet-to-still selection cannot transiently request a video decoder.
+enum WindowSceneSelection {
+    static func binding(quiet: Binding<Bool>, still: Binding<Bool>) -> Binding<WindowSceneChoice> {
+        Binding(get: {
+            WindowScenePreference(quiet:quiet.wrappedValue,still:still.wrappedValue).choice
+        }, set: { selected in
+            let before=WindowScenePreference(quiet:quiet.wrappedValue,still:still.wrappedValue)
+            let after=before.selecting(selected)
+            var transaction=Transaction(animation:nil)
+            transaction.disablesAnimations=true
+            withTransaction(transaction) {
+                if after.still != before.still {still.wrappedValue=after.still}
+                if after.quiet != before.quiet {quiet.wrappedValue=after.quiet}
+            }
+        })
+    }
+}
+
+struct WindowSceneMenuChoices: View {
+    let selection: Binding<WindowSceneChoice>
+    var body: some View {
+        Picker("窗外画面",selection:selection) {
+            ForEach(WindowSceneChoice.allCases) { choice in
+                Label(choice.title,systemImage:choice.symbol).tag(choice)
+            }
+        }
+    }
+}
+
+/// A single compact menu occupies the existing scene control's footprint.
+struct WindowSceneModeMenu: View {
+    let quiet: Binding<Bool>
+    let still: Binding<Bool>
+    let accent: Color
+    private var selection: Binding<WindowSceneChoice> {WindowSceneSelection.binding(quiet:quiet,still:still)}
+    var body: some View {
+        Menu {
+            WindowSceneMenuChoices(selection:selection)
+        } label: {
+            Image(systemName:selection.wrappedValue.symbol)
+                .font(.headline).frame(width:44,height:44)
+                .foregroundStyle(selection.wrappedValue == .dynamic ? .white:accent)
+        }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
+            .accessibilityLabel("窗外画面模式")
+            .accessibilityValue(selection.wrappedValue.title)
+    }
+}
+
+/// The existing full-screen scene gallery has room for three visible choices.
+struct WindowSceneModePicker: View {
+    let quiet: Binding<Bool>
+    let still: Binding<Bool>
+    let accent: Color
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    private var selection: Binding<WindowSceneChoice> {WindowSceneSelection.binding(quiet:quiet,still:still)}
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            if dynamicType.isAccessibilitySize {
+                WindowSceneMenuChoices(selection:selection).pickerStyle(.menu)
+            } else {
+                Picker("窗外画面",selection:selection) {
+                    ForEach(WindowSceneChoice.allCases) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }.pickerStyle(.segmented)
+            }
+            Text(selection.wrappedValue.detail+"，声音与计时不变。")
+                .font(.caption).foregroundStyle(.secondary)
+        }.tint(accent)
+    }
+}
+
 // MARK: Windowline workspace
 
 /// A continuous scene behind a genuine scroll area. The toolbar and music

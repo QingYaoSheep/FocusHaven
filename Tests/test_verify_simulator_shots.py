@@ -83,6 +83,18 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"blank"):
             self.validate(batch=True,family="iPhone")
 
+    def test_missing_shortened_route_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-multi-route-shortened.png").unlink()
+        with self.assertRaisesRegex(ValueError,"multi-route-shortened"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_shortened_route_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-multi-route-shortened.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
     def test_missing_reset_protection_rejected(self):
         self.batch("iPhone")
         (self.directory / "FocusHaven-iPhone-reset-protection.png").unlink()

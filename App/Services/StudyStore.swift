@@ -406,6 +406,16 @@ import OSLog
     func configureRules(longBreak: Int, rounds: Int, autoAdvance: Bool) {
         session.configurePomodoro(longBreak: longBreak, rounds: rounds, autoAdvance: autoAdvance)
     }
+    @discardableResult func endStopoverEarly(ifUnchanged request:FocusStopoverAdvanceIntent,confirmed:Bool,at now:Date = .now)->Bool {
+        tick(now:now)
+        var next=session
+        guard next.endStopoverEarly(ifUnchanged:request,confirmed:confirmed,at:now) else {return false}
+        clearCompletionPresentation()
+        session=next
+        cancelTimerNotification()
+        scheduleCurrentTimer(at:now)
+        return true
+    }
     func skipRest() {
         session.skipRest()
         arrivalSnapshot=nil

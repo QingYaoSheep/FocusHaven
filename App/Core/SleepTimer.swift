@@ -53,6 +53,47 @@ struct SleepTimerState: Equatable {
 }
 
 
+/// A relative start is an explicit action tied to the schedule revision
+/// shown on the original button/menu or editor; it cannot replace a timer.
+struct SleepRelativeStartDraft: Equatable {
+    let revision: UInt64
+    let minutes: Int
+    func resolvedDeadline(currentRevision: UInt64, timer: SleepTimerState, now: Date) -> Date? {
+        guard revision == currentRevision, !timer.isActive, (1...180).contains(minutes),
+              now.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        let cutoff=now.addingTimeInterval(Double(minutes*60))
+        return cutoff.timeIntervalSinceReferenceDate.isFinite ? cutoff:nil
+    }
+}
+
+/// A conditional example in the preparation area, never an actual deadline.
+/// No polling, no persistent new date and no effect on the eventual start.
+struct SleepRelativePreparation: Equatable {
+    let minutes: Int
+    let reference: Date
+    let exampleStop: Date
+    init?(minutes: Int, reference: Date) {
+        guard reference.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        let value=SleepRoutine.clampedMinutes(minutes)
+        let stop=reference.addingTimeInterval(Double(value*60))
+        guard stop.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        self.minutes=value
+        self.reference=reference
+        self.exampleStop=stop
+    }
+    func label(calendar: Calendar = .current) -> String {
+        let formatter=DateFormatter()
+        formatter.locale=Locale(identifier:"zh_Hans_CN")
+        formatter.calendar=calendar
+        formatter.timeZone=calendar.timeZone
+        formatter.dateFormat="M月d日 HH:mm"
+        let from=formatter.string(from:reference)
+        if calendar.isDate(reference,inSameDayAs:exampleStop) {formatter.dateFormat="HH:mm"}
+        let to=formatter.string(from:exampleStop)
+        return "若 \(from) 开始，约 \(to) 停声"
+    }
+}
+
 /// One nonpersistent editor draft; selecting a time never starts or replaces
 /// audio. A revision ties it to the actual schedule lifecycle at opening.
 struct SleepExactCutoffDraft:Equatable {

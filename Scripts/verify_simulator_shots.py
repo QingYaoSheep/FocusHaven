@@ -16,7 +16,7 @@ def required_batch_shots(family=None):
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
-            "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep",
+            "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep", "multi-route-shortened",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
@@ -44,7 +44,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:

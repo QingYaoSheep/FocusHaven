@@ -48,18 +48,9 @@ struct SleepSetupPanel:View {
     let compact:Bool
     let elaborate:Bool
     @AppStorage("appearance.sleepDim") private var sleepDim=0.24
-    @State private var exactPanel=false
     var body:some View {
         VStack(spacing:14) {
             SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,showsPrimary:false)
-            if !sound.sleepTimer.isActive {
-                Button {exactPanel=true} label: {
-                    Label("按时刻停止…",systemImage:"clock")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
-                }.buttonStyle(.plain).foregroundStyle(scene.accent)
-                    .accessibilityHint("选择具体日期与时间，然后明确开始环境音助眠")
-            }
             HStack {
                 Image(systemName:"sun.min").foregroundStyle(.secondary)
                 Slider(value:$sleepDim,in:0...0.65).tint(scene.accent).accessibilityLabel("助眠背景暗度")
@@ -72,7 +63,7 @@ struct SleepSetupPanel:View {
             }
             Text("仅调暗应用内背景，到时停止环境音，不影响 Apple Music 或专注计时。")
                 .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }.sheet(isPresented:$exactPanel) {SleepExactCutoffSheet(sound:sound,scene:scene)}
+        }
     }
 }
 
@@ -295,48 +286,46 @@ struct SleepSessionControls:View {
     var showsPrimary=true
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
-    @Namespace private var durationSelection
     @State private var custom=false
+    @State private var exactPanel=false
+    @State private var exampleReference=Date.now
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.scenePhase) private var scenePhase
     var body:some View {
+        // The visible action is fixed for this render. A stale Start cannot
+        // change into Stop if a different window starts a schedule meanwhile.
+        let wasActive=sound.sleepTimer.isActive
+        let relativeStart=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
         VStack(spacing:11) {
             if showsOptions {
-            if dynamicType.isAccessibilitySize {
+            if !wasActive {
                 Menu {
-                    ForEach(SleepRoutine.presets,id:\.self) {value in
-                        Button("\(value) 分钟") {minutes=value}
+                    Picker("助眠时长",selection:$minutes) {
+                        ForEach(SleepRoutine.presets,id:\.self) {value in
+                            Text("\(value) 分钟").tag(value)
+                        }
+                        if !SleepRoutine.presets.contains(minutes) {
+                            Text("自定义 \(SleepRoutine.clampedMinutes(minutes)) 分钟").tag(minutes)
+                        }
                     }
-                    Button("自定义助眠时长…") {custom=true}
+                    Button("自定义助眠时长…",systemImage:"slider.horizontal.3") {custom=true}
+                    Button("按具体时刻停止…",systemImage:"clock") {exactPanel=true}
                 } label: {
-                    Label("\(SleepRoutine.clampedMinutes(minutes)) 分钟",systemImage:"timer")
-                        .font(.body).frame(maxWidth:.infinity,minHeight:44)
-                }.buttonStyle(.glass).disabled(sound.sleepTimer.isActive)
-                    .accessibilityLabel("助眠时长")
+                    HStack(spacing:8) {
+                        Label("\(SleepRoutine.clampedMinutes(minutes)) 分钟后停声",systemImage:"timer")
+                            .font(.subheadline.weight(.medium))
+                        Spacer(minLength:0)
+                        Image(systemName:"chevron.down").font(.caption)
+                    }.frame(maxWidth:.infinity,minHeight:44)
+                }.buttonStyle(.glass)
+                    .accessibilityLabel("准备助眠时长或具体停止时刻")
                     .accessibilityValue("\(SleepRoutine.clampedMinutes(minutes)) 分钟")
-            } else {
-            HStack(spacing:5) {
-                ForEach(SleepRoutine.presets,id:\.self) {value in
-                    Button {
-                        withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.92):nil) {minutes=value}
-                    } label: {
-                        Text("\(value)m").font(.caption.weight(.medium)).monospacedDigit()
-                            .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-                            .foregroundStyle(minutes==value ? scene.accent:.white.opacity(0.8))
-                            .background {
-                                if value==minutes {
-                                    if elaborate {
-                                        Capsule().fill(scene.accent.opacity(0.19)).matchedGeometryEffect(id:"sleep-duration",in:durationSelection)
-                                    } else {Capsule().fill(scene.accent.opacity(0.19))}
-                                }
-                            }
-                    }.buttonStyle(.plain).accessibilityLabel("\(value)分钟")
-                        .accessibilityAddTraits(minutes==value ? .isSelected:[])
+                    .accessibilityHint("选择时长不会开始；按具体时刻需明确开始助眠。")
+                if let example=SleepRelativePreparation(minutes:minutes,reference:exampleReference) {
+                    Text(example.label()).font(.caption2).foregroundStyle(.secondary)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .fixedSize(horizontal:false,vertical:true)
                 }
-                Button {custom=true} label: {
-                    Image(systemName:"ellipsis").frame(width:44,height:44)
-                }.buttonStyle(.glass).accessibilityLabel("自定义助眠时长")
-            }.padding(4).background(.white.opacity(0.055),in:Capsule())
-                .disabled(sound.sleepTimer.isActive)
             }
             let arrangement = dynamicType.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing:8)):AnyLayout(HStackLayout(spacing:3))
@@ -368,14 +357,14 @@ struct SleepSessionControls:View {
                     ? AnyLayout(VStackLayout(spacing:7)):AnyLayout(HStackLayout(spacing:7))
                 layout {
                     Button {
-                        if sound.sleepTimer.isActive {SleepControlActions.stopNow(sound)}
-                        else {sound.startSleepTimer(minutes:SleepRoutine.clampedMinutes(minutes),scene:scene)}
+                        if wasActive {SleepControlActions.stopNow(sound)}
+                        else {_=sound.startSleepTimer(relative:relativeStart,scene:scene)}
                     } label: {
-                        FocusMomentLabel(title:sound.sleepTimer.isActive ? "立即停止环境音":(sound.sleepCompletedAt != nil ? "开始下一次":"开始助眠"),
-                            symbol:sound.sleepTimer.isActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
+                        FocusMomentLabel(title:wasActive ? "立即停止环境音":(sound.sleepCompletedAt != nil ? "开始下一次":"开始助眠"),
+                            symbol:wasActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
                             .font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
-                        .accessibilityHint(sound.sleepTimer.isActive ? "同时结束本次定时，取消等待恢复的环境音，不影响 Apple Music 或专注计时":"明确开始新的助眠定时")
+                        .accessibilityHint(wasActive ? "同时结束本次定时，取消等待恢复的环境音，不影响 Apple Music 或专注计时":"明确开始新的助眠定时")
                     // Undated ambient audio must remain immediately stoppable,
                     // even after the user deliberately removes its cutoff.
                     if !sound.sleepTimer.isActive && sound.hasPlaybackRequest {
@@ -389,7 +378,12 @@ struct SleepSessionControls:View {
                     }
                 }
             }
-        }.sheet(isPresented:$custom) {
+        }
+        .onAppear {if showsOptions {exampleReference = .now}}
+        .onChange(of:minutes) {_,_ in if showsOptions {exampleReference = .now}}
+        .onChange(of:scenePhase) {_,phase in if showsOptions && phase == .active {exampleReference = .now}}
+        .sheet(isPresented:$exactPanel) {SleepExactCutoffSheet(sound:sound,scene:scene)}
+        .sheet(isPresented:$custom) {
             NavigationStack {
                 Form {
                     Section("时长") {
@@ -640,9 +634,12 @@ struct SleepImmersiveView:View {
 
     private var sleepSceneMenu:some View {
         Menu {
-            Button(manualQuiet ? "关闭手动静听":"开启手动静听",systemImage:"headphones") {manualQuiet.toggle()}
-            if !quiet {
-                Button(still ? "恢复动态背景":"静景 · 只保留照片",systemImage:"photo") {still.toggle()}
+            if automaticNightWindow {
+                // The actual night deadline still owns this automatic black
+                // window. Its existing restore action remains separate.
+                Button(manualQuiet ? "关闭手动静听":"开启手动静听",systemImage:"headphones") {manualQuiet.toggle()}
+            } else {
+                WindowSceneMenuChoices(selection:WindowSceneSelection.binding(quiet:$manualQuiet,still:$still))
             }
             SleepNightWindowPicker(sound:sound)
             ForEach(AmbientScene.allCases) {item in
@@ -653,7 +650,7 @@ struct SleepImmersiveView:View {
                 sleepSceneTitle
                 Image(systemName:"chevron.down").font(.caption2).foregroundStyle(scene.accent)
             }.frame(minHeight:44)
-        }.accessibilityLabel("助眠场景与静听")
+        }.accessibilityLabel("助眠场景与画面模式")
     }
 
     @ViewBuilder private func sleepContent(size:CGSize,wideAndShort:Bool)->some View {

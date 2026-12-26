@@ -196,6 +196,9 @@ struct FocusRoutePlanningSummary:Equatable {
 struct FocusRouteState: Codable, Equatable {
     let plan: FocusRoutePlan
     private(set) var segmentIndex = 0
+    // Optional for legacy Codable snapshots. At most three prior actual
+    // stop legs, with their real elapsed seconds (never learning history).
+    private(set) var shortenedStopSeconds: [Int: TimeInterval]?
 
     init(plan: FocusRoutePlan) { self.plan = plan }
 
@@ -209,7 +212,17 @@ struct FocusRouteState: Codable, Equatable {
         guard segmentIndex >= 0, segmentIndex < segments.count - 1 else { return nil }
         return segments[segmentIndex + 1]
     }
-    var isValid: Bool { plan.isValid && current != nil }
+    var isValid: Bool {
+        guard plan.isValid,current != nil else {return false}
+        let parts=plan.segments
+        let shortened=shortenedStopSeconds ?? [:]
+        guard shortened.count<=3 else {return false}
+        return shortened.allSatisfy { index, seconds in
+            parts.indices.contains(index) && index<segmentIndex && parts[index].isStop &&
+                seconds.isFinite && seconds>=0 && seconds<Double(parts[index].minutes*60)
+        }
+    }
+    func actualShortenedStop(at index:Int)->TimeInterval? {shortenedStopSeconds?[index]}
     var isLast: Bool { current != nil && next == nil }
     var stationLabel: String {
         guard let current else { return "" }
@@ -221,8 +234,22 @@ struct FocusRouteState: Codable, Equatable {
         return next.isStop ? "开始停靠" : "驶向下一站"
     }
     mutating func advanceOrRestart() {
-        if next != nil { segmentIndex += 1 } else { segmentIndex = 0 }
+        if next != nil { segmentIndex += 1 }
+        else { segmentIndex = 0;shortenedStopSeconds=nil }
     }
+    /// Only the current stop may be shortened; preserve the plan itself and
+    /// actual elapsed stop seconds. The caller owns actual study start.
+    mutating func advanceAfterShortenedStop(elapsed:TimeInterval)->Bool {
+        guard isValid,let current,current.isStop,let next,!next.isStop,
+              elapsed.isFinite,elapsed>=0,elapsed<Double(current.minutes*60) else {return false}
+        var shortened=shortenedStopSeconds ?? [:]
+        shortened[segmentIndex]=elapsed
+        shortenedStopSeconds=shortened
+        segmentIndex+=1
+        return true
+    }
+    /// Planned route position, not total time spent. A shortened stop moves
+    /// to the next station; its unspent portion stays unfilled in the rail.
     func progress(elapsed: TimeInterval) -> Double {
         let parts = plan.segments
         guard let current, parts.indices.contains(segmentIndex), plan.totalMinutes > 0 else { return 0 }
@@ -236,10 +263,11 @@ struct FocusRouteState: Codable, Equatable {
 struct FocusRoutePresentation:Equatable {
     enum LegKind:Equatable {case study,stop}
     enum LegState:Equatable {
-        case completed,current,future
+        case completed,shortened,current,future
         var accessibleTitle:String {
             switch self {
             case .completed: return "已完成"
+            case .shortened: return "提前结束"
             case .current: return "当前"
             case .future: return "未开始"
             }
@@ -253,7 +281,19 @@ struct FocusRoutePresentation:Equatable {
         let start:Double
         let end:Double
         let plannedMinutes:Int?
-        var title:String {kind == .stop ? "停靠":station.map {"\($0)站"} ?? "专注"}
+        var shortenedSeconds:TimeInterval?=nil
+        var title:String {
+            if state == .shortened {return "短停"}
+            return kind == .stop ? "停靠":station.map {"\($0)站"} ?? "专注"
+        }
+        /// The route's marker may advance beyond an early stop, but the
+        /// discarded planned time is never painted as its actual filled leg.
+        func filledEnd(at progress:Double)->Double {
+            let position=min(end,max(start,progress))
+            guard state == .shortened,let seconds=shortenedSeconds,let plannedMinutes,plannedMinutes>0 else {return position}
+            let fraction=min(1,max(0,seconds/Double(plannedMinutes*60)))
+            return min(position,start+(end-start)*fraction)
+        }
         var fullTitle:String {
             guard let station else {return title}
             return kind == .stop ? "第\(station)站停靠":"第\(station)站"
@@ -280,6 +320,26 @@ struct FocusRoutePresentation:Equatable {
             return terminalArrived ? nil:"本段完成即抵达"
         }
         var nextDetail:String? {next?.plannedLabel}
+
+        /// Compact visual itinerary describes each actual station only once.
+        /// Full accessible wording and planned durations remain unchanged.
+        var compactCurrentTitle:String {
+            guard let station=current.station else {return currentTitle}
+            if terminalArrived {return "第\(station)/\(stationCount)站 · 已抵达"}
+            let position=current.kind == .stop ? "第\(station)站停靠":"第\(station)/\(stationCount)站"
+            return current.state == .completed ? position+"完成":position
+        }
+        var compactCurrentDetail:String {
+            if terminalArrived {return "全程\(stationCount)站完成"}
+            return current.plannedMinutes.map {"计划\($0)分"} ?? currentDetail
+        }
+        var compactNextTitle:String? {
+            guard let next else {return terminalArrived ? nil:"本段完成即抵达"}
+            if next.kind == .stop {return "下一步 · 停靠"}
+            if let station=next.station {return "下一站 · 第\(station)站"}
+            return nextTitle
+        }
+        var compactNextDetail:String? {next?.plannedMinutes.map {"计划\($0)分"}}
         var accessibleSummary:String {
             [currentTitle,currentDetail,nextTitle,nextDetail].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:"，")
         }
@@ -291,6 +351,7 @@ struct FocusRoutePresentation:Equatable {
     let isFinished:Bool
     let isPaused:Bool
     let stationIndex:Int?
+    var hasShortenedStop:Bool {legs.contains{$0.state == .shortened}}
     private let actualLegIndex:Int?
     var glance:Glance? {
         guard hasStations,let index=actualLegIndex,legs.indices.contains(index) else {return nil}
@@ -314,10 +375,12 @@ struct FocusRoutePresentation:Equatable {
             legs=route.plan.segments.enumerated().map { index, segment in
                 let start=elapsed/total
                 elapsed += Double(segment.minutes)
-                let state:LegState=index<route.segmentIndex || (index==route.segmentIndex && session.finishedCountdown)
-                    ? .completed:(index==route.segmentIndex ? .current:.future)
+                let shortened=route.actualShortenedStop(at:index)
+                let state:LegState=shortened != nil ? .shortened:
+                    (index<route.segmentIndex || (index==route.segmentIndex && session.finishedCountdown)
+                     ? .completed:(index==route.segmentIndex ? .current:.future))
                 return Leg(id:index,station:segment.station,kind:segment.isStop ? .stop:.study,
-                           state:state,start:start,end:min(1,elapsed/total),plannedMinutes:segment.minutes)
+                           state:state,start:start,end:min(1,elapsed/total),plannedMinutes:segment.minutes,shortenedSeconds:shortened)
             }
         } else {
             hasStations=false;stationIndex=nil;actualLegIndex=nil
@@ -361,6 +424,9 @@ struct FocusRoutePresentation:Equatable {
         guard hasStations else {return ""}
         return legs.map { leg in
             let label=leg.kind == .stop ? "第\(leg.station ?? 0)站后停靠":leg.title
+            if leg.state == .shortened,let seconds=leg.shortenedSeconds,let planned=leg.plannedMinutes {
+                return label+"提前结束（实际停靠 "+TimerAccessibilityText.duration(seconds:Int(seconds.rounded(.down)))+"，计划 \(planned) 分钟）"
+            }
             return label+leg.state.accessibleTitle
         }.joined(separator:"，")
     }

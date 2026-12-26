@@ -11,7 +11,14 @@ import ImageIO
 @MainActor final class StillScenePreviewEvidence {
     static let shared=StillScenePreviewEvidence()
     private var phase=0
-    func begin() {phase=1}
+    func begin() {phase = -1}
+    func observeQuiet() {
+        guard phase == -1 else {return}
+        phase=0
+        Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+            .notice("train window three-way chooser mounted actual quiet black scene")
+    }
+    func expectStill() {if phase == 0 {phase=1}}
     func expectDynamic() {if phase == 2 {phase=3}}
     func observe(staticOnly:Bool,weatherPlaying:Bool) {
         let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")

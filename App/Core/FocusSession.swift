@@ -88,6 +88,19 @@ struct FocusResetIntent:Equatable {
     }
 }
 
+/// Only an explicit confirmation of the same real current stop may advance
+/// early. A natural expiry or another action invalidates the old dialog.
+struct FocusStopoverAdvanceIntent: Equatable {
+    private let original: FocusSession
+    init?(session:FocusSession,at now:Date = .now) {
+        guard session.canEndStopoverEarly(at:now) else {return nil}
+        original=session
+    }
+    func permits(current:FocusSession,confirmed:Bool,at now:Date)->Bool {
+        confirmed && current == original && current.canEndStopoverEarly(at:now)
+    }
+}
+
 /// Settings are a draft until Save; changing unrelated settings cannot reset a timer.
 struct TimerSettingsDraft: Equatable {
     var focus: Int
@@ -430,6 +443,29 @@ struct FocusSession: Codable, Equatable {
             } else { reset(at: now) }
         }
         startedAt = now
+    }
+    func canEndStopoverEarly(at now:Date)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,mode == .countdown,
+              let route=activeRoute,route.isValid,route.current?.isStop == true,
+              let next=route.next,!next.isStop,!finishedCountdown,
+              isRunning || elapsed>0 else {return false}
+        let actual=elapsedAt(now)
+        return actual.isFinite && actual>=0 && actual<duration
+    }
+    /// The actual next study deadline starts now, without constructing an
+    /// intermediate finished state or attributing any stop time to learning.
+    @discardableResult mutating func endStopoverEarly(ifUnchanged request:FocusStopoverAdvanceIntent,
+                                                       confirmed:Bool,at now:Date)->Bool {
+        guard request.permits(current:self,confirmed:confirmed,at:now),
+              var route=activeRoute,route.advanceAfterShortenedStop(elapsed:elapsedAt(now)),
+              let next=route.current,!next.isStop else {return false}
+        clearContinuationCue()
+        activeRoute=route
+        countdownMinutes=next.minutes
+        elapsed=0
+        startedAt=now
+        finishedCountdown=false
+        return true
     }
     mutating func pause(at now: Date) {
         guard isRunning else { return }
@@ -776,6 +812,51 @@ enum PhotoDecodePolicy {
     static func cacheMaxPixel(width:Double,height:Double,scale:Double,efficient:Bool)->Int {
         let pixels=maxPixel(width:width,height:height,scale:scale,efficient:efficient)
         return min(efficient ? 2200:4096,((pixels+127)/128)*128)
+    }
+}
+
+/// Three explicit presentation choices, using the two existing preferences.
+/// Quiet remembers which visible choice it covered. Automatic sleep quiet
+/// is separately owned by the real night-window policy and never edited here.
+enum WindowSceneChoice: String, CaseIterable, Identifiable {
+    case dynamic, still, quiet
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .dynamic: "动态"
+        case .still: "静景"
+        case .quiet: "静听"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .dynamic: "play.rectangle"
+        case .still: "photo"
+        case .quiet: "headphones"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .dynamic: "使用已选择的动态背景"
+        case .still: "只保留当前场景照片"
+        case .quiet: "纯黑、只保留声音与计时"
+        }
+    }
+}
+
+struct WindowScenePreference: Equatable {
+    var quiet: Bool
+    var still: Bool
+    var choice: WindowSceneChoice {
+        if quiet {return .quiet}
+        return still ? .still : .dynamic
+    }
+    func selecting(_ selected: WindowSceneChoice) -> Self {
+        switch selected {
+        case .dynamic: return Self(quiet:false,still:false)
+        case .still: return Self(quiet:false,still:true)
+        case .quiet: return Self(quiet:true,still:still)
+        }
     }
 }
 

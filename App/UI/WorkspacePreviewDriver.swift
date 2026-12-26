@@ -146,9 +146,17 @@ struct WorkspacePreviewFlags {
         let video=useRainVideo,online=useBilibili,filename=rainVideoFilename,presentation=localMoviePresentationKey
         let otherStill=UserDefaults.standard.bool(forKey:"sleep.stillScene")
         let evidence=StillScenePreviewEvidence.shared
+        let selection=WindowSceneSelection.binding(quiet:$focusQuiet,still:$focusStill)
         evidence.begin()
-        focusStill=true
-        defer {focusStill=false}
+        selection.wrappedValue = .quiet
+        defer {selection.wrappedValue = .dynamic}
+        guard await evidence.wait(for:0),focusQuiet,!focusStill,
+              store.session == originalFocus,sound.sleepTimer == originalSleep,
+              sound.hasPlaybackRequest == request,sound.isPlaying == playing,sceneKey == originalScene else {
+            log.error("three-way scene choice did not mount original black quiet branch");return
+        }
+        evidence.expectStill()
+        selection.wrappedValue = .still
         guard await evidence.wait(for:2),await waitForStillCapture("still"),
               focusStill,!focusQuiet,store.session == originalFocus,sound.sleepTimer == originalSleep,
               sound.hasPlaybackRequest == request,sound.isPlaying == playing,sceneKey == originalScene,
@@ -157,8 +165,8 @@ struct WorkspacePreviewFlags {
             log.error("train still photo phase or original shared state not verified");return
         }
         evidence.expectDynamic()
-        focusStill=false
-        guard await evidence.wait(for:4),!focusStill,
+        selection.wrappedValue = .dynamic
+        guard await evidence.wait(for:4),!focusStill,!focusQuiet,
               store.session == originalFocus,sound.sleepTimer == originalSleep,
               sound.hasPlaybackRequest == request,sound.isPlaying == playing,sceneKey == originalScene,
               useRainVideo == video,useBilibili == online,rainVideoFilename == filename,localMoviePresentationKey == presentation,
@@ -166,6 +174,68 @@ struct WorkspacePreviewFlags {
             log.error("train dynamic restoration or independent original state not verified");return
         }
         log.notice("train still and dynamic restoration preserved actual focus sleep audio source and other workspace preference")
+    }
+
+    private func verifyEarlyStopoverAfterCapture() async {
+        let args=ProcessInfo.processInfo.arguments
+        let log=Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+        guard let index=args.firstIndex(of:"--stopover-token"),index+1<args.count,
+              UUID(uuidString:args[index+1]) != nil else {return}
+        let token=args[index+1]
+        let ack=FileManager.default.temporaryDirectory.appendingPathComponent("early-stop-"+token,isDirectory:true)
+            .appendingPathComponent("captured")
+        let expected="\(getpid()) \(token) captured\n"
+        var captured=false
+        for _ in 0..<900 {
+            if (try? String(contentsOf:ack,encoding:.utf8)) == expected {captured=true;break}
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return}
+        }
+        guard captured else {log.error("original actual stopover image not acknowledged");return}
+
+        // A second actual route has a sufficient stop window even on slow CI
+        // hosts. The original 1-minute stop and its real screenshot remain
+        // untouched before acknowledgement. The test owns its own new route.
+        sound.startSleepTimer(minutes:30,scene:scene)
+        let originalSleep=sound.sleepTimer,originalRequest=sound.hasPlaybackRequest,originalPlaying=sound.isPlaying
+        let originalScene=sceneKey,originalVolume=sound.volume,originalBlend=sound.blendFraction
+        guard originalSleep.isActive,originalRequest,originalPlaying,
+              let plan=FocusRoutePlan(goal:"完成两组数学练习",studyMinutes:[1,2],stopMinutes:3) else {
+            log.error("early stopover fixture could not establish independent actual sleep and sound");return
+        }
+        store.resetTimer()
+        guard store.startRoute(plan,at:Date.now.addingTimeInterval(-55)),
+              let firstDeadline=store.session.deadline else {log.error("early stopover fixture did not depart");return}
+        let waitLimit=firstDeadline.addingTimeInterval(12)
+        while !store.session.finishedCountdown && Date.now<waitLimit {
+            do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+        }
+        guard store.session.finishedCountdown,store.session.activeRoute?.segmentIndex == 0,
+              Date.now>=firstDeadline,let last=store.session.history?.last,last.end == firstDeadline,
+              abs(last.end.timeIntervalSince(last.start)-60)<0.02 else {
+            log.error("early stopover fixture first study did not naturally arrive");return
+        }
+        store.toggleTimer()
+        guard store.session.isRunning,!store.session.isStudyPhase,
+              store.session.activeRoute?.segmentIndex == 1 else {log.error("early stopover fixture stop did not begin");return}
+        let stopHistory=store.session.history,oldCount=store.session.completedFocusSessions
+        let oldStopStarted=store.session.startedAt
+        let outcomeLimit=Date.now.addingTimeInterval(30)
+        while store.session.activeRoute?.segmentIndex == 1 && Date.now<outcomeLimit {
+            do {try await Task.sleep(for:.milliseconds(200))} catch {return}
+        }
+        let next=store.session
+        guard let route=next.activeRoute,route.segmentIndex == 2,route.isValid,next.isRunning,next.isStudyPhase,
+              let shortened=route.actualShortenedStop(at:1),shortened>0,shortened<180,
+              let started=next.startedAt,let oldStopStarted,
+              abs(started.timeIntervalSince(oldStopStarted)-shortened)<0.02,
+              next.deadline == started.addingTimeInterval(120),
+              next.history == stopHistory,next.completedFocusSessions == oldCount,
+              !next.finishedCountdown,store.arrivalSnapshot == nil,
+              sound.sleepTimer == originalSleep,sound.hasPlaybackRequest == originalRequest,sound.isPlaying == originalPlaying,
+              sceneKey == originalScene,sound.volume == originalVolume,sound.blendFraction == originalBlend else {
+            log.error("actual early stopover changed history, failed next deadline, or changed independent audio or sleep");return
+        }
+        log.notice("actual confirmed early stopover started next study without changing prior history or independent sleep and audio")
     }
 
     func run() {
@@ -348,15 +418,49 @@ struct WorkspacePreviewFlags {
                 // Reuse this real night case for the new concrete local
                 // cutoff. Pick an actual minute roughly 15–16 minutes away;
                 // the simulated sleep timer itself still uses the real clock.
-                let requestTime=Date.now
-                guard let chosen=Calendar.current.dateInterval(of:.minute,for:requestTime.addingTimeInterval(16*60))?.start else {
-                    log.error("exact sleep fixture could not create local minute");return
-                }
                 let idleBefore=sound.sleepTimer
-                let rejectedDraft=SleepExactCutoffDraft(revision:sound.sleepScheduleRevision,selected:requestTime.addingTimeInterval(-60))
+                let rejectedDraft=SleepExactCutoffDraft(revision:sound.sleepScheduleRevision,selected:Date.now.addingTimeInterval(-60))
                 guard !sound.startSleepTimer(exact:rejectedDraft,scene:scene),sound.sleepTimer == idleBefore,
                       !sound.hasPlaybackRequest,store.session == focusBefore else {
                     log.error("past exact sleep draft started audio or changed state");return
+                }
+
+                // The same actual audio control is used for a relative
+                // menu/primary-button start. Verify its true new absolute
+                // cutoff, then refuse both old and active fresh menu drafts.
+                let relative=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:20)
+                let relativeRequest=Date.now
+                guard sound.startSleepTimer(relative:relative,scene:scene),
+                      let relativeDeadline=sound.sleepTimer.deadline,
+                      sound.sleepTimer.duration == 1200,
+                      relativeDeadline >= relativeRequest.addingTimeInterval(1200),
+                      relativeDeadline <= Date.now.addingTimeInterval(1200),
+                      store.session == focusBefore,sceneKey == sceneBefore else {
+                    log.error("relative sleep start failed actual explicit cutoff");return
+                }
+                do {try await Task.sleep(for:.milliseconds(1000))} catch {return}
+                let relativeState=sound.sleepTimer
+                let freshActiveRelative=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:45)
+                guard let relativeAudio=sound.previewSleepControlAudio(),
+                      !sound.startSleepTimer(relative:relative,scene:scene),
+                      !sound.startSleepTimer(relative:freshActiveRelative,scene:scene),
+                      sound.sleepTimer == relativeState,sound.previewSleepControlAudio() == relativeAudio,
+                      SleepControlActions.cancelOnly(sound,deadline:relativeDeadline),
+                      !sound.sleepTimer.isActive,
+                      !sound.startSleepTimer(relative:freshActiveRelative,scene:scene),
+                      sound.previewSleepControlAudio() == relativeAudio,
+                      store.session == focusBefore,sceneKey == sceneBefore else {
+                    log.error("stale or active relative start changed real timer or audio");return
+                }
+                SleepControlActions.stopNow(sound)
+                guard sound.previewSleepControlStopped(),store.session == focusBefore else {
+                    log.error("relative fixture did not return to original silent preparation");return
+                }
+                log.notice("relative start actual cutoff and active stale rejection preserved independent timers and audio")
+
+                let requestTime=Date.now
+                guard let chosen=Calendar.current.dateInterval(of:.minute,for:requestTime.addingTimeInterval(16*60))?.start else {
+                    log.error("exact sleep fixture could not create local minute");return
                 }
                 let draft=SleepExactCutoffDraft(revision:sound.sleepScheduleRevision,selected:chosen)
                 guard sound.startSleepTimer(exact:draft,scene:scene),
@@ -404,6 +508,7 @@ struct WorkspacePreviewFlags {
                 let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                 if ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
                     workspaceKey=FocusWorkspaceMode.focus.rawValue;immersive=false
+                    focusQuiet=false
                     focusStill=false
                     let audio=sound.hasPlaybackRequest,sleep=sound.sleepTimer.deadline
                     let now=Date.now
@@ -672,6 +777,9 @@ struct WorkspacePreviewFlags {
                    store.session.continuationCue == nil {
                     log.notice("explicit continuation cleared the temporary cue")
                     log.notice("multi-route explicit stop started; study history unchanged")
+                    if ProcessInfo.processInfo.arguments.contains("--stopover-token") {
+                        await verifyEarlyStopoverAfterCapture()
+                    }
                 } else {log.error("multi-route stop did not start correctly")}
             }
         }

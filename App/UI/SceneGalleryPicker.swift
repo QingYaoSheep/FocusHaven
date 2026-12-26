@@ -120,12 +120,7 @@ struct SceneGalleryPicker: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
-                    Toggle(isOn:$quiet) {
-                        Label("静听模式",systemImage:"headphones")
-                            .font(.headline)
-                    }.tint(selected.accent)
-                    Text("仅保留时间、目标和环境音；停止所有场景画面渲染，不改变选中的场景或声音。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    WindowSceneModePicker(quiet:$quiet,still:$still,accent:selected.accent)
                     if quiet {
                         ForEach(AmbientScene.allCases) { scene in
                             Button {select(scene)} label: {
@@ -137,10 +132,6 @@ struct SceneGalleryPicker: View {
                             }.buttonStyle(.glass)
                         }
                     } else {
-                    Toggle(isOn:$still) {
-                        Label("静景 · 只保留照片",systemImage:"photo")
-                            .font(.subheadline.weight(.medium))
-                    }.tint(selected.accent)
                     if showsTrainChoice {
                         Toggle(isOn:$trainJourney) {
                             Label("列车窗景与竖直旅途",systemImage:"tram.fill")

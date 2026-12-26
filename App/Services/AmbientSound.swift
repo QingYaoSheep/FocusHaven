@@ -586,18 +586,18 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         layerPlayer?.setVolume(Float(gains.secondary),fadeDuration:fade)
     }
     func startSleepTimer(minutes: Int, scene: AmbientScene) {
-        // This is a fresh, user-initiated timer; expired audio doesn't restart
-        // unless the user explicitly chooses this action.
-        tickSleep()
-        if !hasPlaybackRequest { play(resolvedSource(visual:scene)) }
-        guard hasPlaybackRequest else { return }
-        sleepCompletedAt=nil
-        sleepNightWindow.reset()
-        sleepTimer.start(minutes: minutes)
-        sleepScheduleRevision &+= 1
-        refreshSleepNightWindow()
-        applyGain()
-        rescheduleSleepWake()
+        // Legacy direct entry/DEBUG scenarios still use the same protected start.
+        if sleepTimer.isExpired() {tickSleep()}
+        let draft=SleepRelativeStartDraft(revision:sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
+        _=startSleepTimer(relative:draft,scene:scene)
+    }
+    @discardableResult func startSleepTimer(relative draft:SleepRelativeStartDraft,scene:AmbientScene)->Bool {
+        let now=Date.now
+        // Natural expiry takes priority; an old menu cannot restart audio
+        // after the previously observed deadline expired or was replaced.
+        if sleepTimer.isExpired(at:now) {tickSleep(now:now)}
+        guard let cutoff=draft.resolvedDeadline(currentRevision:sleepScheduleRevision,timer:sleepTimer,now:now) else {return false}
+        return installSleepSchedule(cutoff:cutoff,at:now,scene:scene)
     }
     /// An explicit start from a concrete local-time editor, never a recurring
     /// alarm. The original exact date wins during potentially slow player
@@ -605,6 +605,9 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     @discardableResult func startSleepTimer(exact draft:SleepExactCutoffDraft,scene:AmbientScene)->Bool {
         let now=Date.now
         guard let cutoff=draft.resolvedDeadline(currentRevision:sleepScheduleRevision,timer:sleepTimer,now:now) else {return false}
+        return installSleepSchedule(cutoff:cutoff,at:now,scene:scene)
+    }
+    private func installSleepSchedule(cutoff:Date,at now:Date,scene:AmbientScene)->Bool {
         var next=SleepTimerState()
         guard next.start(until:cutoff,at:now) else {return false}
         sleepCompletedAt=nil

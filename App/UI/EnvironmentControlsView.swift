@@ -78,14 +78,15 @@ struct EnvironmentControlsView: View {
         VStack(alignment: .leading, spacing: compact ? 11 : 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(quietWindow ? "静听环境":"沉浸环境").font(.headline)
+                    Text(quietWindow ? "静听环境":(stillBinding.wrappedValue ? "静景环境":"沉浸环境")).font(.headline)
                     Text(sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+" · "+$0.title+" 混合"} ?? (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                 if automaticSleepWindow && !manualSleepQuiet {
-                     SleepNightWindowRestoreButton(sound:sound,accent:scene.accent)
+                 if automaticSleepWindow {
+                     if manualSleepQuiet {QuietWindowButton(enabled:quietBinding,accent:scene.accent)}
+                     else {SleepNightWindowRestoreButton(sound:sound,accent:scene.accent)}
                  } else {
-                     QuietWindowButton(enabled:quietBinding,accent:scene.accent)
+                     WindowSceneModeMenu(quiet:quietBinding,still:stillBinding,accent:scene.accent)
                  }
                 Button {onPresets()} label: {
                     Image(systemName:"bookmark").font(.headline).frame(width:42,height:42)
@@ -109,9 +110,6 @@ struct EnvironmentControlsView: View {
                     .tint(scene.accent)
                 }
             } else {
-            Toggle(isOn:stillBinding) {
-                Label("静景 · 只保留照片",systemImage:"photo").font(.subheadline.weight(.medium))
-            }.tint(scene.accent)
             if showsTrainChoice {
                 Toggle(isOn:$trainJourney) {
                     Label("列车窗景与竖直旅途",systemImage:"tram.fill").font(.subheadline.weight(.medium))

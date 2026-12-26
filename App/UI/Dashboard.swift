@@ -864,6 +864,7 @@ struct Dashboard: View {
                                 pulseID:store.completionPulseID,
                                 pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},
                                 onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
+                                onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
                                 onSaveContinuation:{store.updateContinuationCue($0,ifUnchanged:$1)},short:short,
                                 resetPreviewDeadline:resetProtectionPreviewDeadline)
         }

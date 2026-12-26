@@ -269,6 +269,18 @@ struct JourneyRoute: View {
                     .frame(maxWidth:.infinity)
             }
         }.frame(maxWidth:trackWidth)
+            #if DEBUG
+            .onChange(of:presentation.hasShortenedStop,initial:true) { _, shortened in
+                if shortened,ProcessInfo.processInfo.arguments.contains("--stopover-token"),
+                   let leg=presentation.legs.first(where:{$0.state == .shortened}),
+                   let seconds=leg.shortenedSeconds,seconds>0,
+                   leg.filledEnd(at:1)<leg.end,
+                   presentation.accessibilityStops.contains("提前结束") {
+                    Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                        .notice("actual shortened stop rail keeps unspent planned portion unfilled")
+                }
+            }
+            #endif
             .accessibilityElement(children:.ignore)
             .accessibilityLabel(showsHeader ? journey.statusTitle+"，目的地："+journey.destination:"旅程进度")
             .accessibilityValue(accessibleProgress)
@@ -276,7 +288,8 @@ struct JourneyRoute: View {
 
     private func progressDetails(_ progress:Double)->some View {
         VStack(spacing:3) {
-            Text(progress.formatted(.percent.precision(.fractionLength(0))))
+            let percent=progress.formatted(.percent.precision(.fractionLength(0)))
+            Text(presentation.hasShortenedStop ? "路线位置 "+percent+" · 提前停靠":percent)
                 .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(accent)
             if let endpoint=journey.endpoint {JourneyDeadlineLabel(endpoint:endpoint,accent:accent)}
         }
@@ -284,7 +297,8 @@ struct JourneyRoute: View {
 
     private var accessibleProgress:String {
         guard let progress=journey.progress else {return "不设固定终点"}
-        let value=MotionPolicy.normalizedProgress(progress).formatted(.percent.precision(.fractionLength(0)))
+        let percent=MotionPolicy.normalizedProgress(progress).formatted(.percent.precision(.fractionLength(0)))
+        let value=presentation.hasStations ? "计划路线位置 "+percent:percent
         let stops=presentation.accessibilityStops
         let deadline=journey.endpoint?.label(relativeTo:.now)
         guard let glance=presentation.glance else {
@@ -309,8 +323,13 @@ struct JourneyRoute: View {
                     Circle()
                         .fill(leg.state == .completed ? accent:Color.black.opacity(0.22))
                         .overlay {
-                            Circle().strokeBorder(leg.state == .completed ? accent:.white.opacity(0.60),
+                            Circle().strokeBorder(leg.state == .completed || leg.state == .shortened ? accent:.white.opacity(0.60),
                                                   lineWidth:1.4)
+                        }
+                        .overlay {
+                            if leg.state == .shortened {
+                                Capsule().fill(accent).frame(width:5,height:1.2).rotationEffect(.degrees(-45))
+                            }
                         }
                         .frame(width:final ? 12:8,height:final ? 12:8)
                         .position(x:inset+width*CGFloat(leg.end),y:y)
@@ -332,7 +351,7 @@ struct JourneyRoute: View {
                          progress:Double)->some View {
         let start=inset+width*CGFloat(leg.start)
         let end=inset+width*CGFloat(leg.end)
-        let filled=inset+width*CGFloat(min(leg.end,max(leg.start,progress)))
+        let filled=inset+width*CGFloat(leg.filledEnd(at:progress))
         let style=StrokeStyle(lineWidth:leg.kind == .stop ? 3:4,lineCap:.round,
                               dash:leg.kind == .stop ? [3,5]:[])
         return ZStack {
@@ -351,17 +370,17 @@ struct JourneyRoute: View {
             : AnyLayout(HStackLayout(alignment:.center,spacing:9))
         return layout {
             VStack(alignment:.leading,spacing:2) {
-                Text(glance.currentTitle).font(.caption.weight(.semibold)).foregroundStyle(accent)
-                Text(glance.currentDetail).font(.caption2).foregroundStyle(.white.opacity(0.79))
+                Text(glance.compactCurrentTitle).font(.footnote.weight(.semibold)).foregroundStyle(accent)
+                Text(glance.compactCurrentDetail).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.90))
             }.frame(maxWidth:.infinity,alignment:.leading)
-            if let nextTitle=glance.nextTitle {
+            if let nextTitle=glance.compactNextTitle {
                 if !dynamicType.isAccessibilitySize {
                     Image(systemName:"arrow.right").font(.caption2).foregroundStyle(.white.opacity(0.48))
                 }
                 VStack(alignment:.leading,spacing:2) {
-                    Text(nextTitle).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.91))
-                    if let detail=glance.nextDetail {
-                        Text(detail).font(.caption2).foregroundStyle(.white.opacity(0.70))
+                    Text(nextTitle).font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.96))
+                    if let detail=glance.compactNextDetail {
+                        Text(detail).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.88))
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
@@ -373,9 +392,20 @@ struct JourneyRoute: View {
             if ProcessInfo.processInfo.arguments.contains("--preview-multi-route"),
                value.current.kind == .stop,value.current.state == .current,
                value.current.station == 1,value.current.plannedMinutes == 1,
-               value.next?.kind == .study,value.next?.station == 2,value.next?.plannedMinutes == 2 {
+               value.next?.kind == .study,value.next?.station == 2,value.next?.plannedMinutes == 2,
+               value.compactCurrentTitle == "第1站停靠",value.compactCurrentDetail == "计划1分",
+               value.compactNextTitle == "下一站 · 第2站",value.compactNextDetail == "计划2分" {
                 Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                     .notice("compact journey glance mounted for actual stop and next study station")
+            }
+            if ProcessInfo.processInfo.arguments.contains("--preview-train-window"),
+               value.current.kind == .study,value.current.state == .current,
+               value.current.station == 1,value.stationCount == 3,value.current.plannedMinutes == 25,
+               value.next?.kind == .stop,value.next?.plannedMinutes == 5,
+               value.compactCurrentTitle == "第1/3站",value.compactNextTitle == "下一步 · 停靠",
+               value.compactCurrentDetail == "计划25分",value.compactNextDetail == "计划5分" {
+                Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                    .notice("train concise actual station count and next planned stop summary mounted")
             }
         }
         #endif
@@ -387,7 +417,7 @@ struct JourneyRoute: View {
                 let selected=leg.state == .current
                 let done=leg.state == .completed
                 HStack(spacing:3) {
-                    Image(systemName:done ? "checkmark.circle.fill":(leg.kind == .stop ? "cup.and.saucer.fill":"circle.fill"))
+                    Image(systemName:done ? "checkmark.circle.fill":(leg.state == .shortened ? "forward.end.fill":(leg.kind == .stop ? "cup.and.saucer.fill":"circle.fill")))
                         .font(.system(size:leg.kind == .stop || done ? 9:6,weight:.semibold))
                     Text(leg.title).font(.caption2.weight(selected ? .semibold:.medium)).monospacedDigit()
                 }
@@ -432,7 +462,12 @@ struct VerticalJourneyRail:View {
                         ForEach(presentation.legs) {leg in
                             let final=leg.end>=1
                             Circle().fill(leg.state == .completed ? accent:Color(red:0.08,green:0.12,blue:0.15))
-                                .overlay {Circle().strokeBorder(leg.state == .completed ? accent:.white.opacity(0.72),lineWidth:1.3)}
+                                .overlay {Circle().strokeBorder(leg.state == .completed || leg.state == .shortened ? accent:.white.opacity(0.72),lineWidth:1.3)}
+                                .overlay {
+                                    if leg.state == .shortened {
+                                        Capsule().fill(accent).frame(width:5,height:1.2).rotationEffect(.degrees(-45))
+                                    }
+                                }
                                 .frame(width:final ? 13:8,height:final ? 13:8)
                                 .position(x:mid,y:inset+CGFloat(leg.end)*length)
                         }
@@ -470,7 +505,7 @@ struct VerticalJourneyRail:View {
     private func segment(_ leg:FocusRoutePresentation.Leg,mid:CGFloat,inset:CGFloat,length:CGFloat,progress:Double)->some View {
         let start=inset+CGFloat(leg.start)*length
         let end=inset+CGFloat(leg.end)*length
-        let filled=inset+CGFloat(min(leg.end,max(leg.start,progress)))*length
+        let filled=inset+CGFloat(leg.filledEnd(at:progress))*length
         let stroke=StrokeStyle(lineWidth:leg.kind == .stop ? 3:4,lineCap:.round,dash:leg.kind == .stop ? [3,5]:[])
         return ZStack {
             Path {path in path.move(to:CGPoint(x:mid,y:start));path.addLine(to:CGPoint(x:mid,y:end))}

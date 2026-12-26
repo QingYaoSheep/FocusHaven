@@ -31,6 +31,7 @@ struct WindowlineFocusHero: View {
     let onToggle: () -> Void
     let onReset: (FocusResetIntent,Bool)->Bool
     let onSkipRest: () -> Void
+    let onAdvanceStop:(FocusStopoverAdvanceIntent,Bool)->Bool
     let onSaveContinuation:(String?,FocusSession)->Bool
     var short=false
     var resetPreviewDeadline:Date?=nil
@@ -43,7 +44,7 @@ struct WindowlineFocusHero: View {
                                    onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
                                    clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
-                                   onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest,
+                                   onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
                                    onSaveContinuation:onSaveContinuation,resetPreviewDeadline:resetPreviewDeadline)
         }
         .padding(.horizontal,short ? 4:(wide ? 24:10))
@@ -75,6 +76,7 @@ struct WindowlineFocusReadout: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @ScaledMetric(relativeTo:.largeTitle) private var scale:CGFloat=1
     #if DEBUG
@@ -119,7 +121,11 @@ struct WindowlineFocusReadout: View {
                               : .system(size:tight ? 17:(clockSize >= 94 ? 30:24),weight:.medium,design:.rounded))
                         .multilineTextAlignment(.center).lineLimit(dynamicType.isAccessibilitySize ? nil:(tight ? 1:2))
                         .accessibilityAddTraits(.isHeader)
-                    if !tight,let route=session.activeRoute {
+                    // Compact JourneyRoute already owns the current and next
+                    // station summaries. Keep only the actual goal above the
+                    // time, avoiding a second copy of the station index.
+                    let compactRoute=tight || clockSize<94 || horizontalSizeClass == .compact || dynamicType.isAccessibilitySize
+                    if !tight,!(effectiveStyle == .journey && compactRoute),let route=session.activeRoute {
                         Text(route.stationLabel).font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.82))
                     }
@@ -273,6 +279,7 @@ struct WindowlineFocusActions:View {
     let onToggle:()->Void
     let onReset:(FocusResetIntent,Bool)->Bool
     let onSkipRest:()->Void
+    let onAdvanceStop:(FocusStopoverAdvanceIntent,Bool)->Bool
     let onSaveContinuation:(String?,FocusSession)->Bool
     var onContinuationMounted:((FocusSession)->Void)?=nil
     var resetPreviewDeadline:Date?=nil
@@ -280,8 +287,11 @@ struct WindowlineFocusActions:View {
     @State private var continuationRequest:FocusSession?
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
+    @State private var pendingEarlyStop:FocusStopoverAdvanceIntent?
+    @State private var earlyStopRejected=false
     #if DEBUG
     @State private var didPreviewResetProtection=false
+    @State private var didPreviewEarlyStop=false
     #endif
 
     var body:some View {
@@ -309,7 +319,21 @@ struct WindowlineFocusActions:View {
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("当前旅途已变化，重置未执行")
             }
+            if earlyStopRejected {
+                Text("停靠已变化，未提前续程。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
         }
+        .onChange(of:session) { _, current in
+            if let request=pendingEarlyStop,!request.permits(current:current,confirmed:true,at:.now) {
+                // The same real stop no longer exists. In particular, a
+                // natural cutoff removes its old native confirmation before
+                // a later station can display it.
+                pendingEarlyStop=nil
+                earlyStopRejected=true
+            }
+        }
+        .onDisappear {pendingEarlyStop=nil}
         .sheet(isPresented:Binding(get:{continuationRequest != nil},set:{if !$0 {continuationRequest=nil}})) {
             if let request=continuationRequest {
                 FocusContinuationEditor(request:request,onSave:onSaveContinuation)
@@ -377,6 +401,39 @@ struct WindowlineFocusActions:View {
             Button {resetRejected=false;onSkipRest()} label: {
                 Image(systemName:"forward.end.fill").frame(width:44,height:44)
             }.buttonStyle(.glass).accessibilityLabel("跳过休息")
+        } else if FocusStopoverAdvanceIntent(session:session) != nil {
+            Button {
+                earlyStopRejected=false
+                pendingEarlyStop=FocusStopoverAdvanceIntent(session:session)
+            } label: {
+                Image(systemName:"forward.end.fill").frame(width:44,height:44)
+            }.buttonStyle(.glass)
+                .accessibilityLabel("提前结束停靠")
+                .accessibilityHint("需要确认，开始下一实际学习站；停靠时间不计学习。")
+                .confirmationDialog("提前结束停靠？",isPresented:Binding(
+                    get:{pendingEarlyStop?.permits(current:session,confirmed:true,at:.now) == true},
+                    set:{if !$0 {pendingEarlyStop=nil}}),
+                    titleVisibility:.visible,presenting:pendingEarlyStop) {request in
+                        Button("提前离站，开始下一站") {applyEarlyStop(request,confirmed:true)}
+                        Button("取消",role:.cancel) {pendingEarlyStop=nil}
+                } message: { _ in
+                    Text("立即开始下一段专注。未使用的停靠时间不会算作已完成的休息或学习，之前实际学习记录不变。")
+                }
+                #if DEBUG
+                .onAppear {
+                    // Only the second, independently prepared three-minute
+                    // stop after the original screenshot may run this proof.
+                    if ProcessInfo.processInfo.arguments.contains("--stopover-token"),
+                       session.activeRoute?.plan.stopMinutes == 3,!didPreviewEarlyStop,
+                       let request=FocusStopoverAdvanceIntent(session:session) {
+                        didPreviewEarlyStop=true
+                        Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                            .notice("actual early stopover secondary action mounted")
+                        pendingEarlyStop=request
+                        verifyEarlyStopDialog(request)
+                    }
+                }
+                #endif
         }
     }
 
@@ -392,7 +449,40 @@ struct WindowlineFocusActions:View {
         resetRejected = !onReset(request,confirmed)
     }
 
+    private func applyEarlyStop(_ request:FocusStopoverAdvanceIntent,confirmed:Bool) {
+        pendingEarlyStop=nil
+        earlyStopRejected = !onAdvanceStop(request,confirmed)
+    }
+
     #if DEBUG
+    private func verifyEarlyStopDialog(_ request:FocusStopoverAdvanceIntent) {
+        let log=Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+        Task { @MainActor in
+            for _ in 0..<80 {
+                guard !Task.isCancelled,pendingEarlyStop == request else {return}
+                if let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                    .first(where:{$0.activationState == .foregroundActive}),
+                   let root=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController {
+                    // The focus cover is already presented. Require the actual
+                    // top native confirmation above it, not merely that cover.
+                    var top=root
+                    while let child=top.presentedViewController {top=child}
+                    if let alert=top as? UIAlertController,
+                       alert.title == "提前结束停靠？",alert.viewIfLoaded?.window != nil {
+                        log.notice("actual early stopover native confirmation presented")
+                        guard !onAdvanceStop(request,false) else {
+                            log.error("unconfirmed early stop unexpectedly accepted");return
+                        }
+                        // Call the exact visible confirmation action handler.
+                        applyEarlyStop(request,confirmed:true)
+                        return
+                    }
+                }
+                do {try await Task.sleep(for:.milliseconds(250))} catch {return}
+            }
+            log.error("early stop native confirmation was not observed")
+        }
+    }
     private func verifyResetDialog() {
         // Confirm an actual system presentation, not merely a changed binding.
         guard let request=pendingReset,request.requiresConfirmation,session.isRunning,

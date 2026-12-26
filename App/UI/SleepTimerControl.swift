@@ -8,17 +8,33 @@ struct SleepTimerControl: View {
     let scene: AmbientScene
     @State private var customPanel = false
     @State private var exactPanel=false
+    @State private var customRevision:UInt64?
+    @State private var customRejected=false
+    @State private var startRejected=false
     @AppStorage("ambient.customSleepMinutes") private var customMinutes = 30
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     var body: some View {
+        let observedRevision=sound.sleepScheduleRevision
         Menu {
-            ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
-                Button("\(minutes) 分钟") { sound.startSleepTimer(minutes: minutes, scene: scene) }
-            }
-            Button("自定义时长…", systemImage: "slider.horizontal.3") { customPanel = true }
             if !sound.sleepTimer.isActive {
-                Button("按时刻停止…",systemImage:"clock") {exactPanel=true}
+                Section("开始新的助眠定时") {
+                    ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
+                        Button("开始 \(minutes) 分钟助眠") {
+                            let draft=SleepRelativeStartDraft(revision:observedRevision,minutes:minutes)
+                            if draft.resolvedDeadline(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer,now:.now) == nil {
+                                startRejected=true
+                            } else {_=sound.startSleepTimer(relative:draft,scene:scene)}
+                        }
+                    }
+                    Button("自定义时长…", systemImage: "slider.horizontal.3") {
+                        customRevision=observedRevision;customRejected=false;customPanel=true
+                    }
+                    Button("按具体时刻停止…",systemImage:"clock") {exactPanel=true}
+                }
+            } else if let endpoint=JourneyEndpoint.sleep(sound.sleepTimer) {
+                Text(endpoint.label(relativeTo:.now))
+                Text("仅取消定时后可重新设置")
             }
             Picker("结束渐弱", selection: $sound.sleepFadeSeconds) {
                 ForEach(AmbientSound.supportedSleepFades, id: \.self) { seconds in
@@ -49,9 +65,14 @@ struct SleepTimerControl: View {
         .accessibilityHint("选择时间和渐弱方式，到时停止环境音")
         .onAppear {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--preview-sleep-settings") { customPanel = true }
+            if ProcessInfo.processInfo.arguments.contains("--preview-sleep-settings") {
+                customRevision=sound.sleepScheduleRevision;customRejected=false;customPanel=true
+            }
             #endif
         }
+        .alert("助眠定时已变化",isPresented:$startRejected) {
+            Button("好",role:.cancel) {}
+        } message: {Text("没有替换当前定时。请重新打开菜单，或仅取消当前定时后再设置。")}
         .sheet(isPresented:$exactPanel) {SleepExactCutoffSheet(sound:sound,scene:scene)}
         .sheet(isPresented: $customPanel) {
             NavigationStack {
@@ -67,6 +88,10 @@ struct SleepTimerControl: View {
                                in: 1...180, step: 1).tint(scene.accent).accessibilityLabel("自定义助眠分钟数")
                         Stepper("精确调整", value: Binding(get: { min(180, max(1, customMinutes)) },
                                                             set: { customMinutes = $0 }), in: 1...180)
+                        if customRejected || sound.sleepTimer.isActive || customRevision != sound.sleepScheduleRevision {
+                            Text("当前定时已变化，不会替换。请关闭后重新打开。")
+                                .font(.caption).foregroundStyle(.red)
+                        }
                     }
                     Section("结束方式") {
                         Picker("渐弱时长", selection: $sound.sleepFadeSeconds) {
@@ -82,10 +107,14 @@ struct SleepTimerControl: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { customPanel = false } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("开始") {
-                            sound.startSleepTimer(minutes: customMinutes, scene: scene)
-                            customPanel = false
-                        }
+                        Button("开始助眠") {
+                            guard let customRevision else {customRejected=true;return}
+                            let draft=SleepRelativeStartDraft(revision:customRevision,minutes:SleepRoutine.clampedMinutes(customMinutes))
+                            guard draft.resolvedDeadline(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer,now:.now) != nil else {
+                                customRejected=true;return
+                            }
+                            if sound.startSleepTimer(relative:draft,scene:scene) {customPanel=false}
+                        }.disabled(sound.sleepTimer.isActive || customRevision != sound.sleepScheduleRevision)
                     }
                 }
             }.presentationDetents([.medium, .large])

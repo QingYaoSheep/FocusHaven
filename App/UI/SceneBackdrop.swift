@@ -53,6 +53,9 @@ struct SceneBackdrop: View {
                 Color.black.ignoresSafeArea().onAppear {
                     #if DEBUG
                     let log=Logger(subsystem:"com.focushaven.study",category:"QuietWindowSmoke")
+                    if ProcessInfo.processInfo.arguments.contains("--still-scene-token") {
+                        StillScenePreviewEvidence.shared.observeQuiet()
+                    }
                     if ProcessInfo.processInfo.arguments.contains("--preview-quiet-focus") {
                         log.notice("focus scene render tree replaced by black window")
                     } else if ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep") {

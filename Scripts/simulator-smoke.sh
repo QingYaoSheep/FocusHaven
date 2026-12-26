@@ -67,8 +67,11 @@ bounded_host() {
 # Failed/partial command output is deliberately isolated from accepted evidence.
 refresh_case_log() {
   local category="$1" pid="$2" logfile="$3" budget="$4"
-  local query="$logfile.query" status
-  if bounded_host "$budget" xcrun simctl spawn "$device" log show --last 2m --info --style compact \
+  local query="$logfile.query" status lookback=2m
+  # Slow native rotation can spend >60s on host log queries alone. Keep
+  # the original launch marker in reach without accepting another PID.
+  if [[ "$category" == RainOrientationSmoke ]]; then lookback=3m; fi
+  if bounded_host "$budget" xcrun simctl spawn "$device" log show --last "$lookback" --info --style compact \
       --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$query" 2>&1; then
     if [[ -f "$logfile" ]]; then
       awk '!seen[$0]++' "$logfile" "$query" > "$logfile.merged" && mv "$logfile.merged" "$logfile" || return 1
@@ -87,7 +90,11 @@ refresh_case_log() {
 # Await actual markers for this PID, never accept a prior run's artefacts.
 wait_for_marker() {
   local category="$1" pid="$2" marker="$3" logfile="$4" seconds="$5"
-  local until=$((SECONDS+seconds)) remaining budget
+  local until=$((SECONDS+seconds)) remaining budget query_cap=25
+  # A v0.79 runner killed three consecutive 25s log queries before any
+  # successful evidence. Allow a real query to finish rather than restart
+  # it repeatedly; an absent marker still fails within the case deadline.
+  if [[ "$category" == RainOrientationSmoke ]]; then query_cap=40; fi
   [[ "$pid" =~ ^[0-9]+$ ]] || { echo "Invalid simulator PID: $pid" >&2; return 1; }
   while :; do
     if [[ -s "$logfile" ]] && grep -F "FocusHaven[$pid:" "$logfile" | grep -F "$marker"; then return 0; fi
@@ -107,7 +114,7 @@ wait_for_marker() {
       fi
       return 1
     fi
-    budget=$((remaining<25 ? remaining:25))
+    budget=$((remaining<query_cap ? remaining:query_cap))
     refresh_case_log "$category" "$pid" "$logfile" "$budget" || true
     if [[ -s "$logfile" ]] && grep -F "FocusHaven[$pid:" "$logfile" | grep -F "$marker"; then return 0; fi
     remaining=$((until-SECONDS))
@@ -209,7 +216,11 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token=""
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token=""
+  if [[ "$name" == multi-route && "$family" == iPhone ]]; then
+    if ! stopover_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --stopover-token "$stopover_token"
+  fi
   if [[ "$name" == train-portrait ]]; then
     if ! still_scene_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --still-scene-token "$still_scene_token"
@@ -222,7 +233,9 @@ batch_capture() {
     if ! night_controls_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --night-controls-token "$night_controls_token"
   fi
-  if ! launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" "$@")"; then failures=$((failures+1));return; fi
+  if ! launch="$(bounded_host 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" "$@")"; then
+    failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+  fi
   echo "$launch"; pid="${launch##*: }"
   if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
     echo "Invalid launch PID for $name: $pid" >&2
@@ -285,7 +298,9 @@ batch_capture() {
     sleep 2
   elif [[ "$category" == RainOrientationSmoke ]]; then
     logpath="$OUT/$family-$name.log"
-    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
+    # Native video/photo evidence remains mandatory. This budget includes
+    # actual window activation and host unified-log service latency.
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 120; then
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     if [[ "$name" == rain-landscape || "$name" == train-landscape ]]; then
@@ -298,7 +313,8 @@ batch_capture() {
     if [[ "$name" == train-portrait || "$name" == train-landscape ]]; then
       local orientation="${name#train-}"
       for marker in "train ${orientation} aperture mounted with native window geometry" "train ${orientation} exterior receives actual aperture size" \
-          "train vertical rail mounted from actual focus journey" "train fixture real running multi-station route; independent audio and sleep unchanged"; do
+          "train vertical rail mounted from actual focus journey" "train concise actual station count and next planned stop summary mounted" \
+          "train fixture real running multi-station route; independent audio and sleep unchanged"; do
         if ! wait_for_marker "$category" "$pid" "$marker" "$logpath" 25; then
           failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
         fi
@@ -344,20 +360,38 @@ batch_capture() {
   else
     sleep "$delay"
   fi
-  if ! xcrun simctl io "$device" screenshot "$target"; then
-    if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+  if ! bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
+    # A failed command cannot leave a partial file eligible for a gate.
+    rm -f "$target"
+    if [[ -n "${display:-}" ]] && ! bounded_host 45 xcrun simctl io "$device" screenshot --display="$display" "$target"; then rm -f "$target"; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
+  if [[ "$category" == MultiRouteSmoke && "$family" == iPhone ]]; then
+    local stop_container stop_folder early_target="$OUT/FocusHaven-$family-multi-route-shortened.png"
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       stop_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      stop_folder="$stop_container/tmp/early-stop-$stopover_token"
+      if mkdir -p "$stop_folder" &&
+         printf '%s %s captured\n' "$pid" "$stopover_token" > "$stop_folder/.captured.tmp" &&
+         mv "$stop_folder/.captured.tmp" "$stop_folder/captured" &&
+         wait_for_marker "$category" "$pid" "actual confirmed early stopover started next study without changing prior history or independent sleep and audio" "$OUT/$family-$name.log" 85 &&
+         wait_for_marker "$category" "$pid" "actual shortened stop rail keeps unspent planned portion unfilled" "$OUT/$family-$name.log" 25; then
+        sleep 2
+        if ! bounded_host 45 xcrun simctl io "$device" screenshot "$early_target" ||
+           ! python3 Scripts/verify_simulator_shots.py "$early_target" --single; then failures=$((failures+1)); fi
+      else failures=$((failures+1)); fi
+    else failures=$((failures+1)); fi
+  fi
   if [[ "$category" == LocalMovieSmoke ]]; then
     local movie_container movie_folder cabin_target="$OUT/FocusHaven-$family-local-movie-train.png"
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
-       movie_container="$(xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+       movie_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
       movie_folder="$movie_container/tmp/local-movie-$local_movie_token"
       if mkdir -p "$movie_folder" &&
          printf '%s %s captured\n' "$pid" "$local_movie_token" > "$movie_folder/.captured.tmp" &&
          mv "$movie_folder/.captured.tmp" "$movie_folder/captured" &&
          wait_for_marker "$category" "$pid" "actual local movie cabin cycle kept focus sleep and audio unchanged" "$OUT/$family-$name.log" 85; then
-        if ! xcrun simctl io "$device" screenshot "$cabin_target" ||
+        if ! bounded_host 45 xcrun simctl io "$device" screenshot "$cabin_target" ||
            ! python3 Scripts/verify_simulator_shots.py "$cabin_target" --single; then failures=$((failures+1)); fi
       else failures=$((failures+1)); fi
     else failures=$((failures+1)); fi
@@ -367,7 +401,7 @@ batch_capture() {
     # Preserve the active real timeline image before the app invokes the same
     # cancel-only and stop handlers. Token/PID prevents stale acknowledgments.
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
-       night_container="$(xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+       night_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
       night_folder="$night_container/tmp/night-controls-$night_controls_token"
       if mkdir -p "$night_folder" &&
          printf '%s %s captured\n' "$pid" "$night_controls_token" > "$night_folder/.captured.tmp" &&
@@ -383,22 +417,22 @@ batch_capture() {
     if [[ "$name" == rain-portrait || "$name" == train-portrait ]]; then
       sleep 2
       local second="$OUT/FocusHaven-$family-$name-second.png"
-      if ! xcrun simctl io "$device" screenshot "$second" ||
+      if ! bounded_host 45 xcrun simctl io "$device" screenshot "$second" ||
          ! python3 Scripts/verify_simulator_shots.py "$second" --single; then
         failures=$((failures+1))
       elif [[ "$name" == train-portrait ]]; then
         local still_container still_folder still_first="$OUT/FocusHaven-$family-train-still.png"
         local still_second="$OUT/FocusHaven-$family-train-still-second.png"
-        if still_container="$(xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+        if still_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
           still_folder="$still_container/tmp/still-scene-$still_scene_token"
           if mkdir -p "$still_folder" &&
              printf '%s %s dynamic\n' "$pid" "$still_scene_token" > "$still_folder/.dynamic.tmp" &&
              mv "$still_folder/.dynamic.tmp" "$still_folder/dynamic" &&
              wait_for_marker "$category" "$pid" "train still actual native photo aperture mounted without weather timeline" "$OUT/$family-$name.log" 45 &&
-             xcrun simctl io "$device" screenshot "$still_first" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$still_first" &&
              python3 Scripts/verify_simulator_shots.py "$still_first" --single; then
             sleep 2
-            if xcrun simctl io "$device" screenshot "$still_second" &&
+            if bounded_host 45 xcrun simctl io "$device" screenshot "$still_second" &&
                python3 Scripts/verify_simulator_shots.py "$still_second" --single &&
                printf '%s %s still\n' "$pid" "$still_scene_token" > "$still_folder/.still.tmp" &&
                mv "$still_folder/.still.tmp" "$still_folder/still" &&
@@ -413,13 +447,16 @@ batch_capture() {
   if [[ -n "$category" ]]; then
     # Require a fresh successful post-capture query, without erasing earlier
     # real same-PID evidence from this launch. A host timeout is a failure.
-    if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 30; then
+    local refresh_budget=30
+    if [[ "$category" == RainOrientationSmoke ]]; then refresh_budget=45; fi
+    if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" "$refresh_budget"; then
       failures=$((failures+1))
     fi
     if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
     if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$expected"; then failures=$((failures+1)); fi
     if [[ "$category" == RainOrientationSmoke && "$name" == train-portrait ]]; then
-      for marker in "train still actual native photo aperture mounted without weather timeline" \
+      for marker in "train window three-way chooser mounted actual quiet black scene" \
+          "train still actual native photo aperture mounted without weather timeline" \
           "train still restored actual dynamic photo weather branch" \
           "train still and dynamic restoration preserved actual focus sleep audio source and other workspace preference"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
@@ -433,7 +470,8 @@ batch_capture() {
     if [[ "$category" == RainOrientationSmoke && ( "$name" == train-portrait || "$name" == train-landscape ) ]]; then
       local orientation="${name#train-}"
       for marker in "train ${orientation} aperture mounted with native window geometry" "train ${orientation} exterior receives actual aperture size" \
-          "train vertical rail mounted from actual focus journey" "train fixture real running multi-station route; independent audio and sleep unchanged"; do
+          "train vertical rail mounted from actual focus journey" "train concise actual station count and next planned stop summary mounted" \
+          "train fixture real running multi-station route; independent audio and sleep unchanged"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
       if [[ "$name" == train-landscape ]] &&
@@ -475,6 +513,7 @@ batch_capture() {
     fi
     if [[ "$category" == SleepTimelineSmoke ]]; then
       for marker in "night utility opened with real sleep while focus and scene unchanged" \
+          "relative start actual cutoff and active stale rejection preserved independent timers and audio" \
           "exact local sleep cutoff committed without rounding or replacing active timer" \
           "night controls cancel-only removed cutoff and retained both original playing sources" \
           "night controls immediate stop released both players without false completion" \
@@ -509,6 +548,14 @@ batch_capture() {
         fi
       done
       if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "actual stopover deadline label mounted"; then failures=$((failures+1)); fi
+      if [[ "$family" == iPhone ]]; then
+        for marker in "actual early stopover secondary action mounted" \
+            "actual early stopover native confirmation presented" \
+            "actual confirmed early stopover started next study without changing prior history or independent sleep and audio" \
+            "actual shortened stop rail keeps unspent planned portion unfilled"; do
+          if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+        done
+      fi
       # The portrait phone's actual stage must show the current stop and
       # following study station without depending on a hidden horizontal list.
       if [[ "$family" == iPhone ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "compact journey glance mounted for actual stop and next study station"); then
@@ -526,7 +573,7 @@ batch_capture() {
     if wait_for_marker "$category" "$pid" "night window restored this session without changing audio, deadline or manual quiet" "$OUT/night-window-restore.log" 45 &&
        wait_for_marker "$category" "$pid" "night window live scene branch mounted after restore" "$OUT/night-window-restore.log" 15; then
       sleep 2
-      xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-night-window-restored.png" || failures=$((failures+1))
+      bounded_host 45 xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-night-window-restored.png" || failures=$((failures+1))
     else failures=$((failures+1)); fi
   fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
@@ -830,7 +877,7 @@ while IFS=$'\t' read -r family device state model; do
       batch_capture train-landscape 8 RainOrientationSmoke "rain landscape video first frame ready" --preview-rain-landscape --preview-train-window \
         -workspace.mode focus -scene.v1 rain -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -appearance.economyRendering NO -focus.quietWindow NO -appearance.trainJourney YES -appearance.immersiveDial journey
       batch_capture train-portrait 8 RainOrientationSmoke "rain portrait native photo and weather branch mounted" --preview-rain-portrait --preview-train-window \
-        -workspace.mode focus -scene.v1 rain -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -appearance.economyRendering NO -focus.quietWindow NO -appearance.trainJourney YES -appearance.immersiveDial journey
+        -workspace.mode focus -scene.v1 rain -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -appearance.economyRendering NO -appearance.trainJourney YES -appearance.immersiveDial journey
       # The real imported fixture uses the already authorized silent bundled
       # landscape source locally, not a downloaded or substitute screenshot.
       batch_capture local-movie-fit 8 LocalMovieSmoke "actual local movie framing cycle kept focus sleep and audio unchanged" --preview-local-movie-fit \
