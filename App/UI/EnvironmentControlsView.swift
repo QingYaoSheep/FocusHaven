@@ -40,6 +40,12 @@ struct EnvironmentControlsView: View {
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("appearance.sleepSnowBedroom") private var snowBedroom=false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("appearance.economyRendering") private var economy=false
+    // These existing system events are observed only while the expanded
+    // controls are mounted. No separate renderer, media state or polling.
+    @State private var lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var thermalState=ProcessInfo.processInfo.thermalState
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
     private var localMoviePresentation:LocalMoviePresentation {LocalMoviePresentation(stored:localMoviePresentationKey)}
@@ -61,7 +67,7 @@ struct EnvironmentControlsView: View {
     }
     private var localPresentationText:String {
         if localMoviePresentation.wantsCabin && showsTrainChoice && !trainJourney {
-            return "列车窗景关闭，当前仍为全景。"+localMoviePresentation.explanation
+            return "列车窗景关闭，所选画幅按全景使用。"+localMoviePresentation.explanation
         }
         return localMoviePresentation.explanation
     }
@@ -74,6 +80,28 @@ struct EnvironmentControlsView: View {
     private var scene: AmbientScene { AmbientScene(rawValue:sceneKey) ?? .rain }
     private var bilibiliReference: BilibiliVideoReference? { BilibiliVideoReference(bilibiliURL) }
     private var showingBilibili: Bool { scene == .rain && useBilibili && bilibiliReference != nil }
+    private var localVideoSelected:Bool {useRainVideo && RainVideoStorage.url(for:rainVideoFilename) != nil}
+    private var rainSelectionTitle:String {
+        if showingBilibili {return "B 站视频 · 联网"}
+        if localVideoSelected {
+            return "本地视频 · "+localMoviePresentation.title(cabinAvailable:showsTrainChoice && trainJourney)
+        }
+        if !photoScenes {return "原生绘制 · 离线"}
+        if bundledVideo {return "自适应动态雨林 · 离线"}
+        return hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气"
+    }
+    private var rainRequestsNativeVideo:Bool {
+        // The adaptive selection may use the native portrait photo/weather
+        // rather than video at its actual window size. This is only a
+        // selected mode, not an assertion that a decoder is mounted.
+        !showingBilibili && (localVideoSelected || photoScenes && bundledVideo && !useBilibili)
+    }
+    private func selectionTitle(_ title:String,requestsNativeVideo:Bool)->String {
+        BackgroundRenderBudget.nativeVideoSelectionTitle(title,requestsNativeVideo:requestsNativeVideo,
+            active:!immersive && scenePhase == .active && (showsTrainChoice || sound.sleepCompletedAt==nil),
+            reduceMotion:reduceMotion,economy:economy,lowPower:lowPower,
+            thermalPressure:thermalState == .serious || thermalState == .critical)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 11 : 14) {
@@ -138,7 +166,7 @@ struct EnvironmentControlsView: View {
                     .font(.caption2).foregroundStyle(.secondary)
             } else if scene == .rain {
                 HStack {
-                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · "+localMoviePresentation.title(cabinAvailable:showsTrainChoice && trainJourney) : (photoScenes ? (bundledVideo ? "自适应动态雨林 · 离线" : (hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气")) : "原生绘制 · 离线")), systemImage: "viewfinder")
+                    Label(selectionTitle(rainSelectionTitle,requestsNativeVideo:rainRequestsNativeVideo),systemImage:"viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     if importingVideo { ProgressView().scaleEffect(0.8) }
@@ -183,7 +211,7 @@ struct EnvironmentControlsView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 } else if !useRainVideo {
                     if photoScenes && bundledVideo {
-                        Text("横屏实拍雨林，竖屏高清摄影与实时雨雾；视频静音，极端比例保留画面。").font(.caption2).foregroundStyle(.secondary)
+                        Text("所选模式支持横屏实拍雨林、竖屏高清摄影与实时雨雾；视频受系统动态和节能限制，保持静音及原画比例。").font(.caption2).foregroundStyle(.secondary)
                     } else {
                         Picker("雨量", selection: $rainIntensity) {
                         Text("细雨").tag(0); Text("稳雨").tag(1); Text("大雨").tag(2)
@@ -198,11 +226,12 @@ struct EnvironmentControlsView: View {
                     }
                 }
             } else if !showsTrainChoice && scene == .snow && snowBedroom {
-                Label("窗外原雪夜实拍 · 离线",systemImage:"viewfinder")
+                Label(selectionTitle("窗外原雪夜实拍 · 离线",requestsNativeVideo:true),systemImage:"viewfinder")
                     .font(.caption).foregroundStyle(scene.accent)
             } else if photoScenes {
                 HStack {
-                    Label(liveSceneVideos ? (HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) ? "原生 4K 实拍 · 离线":"真实动态实拍 · 离线") : "摄影底图 · 实时光影",systemImage:"viewfinder")
+                    Label(selectionTitle(liveSceneVideos ? (HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) ? "原生 4K 实拍 · 离线":"真实动态实拍 · 离线") : "摄影底图 · 实时光影",
+                                         requestsNativeVideo:liveSceneVideos),systemImage:"viewfinder")
                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     Button(liveSceneVideos ? "切换实时光影" : "切换实拍",systemImage:"arrow.triangle.2.circlepath") {
@@ -228,5 +257,11 @@ struct EnvironmentControlsView: View {
                 SleepTimerControl(sound:sound,scene:scene)
             }
         }.padding(compact ? 15 : 19).modifier(Panel())
+        .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onReceive(NotificationCenter.default.publisher(for:ProcessInfo.thermalStateDidChangeNotification)) { _ in
+            thermalState=ProcessInfo.processInfo.thermalState
+        }
     }
 }

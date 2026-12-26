@@ -170,16 +170,20 @@ private struct SleepTimelineReadout:View {
     @State private var timelineSmokeID=UUID()
     #endif
 
-    private var heading:String {
-        switch projection.context {
-        case .preview:return "夜旅安排 · 设置预览"
-        case .nextPreview:return "上次已结束 · 下次设置预览"
-        case .active:return "本次夜旅 · 实际时间"
-        }
-    }
     var body:some View {
         VStack(alignment:.leading,spacing:5) {
-            Text(heading).font(.caption.weight(.semibold)).foregroundStyle(accent)
+            Text(projection.heading).font(.caption.weight(.semibold)).foregroundStyle(accent)
+                .accessibilityHint(Text(projection.scheduleExplanation))
+                #if DEBUG
+                .onChange(of:projection.heading,initial:true) {_,title in
+                    if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline"),
+                       projection.context == .active,projection.deadline != nil,
+                       title=="本次夜旅 · 当前安排" {
+                        Logger(subsystem:"com.focushaven.study",category:"SleepTimelineSmoke")
+                            .notice("actual timeline Text presents current arrangement not recorded history")
+                    }
+                }
+                #endif
             GeometryReader {geometry in
                 let inset=min(5,geometry.size.width/2)
                 let span=max(0,geometry.size.width-2*inset)
@@ -196,13 +200,23 @@ private struct SleepTimelineReadout:View {
                 let layout=dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:2)):
                     AnyLayout(HStackLayout(alignment:.firstTextBaseline,spacing:6))
                 layout {
-                    Text(point.title).font(.caption.weight(.medium))
+                    Text(projection.boundaryTitle(point)).font(.caption.weight(.medium))
+                        #if DEBUG
+                        .onChange(of:projection.boundaryTitle(point),initial:true) {_,title in
+                            if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline"),
+                               projection.context == .active,point.events.contains(.stop),
+                               let deadline=projection.deadline,point.date==deadline,title=="停声截止" {
+                                Logger(subsystem:"com.focushaven.study",category:"SleepTimelineSmoke")
+                                    .notice("actual timeline cutoff row labels the same absolute deadline not a completed event")
+                            }
+                        }
+                        #endif
                     if !dynamicType.isAccessibilitySize {Spacer(minLength:2)}
                     Text(timeLabel(point)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }.accessibilityElement(children:.combine)
             }
             if projection.restored {
-                Text("已为本次恢复背景，自动静听不再发生。")
+                Text("已为本次恢复背景，本次不再自动静听。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if projection.manualQuiet {

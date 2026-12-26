@@ -346,11 +346,23 @@ struct WorkspacePreviewFlags {
                     store.setMode(.countdown)
                     store.configure(focus:25,rest:5,countdown:25)
                     store.toggleTimer()
+                    guard sound.prepareMixerPreview(scene:scene) else {
+                        log.error("local movie fixture distinct sound sources unavailable");return
+                    }
+                    sound.volume=0.36;sound.blendFraction=0.35
                     sound.startSleepTimer(minutes:30,scene:scene)
                     let focusBefore=store.session,sleepBefore=sound.sleepTimer
                     let requestedBefore=sound.hasPlaybackRequest,playingBefore=sound.isPlaying
-                    guard focusBefore.isRunning,sleepBefore.isActive,requestedBefore,playingBefore else {
-                        log.error("local movie fixture independent timers or sound not active");return
+                    var mountedAudio=sound.previewSleepControlAudio()
+                    for _ in 0..<20 {
+                        guard mountedAudio==nil else {break}
+                        do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+                        mountedAudio=sound.previewSleepControlAudio()
+                    }
+                    guard focusBefore.isRunning,sleepBefore.isActive,requestedBefore,playingBefore,
+                          store.session==focusBefore,sound.sleepTimer==sleepBefore,
+                          let audioBefore=mountedAudio else {
+                        log.error("local movie fixture independent timers or actual two sound players not active");return
                     }
                     let files=try RainVideoStorage.fileStore()
                     let beforeNames=Set(try FileManager.default.contentsOfDirectory(atPath:files.directory.path))
@@ -360,7 +372,8 @@ struct WorkspacePreviewFlags {
                     let coordinator=RainVideoFileCoordinator.shared
                     var rejectedCommit=false
                     do {
-                        _=try await coordinator.replace(from:invalid,expected:previousFixture,removeConfirmed:true) { _ in
+                        _=try await coordinator.replace(from:invalid,expected:previousFixture,removeConfirmed:true,
+                                                        authorized:{_ in true}) { _ in
                             rejectedCommit=true
                         }
                         log.error("invalid copied movie unexpectedly accepted");return
@@ -374,7 +387,8 @@ struct WorkspacePreviewFlags {
                         log.error("failed actual local movie replacement changed selection files or independent state");return
                     }
                     do {
-                        _=try await coordinator.replace(from:source,expected:"",removeConfirmed:true) { _ in
+                        _=try await coordinator.replace(from:source,expected:"",removeConfirmed:true,
+                                                        authorized:{_ in true}) { _ in
                             rejectedCommit=true
                         }
                         log.error("stale local movie fixture expected pointer unexpectedly accepted");return
@@ -383,8 +397,70 @@ struct WorkspacePreviewFlags {
                           RainVideoStorage.url(for:previousFixture) != nil else {
                         log.error("stale confirmed local movie operation changed active copy");return
                     }
+                    // A genuinely verified new App copy reaches the final
+                    // authorized callback. Revoke that selection after an
+                    // actual shared framing change, then restore the old
+                    // preference. The earlier intent still cannot commit.
+                    let originalSelection=LocalMovieSelectionSnapshot.capture()
+                    guard originalSelection.filename==previousFixture else {
+                        log.error("local movie fixture shared selection not current");return
+                    }
+                    var stale=LocalMovieImportIntent(snapshot:originalSelection,replacing:true)
+                    let staleID=stale.id
+                    guard stale.confirm(id:staleID,current:originalSelection,eligible:true),
+                          stale.beginCopy(id:staleID,current:originalSelection,eligible:true) else {return}
+                    coordinator.claimImportIntent(staleID)
+                    var revokedCandidate:String?
+                    var actualRevocation=false
+                    do {
+                        _=try await coordinator.replace(from:source,expected:previousFixture,removeConfirmed:stale.removeConfirmed,
+                            authorized:{candidate in
+                                if let candidate {
+                                    guard RainVideoStorage.url(for:candidate) != nil,
+                                          candidate != previousFixture else {return false}
+                                    revokedCandidate=candidate
+                                    localMoviePresentationKey=originalSelection.framing==LocalMoviePresentation.fill.rawValue ?
+                                        LocalMoviePresentation.complete.rawValue:LocalMoviePresentation.fill.rawValue
+                                    let changed=LocalMovieSelectionSnapshot.capture()
+                                    guard !stale.reconcile(activeID:coordinator.currentImportIntentID,current:changed,eligible:true) else {
+                                        localMoviePresentationKey=originalSelection.framing
+                                        return false
+                                    }
+                                    coordinator.releaseImportIntent(staleID)
+                                    localMoviePresentationKey=originalSelection.framing
+                                    let restored=LocalMovieSelectionSnapshot.capture()
+                                    actualRevocation=restored==originalSelection &&
+                                        !stale.permits(id:staleID,phase:.copy,current:restored,eligible:true) &&
+                                        coordinator.currentImportIntentID != staleID
+                                }
+                                return coordinator.currentImportIntentID==staleID &&
+                                    stale.permits(id:staleID,phase:.copy,current:.capture(),eligible:true)
+                            }) { _ in rejectedCommit=true }
+                        log.error("revoked verified local movie unexpectedly selected");return
+                    } catch is CancellationError {} catch {
+                        log.error("local movie candidate failed before actual revocation");return
+                    }
+                    let afterRevocation=Set(try FileManager.default.contentsOfDirectory(atPath:files.directory.path))
+                    guard !rejectedCommit,actualRevocation,let revokedCandidate,
+                          RainVideoStorage.url(for:revokedCandidate)==nil,beforeNames==afterRevocation,
+                          RainVideoStorage.url(for:previousFixture) != nil,FileManager.default.fileExists(atPath:source.path),
+                          LocalMovieSelectionSnapshot.capture()==originalSelection,store.session==focusBefore,
+                          sound.sleepTimer==sleepBefore,sound.previewSleepControlAudio()==audioBefore else {
+                        log.error("revoked verified copy changed prior files selection or actual independent state");return
+                    }
+                    log.notice("actual verified local candidate revoked after shared choice changed then restored; only uncommitted copy removed")
+                    log.notice("revoked local import kept exact shared selection focus sleep and both original sound players")
+
+                    var accepted=LocalMovieImportIntent(snapshot:originalSelection,replacing:true)
+                    let acceptedID=accepted.id
+                    guard accepted.confirm(id:acceptedID,current:originalSelection,eligible:true),
+                          accepted.beginCopy(id:acceptedID,current:originalSelection,eligible:true) else {return}
+                    coordinator.claimImportIntent(acceptedID)
                     let probe=LocalMovieGeometrySmoke.shared
-                    let warning=try await coordinator.replace(from:source,expected:previousFixture,removeConfirmed:true) { name in
+                    let warning=try await coordinator.replace(from:source,expected:previousFixture,removeConfirmed:accepted.removeConfirmed,
+                        authorized:{_ in coordinator.currentImportIntentID==acceptedID &&
+                            accepted.permits(id:acceptedID,phase:.copy,current:.capture(),eligible:true)}) { name in
+                        coordinator.releaseImportIntent(acceptedID)
                         probe.begin(filename:name)
                         rainVideoFilename=name
                         localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
@@ -397,7 +473,8 @@ struct WorkspacePreviewFlags {
                           RainVideoStorage.url(for:previousFixture) == nil,
                           FileManager.default.fileExists(atPath:source.path),
                           store.session == focusBefore,sound.sleepTimer == sleepBefore,
-                          sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore else {
+                          sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore,
+                          sound.previewSleepControlAudio()==audioBefore else {
                         log.error("actual local movie commit or explicit old fixture removal failed");return
                     }
                     log.notice("actual local movie transaction kept old copy on failure and stale intent then committed verified replacement")
@@ -409,7 +486,8 @@ struct WorkspacePreviewFlags {
                     guard store.session == focusBefore,sound.sleepTimer == sleepBefore,
                           sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore,
                           rainVideoFilename == filename,useRainVideo,!useBilibili,
-                          localMoviePresentationKey == LocalMoviePresentation.complete.rawValue else {
+                          localMoviePresentationKey == LocalMoviePresentation.complete.rawValue,
+                          sound.previewSleepControlAudio()==audioBefore else {
                         log.error("local frame change mutated independent state");return
                     }
                     log.notice("actual local movie framing cycle kept focus sleep and audio unchanged")
@@ -425,7 +503,8 @@ struct WorkspacePreviewFlags {
                     if store.session == focusBefore,sound.sleepTimer == sleepBefore,
                        sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore,
                        rainVideoFilename == filename,useRainVideo,!useBilibili,
-                       localMoviePresentationKey == LocalMoviePresentation.cabinComplete.rawValue {
+                       localMoviePresentationKey == LocalMoviePresentation.cabinComplete.rawValue,
+                       sound.previewSleepControlAudio()==audioBefore {
                         log.notice("actual local movie cabin cycle kept focus sleep and audio unchanged")
                     } else {log.error("local cabin frame change mutated independent state")}
                 } catch {log.error("local movie fixture import failed")}

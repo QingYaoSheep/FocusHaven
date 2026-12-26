@@ -33,13 +33,8 @@ private enum PendingTimerConfiguration {
     case mode(TimerMode), duration(Int)
 }
 
-private struct LocalMovieImportIntent {
-    let expected: String
-    let removeConfirmed: Bool
-}
-
 private enum PendingLocalMovieAction {
-    case replace(String), remove(String)
+    case replace(UUID), remove(String)
     var title: String {
         switch self {
         case .replace: "替换应用内的视频副本？"
@@ -97,6 +92,10 @@ struct Dashboard: View {
     @State private var showVideoImporter = false
     @State private var movieFiles = RainVideoFileCoordinator.shared
     @State private var localMovieImportIntent: LocalMovieImportIntent?
+    // Hold the presenting token until the real system callback. An invalidated
+    // picker may still finish, but a new request cannot inherit its callback.
+    @State private var localMoviePickerID:UUID?
+    @State private var localMovieImportTask:Task<Void,Never>?
     @State private var pendingLocalMovieAction: PendingLocalMovieAction?
     private var importingVideo: Bool { movieFiles.isBusy }
     @State private var videoImportError: String?
@@ -210,6 +209,13 @@ struct Dashboard: View {
             // but UIKit must prove that its presenter has no cover.
             if hasPendingCoverNavigation,!immersive {observeWorkspaceCoverDeparture()}
         }
+        .onDisappear {
+            // A disappearing owner must not finish a prepared import in a
+            // discarded window. A currently presenting native Files picker
+            // can itself cover the Dashboard; its reserved callback and real
+            // scene background/state checks handle that separately.
+            if localMoviePickerID==nil {cancelLocalMovieImport()}
+        }
         .onChange(of: workspaceKey) { _, _ in
             utility=nil
             if workspace != .focus {continuationRequest=nil}
@@ -221,9 +227,18 @@ struct Dashboard: View {
         // never revive it merely because the final snapshot looks identical.
         .onChange(of:bilibiliSelectionSnapshot) {_,value in
             if showBilibiliPicker,bilibiliPickerIntent?.snapshot != value {bilibiliPickerIntent?.invalidate()}
+            reconcileLocalMovieImport()
         }
+        .onChange(of:localMoviePresentationKey) {_,_ in reconcileLocalMovieImport()}
         .onChange(of:dynamicRainPicker) {_,visible in
             if showBilibiliPicker,!visible {bilibiliPickerIntent?.invalidate()}
+        }
+        .onChange(of:dynamicRainPicker) {_,_ in reconcileLocalMovieImport()}
+        .onChange(of:movieFiles.currentImportIntentID) {_,_ in reconcileLocalMovieImport()}
+        .onReceive(NotificationCenter.default.publisher(for:UserDefaults.didChangeNotification)) { _ in
+            // Read shared defaults, not the rendering closure's old values.
+            // Unrelated timer or audio preference changes are not a conflict.
+            reconcileLocalMovieImport()
         }
         .onChange(of:immersive) {_,covered in if covered {continuationRequest=nil}}
         .onChange(of: shortcutBridge.pending?.id) { _, _ in consumeShortcut() }
@@ -231,6 +246,9 @@ struct Dashboard: View {
             lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background || UIApplication.shared.applicationState == .background {
+                cancelLocalMovieImport()
+            }
             if phase == .active {
                 store.tick(); sound.refresh(); store.refreshLiveActivity()
                 Task { await store.refreshNotificationSettings() }
@@ -244,36 +262,9 @@ struct Dashboard: View {
                 }
             }
         }
-        .fileImporter(isPresented: $showVideoImporter, allowedContentTypes: [.movie]) { result in
-            let intent = localMovieImportIntent
-            localMovieImportIntent = nil
-            switch result {
-            case .success(let url):
-                guard let intent else { return }
-                Task { @MainActor in
-                    do {
-                        videoImportError = try await movieFiles.replace(from: url, expected: intent.expected,
-                                                                      removeConfirmed: intent.removeConfirmed) { filename in
-                            // Commit the original AppStorage pointer before
-                            // any explicitly authorized old-copy deletion.
-                            rainVideoFilename = filename
-                            localMoviePresentationKey = LocalMoviePresentation.complete.rawValue
-                            useBilibili = false
-                            useRainVideo = true
-                        }
-                    } catch is CancellationError {
-                        // The new candidate is released; keep the current selection.
-                    } catch {
-                        videoImportError = error.localizedDescription
-                    }
-                }
-            case .failure(let error):
-                let nsError = error as NSError
-                if nsError.domain != NSCocoaErrorDomain || nsError.code != NSUserCancelledError {
-                    videoImportError = error.localizedDescription
-                }
-            }
-        }
+        .fileImporter(isPresented:$showVideoImporter,allowedContentTypes:[.movie],allowsMultipleSelection:false,
+                      onCompletion:{result in completeLocalMoviePicker(result,pickerID:localMoviePickerID)},
+                      onCancellation:{completeLocalMovieCancellation(pickerID:localMoviePickerID)})
         .confirmationDialog(pendingLocalMovieAction?.title ?? "视频副本", isPresented:
             Binding(get: { pendingLocalMovieAction != nil }, set: { if !$0 { pendingLocalMovieAction = nil } }),
             titleVisibility: .visible, presenting: pendingLocalMovieAction) { action in
@@ -281,7 +272,10 @@ struct Dashboard: View {
                 pendingLocalMovieAction = nil
                 confirmLocalMovieAction(action)
             }
-            Button("取消", role: .cancel) { pendingLocalMovieAction = nil }
+            Button("取消", role: .cancel) {
+                if case .replace(let id)=action {cancelLocalMovieImport(expectedID:id)}
+                pendingLocalMovieAction = nil
+            }
         } message: { action in Text(action.message) }
         .alert("视频背景", isPresented: Binding(get: { videoImportError != nil }, set: { if !$0 { videoImportError = nil } })) {
             Button("好", role: .cancel) { videoImportError = nil }
@@ -924,6 +918,10 @@ struct Dashboard: View {
     private var dynamicRainPicker:Bool {scene == .rain && !quietWindow && !stillScene && !immersive}
     private func requestBilibiliPicker() {
         guard !showBilibiliPicker,dynamicRainPicker,scenePhase == .active else {return}
+        // Explicitly opening a different media editor supersedes an earlier
+        // local picker that might be waiting in another window.
+        cancelLocalMovieImport()
+        movieFiles.revokeImportIntent()
         bilibiliPickerIntent=BilibiliPickerIntent(snapshot:bilibiliSelectionSnapshot)
         showBilibiliPicker=true
     }
@@ -941,31 +939,136 @@ struct Dashboard: View {
         return true
     }
 
-    private func requestLocalMovieImport() {
-        guard !importingVideo, !showVideoImporter else { return }
-        let expected = rainVideoFilename
-        if RainVideoStorage.url(for: expected) != nil {
-            pendingLocalMovieAction = .replace(expected)
-        } else {
-            openLocalMovieImporter(expected: expected, removeConfirmed: false)
+    private var localMovieOwnerEligible:Bool {
+        // The system file sheet can temporarily make this window inactive.
+        // Only a true background transition or a changed visual owner revokes.
+        dynamicRainPicker && scenePhase != .background &&
+            UIApplication.shared.applicationState != .background
+    }
+
+    private func permitsLocalMovie(_ id:UUID,phase:LocalMovieImportIntent.Phase)->Bool {
+        guard movieFiles.currentImportIntentID==id,let intent=localMovieImportIntent else {return false}
+        return intent.permits(id:id,phase:phase,current:.capture(),eligible:localMovieOwnerEligible)
+    }
+
+    private func reconcileLocalMovieImport() {
+        guard var intent=localMovieImportIntent else {return}
+        if !intent.reconcile(activeID:movieFiles.currentImportIntentID,current:.capture(),eligible:localMovieOwnerEligible) {
+            localMovieImportIntent=intent
+            cancelLocalMovieImport(expectedID:intent.id)
         }
     }
+
+    private func cancelLocalMovieImport(expectedID:UUID?=nil) {
+        guard let intent=localMovieImportIntent,expectedID==nil || expectedID==intent.id else {return}
+        localMovieImportIntent=nil
+        movieFiles.releaseImportIntent(intent.id)
+        if case .replace(let id)? = pendingLocalMovieAction,id==intent.id {pendingLocalMovieAction=nil}
+        // Don't programmatically dismiss Files and guess its completion order.
+        // Its token remains reserved until actual completion/cancellation, even
+        // when the underlying intention was already revoked.
+        // The existing file transaction removes only its uncommitted copy.
+        // Keep the task handle until that same operation has actually unwound.
+        localMovieImportTask?.cancel()
+    }
+
+    private func requestLocalMovieImport() {
+        guard !importingVideo,!showVideoImporter,localMoviePickerID==nil,localMovieImportTask==nil,
+              pendingLocalMovieAction==nil,dynamicRainPicker,scenePhase == .active else {return}
+        let snapshot=LocalMovieSelectionSnapshot.capture()
+        guard snapshot.filename==rainVideoFilename,!snapshot.selectedSpaceQuietOrStill else {return}
+        cancelLocalMovieImport()
+        let replacing=RainVideoStorage.url(for:snapshot.filename) != nil
+        let intent=LocalMovieImportIntent(snapshot:snapshot,replacing:replacing)
+        localMovieImportIntent=intent
+        movieFiles.claimImportIntent(intent.id)
+        if replacing {pendingLocalMovieAction = .replace(intent.id)}
+        else {presentLocalMoviePicker(id:intent.id)}
+    }
+
     private func requestLocalMovieRemoval() {
-        guard !importingVideo, RainVideoStorage.url(for: rainVideoFilename) != nil else { return }
+        guard !importingVideo,RainVideoStorage.url(for:rainVideoFilename) != nil else {return}
+        cancelLocalMovieImport()
+        movieFiles.revokeImportIntent()
         pendingLocalMovieAction = .remove(rainVideoFilename)
     }
-    private func openLocalMovieImporter(expected: String, removeConfirmed: Bool) {
-        guard !importingVideo, RainVideoFileCoordinator.currentFilename == expected else {
-            videoImportError = LocalMovieFileTransaction.Failure.changedSelection.localizedDescription
-            return
-        }
-        localMovieImportIntent = LocalMovieImportIntent(expected: expected, removeConfirmed: removeConfirmed)
-        showVideoImporter = true
+
+    private func presentLocalMoviePicker(id:UUID) {
+        guard localMoviePickerID==nil,permitsLocalMovie(id,phase:.picker) else {return}
+        localMoviePickerID=id
+        showVideoImporter=true
     }
+
+    private func completeLocalMovieCancellation(pickerID:UUID?) {
+        guard let id=pickerID,localMoviePickerID==id else {return}
+        localMoviePickerID=nil
+        cancelLocalMovieImport(expectedID:id)
+    }
+
+    private func completeLocalMoviePicker(_ result:Result<[URL],Error>,pickerID:UUID?) {
+        guard let id=pickerID,localMoviePickerID==id else {return}
+        localMoviePickerID=nil
+        guard var intent=localMovieImportIntent,
+              permitsLocalMovie(id,phase:.picker) else {
+            cancelLocalMovieImport(expectedID:id);return
+        }
+        switch result {
+        case .success(let urls):
+            guard urls.count==1,let url=urls.first,
+                  intent.beginCopy(id:intent.id,current:.capture(),eligible:localMovieOwnerEligible) else {
+                cancelLocalMovieImport(expectedID:intent.id);return
+            }
+            localMovieImportIntent=intent
+            let expected=intent.expected,removeConfirmed=intent.removeConfirmed
+            let originWorkspace=intent.snapshot.workspace
+            localMovieImportTask=Task { @MainActor in
+                defer {
+                    if localMovieImportIntent?.id==id {localMovieImportIntent=nil}
+                    movieFiles.releaseImportIntent(id)
+                    localMovieImportTask=nil
+                }
+                do {
+                    let warning=try await movieFiles.replace(from:url,expected:expected,removeConfirmed:removeConfirmed,
+                        authorized:{_ in !Task.isCancelled && permitsLocalMovie(id,phase:.copy)}) { filename in
+                        // Commit the original AppStorage pointer before any
+                        // explicitly authorized old-copy deletion.
+                        // This guarded synchronous commit consumes the scope
+                        // before its own defaults notifications are delivered.
+                        localMovieImportIntent=nil
+                        movieFiles.releaseImportIntent(id)
+                        rainVideoFilename=filename
+                        localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+                        useBilibili=false
+                        useRainVideo=true
+                    }
+                    // Do not disturb a different workspace with a late alert.
+                    if localMovieOwnerEligible,LocalMovieSelectionSnapshot.capture().workspace==originWorkspace {
+                        videoImportError=warning
+                    }
+                } catch is CancellationError {
+                    // Owner or selection changed: no alert in the new space.
+                } catch {
+                    if permitsLocalMovie(id,phase:.copy) {videoImportError=error.localizedDescription}
+                }
+            }
+        case .failure(let error):
+            let nsError=error as NSError
+            if nsError.domain != NSCocoaErrorDomain || nsError.code != NSUserCancelledError {
+                videoImportError=error.localizedDescription
+            }
+            cancelLocalMovieImport(expectedID:intent.id)
+        }
+    }
+
     private func confirmLocalMovieAction(_ action: PendingLocalMovieAction) {
         switch action {
-        case .replace(let expected):
-            openLocalMovieImporter(expected: expected, removeConfirmed: true)
+        case .replace(let id):
+            guard var intent=localMovieImportIntent,permitsLocalMovie(id,phase:.confirmation),
+                  intent.confirm(id:id,current:.capture(),eligible:localMovieOwnerEligible) else {
+                cancelLocalMovieImport(expectedID:id);return
+            }
+            localMovieImportIntent=intent
+            presentLocalMoviePicker(id:id)
         case .remove(let expected):
             do {
                 try movieFiles.remove(expected: expected) {

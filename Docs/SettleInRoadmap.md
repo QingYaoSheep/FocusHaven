@@ -1,0 +1,15 @@
+# 坐稳再出发（v1.00–v1.04）
+设计、规划、实现及测试：GPT-6.2 Astra；集成、构建、交付：Dot。此路线只加强专注、真实列车窗景和安心助眠，不做功能墙或新的媒体资源。
+
+## 真实基线
+v0.99.0（build63，main ab8b633b85667f120e6785a495f70388c3922678，tree a933abb98df61df37fcff7afd54113186d372550，run 52010791397）实际提交19个远端逐字相符文件，9个Swift语法及shell、66固定截图验证器和4宿主命令用例实际本地通过。原48 App Swift源、2 Widget源引用、45资源及四配置0.99.0/63，项目母版真实生成相符。首 Release job160812424651 从 queued 直接 terminal cancelled（steps null），模拟器 job160818001075 skipped；唯一一次免费失败阶段重试 Release job160818901491 同样从 queued 直接 terminal cancelled（steps null），模拟器 job160824366243 skipped。两次均未实际进入 Xcode、无该版 IPA、Debug模拟器或新原图，不是已证实的编译或功能失败。停止第三次重试，下一正常合批保留全部v0.95–v0.99源码及原iPhone58/iPad10真实原图合同。最后真实交付仍为 v0.94，最近完整双设备仍为 v0.73.2；v0.94两次双设备也均在队列取消，无新版实际原生截图。源码/候选原生QA及Core用例不等于实际Xcode/模拟器、物理听感或签名设备验证。
+v0.94 已有真实 Xcode27.1 Release/Core与65+4成功、已交付未签名IPA 124502746字节（资源122239713字节），两次双端模拟器均在队列取消，未产新原图；不能用旧v0.84官方iPhone/iPad原图冒充新雪窗/光色/纯净控制通过。v1.00–v1.02 基于实际 v0.99 最新6份v1.00相关源逐字重基及后续两独立cut。v1.04.0（build64）为下一合批候选，基于正式v0.99保留因两次队列取消尚未真正编译/交付的全部v0.95–v0.99源码及测试合同，叠加v1.00–v1.02 三个有真实源依据的独立实质改进。v1.03 卧室横屏待真正前版新原图而谨慎延期，v1.04 质量收口。原48 App Swift源、2 Widget源引用、45资源，四配置1.04.0/64，66固定截图验证器+4宿主命令用例，iPhone58/iPad10真实必需原图合同，保全部旧 gate 并追加原本地影片及夜旅同PID真实marker。候选实际本批Xcode/IPA/双设备尚未开始；系统Files provider实机取消、实际低耗状态/VoiceOver、实际听感/设备能耗仍需独立复核。1.04仅开发编号，不表示已签名上架。
+
+## 本批真实源码依据
+- v1.00：Dashboard 原 LocalMovieImportIntent 仅旧 filename 和旧copy删除确认；RainVideoFileCoordinator.replace 原只核 process lease 与当前 filename，迟到的 async 成功仍可能覆盖后来选背景或画幅并删除原先确认的旧 app copy。新增短命 scope（覆盖真实共享18项）、单一原生Files回调token、实际当前owner/revoke/新编辑与真实后台保护；prep与最终commit前核授权，原验证后同步选择和已明确授权旧副本退休。取消/失败/撤销仅清本次未提交候选，用户文件永不改删。原生Files短暂inactive仍允许，不假设系统UI一定真实测过；真实文件事务既有fixture加入使用原合法静音片准备、实际选择改变后恢复仍拒绝、候选清除/旧copy和双实际timer/声音身份不变，再保原fit/fill/cabin同一真实layer/player及原图gate。
+- v1.01：SceneBackdrop原生AV是否使用受 BackgroundRenderBudget.videoAllowed 一致控制，摄影/天气另有政策。EnvironmentControlsView 原标签从配置推导，今为所选而非实际ready；在现预算明确禁止原生video时同一行提示，不冒称摄影已加载、官方Web玩家状态不变。32个原预算组合×三个选择，原系统通知镜像无新持久设置、轮询或renderer。
+- v1.02：SleepTimelineProjection 根据当前dim/quiet/fade设置投影边界，已过去时间也可能随着设置变动，不能称实际发生历史。标题、本次定时开始与真实绝对停声截止、VoiceOver说明更准确。无历史或额外时钟；Core原截止精确不变，真实原night-timeline同PID两个Text加严挂载，不增加截图或launch。
+- v1.03 尚未实现新代码：现正式 SleepBedroomBackdrop 真正一个稳定 SceneBackdrop、实际 1.62:1 窗口内单视频或照片；Canvas仅实际窗洞开启，quiet完整卸载。以956×440pt输入原政策计算约542×334pt真实数学预期，不是实际原生截图。现 SleepImmersiveView 已有短横时左读数/右有界scroll控制及MusicBar。无真实新卧室portrait，未证实遮挡/双媒体缺陷，不再盲调窗框、视频或装饰。真实纵图成功之后，再同实际PID检测原生UIKit横屏、安全时钟/dock/music、真AV geometry/identity及两原声音和计时；最多一张必要真横图再决定。绝不伪称真实飘雪，原素材是授权雪枝夜景。
+
+## 启发与持续质量
+Apple [design principles](https://developer.apple.com/design/human-interface-guidelines/design-principles)、[loading](https://developer.apple.com/design/human-interface-guidelines/loading)、[feedback](https://developer.apple.com/design/human-interface-guidelines/feedback) 借原则（可逆选择、清楚反馈、不打断学习/睡眠）。[SwiftUI fileImporter](https://developer.apple.com/documentation/swiftui/view/fileimporter%28ispresented%3Aallowedcontenttypes%3Aallowsmultipleselection%3Aoncompletion%3Aoncancellation%3A%29) 原生取消及security-scoped URL生命周期参考。无复制其他应用、无新联网授权/媒体或后台权力。实际签名设备Files provider取消、当前播放器、听感、VoiceOver与资源耗用仍需要人机物理验证。本轮以3个有价值cut收口，下一轮据真实结果及用户核心反馈继续原创，不以版本号停更。

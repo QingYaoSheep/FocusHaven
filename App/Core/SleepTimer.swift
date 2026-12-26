@@ -529,6 +529,34 @@ struct SleepTimelineProjection:Equatable {
     let restored:Bool
     let dimMayBeHidden:Bool
 
+    /// This is a schedule assembled from current choices, not an event log.
+    /// Even dates now in the past cannot prove the app rendered a dim or quiet
+    /// transition then, particularly if the system suspended the process.
+    var heading:String {
+        switch context {
+        case .preview:return "夜旅安排 · 设置预览"
+        case .nextPreview:return "上次已结束 · 下次设置预览"
+        case .active:return "本次夜旅 · 当前安排"
+        }
+    }
+    var scheduleExplanation:String {
+        context == .active ?
+            "中间时点按当前设置推算，不是已发生的记录；停声截止来自本次定时。" :
+            "按当前选择预览相对时长，尚未开始新的定时。"
+    }
+    func boundaryTitle(_ point:Boundary)->String {
+        guard context == .active else {return point.title}
+        // The schedule start is not necessarily the moment audio began.
+        // The absolute deadline is a cutoff, not evidence sound already stopped.
+        return point.events.map {event in
+            switch event {
+            case .start:return "定时开始"
+            case .stop:return "停声截止"
+            default:return event.title
+            }
+        }.joined(separator:" · ")
+    }
+
     init(timer:SleepTimerState,completedAt:Date?,draftMinutes:Int,autoDim:Bool,dimLead:Int,
          quietLead:Int,fadeSeconds:Int,manualQuiet:Bool,restored:Bool,
          baseDim:Double=0.24,finalDim:Double=0.78) {

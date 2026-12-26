@@ -737,7 +737,9 @@ batch_capture() {
       done
     fi
     if [[ "$category" == LocalMovieSmoke ]]; then
-      for marker in "actual local movie transaction kept old copy on failure and stale intent then committed verified replacement" \
+      for marker in "actual verified local candidate revoked after shared choice changed then restored; only uncommitted copy removed" \
+          "revoked local import kept exact shared selection focus sleep and both original sound players" \
+          "actual local movie transaction kept old copy on failure and stale intent then committed verified replacement" \
           "imported movie actual portrait layer displays complete original landscape frame" \
           "imported movie explicit fill covers actual viewport on the same player and layer" \
           "imported movie complete frame restored on the same actual player and layer" \
@@ -767,7 +769,9 @@ batch_capture() {
       failures=$((failures+1))
     fi
     if [[ "$category" == SleepTimelineSmoke ]]; then
-      for marker in "night utility opened with real sleep while focus and scene unchanged" \
+      for marker in "actual timeline Text presents current arrangement not recorded history" \
+          "actual timeline cutoff row labels the same absolute deadline not a completed event" \
+          "night utility opened with real sleep while focus and scene unchanged" \
           "relative start actual cutoff and active stale rejection preserved independent timers and audio" \
           "exact local sleep cutoff committed without rounding or replacing active timer" \
           "actual positive dim range entered the mounted dimming state without changing cutoff or audio" \

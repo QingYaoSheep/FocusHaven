@@ -92,6 +92,92 @@ struct LocalMovieFileTransaction {
     }
 }
 
+/// A transient, explicit local-background choice. It has no file path or
+/// persisted ticket. The current shared defaults are read again before any
+/// async candidate can become the selected background.
+struct LocalMovieSelectionSnapshot:Equatable {
+    let workspace:String
+    let scene:String
+    let filename:String
+    let onlineReference:String
+    let usesLocal:Bool
+    let usesOnline:Bool
+    let framing:String
+    let photos:Bool
+    let bundledRain:Bool
+    let liveVideos:Bool
+    let highDefinition:Bool
+    let train:Bool
+    let rainLighting:String
+    let rainIntensity:Int
+    let focusQuiet:Bool
+    let sleepQuiet:Bool
+    let focusStill:Bool
+    let sleepStill:Bool
+
+    static func capture(defaults:UserDefaults = .standard)->Self {
+        func flag(_ key:String,_ fallback:Bool)->Bool {
+            defaults.object(forKey:key)==nil ? fallback:defaults.bool(forKey:key)
+        }
+        return Self(workspace:defaults.string(forKey:"workspace.mode") ?? "focus",
+                    scene:defaults.string(forKey:"scene.v1") ?? "rain",
+                    filename:defaults.string(forKey:"rain.videoFilename") ?? "",
+                    onlineReference:defaults.string(forKey:"rain.bilibiliURL") ?? "",
+                    usesLocal:flag("rain.useVideo",false),usesOnline:flag("rain.useBilibili",false),
+                    framing:defaults.string(forKey:"rain.localMoviePresentation") ?? "complete",
+                    photos:flag("appearance.photoScenes",true),bundledRain:flag("rain.bundledVideo",true),
+                    liveVideos:flag("appearance.liveSceneVideos",true),highDefinition:flag("appearance.hdScenes",true),
+                    train:flag("appearance.trainJourney",true),
+                    rainLighting:defaults.string(forKey:"appearance.rainLighting") ?? "overcast",
+                    rainIntensity:defaults.object(forKey:"rain.intensity")==nil ? 1:defaults.integer(forKey:"rain.intensity"),
+                    focusQuiet:flag("focus.quietWindow",false),sleepQuiet:flag("sleep.quietWindow",false),
+                    focusStill:flag("focus.stillScene",false),sleepStill:flag("sleep.stillScene",false))
+    }
+    var selectedSpaceQuietOrStill:Bool {
+        workspace=="sleep" ? sleepQuiet || sleepStill:focusQuiet || focusStill
+    }
+}
+
+/// A cancelled, superseded or changed choice is never revived by later
+/// returning to the old snapshot. Native picker inactivity is not cancellation.
+struct LocalMovieImportIntent:Equatable {
+    enum Phase:Equatable {case confirmation,picker,copy}
+    let id:UUID
+    let snapshot:LocalMovieSelectionSnapshot
+    private(set) var phase:Phase
+    private(set) var removeConfirmed=false
+    private(set) var invalidated=false
+    var expected:String {snapshot.filename}
+
+    init(snapshot:LocalMovieSelectionSnapshot,replacing:Bool,id:UUID=UUID()) {
+        self.snapshot=snapshot; self.id=id
+        phase=replacing ? .confirmation:.picker
+    }
+    mutating func invalidate() {invalidated=true}
+    /// Same reconciliation used by the actual owner and the native file
+    /// transaction fixture. A later matching snapshot never revives this ID.
+    mutating func reconcile(activeID:UUID?,current:LocalMovieSelectionSnapshot,eligible:Bool)->Bool {
+        guard let activeID,permits(id:activeID,phase:phase,current:current,eligible:eligible) else {
+            invalidate();return false
+        }
+        return true
+    }
+    func permits(id:UUID,phase:Phase,current:LocalMovieSelectionSnapshot,eligible:Bool)->Bool {
+        !invalidated && self.id==id && self.phase==phase && snapshot==current &&
+            eligible && !current.selectedSpaceQuietOrStill
+    }
+    mutating func confirm(id:UUID,current:LocalMovieSelectionSnapshot,eligible:Bool)->Bool {
+        guard permits(id:id,phase:.confirmation,current:current,eligible:eligible) else {return false}
+        removeConfirmed=true;phase = .picker
+        return true
+    }
+    mutating func beginCopy(id:UUID,current:LocalMovieSelectionSnapshot,eligible:Bool)->Bool {
+        guard permits(id:id,phase:.picker,current:current,eligible:eligible) else {return false}
+        phase = .copy
+        return true
+    }
+}
+
 /// A process-wide UI owner can hold only one operation. Compare the latest
 /// persisted pointer again after awaits and before committing. A stale window
 /// can neither clear a new selection nor finish another window's operation.

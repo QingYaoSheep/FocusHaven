@@ -435,6 +435,59 @@ import Foundation
         assertEqual(try manager.contentsOfDirectory(atPath: directory.path), [linkName], "no unrequested deletion")
     }
 
+    static func checkLocalMovieImportIntent() {
+        // An isolated defaults domain, not the app's original preferences.
+        let suite="focushaven-file-intent-"+UUID().uuidString
+        guard let defaults=UserDefaults(suiteName:suite) else {fatalError("no isolated defaults")}
+        defer {defaults.removePersistentDomain(forName:suite)}
+        let original=LocalMovieSelectionSnapshot.capture(defaults:defaults)
+        assertEqual(original.workspace,"focus","original focus default")
+        assertEqual(original.scene,"rain","original rainy scene default")
+        assertEqual(original.framing,"complete","original complete-frame default")
+        assertEqual(original.selectedSpaceQuietOrStill,false,"dynamic default")
+        let changes:[(String,Any)]=[
+            ("workspace.mode","sleep"),("scene.v1","snow"),("rain.videoFilename","new"),
+            ("rain.bilibiliURL","https://example.invalid"),("rain.useVideo",true),("rain.useBilibili",true),
+            ("rain.localMoviePresentation","fill"),("appearance.photoScenes",false),("rain.bundledVideo",false),
+            ("appearance.liveSceneVideos",false),("appearance.hdScenes",false),("appearance.trainJourney",false),
+            ("appearance.rainLighting","night"),("rain.intensity",2),("focus.quietWindow",true),
+            ("sleep.quietWindow",true),("focus.stillScene",true),("sleep.stillScene",true)
+        ]
+        for (key,value) in changes {
+            var intent=LocalMovieImportIntent(snapshot:original,replacing:false)
+            let id=intent.id
+            assertEqual(intent.beginCopy(id:id,current:original,eligible:true),true,"explicit new copy")
+            defaults.set(value,forKey:key)
+            let changed=LocalMovieSelectionSnapshot.capture(defaults:defaults)
+            assertEqual(changed==original,false,"changed shared choice observed: "+key)
+            assertEqual(intent.permits(id:id,phase:.copy,current:changed,eligible:true),false,"changed scope rejected: "+key)
+            assertEqual(intent.reconcile(activeID:id,current:changed,eligible:true),false,"observe actual change revokes request")
+            defaults.removeObject(forKey:key)
+            assertEqual(LocalMovieSelectionSnapshot.capture(defaults:defaults),original,"original shared choice restored")
+            assertEqual(intent.permits(id:id,phase:.copy,current:original,eligible:true),false,"changed then restored cannot revive")
+        }
+        var replacement=LocalMovieImportIntent(snapshot:original,replacing:true)
+        let id=replacement.id
+        assertEqual(replacement.removeConfirmed,false,"opening old-copy warning grants no removal")
+        assertEqual(replacement.beginCopy(id:id,current:original,eligible:true),false,"replace copy cannot skip confirmation")
+        assertEqual(replacement.confirm(id:UUID(),current:original,eligible:true),false,"different request cannot confirm")
+        assertEqual(replacement.confirm(id:id,current:original,eligible:false),false,"ineligible owner cannot confirm")
+        assertEqual(replacement.confirm(id:id,current:original,eligible:true),true,"explicit confirmation accepted")
+        assertEqual(replacement.removeConfirmed,true,"old copy retirement only after confirmation")
+        assertEqual(replacement.confirm(id:id,current:original,eligible:true),false,"confirmation cannot be replayed")
+        assertEqual(replacement.beginCopy(id:id,current:original,eligible:true),true,"approved picker begins actual copy")
+        assertEqual(replacement.beginCopy(id:id,current:original,eligible:true),false,"copy cannot be started twice")
+        assertEqual(replacement.permits(id:id,phase:.copy,current:original,eligible:true),true,"current copy may complete")
+        assertEqual(replacement.permits(id:id,phase:.copy,current:original,eligible:false),false,"quiet or lost real owner rejects late copy")
+        replacement.invalidate()
+        assertEqual(replacement.permits(id:id,phase:.copy,current:original,eligible:true),false,"revoked copy remains rejected")
+        let newer=LocalMovieImportIntent(snapshot:original,replacing:false)
+        assertEqual(newer.permits(id:id,phase:.picker,current:original,eligible:true),false,"new editor cannot inherit older callback")
+        var superseded=LocalMovieImportIntent(snapshot:original,replacing:false)
+        assertEqual(superseded.reconcile(activeID:newer.id,current:original,eligible:true),false,"same choice in another editor revokes old")
+        assertEqual(superseded.reconcile(activeID:superseded.id,current:original,eligible:true),false,"old editor ID never revived")
+    }
+
     static func checkLocalMovieFraming() {
         assertEqual(LocalMoviePresentation(stored:"invalid"),.complete,"unknown or old preference defaults to entire source")
         assertEqual(LocalMoviePresentation(stored:"fill"),.fill,"explicit fill remains available")
@@ -648,6 +701,8 @@ import Foundation
         let draft=SleepTimelineProjection(timer:empty,completedAt:nil,draftMinutes:30,
             autoDim:true,dimLead:10,quietLead:5,fadeSeconds:30,manualQuiet:false,restored:false)
         assertEqual(draft.context,.preview,"draft is not an active sleep session")
+        assertEqual(draft.heading,"夜旅安排 · 设置预览","relative preview is not a real deadline")
+        assertEqual(draft.boundaries.map{draft.boundaryTitle($0)},["开始","渐暗","自动静听","环境音渐弱","环境音停止"],"draft rows remain relative schedule")
         assertEqual(draft.boundaries.map(\.offset),[0,1200,1500,1770,1800],"draft actual relative settings")
         assertEqual(draft.boundaries.allSatisfy{$0.date==nil},true,"no invented draft time")
         var live=SleepTimerState()
@@ -661,6 +716,18 @@ import Foundation
         assertEqual(projection.boundaries.map(\.date),[0,1200,1500,1770,1800].map{Optional(base.addingTimeInterval(Double($0)))},"actual boundary dates")
         assertEqual(projection.boundaries.first?.fraction,0,"start fraction")
         assertEqual(projection.boundaries.last?.fraction,1,"stop fraction")
+        assertEqual(projection.heading,"本次夜旅 · 当前安排","active dates are the current arrangement, not a history")
+        assertEqual(projection.scheduleExplanation.contains("不是已发生的记录"),true,"spoken schedule never claims completed visual/audio transitions")
+        assertEqual(projection.boundaries.map{projection.boundaryTitle($0)},["定时开始","渐暗","自动静听","环境音渐弱","停声截止"],"real schedule start and absolute stop cutoff are distinct from playback events")
+        let changedPlan=SleepTimelineProjection(timer:live,completedAt:nil,draftMinutes:5,
+            autoDim:true,dimLead:20,quietLead:15,fadeSeconds:60,manualQuiet:false,restored:false)
+        assertEqual(changedPlan.deadline,projection.deadline,"editing the arrangement cannot replace the real cutoff")
+        assertEqual(changedPlan.start,projection.start,"editing settings does not change when the timer began")
+        assertEqual(changedPlan.boundaries.map(\.date),[0,600,900,1740,1800].map{Optional(base.addingTimeInterval(Double($0)))},
+                    "current settings can move earlier computed boundaries, which are not an event history")
+        assertEqual(changedPlan.heading,projection.heading,"changed settings still labelled current arrangement")
+        assertEqual(changedPlan.boundaries.map{changedPlan.boundaryTitle($0)},projection.boundaries.map{projection.boundaryTitle($0)},
+                    "moving the plan cannot invent a new recorded event")
         assertEqual(live,original,"timeline is a pure projection")
         let restored=SleepTimelineProjection(timer:live,completedAt:nil,draftMinutes:30,
             autoDim:true,dimLead:10,quietLead:5,fadeSeconds:0,manualQuiet:true,restored:true)
@@ -671,10 +738,20 @@ import Foundation
             autoDim:true,dimLead:10,quietLead:15,fadeSeconds:120,manualQuiet:false,restored:false)
         assertEqual(overlap.boundaries.map(\.offset),[0,60],"short session clamps lead to actual beginning")
         assertEqual(overlap.boundaries.first?.events,[.start,.dim,.quiet,.fade],"simultaneous boundaries grouped")
+        var shortLive=SleepTimerState()
+        shortLive.start(minutes:1,at:base)
+        let groupedActive=SleepTimelineProjection(timer:shortLive,completedAt:nil,draftMinutes:30,
+            autoDim:true,dimLead:10,quietLead:15,fadeSeconds:120,manualQuiet:false,restored:false)
+        let groupedTitles=groupedActive.boundaries.map{groupedActive.boundaryTitle($0)}
+        assertEqual(groupedTitles,["定时开始 · 渐暗 · 自动静听 · 环境音渐弱","停声截止"],"grouped schedule labels do not imply the audio started at the timer origin")
+        assertEqual(groupedActive.boundaries.last?.date,shortLive.deadline,"grouped schedule preserves original hard cutoff")
         assertEqual(overlap.dimMayBeHidden,true,"auto quiet at or before dim hides it")
         let disabled=SleepTimelineProjection(timer:empty,completedAt:base,draftMinutes:15,
             autoDim:false,dimLead:10,quietLead:0,fadeSeconds:0,manualQuiet:false,restored:true)
         assertEqual(disabled.context,.nextPreview,"completed timer next preview, not fabricated history")
+        assertEqual(disabled.heading,"上次已结束 · 下次设置预览","finished state labels a fresh preview")
+        assertEqual(disabled.boundaries.map{disabled.boundaryTitle($0)},["开始","环境音停止"],"completed timer does not pretend the next preview already happened")
+        assertEqual(disabled.deadline,nil,"next preview cannot inherit previous real cutoff")
         assertEqual(disabled.boundaries.flatMap(\.events),[.start,.stop],"disabled features create no markers")
         assertEqual(disabled.restored,false,"past restore cannot affect next session")
         let invalid=SleepTimelineProjection(timer:empty,completedAt:nil,draftMinutes:0,
@@ -1134,6 +1211,7 @@ import Foundation
         checkTrainJourney(at:base)
         checkLocalMovieFraming()
         try checkLocalMovieTransactions()
+        checkLocalMovieImportIntent()
         checkRoutePlanningPreview()
         checkSleepCancellation(at:base)
         checkExactSleepCutoff()
@@ -1823,6 +1901,31 @@ import Foundation
         assertEqual(BackgroundRenderBudget.videoAllowed(active:false,reduceMotion:false,economy:false,lowPower:false,thermalPressure:false),false,"background decoder released")
         assertEqual(BackgroundRenderBudget.videoAllowed(active:true,reduceMotion:false,economy:true,lowPower:false,thermalPressure:false),false,"economy decoder released")
         assertEqual(BackgroundRenderBudget.videoAllowed(active:true,reduceMotion:false,economy:false,lowPower:false,thermalPressure:true),false,"thermal pressure decoder released")
+        // These are selection/policy statements only, never fake first-frame
+        // readiness. Every decoder prohibition must follow the existing gate.
+        let selectedVideo="已选 · 本地视频"
+        let blockedVideo=selectedVideo+" · 视频暂不启用"
+        for active in [false,true] {
+            for reduced in [false,true] {
+                for economical in [false,true] {
+                    for lowPower in [false,true] {
+                        for thermal in [false,true] {
+                            let allowed=BackgroundRenderBudget.videoAllowed(active:active,reduceMotion:reduced,
+                                economy:economical,lowPower:lowPower,thermalPressure:thermal)
+                            assertEqual(BackgroundRenderBudget.nativeVideoSelectionTitle("本地视频",requestsNativeVideo:true,
+                                active:active,reduceMotion:reduced,economy:economical,lowPower:lowPower,thermalPressure:thermal),
+                                allowed ? selectedVideo:blockedVideo,"selection notice follows actual existing native video gate")
+                            assertEqual(BackgroundRenderBudget.nativeVideoSelectionTitle("B 站视频",requestsNativeVideo:false,
+                                active:active,reduceMotion:reduced,economy:economical,lowPower:lowPower,thermalPressure:thermal),
+                                "已选 · B 站视频","never infer official web player from native gate")
+                            assertEqual(BackgroundRenderBudget.nativeVideoSelectionTitle("摄影底图",requestsNativeVideo:false,
+                                active:active,reduceMotion:reduced,economy:economical,lowPower:lowPower,thermalPressure:thermal),
+                                "已选 · 摄影底图","never infer photo or weather readiness from native gate")
+                        }
+                    }
+                }
+            }
+        }
         assertEqual(BackgroundRenderBudget.weatherAnimated(active:true,reduceMotion:false,criticalThermal:true),false,"critical pressure stops weather")
         assertEqual(BackgroundRenderBudget.weatherAnimated(active:true,reduceMotion:true,criticalThermal:false),false,"reduce motion stops weather")
         assertEqual(BackgroundRenderBudget.nativeWeatherAnimated(active:true,reduceMotion:false,thermalPressure:true),false,"serious/critical pressure stops all native procedural weather")

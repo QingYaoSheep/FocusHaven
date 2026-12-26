@@ -69,6 +69,14 @@ enum RainVideoStorage {
 @MainActor @Observable final class RainVideoFileCoordinator {
     static let shared = RainVideoFileCoordinator()
     private var lease = LocalMovieTransactionLease()
+    // A newer explicit editor in any window supersedes the old editor even
+    // before the actual file copy starts. This is not a persisted preference.
+    private(set) var currentImportIntentID:UUID?
+    func claimImportIntent(_ id:UUID) {currentImportIntentID=id}
+    func releaseImportIntent(_ id:UUID) {
+        if currentImportIntentID==id {currentImportIntentID=nil}
+    }
+    func revokeImportIntent() {currentImportIntentID=nil}
     var isBusy: Bool { lease.isBusy }
     static var currentFilename: String {
         UserDefaults.standard.string(forKey: "rain.videoFilename") ?? ""
@@ -78,7 +86,10 @@ enum RainVideoStorage {
     /// an explicitly authorized old-copy removal failed. Do not roll back the
     /// selected usable new file or silently delete unrelated copies.
     func replace(from source: URL, expected: String, removeConfirmed: Bool,
-                 commit: (String) -> Void) async throws -> String? {
+                 authorized: (String?) -> Bool, commit: (String) -> Void) async throws -> String? {
+        // nil is the preflight; a nonnil value is this verified, uncommitted
+        // copy. Neither check changes shared selection or retires any old copy.
+        guard authorized(nil) else {throw CancellationError()}
         guard let token = lease.begin(expected: expected, actual: Self.currentFilename) else {
             throw LocalMovieFileTransaction.Failure.changedSelection
         }
@@ -94,6 +105,10 @@ enum RainVideoStorage {
             }
         }
         try Task.checkCancellation()
+        // No suspension occurs from this final authorization and original
+        // pointer/lease check through selecting the candidate and retiring an
+        // explicitly authorized prior app copy.
+        guard authorized(candidate) else {throw CancellationError()}
         guard lease.permitsCommit(token, actual: Self.currentFilename) else {
             throw LocalMovieFileTransaction.Failure.changedSelection
         }

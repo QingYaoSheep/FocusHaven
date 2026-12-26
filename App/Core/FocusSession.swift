@@ -983,6 +983,17 @@ enum BackgroundRenderBudget {
     static func videoAllowed(active:Bool,reduceMotion:Bool,economy:Bool,lowPower:Bool,thermalPressure:Bool)->Bool {
         active && !reduceMotion && !economy && !lowPower && !thermalPressure
     }
+    /// A choice label is never evidence that a native layer has presented its
+    /// first frame. Only a definite prohibition from the existing decoder
+    /// policy adds a notice. Photos, weather and a user-controlled Web player
+    /// have different semantics and are deliberately not inferred here.
+    static func nativeVideoSelectionTitle(_ title:String,requestsNativeVideo:Bool,active:Bool,
+                                          reduceMotion:Bool,economy:Bool,lowPower:Bool,thermalPressure:Bool)->String {
+        let selected="已选 · "+title
+        guard requestsNativeVideo,!videoAllowed(active:active,reduceMotion:reduceMotion,economy:economy,
+                                                lowPower:lowPower,thermalPressure:thermalPressure) else {return selected}
+        return selected+" · 视频暂不启用"
+    }
     static func weatherAnimated(active:Bool,reduceMotion:Bool,criticalThermal:Bool)->Bool {
         active && !reduceMotion && !criticalThermal
     }
