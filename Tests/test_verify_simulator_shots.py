@@ -1,0 +1,76 @@
+"""Synthetic fixtures test the checker, not the iOS UI or real animation."""
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from PIL import Image, ImageDraw
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Scripts"))
+from verify_simulator_shots import required_batch_shots, verify
+
+
+class ScreenshotGateTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+
+    def fixture(self, name, *, color=(0, 0, 0), patterned=False):
+        image = Image.new("RGB", (600, 800), color)
+        if patterned:
+            ImageDraw.Draw(image).rectangle((0, 0, 300, 800), fill=(160, 160, 160))
+        if "-second" in name:
+            ImageDraw.Draw(image).rectangle((450, 450, 550, 550), fill=(220, 100, 30))
+        image.save(self.directory / name)
+
+    def batch(self):
+        for name in required_batch_shots():
+            self.fixture(name, patterned=not name.endswith("wind-down-curtain.png"))
+
+    def validate(self, *, batch=False):
+        with redirect_stdout(StringIO()):
+            verify(self.directory, batch=batch)
+
+    def test_batch_contract(self):
+        self.batch()
+        self.validate(batch=True)
+
+    def test_missing_ipad_fails(self):
+        self.batch()
+        (self.directory / "FocusHaven-iPad.png").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing required"):
+            self.validate(batch=True)
+
+    def test_missing_dismissed_fails(self):
+        self.batch()
+        (self.directory / "FocusHaven-iPhone-wind-down-dismissed.png").unlink()
+        with self.assertRaisesRegex(ValueError, "wind-down-dismissed"):
+            self.validate(batch=True)
+
+    def test_identical_hd_frames_fail(self):
+        self.batch()
+        first = self.directory / "FocusHaven-iPhone-HD-window.png"
+        (self.directory / "FocusHaven-iPhone-HD-window-second.png").write_bytes(first.read_bytes())
+        with self.assertRaisesRegex(ValueError, "two distinct"):
+            self.validate(batch=True)
+
+    def test_blank_non_curtain_fails(self):
+        self.fixture("FocusHaven-iPhone.png")
+        with self.assertRaisesRegex(ValueError, "blank"):
+            self.validate()
+
+    def test_curtain_not_dark_fails(self):
+        self.batch()
+        self.fixture("FocusHaven-iPhone-wind-down-curtain.png", color=(40, 40, 40))
+        with self.assertRaisesRegex(ValueError, "dark completion curtain"):
+            self.validate()
+
+    def test_no_captures_fails(self):
+        with self.assertRaisesRegex(ValueError, "No simulator screenshots"):
+            self.validate()
+
+
+if __name__ == "__main__":
+    unittest.main()

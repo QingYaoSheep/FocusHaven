@@ -3,9 +3,9 @@
     {
       "scene": "window",
       "file": "App/Resources/window-hd-loop.mp4",
-      "bytes": 32439086,
-      "sha256": "1c20c3a714ff6bb118de72e69878e369f9d13152d831c0c08b7430f83f5267b1",
-      "codec": "h264",
+      "bytes": 7010892,
+      "sha256": "8f5f7231d35b70bf02160f2be833259d728bf7e18e36d2a2f8e3c84ddeae1b39",
+      "codec": "hevc",
       "width": 3840,
       "height": 2160,
       "fps": 24,
@@ -22,72 +22,38 @@
           3840,
           2160
         ],
-        "changes": "trim, cool dusk color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+        "changes": "trim, cool dusk color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0; v0.36 recompressed existing loop to HEVC (hvc1), native pixels, original 24 fps and duration retained"
       },
       "parts": [
         {
           "path": "Assets/HDSceneVideos/window/part00.bin",
           "bytes": 3145728,
-          "sha256": "11f7fd21bad3b75670677dabfcb8c8a6c88777e928e917a06881c7c574e42c49"
+          "sha256": "c45cecc3ca998014f5726d4b61ebd8287e659ec1b5124a2087ca0cf99ca13188"
         },
         {
           "path": "Assets/HDSceneVideos/window/part01.bin",
           "bytes": 3145728,
-          "sha256": "d8a1ff91597ece7f6fe79caab87ef5f9af8a55d0d53146cdc8c20b4d1bc9aff7"
+          "sha256": "60a0c46947fdcbd41f88036116ab45fa93a63a891f0a2d538a2703e1019b7bcc"
         },
         {
           "path": "Assets/HDSceneVideos/window/part02.bin",
-          "bytes": 3145728,
-          "sha256": "efb9d6bc51d2310587d6a7e93a59f4439c6288f5b45bb2f8d9e6d2ee353d1816"
-        },
-        {
-          "path": "Assets/HDSceneVideos/window/part03.bin",
-          "bytes": 3145728,
-          "sha256": "778507b72d6a2eb535d4b28bdc35a9bb83ea7251e85ed961548b0593d70b5f91"
-        },
-        {
-          "path": "Assets/HDSceneVideos/window/part04.bin",
-          "bytes": 3145728,
-          "sha256": "b955173d54f5c1b4b8c94eab0ac9b51809acc0d2bb694aabe34ac103e19c0b8c"
-        },
-        {
-          "path": "Assets/HDSceneVideos/window/part05.bin",
-          "bytes": 3145728,
-          "sha256": "2ddf992757b720004e534ec746f4d8b27892206b7fd666d4100d7d31d6d99855"
-        },
-        {
-          "path": "Assets/HDSceneVideos/window/part06.bin",
-          "bytes": 3145728,
-          "sha256": "4bacfa7c3a3d4313b6678be064bd9ff258682a3ea3368cb70494add8ba9973d4"
-        },
-        {
-          "path": "Assets/HDSceneVideos/window/part07.bin",
-          "bytes": 3145728,
-          "sha256": "4367f80ec2a42a48dd4f317574fd850e4a11a09d5083c69300200b37d0ffa66d"
-        },
-        {
-          "path": "Assets/HDSceneVideos/window/part08.bin",
-          "bytes": 3145728,
-          "sha256": "88aecf627196d2f043a20f34a66e979910631ad01202b98dabdb23c52d3756e5"
-        },
-        {
-          "path": "Assets/HDSceneVideos/window/part09.bin",
-          "bytes": 3145728,
-          "sha256": "64dc735b9895422ef5cf7895b16a0996d338a26125f5902614ec845c5c961854"
-        },
-        {
-          "path": "Assets/HDSceneVideos/window/part10.bin",
-          "bytes": 981806,
-          "sha256": "356d2932221ca62dced1f6286fc4fe969afa40b954143c9a11c9ab84b9874d0e"
+          "bytes": 719436,
+          "sha256": "ec37961efaa2b3f286e2ade0189510d6afff98c19e96e3da6da55c0143c2fee7"
         }
-      ]
+      ],
+      "compression": {
+        "previous_codec": "h264",
+        "previous_bytes": 32439086,
+        "previous_sha256": "1c20c3a714ff6bb118de72e69878e369f9d13152d831c0c08b7430f83f5267b1",
+        "full_native_ssim": 0.988954
+      }
     },
     {
       "scene": "creek",
       "file": "App/Resources/creek-hd-loop.mp4",
-      "bytes": 35097165,
-      "sha256": "412570c90591c942e2f0cc7b8946adf17f108478e88145b0fee7b21a44729026",
-      "codec": "h264",
+      "bytes": 18863903,
+      "sha256": "5be3abed8d956b61a45817b48dc64e21bedcfbf6ccae34c18f03c875d0adeacd",
+      "codec": "hevc",
       "width": 3840,
       "height": 2160,
       "fps": 24,
@@ -104,70 +70,46 @@
           3840,
           2160
         ],
-        "changes": "trim, subdued color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0"
+        "changes": "trim, subdued color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0; v0.36 recompressed existing loop to HEVC (hvc1), native pixels, original 24 fps and duration retained"
       },
       "parts": [
         {
           "path": "Assets/HDSceneVideos/creek/part00.bin",
           "bytes": 3145728,
-          "sha256": "d47c8099858473adba3b4ae53f90382dbf0bceec0306687bb955e95f9a5453bd"
+          "sha256": "70a26ea0005450563fcdeba87ac3b4392f4c59887845560ed57f4239de95443b"
         },
         {
           "path": "Assets/HDSceneVideos/creek/part01.bin",
           "bytes": 3145728,
-          "sha256": "0e1805bd02c37480296dc3718163f5045d3244295832d45aadff226f277958f4"
+          "sha256": "1815690092f361986b649ec24eec4f20f9453cafa4d71207f5aeac885f07f733"
         },
         {
           "path": "Assets/HDSceneVideos/creek/part02.bin",
           "bytes": 3145728,
-          "sha256": "22e635310f41338d7bc32ec7a0e3f8b5d0af4cc98b9aa5c7e6bcfeafa8705752"
+          "sha256": "85e94d69504e7cdee7488f9b53d1d2f6726fff45a095dba0295d89c342fdd5f8"
         },
         {
           "path": "Assets/HDSceneVideos/creek/part03.bin",
           "bytes": 3145728,
-          "sha256": "5ff9e3251bfed41a9b3c1a8c55f9e443f11de0a277a66c2f9e8df8eb51bc3f2a"
+          "sha256": "54da0a4a144573922ce1f8c39af11b22e2d371e5f3510e69f97b3c7fa45e6ad3"
         },
         {
           "path": "Assets/HDSceneVideos/creek/part04.bin",
           "bytes": 3145728,
-          "sha256": "c9752ebc0ace234600770cb36b13276840ca37640bab05e6a229cc3fdc5768c8"
+          "sha256": "44148166fc1dc5c35d6e2f275cf3428247c4e28925a02c16966dbf70305101f3"
         },
         {
           "path": "Assets/HDSceneVideos/creek/part05.bin",
-          "bytes": 3145728,
-          "sha256": "8c7aca12e6a30e0111ce0272c51ae6b75100ec3401750b7c2a08f08ef1daba69"
-        },
-        {
-          "path": "Assets/HDSceneVideos/creek/part06.bin",
-          "bytes": 3145728,
-          "sha256": "28b8281d53852b1eb44ea16813f89fe56ee5d041b8ed5fa38ead3379100436f2"
-        },
-        {
-          "path": "Assets/HDSceneVideos/creek/part07.bin",
-          "bytes": 3145728,
-          "sha256": "e5f0fe3564b22b80dc844da5aaf48c66fef6f9636eb9aa221a18d2ea42941aa9"
-        },
-        {
-          "path": "Assets/HDSceneVideos/creek/part08.bin",
-          "bytes": 3145728,
-          "sha256": "4279fb8354908394430bec16f8650a46144832d683b959b1b84386549867fc6a"
-        },
-        {
-          "path": "Assets/HDSceneVideos/creek/part09.bin",
-          "bytes": 3145728,
-          "sha256": "faebf861f9d62269581aeb14b386587d177885a8dfaeabc6103e174d9a304d6e"
-        },
-        {
-          "path": "Assets/HDSceneVideos/creek/part10.bin",
-          "bytes": 3145728,
-          "sha256": "fd96d97b7b829c75f3632ad9f1c730895d7c6bb324cb3897e63cbf878d72354e"
-        },
-        {
-          "path": "Assets/HDSceneVideos/creek/part11.bin",
-          "bytes": 494157,
-          "sha256": "cff802d506b142b2a4585d99f28f8f00e7eb667ef1dbe6cf4a9190e59c30530e"
+          "bytes": 3135263,
+          "sha256": "d3991513225f975ca087307fd97ea6fcafbe83b626055b0d1046970fdeb4dbd1"
         }
-      ]
+      ],
+      "compression": {
+        "previous_codec": "h264",
+        "previous_bytes": 35097165,
+        "previous_sha256": "412570c90591c942e2f0cc7b8946adf17f108478e88145b0fee7b21a44729026",
+        "full_native_ssim": 0.897407
+      }
     }
   ],
   "images": {

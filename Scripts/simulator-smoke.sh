@@ -34,8 +34,39 @@ for family in ('iPhone','iPad'):
 PY
 [[ -s "$OUT/targets.tsv" ]] || { echo "No available iOS 27 simulator"; exit 1; }
 failures=0
+# A batch release builds the simulator app once and reuses each booted device.
+# Additional core experiences receive their own real launches and screenshots.
+if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
+  # The combined release must actually verify both device layouts.
+  if ! grep -q $'^iPhone\t' "$OUT/targets.tsv" || ! grep -q $'^iPad\t' "$OUT/targets.tsv"; then
+    echo "Batch smoke requires both iPhone and iPad simulators" >&2
+    exit 1
+  fi
+  FOCUSHAVEN_IMMERSIVE_SMOKE=true
+  FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE=true
+  FOCUSHAVEN_HD_SMOKE=true
+fi
+batch_capture() {
+  local name="$1" delay="$2" category="$3" expected="$4"
+  shift 4
+  local target="$OUT/FocusHaven-$family-$name.png"
+  if ! xcrun simctl launch "$device" "$BUNDLE" "$@"; then failures=$((failures+1));return; fi
+  sleep "$delay"
+  if ! xcrun simctl io "$device" screenshot "$target"; then
+    if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+  fi
+  if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
+  if [[ -n "$category" ]]; then
+    xcrun simctl spawn "$device" log show --last 1m --info --style compact --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$OUT/$family-$name.log" 2>&1 || true
+    cat "$OUT/$family-$name.log"
+    if ! grep -F "$expected" "$OUT/$family-$name.log"; then failures=$((failures+1)); fi
+    if [[ "$category" == MixerSmoke ]] && ! grep -F "both layers playing" "$OUT/$family-$name.log"; then failures=$((failures+1)); fi
+  fi
+  xcrun simctl terminate "$device" "$BUNDLE" || true
+}
 while IFS=$'\t' read -r family device state model; do
   echo "Starting $family simulation ($model)"
+  display=""
   if [[ "$state" != Booted ]]; then
     if ! xcrun simctl boot "$device"; then failures=$((failures+1)); continue; fi
   fi
@@ -56,6 +87,12 @@ while IFS=$'\t' read -r family device state model; do
     xcrun simctl io "$device" screenshot "$baseline_file" || { failures=$((failures+1)); }
     xcrun simctl terminate "$device" "$BUNDLE" || true
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-timer-duration)" || { failures=$((failures+1)); continue; }
+  elif [[ "${FOCUSHAVEN_FOCUS_ROUTINE_SMOKE:-false}" == true ]]; then
+    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-focus-routine)" || { failures=$((failures+1)); continue; }
+  elif [[ "${FOCUSHAVEN_SOUNDSCAPE_SMOKE:-false}" == true ]]; then
+    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-soundscapes)" || { failures=$((failures+1)); continue; }
+  elif [[ "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then
+    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-workspace)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_MIXER_SMOKE:-false}" == true ]]; then
     launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-mixer)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true ]]; then
@@ -67,7 +104,7 @@ while IFS=$'\t' read -r family device state model; do
   fi
   printf '%s\n' "$launch"
   pid="${launch##*: }"
-  if [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true || "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true || "${FOCUSHAVEN_MIXER_SMOKE:-false}" == true ]]; then sleep 12; else sleep 4; fi
+  if [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true || "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true || "${FOCUSHAVEN_MIXER_SMOKE:-false}" == true || "${FOCUSHAVEN_SOUNDSCAPE_SMOKE:-false}" == true || "${FOCUSHAVEN_FOCUS_ROUTINE_SMOKE:-false}" == true ]]; then sleep 12; else sleep 4; fi
   if [[ "${FOCUSHAVEN_MIXER_SMOKE:-false}" == true ]]; then
     xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "MixerSmoke"' > "$OUT/$family-mixer-smoke.log" 2>&1 || true
     cat "$OUT/$family-mixer-smoke.log"
@@ -75,6 +112,11 @@ while IFS=$'\t' read -r family device state model; do
       echo "Two-layer playback not verified"
       failures=$((failures+1))
     fi
+  fi
+  if [[ "${FOCUSHAVEN_SOUNDSCAPE_SMOKE:-false}" == true ]]; then
+    xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "SoundscapeSmoke"' > "$OUT/$family-soundscape.log" 2>&1 || true
+    cat "$OUT/$family-soundscape.log"
+    if ! grep -F 'preset applied without playback' "$OUT/$family-soundscape.log"; then failures=$((failures+1)); fi
   fi
   file="$OUT/FocusHaven-$family.png"
   # Prefer the default display, then the primary display if a foldable has two.
@@ -108,14 +150,20 @@ while IFS=$'\t' read -r family device state model; do
   if [[ "${FOCUSHAVEN_IMMERSIVE_SMOKE:-false}" == true ]]; then
     target="$OUT/FocusHaven-$family-immersive.png"
     immersive_args=(--preview-immersive)
+    if [[ "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then immersive_args=(--preview-sleep-immersive --preview-sleep-running); fi
     if [[ "$family" == iPhone && "${FOCUSHAVEN_SHOWCASE_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-motion-showcase); fi
     if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-scene-gallery); fi
     if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-immersive-plan); fi
     if [[ "$family" == iPhone && "${FOCUSHAVEN_COMPLETION_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-completion); fi
     if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${immersive_args[@]}")"; then
-      if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true || "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then sleep 8; else sleep 4; fi
+      if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true || "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true || "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then sleep 8; else sleep 4; fi
       if ! xcrun simctl io "$device" screenshot "$target"; then
         if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+      fi
+      if [[ "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then
+        xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "SleepWorkspaceSmoke"' > "$OUT/$family-sleep-workspace.log" 2>&1 || true
+        cat "$OUT/$family-sleep-workspace.log"
+        if ! grep -F 'sleep active focus untouched' "$OUT/$family-sleep-workspace.log"; then failures=$((failures+1)); fi
       fi
       if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then
         xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "ImmersivePlanSmoke"' > "$OUT/$family-immersive-plan.log" 2>&1 || true
@@ -217,22 +265,53 @@ while IFS=$'\t' read -r family device state model; do
       fi
     done
   fi
+  if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
+    batch_capture sleep-home 6 "" "" --preview-sleep-workspace
+    batch_capture sleep-sanctuary 8 SleepWorkspaceSmoke "sleep active focus untouched" --preview-sleep-immersive --preview-sleep-running
+    if [[ "$family" == iPhone ]]; then
+      # Sleep cutoff and opt-in dark screen, verified against actual audio state.
+      if xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-immersive --preview-wind-down; then
+        sleep 5
+        xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-active.png" || true
+        sleep 5
+        xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-curtain.png" || true
+        sleep 4
+        xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-dismissed.png" || true
+        xcrun simctl spawn "$device" log show --last 1m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "WindDownSmoke"' > "$OUT/wind-down.log" 2>&1 || true
+        cat "$OUT/wind-down.log"
+        if ! grep -F "sleep expired and both players stopped" "$OUT/wind-down.log" || ! grep -F "sleep curtain appeared" "$OUT/wind-down.log" || ! grep -F "sleep curtain dismissed" "$OUT/wind-down.log" || [[ ! -s "$OUT/FocusHaven-iPhone-wind-down-curtain.png" ]]; then
+          failures=$((failures+1))
+        fi
+        xcrun simctl terminate "$device" "$BUNDLE" || true
+      else failures=$((failures+1)); fi
+      batch_capture soundscapes 7 SoundscapeSmoke "preset applied without playback" --preview-soundscapes
+      batch_capture mixer 7 MixerSmoke "both layers stopped" --preview-mixer
+      batch_capture focus-routine 6 "" "" --preview-focus-routine
+      # Actual deadline regression with short screen recording, never just a mock.
+      if xcrun simctl launch "$device" "$BUNDLE" -scene.v1 rain --preview-immersive --preview-completion; then
+        sleep 3
+        xcrun simctl io "$device" recordVideo --codec=h264 --force "$OUT/FocusHaven-iPhone-batch-completion.mp4" &
+        recorder=$!
+        sleep 11
+        kill -INT "$recorder" 2>/dev/null || true
+        wait "$recorder" || true
+        xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-batch-completion-final.png" || true
+        xcrun simctl spawn "$device" log show --last 1m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "CompletionSmoke"' > "$OUT/batch-completion.log" 2>&1 || true
+        cat "$OUT/batch-completion.log"
+        if [[ ! -s "$OUT/FocusHaven-iPhone-batch-completion.mp4" || ! -s "$OUT/FocusHaven-iPhone-batch-completion-final.png" ]] || ! grep -F "completion UI state committed; seconds=0" "$OUT/batch-completion.log" || ! grep -F "completion halo began" "$OUT/batch-completion.log"; then
+          failures=$((failures+1))
+        fi
+        xcrun simctl terminate "$device" "$BUNDLE" || true
+      else failures=$((failures+1)); fi
+      batch_capture focus-routine-running 8 FocusRoutineSmoke "deep focus routine started" --preview-focus-routine-run
+    fi
+  fi
   if [[ "$state" != Booted ]]; then xcrun simctl shutdown "$device" || true; fi
 done < "$OUT/targets.tsv"
-# Check the screenshots really contain varied pixels rather than blank screens.
-python3 - "$OUT" <<'PYVERIFY'
-from pathlib import Path
-from PIL import Image, ImageStat
-p=Path(__import__('sys').argv[1])
-for target in sorted(p.glob('FocusHaven-*.png')):
-    kind=target.stem
-    if not target.exists():
-        print(f'{kind}: screenshot unavailable')
-        continue
-    im=Image.open(target).convert('RGB')
-    assert min(im.size) > 500, (kind, im.size)
-    assert max(ImageStat.Stat(im).stddev) > 8, f'{kind}: blank or low-information capture'
-    print(f'{kind}: {im.size}, screenshot written')
-PYVERIFY
+# Require all batch screenshots, including both device families and the
+# active/dismissed wind-down states, not merely whatever PNGs happened to exist.
+verify_args=("$OUT")
+if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then verify_args+=(--batch); fi
+python3 Scripts/verify_simulator_shots.py "${verify_args[@]}" || failures=$((failures+1))
 echo "Simulator smoke finished with $failures capture/setup failures."
 [[ "$failures" == 0 ]]

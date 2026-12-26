@@ -3,6 +3,7 @@ import SwiftUI
 import OSLog
 #endif
 import UIKit
+import ImageIO
 
 enum PhotographicRainLight: String,CaseIterable,Identifiable {
     case overcast,daylight,night
@@ -30,8 +31,10 @@ struct PhotographicSceneRenderer: View {
     let scene: AmbientScene
     var animate = true
     var highDefinition = false
+    var forcedEfficient = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
+    @Environment(\.displayScale) private var displayScale
     @AppStorage("appearance.economyRendering") private var economy = false
     @AppStorage("rain.intensity") private var intensity = 1
     @AppStorage("appearance.rainLighting") private var lightKey=PhotographicRainLight.overcast.rawValue
@@ -43,12 +46,13 @@ struct PhotographicSceneRenderer: View {
             let size=geometry.size
             let portrait=size.height>size.width
             let playing=animate && !reduceMotion && phase == .active
-            let efficient=lowPower || economy
+            let efficient=lowPower || economy || forcedEfficient
+            let maxPixel=PhotoDecodePolicy.maxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:efficient)
             let kind=portrait ? "portrait":"landscape"
             let ordinaryName="photo-\(scene.rawValue)-\(kind)"
             let name=highDefinition ? "photo-hd-\(scene.rawValue)-\(kind)":ordinaryName
             ZStack {
-                if let picture=PhotoBackplateCache.image(named:name) ?? PhotoBackplateCache.image(named:ordinaryName) {
+                if let picture=PhotoBackplateCache.image(named:name,maxPixel:maxPixel) ?? PhotoBackplateCache.image(named:ordinaryName,maxPixel:maxPixel) {
                     // Rain uses an actual frame of the new rainy video, including in fallback mode.
                     Image(uiImage:picture).resizable().scaledToFill()
                         .colorMultiply(scene == .rain ? light.tint:.white)
@@ -214,11 +218,23 @@ struct PhotographicSceneRenderer: View {
         let c=NSCache<NSString,UIImage>(); c.countLimit=3; c.totalCostLimit=56*1024*1024
         return c
     }()
-    static func image(named name:String)->UIImage? {
-        if let existing=cache.object(forKey:name as NSString) {return existing}
-        guard let url=Bundle.main.url(forResource:name,withExtension:"jpg"),let image=UIImage(contentsOfFile:url.path) else{return nil}
-        let cost=(image.cgImage?.width ?? 1440)*(image.cgImage?.height ?? 2700)*4
-        cache.setObject(image,forKey:name as NSString,cost:cost)
+    /// Release inactive decoded backplates on memory warnings; the visible
+    /// SwiftUI image continues to own its current bitmap.
+    static func purge() {cache.removeAllObjects()}
+    static func image(named name:String,maxPixel:Int)->UIImage? {
+        let key="\(name)-\(maxPixel)" as NSString
+        if let existing=cache.object(forKey:key) {return existing}
+        guard let url=Bundle.main.url(forResource:name,withExtension:"jpg"),
+              let source=CGImageSourceCreateWithURL(url as CFURL,nil) else {return nil}
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceThumbnailMaxPixelSize:maxPixel,
+            kCGImageSourceShouldCacheImmediately:true
+        ]
+        guard let decoded=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else {return nil}
+        let image=UIImage(cgImage:decoded)
+        cache.setObject(image,forKey:key,cost:decoded.bytesPerRow*decoded.height)
         return image
     }
 }

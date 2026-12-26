@@ -8,6 +8,8 @@ import OSLog
 struct ImmersiveView: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
+    let presets:ScenePresetStore
+    @State private var presetLibrary=false
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
@@ -15,6 +17,9 @@ struct ImmersiveView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @AppStorage("appearance.immersiveDial") private var dialStyleKey=ImmersiveDialStyle.orbit.rawValue
+    private var dialStyle:ImmersiveDialStyle {ImmersiveDialStyle(rawValue:dialStyleKey) ?? .orbit}
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("rain.bilibiliURL") private var bilibiliURL = ""
     @AppStorage("rain.bundledVideo") private var bundledVideo=true
@@ -99,6 +104,9 @@ struct ImmersiveView: View {
             }
         }
         .statusBarHidden(true)
+        .sheet(isPresented:$presetLibrary) {
+            ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.focus)
+        }
         .onAppear {
             if !revealed {
                 Task { @MainActor in
@@ -319,6 +327,17 @@ struct ImmersiveView: View {
         HStack(spacing:8) {
             AmbientSourceControl(sound:sound,scene:scene)
             SleepTimerControl(sound:sound,scene:scene)
+            Button {presetLibrary=true} label: {
+                Image(systemName:"bookmark").font(.caption).padding(10)
+            }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule()).accessibilityLabel("音景收藏")
+            Menu {
+                Picker("计时盘样式",selection:$dialStyleKey) {
+                    ForEach(ImmersiveDialStyle.allCases) {style in Label(style.title,systemImage:style.symbol).tag(style.rawValue)}
+                }
+            } label: {
+                Image(systemName:dialStyle.symbol).font(.caption).padding(10)
+            }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
+                .accessibilityLabel("全屏计时盘样式").accessibilityValue(dialStyle.title)
         }
     }
     private var offlineButton: some View {
@@ -330,8 +349,16 @@ struct ImmersiveView: View {
     private func timerFace(maxFont:CGFloat) -> some View {
         TimelineView(.animation(minimumInterval:elaborateMotion ? 1.0/30.0 : 0.20,paused:!store.session.isRunning || scenePhase != .active)) { timeline in
             let seconds=store.session.displaySeconds(at:timeline.date)
+            let orbit=showChrome && dialStyle == .orbit
+            let diameter=min(verticalSizeClass == .compact ? 175:345,max(134,maxFont*2.84))
+            let dialProgress=store.session.mode == .stopwatch
+                ? store.session.elapsedAt(timeline.date).truncatingRemainder(dividingBy:60)/60
+                : store.session.progress(at:timeline.date)
             VStack(spacing:9) {
-                if let task=store.selectedTask, showChrome {
+                if let intention=store.focusIntention,showChrome {
+                    Label(intention,systemImage:"sparkles").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
+                        .lineLimit(1)
+                } else if let task=store.selectedTask, showChrome {
                     Label(task.title, systemImage:"scope").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
                         .lineLimit(1)
                 }
@@ -339,12 +366,12 @@ struct ImmersiveView: View {
                     .font(.system(.headline,design:.rounded).weight(.semibold)).tracking(2.6).foregroundStyle(.white)
                     .shadow(color:.black.opacity(0.8),radius:4)
                 Text(format(seconds))
-                    .font(.system(size:max(35,maxFont),weight:.light,design:.rounded))
+                    .font(.system(size:max(35,orbit ? min(maxFont,diameter*0.32):maxFont),weight:.light,design:.rounded))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.50)
                     .contentTransition(.numericText())
                     .animation(elaborateMotion ? .easeOut(duration:0.20):nil,value:seconds)
                     .shadow(color:.black.opacity(0.4),radius:12)
-                if store.session.mode != .stopwatch {
+                if store.session.mode != .stopwatch && dialStyle == .line {
                     Capsule().fill(.white.opacity(0.13))
                         .overlay(alignment:.leading) {
                             GeometryReader { bar in
@@ -359,11 +386,15 @@ struct ImmersiveView: View {
                     Text(store.completionMessage ?? (store.session.isRunning ? "保持平静，慢慢向前":"准备好时再开始"))
                         .font(.caption).foregroundStyle(.white.opacity(0.74)).lineLimit(2)
                 }
-            }.frame(maxWidth:.infinity)
-                .padding(.horizontal,8).padding(.vertical,13)
+            }.frame(maxWidth:orbit ? diameter*0.82:.infinity,minHeight:orbit ? diameter:0)
+                .padding(.horizontal,8).padding(.vertical,orbit ? 0:13)
                 .background {
                     ZStack {
                         RadialGradient(colors:[.black.opacity(0.22),.black.opacity(0.11),.clear],center:.center,startRadius:8,endRadius:max(150,maxFont*1.60))
+                        if orbit {
+                            FocusDial(progress:dialProgress,accent:scene.accent,active:store.session.isRunning,elaborate:elaborateMotion)
+                                .frame(width:diameter,height:diameter)
+                        }
                         if elaborateMotion && store.session.isRunning {
                             // Static active-state glow; only time/progress moves repeatedly.
                             RadialGradient(colors:[scene.accent.opacity(0.11),.clear],center:.center,startRadius:0,endRadius:max(150,maxFont*1.38))
@@ -371,6 +402,7 @@ struct ImmersiveView: View {
                     }.modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
                         .allowsHitTesting(false)
                 }
+                .frame(maxWidth:.infinity)
                 .accessibilityElement(children:.combine)
         }.overlay {
             CompletionHalo(token:store.completionPulseID,occurredAt:store.completionPulseAt,accent:scene.accent,enabled:elaborateMotion)

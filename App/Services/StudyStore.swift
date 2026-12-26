@@ -35,9 +35,14 @@ import OSLog
     }
     var tasks: [StudyTask] = [] { didSet { persist(tasks, key: "tasks.v1") } }
     var completionMessage: String?
+    private(set) var focusIntention=UserDefaults.standard.string(forKey:"focus.intention").flatMap(FocusProgram.cleanedIntention) {
+        didSet {defaults.set(focusIntention,forKey:"focus.intention")}
+    }
     private(set) var completionPulseID: UUID?
     private(set) var completionPulseAt: Date?
     @ObservationIgnored private var tickerID: UUID?
+    @ObservationIgnored private var tickerDeadline: Date?
+    @ObservationIgnored private var tickerTask: Task<Void, Never>?
     @ObservationIgnored private var isForeground = false
     #if DEBUG
     private let completionLog = Logger(subsystem:"com.focushaven.study",category:"CompletionSmoke")
@@ -50,23 +55,44 @@ import OSLog
         if active { tick() }
         syncForegroundTicker()
     }
+    private func cancelForegroundTicker() {
+        tickerID=nil
+        tickerDeadline=nil
+        tickerTask?.cancel()
+        tickerTask=nil
+    }
     private func syncForegroundTicker() {
-        guard isForeground, session.isRunning else {
-            // Invalidating the generation lets the current tick return normally;
-            // never cancel the executing task from inside its own session write.
-            tickerID=nil
+        guard isForeground, let deadline=session.deadline else {
+            cancelForegroundTicker()
             return
         }
-        guard tickerID == nil else { return }
-        let id=UUID(); tickerID=id
-        Task { @MainActor [weak self] in
-            while self?.tickerID == id, self?.session.isRunning == true {
+        guard tickerDeadline != deadline || tickerID == nil else { return }
+        cancelForegroundTicker()
+        let id=UUID()
+        tickerID=id
+        tickerDeadline=deadline
+        tickerTask=Task { @MainActor [weak self] in
+            while !Task.isCancelled, self?.tickerID == id,
+                  self?.session.deadline == deadline {
+                guard let delay=DeadlineWakePolicy.focusDelay(deadline:deadline,now:.now) else {break}
+                do { try await Task.sleep(for:.seconds(delay)) } catch {break}
+                guard !Task.isCancelled,self?.tickerID == id,
+                      self?.session.deadline == deadline else {break}
                 self?.tick(allowAutoAdvance:true)
-                guard self?.tickerID == id, self?.session.isRunning == true else {break}
-                do { try await Task.sleep(for:.milliseconds(200)) } catch {break}
             }
-            if self?.tickerID == id {self?.tickerID=nil}
+            if self?.tickerID == id {
+                self?.cancelForegroundTicker()
+                // A naturally advanced Pomodoro phase owns a new deadline.
+                self?.syncForegroundTicker()
+            }
         }
+    }
+    /// Significant system-time changes invalidate a monotonic sleep duration.
+    func reconcileClockChange() {
+        guard isForeground else { return }
+        cancelForegroundTicker()
+        tick()
+        syncForegroundTicker()
     }
     private(set) var notificationStatus: UNAuthorizationStatus?
     private(set) var notificationDetail = "正在检查系统通知权限"
@@ -115,18 +141,22 @@ import OSLog
         guard let i = tasks.firstIndex(where: { $0.id == edited.id }) else { return }
         let title = edited.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
-        tasks[i].title = String(title.prefix(160))
-        tasks[i].subject = edited.subject
-        tasks[i].dueDate = edited.dueDate.map { Calendar.current.startOfDay(for: $0) }
-        tasks[i].important = edited.important
-        tasks[i].estimatedMinutes = edited.validEstimatedMinutes
+        var updated = tasks[i]
+        updated.title = String(title.prefix(160))
+        updated.subject = edited.subject
+        updated.dueDate = edited.dueDate.map { Calendar.current.startOfDay(for: $0) }
+        updated.important = edited.important
+        updated.estimatedMinutes = edited.validEstimatedMinutes
         let notes = edited.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        tasks[i].notes = notes.isEmpty ? nil : String(notes.prefix(500))
+        updated.notes = notes.isEmpty ? nil : String(notes.prefix(500))
+        if updated != tasks[i] { tasks[i] = updated }
     }
     func moveToTop(_ id: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }), index != 0 else { return }
-        let task = tasks.remove(at: index)
-        tasks.insert(task, at: 0)
+        var reordered=tasks
+        let task=reordered.remove(at:index)
+        reordered.insert(task,at:0)
+        tasks=reordered
     }
     func selectTask(_ id: UUID?) {
         guard id == nil || tasks.contains(where: { $0.id == id && !$0.isDone }) else { return }
@@ -155,6 +185,7 @@ import OSLog
         completionMessage = nil
         completionPulseID = nil
         completionPulseAt = nil
+        focusIntention=nil
     }
     func visibleTasks(_ filter: TaskFilter, now: Date = .now) -> [StudyTask] {
         tasks.filter { filter.includes($0, on: now) }
@@ -201,12 +232,31 @@ import OSLog
             }
         }
     }
+    /// Start a deliberate focus ritual from the same timer state machine, not
+    /// a new timer. The UI confirms replacement of any paused work beforehand.
+    @discardableResult func startProgram(_ program:FocusProgram,intention:String,at now:Date = .now)->Bool {
+        tick(now:now)
+        var next=session
+        guard program.start(&next,at:now) else {return false}
+        focusIntention=FocusProgram.cleanedIntention(intention)
+        completionMessage=nil;completionPulseID=nil;completionPulseAt=nil
+        session=next
+        let generation=notificationGeneration
+        Task { @MainActor [weak self] in
+            guard let self,self.notificationGeneration == generation,
+                  self.session.deadline == next.deadline else {return}
+            self.cancelTimerNotification()
+            self.scheduleCurrentTimer(at:now)
+        }
+        return true
+    }
     func toggleTimer(now: Date = .now) {
         tick(now: now)
         if session.isRunning {
             session.pause(at: now)
             cancelTimerNotification()
         } else {
+            if session.finishedCountdown || session.elapsedAt(now)==0 && session.phase == .focus {focusIntention=nil}
             completionMessage = nil
             completionPulseID = nil
             completionPulseAt = nil
@@ -217,6 +267,7 @@ import OSLog
     func resetTimer() {
         tick()
         session.reset()
+        focusIntention=nil
         completionMessage = nil
         completionPulseID = nil
         completionPulseAt = nil

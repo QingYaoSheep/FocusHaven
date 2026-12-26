@@ -39,3 +39,5 @@ HD creek: Erawan Waterfall by Don Ramey Logan.webm from Wikimedia Commons by Don
 https://commons.wikimedia.org/wiki/File:Erawan_Waterfall_by_Don_Ramey_Logan.webm
 CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
 Adapted: native 3840x2160, trimmed, 24 fps, color grade, loop dissolve, silent H.264; adaptation and stills licensed CC BY-SA 4.0.
+
+Version 0.36: the two native 4K Wikimedia loops were recompressed to silent HEVC (hvc1), preserving dimensions, frame rate and duration. The same CC BY-SA 4.0 terms apply. All other footage and poster image commitments remain unchanged.

@@ -9,6 +9,13 @@ struct BilibiliVideoPanel: View {
     var active: Bool
     @State private var status: PlayerStatus = .loading
     @State private var reload = UUID()
+    @AppStorage("appearance.economyRendering") private var economy = false
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var thermalState = ProcessInfo.processInfo.thermalState
+    private var canLoad:Bool {
+        BackgroundRenderBudget.videoAllowed(active:active,reduceMotion:false,economy:economy,lowPower:lowPower,
+            thermalPressure:thermalState == .serious || thermalState == .critical)
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     enum PlayerStatus: Equatable { case loading, ready, failed }
@@ -17,7 +24,7 @@ struct BilibiliVideoPanel: View {
         VStack(spacing: 7) {
             ZStack {
                 RoundedRectangle(cornerRadius: 14).fill(.black.opacity(0.64))
-                if active {
+                if canLoad {
                     BilibiliWebPlayer(reference: reference, autoplay: !reduceMotion, status: $status, reload: reload)
                         .id(reduceMotion)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -38,7 +45,7 @@ struct BilibiliVideoPanel: View {
                 } else {
                     VStack(spacing: 5) {
                         Image(systemName: "play.rectangle").font(.title2)
-                        Text("离开页面时停止加载视频").font(.caption)
+                        Text(active ? "节能或设备发热时暂停联网视频":"离开页面时停止加载视频").font(.caption)
                     }.foregroundStyle(.secondary)
                 }
             }.aspectRatio(16/9, contentMode: .fit)
@@ -52,7 +59,13 @@ struct BilibiliVideoPanel: View {
                 }.buttonStyle(.plain)
             }
         }
-        .onChange(of: active) { _, now in if now { status = .loading; reload = UUID() } }
+        .onChange(of: canLoad) { _, now in if now { status = .loading; reload = UUID() } }
+        .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onReceive(NotificationCenter.default.publisher(for:ProcessInfo.thermalStateDidChangeNotification)) { _ in
+            thermalState=ProcessInfo.processInfo.thermalState
+        }
     }
 }
 

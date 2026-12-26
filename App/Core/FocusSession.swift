@@ -463,3 +463,46 @@ enum HDScenePolicy {
         enabled && (video(sceneKey:sceneKey,enabled:enabled) || (sceneKey == "rain" && !rainVideo))
     }
 }
+
+
+/// Decode photographic backplates near the displaying device's pixel size.
+/// No upscaling: the image decoder caps the maximum dimension; the lower
+/// battery/economy ceiling reduces memory without changing source files.
+enum PhotoDecodePolicy {
+    static func maxPixel(width:Double,height:Double,scale:Double,efficient:Bool)->Int {
+        guard width.isFinite,height.isFinite,scale.isFinite,width>0,height>0,scale>0 else {return 1200}
+        let requested=min(4096,max(1024,max(width,height)*max(1,scale)*1.08))
+        return Int(min(efficient ? 2200:4096,requested).rounded(.up))
+    }
+}
+
+/// Thermal and energy pressure are runtime conditions, never persisted
+/// as a change to the user's chosen scene or video quality.
+enum BackgroundRenderBudget {
+    static func videoAllowed(active:Bool,reduceMotion:Bool,economy:Bool,lowPower:Bool,thermalPressure:Bool)->Bool {
+        active && !reduceMotion && !economy && !lowPower && !thermalPressure
+    }
+    static func weatherAnimated(active:Bool,reduceMotion:Bool,criticalThermal:Bool)->Bool {
+        active && !reduceMotion && !criticalThermal
+    }
+}
+
+
+/// The UI draws from absolute time; only state transitions need a scheduler.
+/// Recheck periodically for wall-clock adjustment, otherwise wake near the
+/// deadline. A stopwatch has no scheduled transition at all.
+enum DeadlineWakePolicy {
+    static func focusDelay(deadline: Date?, now: Date) -> TimeInterval? {
+        guard let deadline else { return nil }
+        return max(0.01, min(60, deadline.timeIntervalSince(now)))
+    }
+
+    static func sleepDelay(deadline: Date?, now: Date, fadeSeconds: Int) -> TimeInterval? {
+        guard let deadline else { return nil }
+        let remaining = deadline.timeIntervalSince(now)
+        guard remaining > 0 else { return 0.01 }
+        let fade = Double(max(0, fadeSeconds))
+        if remaining > fade { return max(0.01, min(30, remaining - fade)) }
+        return max(0.01, min(1, remaining))
+    }
+}

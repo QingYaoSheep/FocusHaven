@@ -57,16 +57,20 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     @ObservationIgnored private var retiringLayer: AVAudioPlayer?
     @ObservationIgnored private var layerFadeTask: Task<Void,Never>?
     @ObservationIgnored private var playingLayerScene: AmbientScene?
+    @ObservationIgnored private var batchingPreset=false
     private(set) var layerScene: AmbientScene?
     var blendFraction: Double = 0.35 {
         didSet {
             UserDefaults.standard.set(AmbientMixGains.unit(blendFraction),forKey:"ambient.blendFraction")
-            applyGain(fade:0.15)
+            if !batchingPreset {applyGain(fade:0.15)}
         }
     }
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
     private(set) var sleepTimer = SleepTimerState()
+    private(set) var sleepCompletedAt:Date?
+    private(set) var dismissedSleepCurtainAt:Date?
+    func dismissSleepCurtain() {dismissedSleepCurtainAt=sleepCompletedAt}
     private var interruption = AmbientInterruptionState()
     private var sourceSelection = AmbientSourceSelection()
     var overrideScene: AmbientScene? { sourceSelection.independentKey.flatMap(AmbientScene.init(rawValue:)) }
@@ -78,16 +82,16 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         isAwaitingResume ? "取消环境音自动恢复" : (isPlaying ? "关闭环境音" : "播放环境音")
     }
     var errorMessage: String?
-    static let supportedSleepFades = [0, 15, 30, 60, 120]
+    static let supportedSleepFades = SleepRoutine.supportedFades
     var sleepFadeSeconds: Int = 30 {
         didSet {
             UserDefaults.standard.set(sleepFadeSeconds, forKey: "ambient.sleepFadeSeconds")
-            applyGain(fade: 0.3)
+            if !batchingPreset {applyGain(fade:0.3);rescheduleSleepWake()}
         }
     }
     var volume: Double = 0.36 {
         didSet {
-            applyGain()
+            if !batchingPreset {applyGain()}
             UserDefaults.standard.set(volume, forKey: "ambient.volume")
         }
     }
@@ -113,6 +117,31 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         UserDefaults.standard.set(source?.rawValue,forKey:"ambient.independentSource")
         changeScene(scene)
     }
+    /// Apply a complete soundscape as one operation. This updates preferences
+    /// and, only for an existing playback request, crossfades without replacing
+    /// the sleep deadline. It never creates a playback request.
+    func applySoundscape(_ preset:ScenePreset,visual scene:AmbientScene) {
+        guard let safe=preset.normalized() else {return}
+        tickSleep()
+        batchingPreset=true
+        sourceSelection.choose(safe.independentKey)
+        UserDefaults.standard.set(safe.independentKey,forKey:"ambient.independentSource")
+        layerScene=safe.layerKey.flatMap(AmbientScene.init(rawValue:))
+        UserDefaults.standard.set(layerScene?.rawValue,forKey:"ambient.layerScene")
+        blendFraction=safe.blend
+        volume=safe.master
+        sleepFadeSeconds=safe.fadeSeconds
+        batchingPreset=false
+        rescheduleSleepWake()
+
+        let source=resolvedSource(visual:scene)
+        if isAwaitingResume {
+            requestedScene=source
+        } else if isPlaying {
+            if requestedScene != source {play(source,respectingSleepDeadline:true)}
+            else {syncLayer(for:source)}
+        }
+    }
     func distinctLayer(visual scene:AmbientScene)->AmbientScene? {
         guard let layerScene, layerScene != resolvedSource(visual:scene) else {return nil}
         return layerScene
@@ -126,6 +155,16 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         syncLayer(for:source)
     }
     #if DEBUG
+    /// CI-only: reconcile a real one-minute sleep timer six seconds from its
+    /// deadline. The production scheduler and audio stopping path do the work.
+    func previewWindDown(scene:AmbientScene) {
+        startSleepTimer(minutes:1,scene:scene)
+        guard hasPlaybackRequest else {return}
+        sleepTimer.start(minutes:1,at:Date.now.addingTimeInterval(-54))
+        tickSleep()
+        rescheduleSleepWake()
+        Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("precise sleep deadline started")
+    }
     /// CI-only playback check; both real offline recordings must have a player.
     func validateMixerPreview(scene:AmbientScene) async {
         let log=Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
@@ -142,7 +181,8 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     #endif
     func toggle(scene: AmbientScene) {
         tickSleep()
-        if hasPlaybackRequest { stop() } else { play(resolvedSource(visual:scene)) }
+        if hasPlaybackRequest { stop() }
+        else {sleepCompletedAt=nil;play(resolvedSource(visual:scene))}
     }
     func changeScene(_ scene: AmbientScene) {
         // A scene change is never a new playback request. If the sleep deadline
@@ -154,10 +194,19 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             play(source, respectingSleepDeadline: true)
         }
     }
+    /// A deadline can pass inside synchronous AVAudioPlayer preparation.
+    /// Reconcile it as a natural completion rather than as a manual stop.
+    private func allowContinuation(deadline: Date?) -> Bool {
+        let now = Date.now
+        guard !SleepTimerState.permitsAutomaticPlayback(deadline: deadline, at: now) else { return true }
+        tickSleep(now: now)
+        if sleepCompletedAt == nil { stop() }
+        return false
+    }
     private func play(_ scene: AmbientScene, respectingSleepDeadline: Bool = false) {
         let continuationDeadline = respectingSleepDeadline ? sleepTimer.deadline : nil
         do {
-            guard SleepTimerState.permitsAutomaticPlayback(deadline: continuationDeadline) else { stop(); return }
+            guard allowContinuation(deadline: continuationDeadline) else { return }
             tickSleep()
             interruption.cancel()
             guard let url = Bundle.main.url(forResource: scene.soundResource, withExtension: "m4a") else {
@@ -172,12 +221,14 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             newPlayer.numberOfLoops = -1
             newPlayer.volume = 0
             newPlayer.prepareToPlay()
-            guard SleepTimerState.permitsAutomaticPlayback(deadline: continuationDeadline) else { stop(); return }
+            guard allowContinuation(deadline: continuationDeadline) else { return }
             guard newPlayer.play() else {
+                guard allowContinuation(deadline: continuationDeadline) else { return }
                 if player?.isPlaying != true { stop() }
                 errorMessage = "暂时无法播放环境音"
                 return
             }
+            guard allowContinuation(deadline: continuationDeadline) else { newPlayer.stop(); return }
             fadeTask?.cancel()
             retiringPlayer?.stop()
             retiringPlayer = player
@@ -196,6 +247,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
                 self?.retiringPlayer = nil
             }
         } catch {
+            guard allowContinuation(deadline: continuationDeadline) else { return }
             if player?.isPlaying != true { stop() }
             errorMessage = "环境音播放失败：\(error.localizedDescription)"
         }
@@ -204,11 +256,11 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     /// the primary recording. Both players share the sleep deadline and master gain.
     private func syncLayer(for primary:AmbientScene) {
         let wanted=(layerScene == primary ? nil:layerScene)
+        let deadline=sleepTimer.deadline
+        guard allowContinuation(deadline:deadline) else {return}
         if wanted == playingLayerScene, wanted == nil || layerPlayer?.isPlaying == true {
             applyGain(fade:0.8);return
         }
-        let deadline=sleepTimer.deadline
-        guard SleepTimerState.permitsAutomaticPlayback(deadline:deadline) else {stop();return}
         var replacement:AVAudioPlayer?
         if let wanted {
             do {
@@ -216,7 +268,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
                     let new=try AVAudioPlayer(contentsOf:url)
                     new.numberOfLoops = -1;new.volume=0
                     new.prepareToPlay()
-                    guard SleepTimerState.permitsAutomaticPlayback(deadline:deadline) else {stop();return}
+                    guard allowContinuation(deadline:deadline) else {return}
                     if new.play() {replacement=new}
                     else {errorMessage="暂时无法播放混合音景"}
                 } else {errorMessage="混合音景资源缺失"}
@@ -224,6 +276,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
                 errorMessage="混合音景播放失败：\(error.localizedDescription)"
             }
         }
+        guard allowContinuation(deadline:deadline) else { replacement?.stop();return }
         layerFadeTask?.cancel()
         retiringLayer?.stop()
         retiringLayer=layerPlayer
@@ -247,6 +300,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         isPlaying = false
     }
     func stop() {
+        sleepCompletedAt=nil;dismissedSleepCurtainAt=nil
         interruption.cancel()
         requestedScene = nil
         releasePlayers()
@@ -262,15 +316,19 @@ enum AmbientScene: String, CaseIterable, Identifiable {
             if interruption.isAwaitingResume { releasePlayers() }
             tickSleep()
         case .ended:
+            // Expiry takes precedence over system resume/stop. In particular,
+            // a late interruption-ended event must preserve the natural curtain.
+            let now = Date.now
+            tickSleep(now: now)
             let raw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume)
-            switch interruption.end(shouldResume: shouldResume, sleepExpired: sleepTimer.isExpired(at: .now)) {
+            switch interruption.end(shouldResume: shouldResume, sleepExpired: sleepTimer.isExpired(at: now)) {
             case .ignore: return
             case .stop: stop()
             case .resume:
                 guard let scene = requestedScene else { stop(); return }
                 play(scene, respectingSleepDeadline: true)
-                if !isPlaying { stop() }
+                if !isPlaying && sleepCompletedAt == nil { stop() }
             }
         @unknown default: break
         }
@@ -301,17 +359,32 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         tickSleep()
         if !hasPlaybackRequest { play(resolvedSource(visual:scene)) }
         guard hasPlaybackRequest else { return }
+        sleepCompletedAt=nil
         sleepTimer.start(minutes: minutes)
         applyGain()
+        rescheduleSleepWake()
+    }
+    /// A long, steady sleep session needs only occasional reconciliation until
+    /// the fading interval; the final second still follows the absolute deadline.
+    private func nextSleepDelay() -> TimeInterval? {
+        DeadlineWakePolicy.sleepDelay(deadline:sleepTimer.deadline,now:.now,fadeSeconds:sleepFadeSeconds)
+    }
+    private func rescheduleSleepWake() {
         sleepTask?.cancel()
-        sleepTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+        sleepTask=nil
+        guard sleepTimer.isActive else { return }
+        sleepTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let delay=self?.nextSleepDelay() {
+                do { try await Task.sleep(for:.seconds(delay)) } catch { return }
                 guard !Task.isCancelled, let self else { return }
                 self.tickSleep()
                 if !self.sleepTimer.isActive { return }
             }
         }
+    }
+    func reconcileClockChange() {
+        tickSleep()
+        rescheduleSleepWake()
     }
     func cancelSleepTimer() {
         sleepTask?.cancel(); sleepTask = nil
@@ -320,7 +393,15 @@ enum AmbientScene: String, CaseIterable, Identifiable {
     }
     func tickSleep(now: Date = .now) {
         guard sleepTimer.isActive else { return }
-        if sleepTimer.isExpired(at: now) { stop() }
-        else { applyGain(fade: 0.95) }
+        if let completedDeadline = sleepTimer.completionDeadline(at: now) {
+            stop()
+            sleepCompletedAt=completedDeadline
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-wind-down"),!hasPlaybackRequest,
+               player == nil,layerPlayer == nil {
+                Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("sleep expired and both players stopped")
+            }
+            #endif
+        } else {applyGain(fade:0.95)}
     }
 }

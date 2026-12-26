@@ -28,10 +28,13 @@ def assemble(MANIFEST,TARGET):
     finally:tmp.unlink(missing_ok=True)
 def verify(MANIFEST,TARGET):
     check_file(MANIFEST,TARGET)
-    streams=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_type,codec_name,width,height,r_frame_rate,nb_frames,duration","-of","json",str(TARGET)]))["streams"]
+    streams=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_type,codec_name,codec_tag_string,width,height,r_frame_rate,nb_frames,duration","-of","json",str(TARGET)]))["streams"]
     assert len(streams)==1 and streams[0]["codec_type"]=="video","must be entirely silent"
     s=streams[0]
-    assert s["codec_name"]=="h264" and s["width"]==MANIFEST["width"] and s["height"]==MANIFEST["height"]
+    codec=MANIFEST["codec"]
+    assert codec in ("h264","hevc") and s["codec_name"]==codec
+    if codec=="hevc": assert s["codec_tag_string"]=="hvc1","Apple-compatible sample entry required"
+    assert s["width"]==MANIFEST["width"] and s["height"]==MANIFEST["height"]
     assert s["r_frame_rate"]=="24/1" and int(s["nb_frames"])==MANIFEST["frames"]
     assert abs(float(s["duration"])-MANIFEST["duration"])<0.05
     w,h = (102,192) if s["height"]>s["width"] else (192,102)
@@ -46,7 +49,7 @@ def verify(MANIFEST,TARGET):
         a=a[:,int(h*region["top_fraction"]):,:]
     movement=np.mean(np.abs(np.diff(a,axis=0)),axis=(1,2));seam=float(np.mean(np.abs(a[-1]-a[0])))
     assert movement.mean()>.4 and seam<max(float(np.quantile(movement,.95)*2.2),9.0),(movement.mean(),seam)
-    print(f"{TARGET.name}: Silent actual video: {s['width']}x{s['height']}, 24 fps, {len(a)} distinct timeline frames, {s['duration']}s. Motion {movement.mean():.2f}; wrap delta {seam:.2f}. SHA256 verified.")
+    print(f"{TARGET.name}: Silent {codec} actual video: {s['width']}x{s['height']}, 24 fps, {len(a)} distinct timeline frames, {s['duration']}s. Motion {movement.mean():.2f}; wrap delta {seam:.2f}. SHA256 verified.")
 if __name__=="__main__":
     parser=argparse.ArgumentParser();parser.add_argument("--verify",action="store_true");args=parser.parse_args()
     for manifest in MANIFESTS:

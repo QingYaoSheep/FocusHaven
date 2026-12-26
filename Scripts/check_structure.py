@@ -42,5 +42,6 @@ workflow=yaml.load((root/'.github/workflows/ios.yml').read_text(),Loader=yaml.Ba
 assert workflow['jobs']['build']['runs-on']=='xcode-27'
 assert 'workflow_dispatch' in workflow['on']
 subprocess.run(['bash','-n',str(root/'Scripts/build-ios.sh')],check=True)
+subprocess.run(['bash','-n',str(root/'Scripts/check-core.sh')],check=True)
 subprocess.run(['bash','-n',str(root/'Scripts/simulator-smoke.sh')],check=True)
 print(f'PASS: {len(ids)} project objects, source & asset references, plist, scheme, icon, all audio files, CI workflow and shell syntax.')

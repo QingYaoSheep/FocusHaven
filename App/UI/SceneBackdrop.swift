@@ -23,34 +23,40 @@ struct SceneBackdrop: View {
     @State private var transitionScale = 1.0
     @State private var transitionTask: Task<Void,Never>?
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var thermalState = ProcessInfo.processInfo.thermalState
+    private var thermalPressure:Bool {thermalState == .serious || thermalState == .critical}
+    private var weatherAnimated:Bool {
+        BackgroundRenderBudget.weatherAnimated(active:animate && scenePhase == .active,
+                                               reduceMotion:reduceMotion,criticalThermal:thermalState == .critical)
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         Group {
             if scene == .rain {
                 if useRainVideo, let url = RainVideoStorage.url(for: rainVideoFilename) {
-                    ZStack {
-                        RainVideoBackdrop(url: url, playing: animate && !reduceMotion && scenePhase == .active)
-                        LinearGradient(colors: [.black.opacity(0.20), .black.opacity(0.24), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
-                    }
+                    // Imported video also relinquishes its decoder when inactive,
+                    // in economy mode, or under thermal pressure.
+                    cinematicBackdrop(url:url,imported:true)
                 } else if photoScenes && bundledVideo && !useBilibili,
                           let url = Bundle.main.url(forResource:"rain-live-loop",withExtension:"mp4") {
                     cinematicBackdrop(url: url)
                 } else if photoScenes {
-                    PhotographicSceneRenderer(scene:scene,animate:animate,
-                                              highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo))
+                    PhotographicSceneRenderer(scene:scene,animate:weatherAnimated,
+                                              highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure)
                 } else {
-                    RainforestRenderer(animate: animate)
+                    RainforestRenderer(animate: weatherAnimated && !thermalPressure)
                 }
             } else if photoScenes && liveSceneVideos,
                       let url = sceneVideoURL {
                 cinematicBackdrop(url:url,highDefinition:HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) && url.lastPathComponent.contains("-hd-loop"))
             } else if photoScenes {
-                PhotographicSceneRenderer(scene:scene,animate:animate,
-                                          highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo))
+                PhotographicSceneRenderer(scene:scene,animate:weatherAnimated,
+                                          highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure)
             } else if scene == .window || scene == .creek || scene == .fireplace {
-                ExtendedSceneRenderer(scene: scene, animate: animate)
+                ExtendedSceneRenderer(scene: scene, animate: weatherAnimated && !thermalPressure)
             } else {
                 simpleBackdrop
             }
@@ -63,12 +69,25 @@ struct SceneBackdrop: View {
         .onChange(of: scene) { oldScene, _ in beginTransition(from: oldScene) }
         .onChange(of: scenePhase) { _, phase in if phase != .active { clearTransition() } }
         .onChange(of: reduceMotion) { _, reduced in if reduced { clearTransition() } }
-        .onChange(of: economy) { _, enabled in if enabled { clearTransition() } }
+        .onChange(of: economy) { _, enabled in
+            if enabled { clearTransition();PhotoBackplateCache.purge() }
+        }
         .onChange(of: cinematicMotion) { _, enabled in if !enabled { clearTransition() } }
         .onDisappear { clearTransition() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-            if lowPower { clearTransition() }
+            if lowPower { clearTransition();PhotoBackplateCache.purge() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+            thermalState=ProcessInfo.processInfo.thermalState
+            if thermalPressure {
+                clearTransition()
+                PhotoBackplateCache.purge()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            clearTransition()
+            PhotoBackplateCache.purge()
         }
         .ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
@@ -82,12 +101,13 @@ struct SceneBackdrop: View {
             GeometryReader { geometry in
                 let size = geometry.size
                 let portrait = size.height > size.width
+                let maxPixel=PhotoDecodePolicy.maxPixel(width:Double(size.width),height:Double(size.height),scale:Double(displayScale),efficient:economy || lowPower || thermalPressure)
                 let hd=HDScenePolicy.photo(sceneKey:old.rawValue,enabled:hdScenes,rainVideo:bundledVideo)
                 let prefix=hd ? "photo-hd":"photo"
                 let name = "\(prefix)-\(old.rawValue)-\(portrait ? "portrait":"landscape")"
                 let isCustomRain = old == .rain && (useRainVideo || useBilibili)
                 ZStack {
-                    if photoScenes && !isCustomRain, let image = PhotoBackplateCache.image(named: name) {
+                    if photoScenes && !isCustomRain, let image = PhotoBackplateCache.image(named: name,maxPixel:maxPixel) {
                         Image(uiImage: image).resizable().scaledToFill()
                             .frame(width: size.width, height: size.height).clipped()
                             .overlay {
@@ -107,7 +127,7 @@ struct SceneBackdrop: View {
     }
     private func beginTransition(from old: AmbientScene) {
         transitionTask?.cancel()
-        guard animate, scenePhase == .active,
+        guard animate, scenePhase == .active,!thermalPressure,
               MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower) else {
             clearTransition(); return
         }
@@ -149,20 +169,20 @@ struct SceneBackdrop: View {
         transitionOpacity = 0
         transitionScale = 1
     }
-    private func cinematicBackdrop(url: URL,highDefinition:Bool = false) -> some View {
-        let active = animate && !reduceMotion && scenePhase == .active
-        let useVideo = active && !lowPower && !economy
+    private func cinematicBackdrop(url: URL,highDefinition:Bool = false,imported:Bool = false) -> some View {
+        let useVideo = BackgroundRenderBudget.videoAllowed(active:animate && scenePhase == .active,
+            reduceMotion:reduceMotion,economy:economy,lowPower:lowPower,thermalPressure:thermalPressure)
         return ZStack {
             // Matching frames remain visible while the decoder loads, or when video is paused.
             // The efficient optical fallback still animates in Low Power mode.
-            PhotographicSceneRenderer(scene:scene,animate:active && !useVideo,highDefinition:highDefinition)
+            PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !useVideo,highDefinition:highDefinition,forcedEfficient:thermalPressure)
             if useVideo {
                 RainVideoBackdrop(url:url,playing:true)
                     .overlay {
-                        if scene == .rain { rainLight.videoOverlay.allowsHitTesting(false) }
+                        if scene == .rain && !imported { rainLight.videoOverlay.allowsHitTesting(false) }
                     }
                     .overlay {
-                        LinearGradient(colors:[.black.opacity(0.13),.clear,.black.opacity(0.30)],
+                        LinearGradient(colors:imported ? [.black.opacity(0.20),.black.opacity(0.24),.black.opacity(0.65)] : [.black.opacity(0.13),.clear,.black.opacity(0.30)],
                                        startPoint:.top,endPoint:.bottom).allowsHitTesting(false)
                     }
             }
