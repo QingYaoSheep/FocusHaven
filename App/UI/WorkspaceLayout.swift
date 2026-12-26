@@ -86,7 +86,7 @@ struct QuietWindowButton:View {
             Image(systemName:enabled ? "headphones":"headphones.circle")
                 .font(.headline).frame(width:44,height:44)
                 .foregroundStyle(enabled ? accent:.white)
-        }.buttonStyle(.glass)
+        }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
             .accessibilityLabel(enabled ? "退出静听模式":"开启静听模式")
             .accessibilityValue(enabled ? "已开启":"已关闭")
     }
@@ -195,28 +195,24 @@ struct WindowlineModeSwitch:View {
         GlassEffectContainer(spacing:4) {
             HStack(spacing:4) {
                 ForEach(FocusWorkspaceMode.allCases) { item in
-                    let selected = mode == item
-                    let running = item == .focus ? focusRunning:sleepRunning
+                    let selected=mode == item
+                    let running=item == .focus ? focusRunning:sleepRunning
                     Button {
                         withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {mode=item}
                     } label: {
-                        HStack(spacing:5) {
-                            Image(systemName:item.symbol).font(.caption.weight(.semibold))
-                            Text(item.title).font(.subheadline.weight(.semibold)).fixedSize()
-                            if running {Circle().fill(accent).frame(width:5,height:5)}
-                        }.padding(.horizontal,12).frame(minHeight:44)
-                            .foregroundStyle(selected ? .white:.white.opacity(0.74))
-                            .background {
-                                if selected {
-                                    if reduceTransparency {Capsule().fill(Color(white:0.23))}
-                                    else if elaborate {
-                                        Color.clear.glassEffect(.regular.tint(accent.opacity(0.23)).interactive(),in:Capsule())
-                                            .glassEffectID("workspace-selection",in:selection)
-                                    } else {
-                                        Color.clear.glassEffect(.regular.tint(accent.opacity(0.23)),in:Capsule())
-                                    }
-                                }
-                            }.contentShape(Capsule())
+                        // Glass is applied to the label itself: a separate
+                        // clear background effect obscured text in v0.47.
+                        if selected && !reduceTransparency && elaborate {
+                            modeLabel(item,selected:selected,running:running)
+                                .glassEffect(.regular.tint(Color.black.opacity(0.28)).interactive(),in:Capsule())
+                                .glassEffectID("workspace-selection",in:selection)
+                        } else if selected && !reduceTransparency {
+                            modeLabel(item,selected:selected,running:running)
+                                .glassEffect(.regular.tint(Color.black.opacity(0.28)),in:Capsule())
+                        } else {
+                            modeLabel(item,selected:selected,running:running)
+                                .background(selected ? Color(white:0.23):Color.clear,in:Capsule())
+                        }
                     }.buttonStyle(.plain)
                         .accessibilityLabel(item.title+"空间")
                         .accessibilityValue(running ? "进行中":"未运行")
@@ -225,6 +221,16 @@ struct WindowlineModeSwitch:View {
             }.padding(.horizontal,3)
                 .background(reduceTransparency ? Color(white:0.12):Color.black.opacity(0.32),in:Capsule())
         }
+    }
+
+    private func modeLabel(_ item:FocusWorkspaceMode,selected:Bool,running:Bool)->some View {
+        HStack(spacing:5) {
+            Image(systemName:item.symbol).font(.caption.weight(.semibold))
+                .foregroundStyle(selected ? accent:.white.opacity(0.80))
+            Text(item.title).font(.subheadline.weight(.semibold)).fixedSize()
+                .foregroundStyle(.white.opacity(selected ? 1:0.79))
+            if running {Circle().fill(accent).frame(width:5,height:5)}
+        }.padding(.horizontal,11).frame(minHeight:44).contentShape(Capsule())
     }
 }
 

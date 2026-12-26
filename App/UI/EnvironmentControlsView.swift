@@ -1,0 +1,155 @@
+import SwiftUI
+
+/// The environment utility owns only display preferences and visual controls.
+/// Dashboard retains every presenter/importer and the shared audio owner.
+struct EnvironmentControlsView: View {
+    @Bindable var sound:AmbientSound
+    @Binding var sceneKey:String
+    @Binding var useRainVideo:Bool
+    @Binding var useBilibili:Bool
+    let rainVideoFilename:String
+    let bilibiliURL:String
+    let compact:Bool
+    let elaborateMotion:Bool
+    let quietWindow:Bool
+    let automaticSleepWindow:Bool
+    let manualSleepQuiet:Bool
+    let quietBinding:Binding<Bool>
+    let immersive:Bool
+    let importingVideo:Bool
+    let onPresets:()->Void
+    let onImportVideo:()->Void
+    let onBilibiliPicker:()->Void
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("rain.bundledVideo") private var bundledVideo = true
+    @AppStorage("appearance.photoScenes") private var photoScenes = true
+    @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
+    @AppStorage("appearance.hdScenes") private var hdScenes = true
+    @AppStorage("rain.intensity") private var rainIntensity = 1
+    @AppStorage("appearance.rainLighting") private var rainLighting=PhotographicRainLight.overcast.rawValue
+    @Namespace private var sceneGlass
+    private var scene: AmbientScene { AmbientScene(rawValue:sceneKey) ?? .rain }
+    private var bilibiliReference: BilibiliVideoReference? { BilibiliVideoReference(bilibiliURL) }
+    private var showingBilibili: Bool { scene == .rain && useBilibili && bilibiliReference != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 11 : 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(quietWindow ? "静听环境":"沉浸环境").font(.headline)
+                    Text(sound.isAwaitingResume ? "声音已暂停 · 等待系统恢复" : (sound.distinctLayer(visual:scene).map {sound.resolvedSource(visual:scene).title+" · "+$0.title+" 混合"} ?? (sound.overrideScene == nil ? scene.subtitle : "独立环境音 · "+sound.resolvedSource(visual:scene).title))).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                 if automaticSleepWindow && !manualSleepQuiet {
+                     SleepNightWindowRestoreButton(sound:sound,accent:scene.accent)
+                 } else {
+                     QuietWindowButton(enabled:quietBinding,accent:scene.accent)
+                 }
+                Button {onPresets()} label: {
+                    Image(systemName:"bookmark").font(.headline).frame(width:42,height:42)
+                }.buttonStyle(.glass).accessibilityLabel("音景收藏")
+                Button { sound.toggle(scene: scene) } label: {
+                    Image(systemName: sound.isAwaitingResume ? "speaker.badge.exclamationmark" : (sound.isPlaying ? "speaker.wave.2.fill" : "speaker.slash.fill"))
+                        .font(.title3).frame(width: 44, height: 44)
+                }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
+            }
+            if quietWindow {
+                HStack {
+                     Label(automaticSleepWindow ? "夜旅静听 · 无场景渲染":"纯音频 · 无场景渲染",systemImage:"headphones")
+                         .font(.caption).foregroundStyle(scene.accent)
+                    Spacer()
+                    Menu {
+                        ForEach(AmbientScene.allCases) { item in
+                            Button(item.title,systemImage:item.symbol) {sceneKey=item.rawValue;sound.changeScene(item)}
+                        }
+                    } label: {Label(scene.title,systemImage:"chevron.down").font(.caption)}
+                    .tint(scene.accent)
+                }
+            } else {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(AmbientScene.allCases) { item in
+                    Button {
+                        withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) { sceneKey = item.rawValue }
+                        sound.changeScene(item)
+                    } label: {
+                        SceneThumbnailTile(scene:item,selected:scene==item,compact:true,motion:elaborateMotion,
+                                           selectionNamespace:sceneGlass)
+                    }.buttonStyle(.plain).accessibilityLabel(item.title).accessibilityAddTraits(scene == item ? .isSelected : [])
+                }
+            }
+            if scene == .rain {
+                HStack {
+                    Label(showingBilibili ? "B 站视频 · 联网" : (useRainVideo && RainVideoStorage.url(for: rainVideoFilename) != nil ? "本地视频 · 静音" : (photoScenes ? (bundledVideo ? "真实动态雨林 · 离线" : (hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气")) : "原生绘制 · 离线")), systemImage: "viewfinder")
+                        .font(.caption).foregroundStyle(scene.accent)
+                    Spacer()
+                    if importingVideo { ProgressView().scaleEffect(0.8) }
+                    Menu {
+                        Button("真实动态雨林 · 离线",systemImage:"play.rectangle.fill") { photoScenes=true;bundledVideo=true;useRainVideo=false;useBilibili=false }
+                        Button("高清雾林 · 实时降雨",systemImage:"cloud.rain") {hdScenes=true;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
+                        Button("阴雨摄影 · 标准天气",systemImage:"camera.aperture") {hdScenes=false;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
+                        Button("原生绘制 · 实时雨林",systemImage:"leaf") { photoScenes=false;useRainVideo=false;useBilibili=false }
+                        if RainVideoStorage.url(for: rainVideoFilename) != nil {
+                            Button("已导入视频", systemImage: "play.rectangle") { useBilibili = false; useRainVideo = true }
+                        }
+                        Button("导入本地雨林视频", systemImage: "folder") { onImportVideo() }
+                        if bilibiliReference != nil {
+                            Button("已添加的 B 站视频",systemImage:"play.rectangle") { useRainVideo=false;useBilibili=true }
+                        }
+                        Button("选择 B 站雨声视频",systemImage:"link") { onBilibiliPicker() }
+                    } label: {
+                        Label("背景模式", systemImage: "chevron.down").font(.caption.weight(.medium))
+                    }.disabled(importingVideo).tint(scene.accent)
+                }
+                if showingBilibili, BackgroundRenderBudget.sceneLayersAllowed(quiet:quietWindow,visible:!immersive), let reference = bilibiliReference {
+                    BilibiliVideoPanel(reference:reference,active:!immersive && scenePhase == .active)
+                    HStack {
+                        Button("更换视频") { onBilibiliPicker() }.font(.caption)
+                        Spacer()
+                        Button("恢复离线背景") { useBilibili=false;photoScenes=true;bundledVideo=true }.font(.caption)
+                    }.foregroundStyle(scene.accent)
+                } else if !useRainVideo {
+                    if photoScenes && bundledVideo {
+                        Text("真实连续降雨实拍 · 画面循环 · 默认静音").font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Picker("雨量", selection: $rainIntensity) {
+                        Text("细雨").tag(0); Text("稳雨").tag(1); Text("大雨").tag(2)
+                        }.pickerStyle(.segmented).accessibilityLabel("实时渲染雨量")
+                    }
+                    if photoScenes {
+                        Picker("雨林光照",selection:$rainLighting) {
+                            ForEach(PhotographicRainLight.allCases) { light in
+                                Text(light.title).tag(light.rawValue)
+                            }
+                        }.pickerStyle(.segmented).accessibilityLabel("摄影雨林光照")
+                    }
+                }
+            } else if photoScenes {
+                HStack {
+                    Label(liveSceneVideos ? (HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) ? "原生 4K 实拍 · 离线":"真实动态实拍 · 离线") : "摄影底图 · 实时光影",systemImage:"viewfinder")
+                        .font(.caption).foregroundStyle(scene.accent)
+                    Spacer()
+                    Button(liveSceneVideos ? "切换实时光影" : "切换实拍",systemImage:"arrow.triangle.2.circlepath") {
+                        liveSceneVideos.toggle()
+                    }.font(.caption).tint(scene.accent)
+                }
+                if HDScenePolicy.video(sceneKey:scene.rawValue,enabled:true) {
+                    Button {hdScenes.toggle()} label: {
+                        Label(hdScenes ? "已启用原生 4K · 切换标准":"标准素材 · 切换原生 4K",systemImage:hdScenes ? "4k.tv.fill":"tv")
+                            .font(.caption)
+                    }.tint(scene.accent)
+                }
+            }
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
+                Slider(value: $sound.volume, in: 0...1).tint(scene.accent).accessibilityLabel("环境音音量")
+                Text("\(Int(sound.volume * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            HStack {
+                AmbientSourceControl(sound:sound,scene:scene)
+                Spacer(minLength:0)
+                SleepTimerControl(sound:sound,scene:scene)
+            }
+        }.padding(compact ? 15 : 19).modifier(Panel())
+    }
+}

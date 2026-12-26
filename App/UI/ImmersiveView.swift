@@ -153,7 +153,7 @@ struct ImmersiveView: View {
         WindowlineImmersiveToolbar {
             Button {dismiss()} label: {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").frame(width:44,height:44)
-            }.buttonStyle(.glass).accessibilityLabel("退出沉浸模式")
+            }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出沉浸模式")
         } center: {
             if showChrome {scenePicker} else {sceneTitle}
         } trailing: {
@@ -162,7 +162,7 @@ struct ImmersiveView: View {
                     Button {togglePlan(wide:wide)} label: {
                         Image(systemName:"list.bullet.clipboard").frame(width:44,height:44)
                             .foregroundStyle((wide ? widePlanVisible:compactPlanVisible) ? scene.accent:.white)
-                    }.buttonStyle(.glass)
+                    }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
                         .accessibilityLabel((wide ? widePlanVisible:compactPlanVisible) ? "隐藏学习计划":"显示学习计划")
                 }
                 if showChrome || quiet {QuietWindowButton(enabled:$quiet,accent:scene.accent)}
@@ -171,7 +171,7 @@ struct ImmersiveView: View {
                 } label: {
                     Image(systemName:showChrome ? "eye.slash":"eye").frame(width:44,height:44)
                         .contentTransition(elaborateMotion ? .symbolEffect(.replace):.identity)
-                }.buttonStyle(.glass).accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
+                }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
             }
         }
     }
@@ -196,9 +196,9 @@ struct ImmersiveView: View {
         }
     }
     private var sceneTitle: some View {
-        Label(quiet ? "静听模式":(online == nil ? scene.title : "B 站雨声"),
+        Label(quiet ? "静听":(online == nil ? scene.title : "B 站雨声"),
               systemImage: quiet ? "headphones":(online == nil ? scene.symbol:"play.rectangle"))
-            .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1)
+            .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent).lineLimit(1).minimumScaleFactor(0.8)
     }
     private var scenePicker: some View {
         Button {
@@ -207,10 +207,10 @@ struct ImmersiveView: View {
             HStack(spacing: 4) {
                 sceneTitle
                 Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(scene.accent)
-            }.padding(.horizontal,8).frame(minHeight:44)
+            }.padding(.horizontal,4).frame(minHeight:44)
         }.buttonStyle(.plain)
             .accessibilityLabel("切换沉浸背景")
-            .accessibilityValue(online == nil ? scene.title : "B 站雨声")
+            .accessibilityValue(quiet ? "静听模式":(online == nil ? scene.title : "B 站雨声"))
             .popover(isPresented:$showSceneGallery,arrowEdge:.top) {
                 SceneGalleryPicker(selected:scene,online:online != nil,
                     hasLocal:RainVideoStorage.url(for:rainVideoFilename) != nil,
@@ -299,7 +299,7 @@ struct ImmersiveView: View {
     }
 
     private func focusDock(maxHeight:CGFloat?)->some View {
-        WindowlineImmersiveDock {
+        Group {
             if let maxHeight {
                 ScrollView {focusDockContents}
                     .scrollIndicators(.hidden).frame(maxHeight:maxHeight)
@@ -409,16 +409,17 @@ private struct ImmersivePlanPanel:View {
                         Button("查看全部") { filter = .all }
                             .font(.caption.weight(.medium)).buttonStyle(.glass)
                     }
-                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                }.frame(maxWidth:.infinity).padding(.vertical,10)
             } else {
                 ScrollView {
                     LazyVStack(spacing:4) {
                         ForEach(tasks) {task in row(task)}
                     }
                 }.scrollIndicators(.hidden)
+                    .frame(height:min(compact ? 142:310,CGFloat(tasks.count)*52))
             }
         }.padding(compact ? 8:14)
-            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .frame(maxWidth:.infinity,alignment:.topLeading)
             .foregroundStyle(.white)
             .background {
                 RoundedRectangle(cornerRadius:26)

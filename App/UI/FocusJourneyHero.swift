@@ -84,7 +84,8 @@ struct WindowlineFocusReadout: View {
                 switch effectiveStyle {
                 case .journey:
                     JourneyRoute(journey:journey,accent:accent,compact:tight || clockSize < 94,
-                                 showsHeader:false,trackWidth:clockSize >= 94 ? 480:340)
+                                 showsHeader:false,trackWidth:clockSize >= 94 ? 480:340,
+                                 elaborate:elaborate)
                         .frame(maxWidth:.infinity,alignment:.center)
                 case .line:
                     if session.mode != .stopwatch {
@@ -154,17 +155,10 @@ struct WindowlineFocusActions:View {
     var body:some View {
         GlassEffectContainer(spacing:10) {
             HStack(spacing:10) {
-                Button {
-                    withAnimation(elaborate ? .spring(response:0.28,dampingFraction:1):nil) {onToggle()}
-                } label: {
-                    HStack(spacing:9) {
-                        Image(systemName:session.isRunning ? "pause.fill" : (session.routeActionTitle == nil ? "play.fill":"tram.fill"))
-                            .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
-                        Text(actionTitle).contentTransition(elaborate ? .opacity:.identity)
-                    }
-                    .font(.headline).lineLimit(1).minimumScaleFactor(0.72)
-                    .frame(maxWidth:.infinity,minHeight:50)
-                    .accessibilityElement(children:.ignore).accessibilityLabel(actionTitle)
+                Button(action:onToggle) {
+                    FocusMomentLabel(title:actionTitle,symbol:actionSymbol,elaborate:elaborate)
+                        .font(.headline).lineLimit(1).minimumScaleFactor(0.72)
+                        .frame(maxWidth:.infinity,minHeight:50)
                 }.buttonStyle(.glassProminent).tint(accent).foregroundStyle(.black)
                 Button(action:onReset) {
                     Image(systemName:"arrow.counterclockwise").frame(width:46,height:46)
@@ -177,6 +171,12 @@ struct WindowlineFocusActions:View {
                 }
             }.frame(maxWidth:380).frame(maxWidth:.infinity)
         }
+    }
+
+    private var actionSymbol:String {
+        if session.isRunning {return "pause.fill"}
+        if session.routeActionTitle != nil {return "tram.fill"}
+        return "play.fill"
     }
 
     private var actionTitle:String {

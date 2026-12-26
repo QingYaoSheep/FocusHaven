@@ -49,12 +49,15 @@ def verify_capture(path: Path):
         if max(ImageStat.Stat(content).stddev) <= 8:
             raise ValueError(f"{path.name}: blank or low-information app content")
         if path.stem.endswith(("quiet-focus", "quiet-sleep", "night-window-immersive")):
-            # Quiet mode must actually show the black background. Inspect the
-            # side margins where the timer/control text does not dominate.
-            left = im.crop((int(w*.02), int(h*.15), int(w*.13), int(h*.70)))
-            right = im.crop((int(w*.87), int(h*.15), int(w*.98), int(h*.70)))
-            if max(ImageStat.Stat(left).mean + ImageStat.Stat(right).mean) >= 16:
-                raise ValueError(f"{path.name}: expected black quiet-mode background")
+            # Fixed separated margin bands on both sides. Legitimate central
+            # action/dock controls may extend into the 52–70% height region.
+            # v0.47's real quiet-focus capture is black in the other two bands.
+            # Every band must pass the original threshold, not an average.
+            for top, bottom in ((.15, .52), (.75, .85)):
+                left = im.crop((int(w*.02), int(h*top), int(w*.13), int(h*bottom)))
+                right = im.crop((int(w*.87), int(h*top), int(w*.98), int(h*bottom)))
+                if max(ImageStat.Stat(left).mean + ImageStat.Stat(right).mean) >= 16:
+                    raise ValueError(f"{path.name}: expected black quiet-mode background (margin {top:.2f}–{bottom:.2f})")
     print(f"{path.name}: {im.size}, screenshot verified")
 
 

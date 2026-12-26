@@ -60,6 +60,29 @@ struct NowPlayingBar: View {
     private var coverSize: CGFloat { immersive ? 38 : (compact ? 44 : 52) }
     private var entry: MusicPlayer.Queue.Entry? { authorization == .authorized ? queue.currentEntry : nil }
 
+    // Keep the unauthorised state legible instead of applying disabled-button
+    // contrast to an informational label. The real connect button is unchanged.
+    private var trackDescription:some View {
+        HStack(spacing:compact ? 10:13) {
+            MusicCover(artwork:entry?.artwork,size:coverSize)
+                .id(entry?.id ?? "no-entry").transition(.opacity)
+            VStack(alignment:.leading,spacing:4) {
+                if !immersive && authorization == .authorized {
+                    Text("APPLE MUSIC").font(.system(size:9,weight:.semibold,design:.monospaced))
+                        .tracking(1.6).foregroundStyle(.white.opacity(0.65))
+                }
+                if authorization == .authorized {
+                    Text(entry?.title ?? "尚未播放歌曲").font(.subheadline.bold()).lineLimit(1)
+                    Text(entry?.subtitle ?? "在 Apple Music 开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Text("Apple Music").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    Text(authorization == .denied || authorization == .restricted ? "请在系统设置允许音乐访问":"连接后显示播放歌曲")
+                        .font(.caption).foregroundStyle(.white.opacity(0.76)).lineLimit(2)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
+
     var body: some View {
         Group {
             if summaryOnly {
@@ -78,32 +101,14 @@ struct NowPlayingBar: View {
             } else {
                 VStack(spacing: 7) {
                     HStack(spacing: compact ? 10 : 13) {
-                        Button {
-                            if authorization == .authorized { expanded = true }
-                        } label: {
-                            HStack(spacing: compact ? 10 : 13) {
-                                MusicCover(artwork: entry?.artwork, size: coverSize)
-                                    .id(entry?.id ?? "no-entry")
-                                    .transition(.opacity)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if !immersive {
-                                        Text("APPLE MUSIC")
-                                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                            .tracking(1.6).foregroundStyle(.white.opacity(0.55))
-                                    }
-                                    if authorization == .authorized {
-                                        Text(entry?.title ?? "尚未播放歌曲").font(.subheadline.bold()).lineLimit(1)
-                                        Text(entry?.subtitle ?? "在 Apple Music 开始播放").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    } else {
-                                        Text("连接 Apple Music").font(.subheadline.bold())
-                                        Text(authorization == .denied || authorization == .restricted ? "请在系统设置允许音乐访问" : "实时显示当前播放歌曲")
-                                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                    }
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }.buttonStyle(.plain).disabled(authorization != .authorized)
-                            .animation(!quiet && cinematicMotion && !reduceMotion && !economyMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled ? .easeOut(duration:0.22):nil,value:entry?.id)
-                            .accessibilityHint(authorization == .authorized ? "打开完整播放界面" : "")
+                        if authorization == .authorized {
+                            Button {expanded=true} label: {trackDescription}
+                                .buttonStyle(.plain)
+                                .animation(!quiet && cinematicMotion && !reduceMotion && !economyMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled ? .easeOut(duration:0.22):nil,value:entry?.id)
+                                .accessibilityHint("打开完整播放界面")
+                        } else {
+                            trackDescription.accessibilityElement(children:.combine)
+                        }
                         if authorization == .authorized, entry != nil {
                             if !compact && !immersive {
                                 Button { Task { await skip(previous: true) } } label: {

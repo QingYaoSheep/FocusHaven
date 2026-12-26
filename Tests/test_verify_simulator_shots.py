@@ -101,6 +101,27 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "quiet-sleep"):
             self.validate(batch=True)
 
+    def test_quiet_mode_legitimate_action_dock_does_not_fail(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(600,800),(0,0,0))
+        draw=ImageDraw.Draw(image)
+        draw.rectangle((150,280,450,410),fill=(200,200,200))
+        draw.rectangle((12,450,588,548),fill=(125,190,160))
+        image.save(self.directory / "FocusHaven-iPhone-quiet-focus.png")
+        self.validate(batch=True,family="iPhone")
+
+    def test_quiet_mode_single_contaminated_margin_band_fails(self):
+        self.batch("iPhone")
+        for top,bottom in ((120,415),(600,679)):
+            with self.subTest(top=top):
+                image=Image.new("RGB",(600,800),(0,0,0))
+                draw=ImageDraw.Draw(image)
+                draw.rectangle((150,280,450,410),fill=(160,160,160))
+                draw.rectangle((12,top,77,bottom),fill=(0,80,0))
+                image.save(self.directory / "FocusHaven-iPhone-quiet-focus.png")
+                with self.assertRaisesRegex(ValueError,"black quiet-mode"):
+                    self.validate(batch=True,family="iPhone")
+
     def test_quiet_mode_with_scene_fails(self):
         self.batch()
         self.fixture("FocusHaven-iPhone-quiet-focus.png", color=(55, 70, 55), patterned=True)

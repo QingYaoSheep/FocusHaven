@@ -405,9 +405,24 @@ while IFS=$'\t' read -r family device state model; do
       # Sleep cutoff and opt-in dark screen, verified against actual audio state.
       if wind_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" --preview-sleep-immersive --preview-wind-down)"; then
         echo "$wind_launch"; wind_pid="${wind_launch##*: }"
-        sleep 5
-        xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-active.png" || true
-        if wait_for_marker WindDownSmoke "$wind_pid" "sleep curtain appeared" "$OUT/wind-down.log" 30; then
+        # Do not guess when a cold app has started its real countdown.
+        # Capture and verify the active screen before observing natural expiry.
+        active="$OUT/FocusHaven-iPhone-wind-down-active.png"
+        active_verified=false
+        if wait_for_marker WindDownSmoke "$wind_pid" "precise sleep deadline started" "$OUT/wind-down.log" 35; then
+          for attempt in 1 2 3; do
+            if xcrun simctl io "$device" screenshot "$active" &&
+               python3 Scripts/verify_simulator_shots.py "$active" --single; then
+              active_verified=true; break
+            fi
+            sleep 1
+          done
+        fi
+        if [[ "$active_verified" != true ]]; then
+          echo "Real pre-cutoff sleep screenshot not verified"
+          failures=$((failures+1))
+        fi
+        if wait_for_marker WindDownSmoke "$wind_pid" "sleep curtain appeared" "$OUT/wind-down.log" 45; then
           sleep 2
           xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-curtain.png" || true
         else failures=$((failures+1)); fi

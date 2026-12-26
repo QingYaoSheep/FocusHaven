@@ -218,10 +218,9 @@ struct SleepSessionControls:View {
                 if sound.sleepTimer.isActive {sound.stop()}
                 else {sound.startSleepTimer(minutes:SleepRoutine.clampedMinutes(minutes),scene:scene)}
             } label: {
-                Label(sound.sleepTimer.isActive ? "结束助眠":(sound.sleepCompletedAt != nil ? "开始下一次":"开始助眠"),
-                      systemImage:sound.sleepTimer.isActive ? "stop.fill":"moon.stars.fill")
+                FocusMomentLabel(title:sound.sleepTimer.isActive ? "结束助眠":(sound.sleepCompletedAt != nil ? "开始下一次":"开始助眠"),
+                                 symbol:sound.sleepTimer.isActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
                     .font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)
-                    .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
             }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
             }
         }.sheet(isPresented:$custom) {
@@ -341,7 +340,7 @@ struct SleepImmersiveView:View {
         WindowlineImmersiveToolbar {
             Button {dismiss()} label: {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").frame(width:44,height:44)
-            }.buttonStyle(.glass).accessibilityLabel("退出助眠全屏")
+            }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出助眠全屏")
         } center: {
             if automaticNightWindow {
                 Button {sound.restoreSleepNightWindow()} label: {
@@ -364,7 +363,7 @@ struct SleepImmersiveView:View {
                 } label: {
                     Image(systemName:chrome ? "eye.slash":"eye").frame(width:44,height:44)
                         .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
-                }.buttonStyle(.glass).accessibilityLabel(chrome ? "隐藏助眠控件":"显示助眠控件")
+                }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel(chrome ? "隐藏助眠控件":"显示助眠控件")
             }
         }
     }
@@ -425,7 +424,7 @@ struct SleepImmersiveView:View {
     }
 
     private func sleepDock(maxHeight:CGFloat?)->some View {
-        WindowlineImmersiveDock {
+        Group {
             if let maxHeight {
                 ScrollView {sleepDockContents}
                     .scrollIndicators(.hidden).frame(maxHeight:maxHeight)

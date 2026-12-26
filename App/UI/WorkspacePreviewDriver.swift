@@ -1,0 +1,406 @@
+#if DEBUG
+import SwiftUI
+import UIKit
+import OSLog
+
+/// Per-dashboard lifetime flags, not persisted and never used by release code.
+struct WorkspacePreviewFlags {
+    var didPrepareTimerPreview = false
+    var didPrepareCompletionPreview = false
+    var didPrepareSleepWorkspacePreview = false
+    var didPrepareNightWindowPreview = false
+    var didPreparePresetPreview = false
+    var didPrepareFocusRoutinePreview = false
+    var didPrepareFocusRoutineRun = false
+    var didPrepareFocusTicketPreview = false
+    var didPrepareMultiRoutePreview = false
+    var didPrepareShortcutPreview = false
+    var didPrepareQuietPreview = false
+}
+
+/// The debug scenarios manipulate the original stores and live UI bindings.
+/// No preview owns a replacement timer or captures a ScenePhase snapshot.
+@MainActor struct WorkspacePreviewDriver {
+    let store:StudyStore
+    let sound:AmbientSound
+    let presets:ScenePresetStore
+    let shortcutBridge:FocusShortcutBridge
+    @Binding var flags:WorkspacePreviewFlags
+    @Binding var workspaceKey:String
+    @Binding var immersive:Bool
+    @Binding var sceneKey:String
+    @Binding var sleepQuiet:Bool
+    @Binding var focusQuiet:Bool
+    @Binding var focusDialKey:String
+    @Binding var focusRoutine:Bool
+    @Binding var presetLibrary:Bool
+    @Binding var customDurationPanel:Bool
+    let openPlanner:()->Void
+    let selectPlanner:()->Void
+    let plannerIsOpen:()->Bool
+
+    private var scene:AmbientScene { AmbientScene(rawValue:sceneKey) ?? .rain }
+    private var quietWindow:Bool {
+        workspaceKey == FocusWorkspaceMode.sleep.rawValue
+            ? sleepQuiet || sound.isSleepNightWindowVisible:focusQuiet
+    }
+    private var showPlannerInPreview:Bool {
+        ProcessInfo.processInfo.arguments.contains("--preview-planner")
+    }
+
+    func run() {
+        if showPlannerInPreview {openPlanner()}
+        if ProcessInfo.processInfo.arguments.contains("--preview-sleep-workspace") {
+            workspaceKey=FocusWorkspaceMode.sleep.rawValue
+        } else if ProcessInfo.processInfo.arguments.contains("--preview-immersive") {
+            workspaceKey=FocusWorkspaceMode.focus.rawValue
+            immersive = true
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-sleep-immersive") {
+            workspaceKey=FocusWorkspaceMode.sleep.rawValue
+            immersive=true
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-night-window"), !flags.didPrepareNightWindowPreview {
+            flags.didPrepareNightWindowPreview = true
+            workspaceKey=FocusWorkspaceMode.sleep.rawValue
+            Task { @MainActor in
+                try? await Task.sleep(for:.seconds(2))
+                guard !Task.isCancelled else { return }
+                let focusSnapshot = store.session
+                let sceneSnapshot = sceneKey
+                let manualQuiet = sleepQuiet
+                let log = Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
+                sound.previewSleepNightWindow(scene:scene)
+                let deadline = sound.sleepTimer.deadline
+                try? await Task.sleep(for:.seconds(7))
+                guard !Task.isCancelled else { return }
+                guard sound.isSleepNightWindowVisible && sound.hasPlaybackRequest && deadline != nil &&
+                    deadline == sound.sleepTimer.deadline && focusSnapshot == store.session &&
+                    sceneSnapshot == sceneKey && sleepQuiet == manualQuiet && !manualQuiet else {
+                    log.error("night window failed to preserve playback, sleep deadline, focus or manual quiet")
+                    return
+                }
+                log.notice("night window kept audio, deadlines and scene unchanged")
+                if ProcessInfo.processInfo.arguments.contains("--preview-night-window-restore") {
+                    // DEBUG only: hold the real black window for a slow simulator
+                    // capture, then invoke exactly the user-visible restore action.
+                    try? await Task.sleep(for:.seconds(35))
+                    guard !Task.isCancelled, sound.isSleepNightWindowVisible,
+                          sound.hasPlaybackRequest, deadline == sound.sleepTimer.deadline else {
+                        log.error("night window restore preconditions not met")
+                        return
+                    }
+                    let beforeRestoreFocus = store.session
+                    sound.restoreSleepNightWindow()
+                    try? await Task.sleep(for:.milliseconds(500))
+                    guard !Task.isCancelled else { return }
+                    if !sound.isSleepNightWindowVisible && sound.hasPlaybackRequest &&
+                       deadline == sound.sleepTimer.deadline && sceneSnapshot == sceneKey &&
+                       sleepQuiet == manualQuiet && store.session == beforeRestoreFocus {
+                        log.notice("night window restored this session without changing audio, deadline or manual quiet")
+                    } else { log.error("night window restore changed state or did not restore") }
+                }
+            }
+        }
+        if (ProcessInfo.processInfo.arguments.contains("--preview-quiet-focus") || ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep")), !flags.didPrepareQuietPreview {
+            flags.didPrepareQuietPreview=true
+            let sleeping=ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep")
+            workspaceKey=sleeping ? FocusWorkspaceMode.sleep.rawValue:FocusWorkspaceMode.focus.rawValue
+            Task { @MainActor in
+                let log=Logger(subsystem:"com.focushaven.study",category:"QuietWindowSmoke")
+                log.notice("quiet preview preparing")
+                try? await Task.sleep(for:.seconds(2))
+                guard !Task.isCancelled else { return }
+                if sleeping {sound.startSleepTimer(minutes:30,scene:scene)}
+                else {
+                    // Keep an existing running journey, including its goal and deadline.
+                    // Only seed a real countdown when there is no running focus.
+                    if !store.session.isRunning {
+                        store.resetTimer()
+                        guard store.startProgram(.sprint,intention:"安静阅读") else {
+                            log.error("quiet focus preview could not start timer")
+                            return
+                        }
+                    }
+                    if !sound.hasPlaybackRequest {sound.toggle(scene:scene)}
+                }
+                let before=store.session
+                let deadline=sound.sleepTimer.deadline
+                let selection=sceneKey
+                if sleeping {sleepQuiet=true} else {focusQuiet=true}
+                if quietWindow && sound.hasPlaybackRequest && before == store.session &&
+                    deadline == sound.sleepTimer.deadline && selection == sceneKey &&
+                    (sleeping ? sound.sleepTimer.isActive : store.session.isRunning) {
+                    if sleeping {log.notice("sleep quiet window preserves timer, audio and selection")}
+                    else {log.notice("focus quiet window preserves timer, audio and selection")}
+                } else {log.error("quiet preview failed to preserve active timer, selection or audio")}
+                immersive=true
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-focus-routine-run"),!flags.didPrepareFocusRoutineRun {
+            flags.didPrepareFocusRoutineRun=true
+            workspaceKey=FocusWorkspaceMode.focus.rawValue
+            Task { @MainActor in
+                try? await Task.sleep(for:.seconds(2))
+                guard !Task.isCancelled else {return}
+                if store.startProgram(.deep,intention:"专注阅读") {
+                    focusDialKey=ImmersiveDialStyle.journey.rawValue
+                    let journey=FocusJourney(session:store.session,intention:store.focusIntention,taskTitle:nil,at:.now)
+                    if journey.stage == .traveling && journey.destination == "专注阅读" {
+                        Logger(subsystem:"com.focushaven.study",category:"FocusRoutineSmoke").notice("deep focus routine started; journey goal verified")
+                    }
+                    immersive=true
+                }
+            }
+        }
+        if (ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket") ||
+            ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run")), !flags.didPrepareFocusTicketPreview {
+            flags.didPrepareFocusTicketPreview = true
+            let log = Logger(subsystem: "com.focushaven.study", category: "FocusTicketSmoke")
+            log.notice("ticket debug hook entered")
+            workspaceKey = FocusWorkspaceMode.focus.rawValue
+            Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { log.error("ticket launch wait cancelled"); return }
+                log.notice("ticket launch wait completed")
+                // Deterministic ID avoids filling the six slots across preview launches.
+                guard let ticket = FocusTicket(id: UUID(uuidString: "09EAE63E-D62E-45BF-ACFD-E47CF223F035")!,
+                                               title: "数学晚自习", minutes: 37, goal: "完成三道解析几何题") else { log.error("ticket factory failed"); return }
+                let before = store.session
+                let playback = sound.hasPlaybackRequest
+                let sleepDeadline = sound.sleepTimer.deadline
+                guard store.saveTicket(ticket) else { log.error("ticket save rejected"); return }
+                guard store.session == before,
+                      sound.hasPlaybackRequest == playback, sound.sleepTimer.deadline == sleepDeadline else {
+                    log.error("ticket save changed active session or audio")
+                    return
+                }
+                log.notice("ticket saved without changing session or audio")
+                if ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run") {
+                    // Debug-only explicit departure; production confirmation remains intact.
+                    if store.session.isRunning { store.resetTimer() }
+                    let ticketStart = Date.now
+                    guard store.startTicket(ticket.id, intention: ticket.goal) else { log.error("startTicket rejected"); return }
+                    let journey = FocusJourney(session: store.session, intention: store.focusIntention, taskTitle: nil, at: .now)
+                    if store.session.mode == .countdown && store.session.countdownMinutes == ticket.minutes &&
+                       store.session.activeRoute == nil && store.session.isRunning &&
+                       (store.session.deadline.map { $0 > .now && abs($0.timeIntervalSince(ticketStart) - Double(ticket.minutes * 60)) < 10 } ?? false) &&
+                       journey.stage == .traveling && journey.destination == ticket.goal &&
+                       sound.hasPlaybackRequest == playback && sound.sleepTimer.deadline == sleepDeadline {
+                        log.notice("custom ticket started with real countdown and private goal")
+                        immersive = true
+                    } else { log.error("ticket did not install expected deadline, goal and independent audio state") }
+                } else { focusRoutine = true }
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-multi-route"), !flags.didPrepareMultiRoutePreview {
+            flags.didPrepareMultiRoutePreview = true
+            let log = Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+            log.notice("multi-route debug hook entered")
+            workspaceKey = FocusWorkspaceMode.focus.rawValue
+            Task { @MainActor in
+                do {try await Task.sleep(for:.seconds(2))}
+                catch {log.error("multi-route launch wait cancelled");return}
+                log.notice("multi-route launch wait completed")
+                guard let plan = FocusRoutePlan(goal:"完成两组数学练习",studyMinutes:[1,2],stopMinutes:1) else {
+                    log.error("multi-route test plan could not validate")
+                    return
+                }
+                let oldAudio = sound.hasPlaybackRequest
+                let oldSleep = sound.sleepTimer.deadline
+                log.notice("multi-route before reset")
+                store.resetTimer()
+                log.notice("multi-route after reset")
+                // Debug-only representative countdown using the production clock.
+                let now = Date.now
+                guard store.startRoute(plan,at:now.addingTimeInterval(-55)) else {
+                    log.error("multi-route startRoute rejected")
+                    return
+                }
+                guard let deadline = store.session.deadline, deadline > Date.now,
+                      store.session.isRunning, store.session.activeRoute?.segmentIndex == 0 else {
+                    log.error("multi-route did not install a future running first-station deadline")
+                    return
+                }
+                log.notice("multi-route departed on real deadline")
+                immersive = true
+                // Observe, never manually tick. Only the production foreground
+                // reconciler may put the journey into its completed waiting state.
+                let limit = deadline.addingTimeInterval(12)
+                while !store.session.finishedCountdown && Date.now < limit {
+                    do {try await Task.sleep(for:.milliseconds(250))}
+                    catch {log.error("multi-route natural deadline wait cancelled");return}
+                }
+                guard Date.now >= deadline, !store.session.isRunning, store.session.deadline == nil, store.session.finishedCountdown,
+                      store.session.routeActionTitle == "开始停靠",store.session.activeRoute?.segmentIndex == 0,
+                      let lastRecord = store.session.history?.last,
+                      abs(lastRecord.end.timeIntervalSince(deadline)) < 0.02,
+                      abs(lastRecord.end.timeIntervalSince(lastRecord.start) - 60) < 0.02,
+                      sound.hasPlaybackRequest == oldAudio,sound.sleepTimer.deadline == oldSleep else {
+                    log.error("route failed to wait before stop at the naturally reconciled deadline")
+                    return
+                }
+                log.notice("multi-route waiting at first station; audio and sleep unchanged")
+                let recorded = store.session.history
+                // The explicit action happens only after natural completion.
+                store.toggleTimer()
+                if store.session.isRunning,!store.session.isStudyPhase,
+                   store.session.activeRoute?.current?.isStop == true,store.session.history == recorded {
+                    log.notice("multi-route explicit stop started; study history unchanged")
+                } else {log.error("multi-route stop did not start correctly")}
+            }
+        }
+        if (ProcessInfo.processInfo.arguments.contains("--preview-quick-shortcut") ||
+            ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut")), !flags.didPrepareShortcutPreview {
+            flags.didPrepareShortcutPreview = true
+            let log = Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke")
+            log.notice("shortcut debug hook entered")
+            Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { log.error("shortcut launch wait cancelled"); return }
+                log.notice("shortcut launch wait completed")
+                let limit = Date.now.addingTimeInterval(12)
+                // The previous View value can carry an inactive environment
+                // snapshot. Read UIApplication's live state only for this fixture.
+                while UIApplication.shared.applicationState != .active && Date.now < limit {
+                    do { try await Task.sleep(for:.milliseconds(250)) }
+                    catch { log.error("shortcut active wait cancelled"); return }
+                }
+                guard UIApplication.shared.applicationState == .active else { log.error("shortcut foreground was not active"); return }
+                log.notice("shortcut live foreground active")
+                store.resetTimer()
+                log.notice("shortcut debug reset for fixture")
+                if ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut") {
+                    guard let plan = FocusRoutePlan(goal: "保护正在进行的旅途", studyMinutes: [15,25], stopMinutes: 5),
+                          store.startRoute(plan), store.session.isRunning,
+                          store.session.activeRoute?.segmentIndex == 0,
+                          (store.session.deadline.map { $0 > .now } ?? false) else {
+                        log.error("shortcut protected route fixture failed")
+                        return
+                    }
+                    log.notice("shortcut protected route fixture started")
+                }
+                // Exercise the same one-shot handoff as the AppIntent;
+                // this is not a system Siri or Shortcuts-app invocation.
+                shortcutBridge.enqueue(.startClassic)
+                log.notice("shortcut request enqueued for foreground consumption")
+                // Use the same current-view onChange/foreground consumer as a
+                // real AppIntent; never consume from this earlier View snapshot.
+                let consumeLimit=Date.now.addingTimeInterval(10)
+                while shortcutBridge.pending != nil && Date.now < consumeLimit {
+                    do {try await Task.sleep(for:.milliseconds(250))}
+                    catch {log.error("shortcut consumption wait cancelled");return}
+                }
+                if shortcutBridge.pending == nil {log.notice("shortcut pending request consumed")}
+                else {log.error("shortcut request was not consumed by active view")}
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-focus-routine"),!flags.didPrepareFocusRoutinePreview {
+            flags.didPrepareFocusRoutinePreview=true
+            workspaceKey=FocusWorkspaceMode.focus.rawValue
+            Task { @MainActor in
+                try? await Task.sleep(for:.seconds(2))
+                guard !Task.isCancelled else {return}
+                focusRoutine=true
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-soundscapes"),!flags.didPreparePresetPreview {
+            flags.didPreparePresetPreview=true
+            workspaceKey=FocusWorkspaceMode.sleep.rawValue
+            Task { @MainActor in
+                try? await Task.sleep(for:.seconds(2))
+                guard !Task.isCancelled else {return}
+                let before=store.session
+                if let preset=ScenePresetCatalog.curated.first(where:{$0.workspace == .sleep}) {
+                    _=ScenePresetCoordinator.apply(preset,sound:sound)
+                    if !sound.hasPlaybackRequest && !sound.sleepTimer.isActive && store.session==before {
+                        Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke").notice("preset applied without playback")
+                    }
+                    _=presets.save(preset)
+                }
+                presetLibrary=true
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-sleep-running"), !flags.didPrepareSleepWorkspacePreview {
+            flags.didPrepareSleepWorkspacePreview=true
+            Task { @MainActor in
+                try? await Task.sleep(for:.seconds(2))
+                guard !Task.isCancelled else {return}
+                let previous=store.session
+                sound.startSleepTimer(minutes:30,scene:scene)
+                if sound.isPlaying && sound.sleepTimer.isActive && store.session==previous {
+                    Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke").notice("sleep active focus untouched")
+                }
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-completion"), !flags.didPrepareCompletionPreview {
+            flags.didPrepareCompletionPreview=true
+            Task { @MainActor in
+                try? await Task.sleep(for:.seconds(2))
+                guard !Task.isCancelled else {return}
+                // Debug-only countdown with a real deadline seven seconds away.
+                let now=Date.now
+                var demo=FocusSession()
+                demo.changeMode(.countdown,at:now)
+                demo.configure(focus:25,rest:5,countdown:1,at:now)
+                demo.start(at:now.addingTimeInterval(-53))
+                store.session=demo
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-running"), !store.session.isRunning {
+            store.toggleTimer()
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-timer-duration"), !flags.didPrepareTimerPreview {
+            flags.didPrepareTimerPreview = true
+            Task { @MainActor in
+                // Present only once the host dashboard has rendered.
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                var demo = FocusSession()
+                demo.changeMode(.countdown)
+                demo.configure(focus: 25, rest: 5, countdown: 120)
+                store.session = demo
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                customDurationPanel = true
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-planner"), store.tasks.isEmpty {
+            // Only in the isolated Debug simulator. Release installs never seed tasks.
+            var physics = StudyTask(title: "物理练习")
+            physics.subject = .physics; physics.dueDate = .now
+            physics.estimatedMinutes = 25; physics.important = true
+            store.addTask(physics)
+            var math = StudyTask(title: "数学作业")
+            math.estimatedMinutes = 40; math.dueDate = .now; math.subject = .math
+            store.addTask(math)
+            let reading = StudyTask(title: "复习单词")
+            store.addTask(reading)
+            let finished = StudyTask(title: "整理课堂笔记")
+            store.addTask(finished); store.toggle(finished.id)
+            // Illustrative completed intervals, exclusively for the Debug preview.
+            let now = Date.now
+            var sample = FocusSession()
+            sample.changeMode(.stopwatch, at: now.addingTimeInterval(-45*60))
+            sample.selectTask(physics.id, at: now.addingTimeInterval(-45*60))
+            sample.start(at: now.addingTimeInterval(-45*60))
+            sample.pause(at: now.addingTimeInterval(-29*60))
+            sample.selectTask(math.id, at: now.addingTimeInterval(-25*60))
+            sample.start(at: now.addingTimeInterval(-25*60))
+            sample.pause(at: now.addingTimeInterval(-5*60))
+            sample.changeMode(.pomodoro, at: now)
+            store.session = sample
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-utility-plan") {
+            let before=store.session
+            let playback=sound.hasPlaybackRequest
+            let sleepDeadline=sound.sleepTimer.deadline
+            selectPlanner()
+            if plannerIsOpen() && store.session == before && sound.hasPlaybackRequest == playback && sound.sleepTimer.deadline == sleepDeadline {
+                Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
+                    .notice("plan utility opened without changing timer or audio")
+            }
+        }
+    }
+}
+#endif

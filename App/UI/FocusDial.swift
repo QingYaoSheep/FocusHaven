@@ -124,49 +124,59 @@ struct CompletionHalo: View {
     let enabled: Bool
     @State private var visible=false
     @State private var expanded=false
+    @Environment(\.scenePhase) private var phase
+    private var eligibleToken:UUID? { enabled && phase == .active ? token:nil }
 
     var body: some View {
         GeometryReader { geometry in
             let radius = min(geometry.size.width,geometry.size.height) * 0.5
             ZStack {
             if visible {
-                Circle().stroke(accent.opacity(0.70),lineWidth:1.5)
+                Circle()
+                    .stroke(AngularGradient(colors:[accent.opacity(0.88),.white.opacity(0.96),accent.opacity(0.22),accent],center:.center),lineWidth:2)
+                    .rotationEffect(.degrees(expanded ? 24:0))
                     .scaleEffect(expanded ? 1.45:0.92)
-                    .opacity(expanded ? 0:0.85)
-                Circle().stroke(.white.opacity(0.32),lineWidth:0.9)
+                    .opacity(expanded ? 0:0.90)
+                Circle().stroke(accent.opacity(0.45),lineWidth:0.9)
                     .scaleEffect(expanded ? 1.22:0.88)
-                    .opacity(expanded ? 0:0.55)
-                // Small glints expand together, no heavy shader or infinite loop.
-                ForEach(0..<8,id:\.self) { index in
-                    let angle = Double(index)*Double.pi/4
-                    Circle().fill(accent).frame(width:index % 2 == 0 ? 4:2,height:index % 2 == 0 ? 4:2)
-                        .offset(x:CGFloat(cos(angle))*radius*(expanded ? 1.28:0.82),
-                                y:CGFloat(sin(angle))*radius*(expanded ? 1.28:0.82))
+                    .opacity(expanded ? 0:0.60)
+                // A few glints accompany the actual arrival, only once.
+                ForEach(0..<6,id:\.self) { index in
+                    let angle = Double(index)*Double.pi/3
+                    Circle().fill(index.isMultiple(of:2) ? .white:accent)
+                        .frame(width:index.isMultiple(of:2) ? 4:2,height:index.isMultiple(of:2) ? 4:2)
+                        .offset(x:CGFloat(cos(angle))*radius*(expanded ? 1.30:0.82),
+                                y:CGFloat(sin(angle))*radius*(expanded ? 1.30:0.82))
                         .opacity(expanded ? 0:0.82)
                 }
             }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }.allowsHitTesting(false).accessibilityHidden(true)
-            .task(id:token) {
-                // State starts from a non-animated baseline; cancel on identity change.
+            .task(id:eligibleToken) { @MainActor in
+                // A changed eligibility cancels the previous render task.
                 var baseline=Transaction(animation:nil)
                 baseline.disablesAnimations=true
-                withTransaction(baseline) { visible=false;expanded=false }
-                guard token != nil, enabled, let occurredAt,
-                      (0...1).contains(Date.now.timeIntervalSince(occurredAt)) else {return}
+                withTransaction(baseline) {visible=false;expanded=false}
+                guard !Task.isCancelled,
+                      CompletionVisualRegistry.claim(token:eligibleToken,occurredAt:occurredAt,
+                                                     eligible:eligibleToken != nil) else {return}
                 withTransaction(baseline) {visible=true}
                 #if DEBUG
                 Logger(subsystem:"com.focushaven.study",category:"CompletionSmoke").notice("completion halo began")
                 #endif
                 do { try await Task.sleep(for:.milliseconds(32)) } catch {return}
-                guard !Task.isCancelled, enabled else {return}
-                withAnimation(.easeOut(duration:0.72)) {expanded=true}
-                do { try await Task.sleep(for:.milliseconds(770)) } catch {return}
+                guard !Task.isCancelled else {return}
+                withAnimation(FocusMomentMotion.arrival) {expanded=true}
+                do { try await Task.sleep(for:.milliseconds(800)) } catch {return}
                 guard !Task.isCancelled else {return}
                 visible=false
             }
-            .onChange(of:enabled) { _, value in
-                if !value {visible=false}
+            .onChange(of:eligibleToken) { _, value in
+                if value == nil {
+                    var baseline=Transaction(animation:nil)
+                    baseline.disablesAnimations=true
+                    withTransaction(baseline) {visible=false;expanded=false}
+                }
             }
     }
 }
@@ -180,6 +190,7 @@ struct JourneyRoute: View {
     var compact = false
     var showsHeader = true
     var trackWidth: CGFloat = 340
+    var elaborate=false
     var body: some View {
         VStack(spacing:compact ? 7:10) {
             if showsHeader {
@@ -207,6 +218,8 @@ struct JourneyRoute: View {
                         }
                         Image(systemName:journey.stage == .arrived ? "checkmark.circle.fill":"tram.fill")
                             .font(.system(size:13,weight:.semibold))
+                            .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
+                            .animation(FocusMomentMotion.change(enabled:elaborate),value:journey.stage)
                             .foregroundStyle(journey.stage == .arrived ? accent:.black.opacity(0.84))
                             .frame(width:22,height:22)
                             .background(journey.stage == .arrived ? Color.black.opacity(0.5):accent,in:Circle())

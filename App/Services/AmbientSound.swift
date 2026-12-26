@@ -187,12 +187,12 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         syncLayer(for:source)
     }
     #if DEBUG
-    /// CI-only: reconcile a real one-minute sleep timer six seconds from its
+    /// CI-only: reconcile a real one-minute sleep timer thirty seconds from its
     /// deadline. The production scheduler and audio stopping path do the work.
     func previewWindDown(scene:AmbientScene) {
         startSleepTimer(minutes:1,scene:scene)
         guard hasPlaybackRequest else {return}
-        sleepTimer.start(minutes:1,at:Date.now.addingTimeInterval(-54))
+        sleepTimer.start(minutes:1,at:Date.now.addingTimeInterval(-30))
         tickSleep()
         rescheduleSleepWake()
         Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("precise sleep deadline started")
