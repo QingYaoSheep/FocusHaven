@@ -290,7 +290,16 @@ struct SleepImmersiveView:View {
                         .onAppear {
                             #if DEBUG
                             if ProcessInfo.processInfo.arguments.contains("--preview-wind-down") {
-                                Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("sleep curtain appeared")
+                                let log=Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke")
+                                log.notice("sleep curtain appeared")
+                                // DEBUG only: keep the real, naturally completed curtain
+                                // visible long enough for a loaded simulator to capture it.
+                                Task { @MainActor in
+                                    try? await Task.sleep(for:.seconds(30))
+                                    guard !Task.isCancelled,curtainVisible else {return}
+                                    sound.dismissSleepCurtain()
+                                    if !curtainVisible {log.notice("sleep curtain dismissed")}
+                                }
                             }
                             #endif
                         }
@@ -306,14 +315,6 @@ struct SleepImmersiveView:View {
                         guard !Task.isCancelled else {return}
                         blankOnComplete=true
                         sound.previewWindDown(scene:scene)
-                        try? await Task.sleep(for:.seconds(10))
-                        guard !Task.isCancelled else {return}
-                        if curtainVisible {
-                            sound.dismissSleepCurtain()
-                            if !curtainVisible {
-                                Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("sleep curtain dismissed")
-                            }
-                        }
                     }
                 }
                 #endif

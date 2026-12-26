@@ -20,7 +20,10 @@ class ScreenshotGateTests(unittest.TestCase):
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
         image = Image.new("RGB", (600, 800), color)
         if patterned:
-            ImageDraw.Draw(image).rectangle((0, 0, 300, 800), fill=(160, 160, 160))
+            if "-quiet-" in name:
+                ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
+            else:
+                ImageDraw.Draw(image).rectangle((0, 0, 300, 800), fill=(160, 160, 160))
         if "-second" in name:
             ImageDraw.Draw(image).rectangle((450, 450, 550, 550), fill=(220, 100, 30))
         image.save(self.directory / name)
@@ -53,6 +56,12 @@ class ScreenshotGateTests(unittest.TestCase):
         self.batch()
         (self.directory / "FocusHaven-iPhone-quiet-sleep.png").unlink()
         with self.assertRaisesRegex(ValueError, "quiet-sleep"):
+            self.validate(batch=True)
+
+    def test_quiet_mode_with_scene_fails(self):
+        self.batch()
+        self.fixture("FocusHaven-iPhone-quiet-focus.png", color=(55, 70, 55), patterned=True)
+        with self.assertRaisesRegex(ValueError, "black quiet-mode"):
             self.validate(batch=True)
 
     def test_identical_hd_frames_fail(self):

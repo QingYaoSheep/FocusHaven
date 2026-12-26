@@ -168,12 +168,21 @@ struct Dashboard: View {
                 let sleeping=ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep")
                 workspaceKey=sleeping ? FocusWorkspaceMode.sleep.rawValue:FocusWorkspaceMode.focus.rawValue
                 Task { @MainActor in
+                    let log=Logger(subsystem:"com.focushaven.study",category:"QuietWindowSmoke")
+                    log.notice("quiet preview preparing")
                     try? await Task.sleep(for:.seconds(2))
                     guard !Task.isCancelled else { return }
                     if sleeping {sound.startSleepTimer(minutes:30,scene:scene)}
                     else {
-                        store.resetTimer()
-                        _=store.startProgram(.sprint,intention:"安静阅读")
+                        // Keep an existing running journey, including its goal and deadline.
+                        // Only seed a real countdown when there is no running focus.
+                        if !store.session.isRunning {
+                            store.resetTimer()
+                            guard store.startProgram(.sprint,intention:"安静阅读") else {
+                                log.error("quiet focus preview could not start timer")
+                                return
+                            }
+                        }
                         if !sound.hasPlaybackRequest {sound.toggle(scene:scene)}
                     }
                     let before=store.session
@@ -181,11 +190,11 @@ struct Dashboard: View {
                     let selection=sceneKey
                     if sleeping {sleepQuiet=true} else {focusQuiet=true}
                     if quietWindow && sound.hasPlaybackRequest && before == store.session &&
-                        deadline == sound.sleepTimer.deadline && selection == sceneKey {
-                        let log=Logger(subsystem:"com.focushaven.study",category:"QuietWindowSmoke")
+                        deadline == sound.sleepTimer.deadline && selection == sceneKey &&
+                        (sleeping ? sound.sleepTimer.isActive : store.session.isRunning) {
                         if sleeping {log.notice("sleep quiet window preserves timer, audio and selection")}
                         else {log.notice("focus quiet window preserves timer, audio and selection")}
-                    }
+                    } else {log.error("quiet preview failed to preserve active timer, selection or audio")}
                     immersive=true
                 }
             }

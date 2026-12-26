@@ -43,24 +43,55 @@ if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
   FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE=true
   FOCUSHAVEN_HD_SMOKE=true
 fi
+# Await real state markers from this launch, never stale logs from a prior case.
+# Poll for a bounded window, because loaded runners can take >7s to render.
+wait_for_marker() {
+  local category="$1" pid="$2" marker="$3" logfile="$4" seconds="$5"
+  local until=$((SECONDS+seconds))
+  while :; do
+    xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$logfile" 2>&1 || true
+    if grep -F "FocusHaven[$pid:" "$logfile" | grep -F "$marker"; then return 0; fi
+    if (( SECONDS >= until )); then
+      echo "Timed out waiting for $category: $marker (PID $pid)" >&2
+      cat "$logfile"
+      return 1
+    fi
+    sleep 2
+  done
+}
 batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  if ! xcrun simctl launch "$device" "$BUNDLE" "$@"; then failures=$((failures+1));return; fi
-  sleep "$delay"
+  local launch pid logpath stage
+  if ! launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" "$@")"; then failures=$((failures+1));return; fi
+  echo "$launch"; pid="${launch##*: }"
+  if [[ "$category" == QuietWindowSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if [[ "$name" == quiet-focus ]]; then stage=focus; else stage=sleep; fi
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 35 ||
+       ! wait_for_marker "$category" "$pid" "$stage scene render tree replaced by black window" "$logpath" 20; then
+      echo "Quiet state was not verified before capture: $name"
+      failures=$((failures+1))
+      xcrun simctl terminate "$device" "$BUNDLE" || true
+      return
+    fi
+    sleep 2
+  else
+    sleep "$delay"
+  fi
   if ! xcrun simctl io "$device" screenshot "$target"; then
     if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
   if [[ -n "$category" ]]; then
-    xcrun simctl spawn "$device" log show --last 1m --info --style compact --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$OUT/$family-$name.log" 2>&1 || true
+    xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$OUT/$family-$name.log" 2>&1 || true
     cat "$OUT/$family-$name.log"
-    if ! grep -F "$expected" "$OUT/$family-$name.log"; then failures=$((failures+1)); fi
-    if [[ "$category" == MixerSmoke ]] && ! grep -F "both layers playing" "$OUT/$family-$name.log"; then failures=$((failures+1)); fi
+    if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$expected"; then failures=$((failures+1)); fi
+    if [[ "$category" == MixerSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "both layers playing"); then failures=$((failures+1)); fi
     if [[ "$category" == QuietWindowSmoke ]]; then
       if [[ "$name" == quiet-focus ]]; then stage=focus; else stage=sleep; fi
-      if ! grep -F "$stage scene render tree replaced by black window" "$OUT/$family-$name.log"; then failures=$((failures+1)); fi
+      if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$stage scene render tree replaced by black window"; then failures=$((failures+1)); fi
     fi
   fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
@@ -284,16 +315,21 @@ while IFS=$'\t' read -r family device state model; do
     batch_capture sleep-sanctuary 8 SleepWorkspaceSmoke "sleep active focus untouched" --preview-sleep-immersive --preview-sleep-running
     if [[ "$family" == iPhone ]]; then
       # Sleep cutoff and opt-in dark screen, verified against actual audio state.
-      if xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-immersive --preview-wind-down; then
+      if wind_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" --preview-sleep-immersive --preview-wind-down)"; then
+        echo "$wind_launch"; wind_pid="${wind_launch##*: }"
         sleep 5
         xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-active.png" || true
-        sleep 5
-        xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-curtain.png" || true
-        sleep 4
-        xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-dismissed.png" || true
-        xcrun simctl spawn "$device" log show --last 1m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "WindDownSmoke"' > "$OUT/wind-down.log" 2>&1 || true
+        if wait_for_marker WindDownSmoke "$wind_pid" "sleep curtain appeared" "$OUT/wind-down.log" 30; then
+          sleep 2
+          xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-curtain.png" || true
+        else failures=$((failures+1)); fi
+        if wait_for_marker WindDownSmoke "$wind_pid" "sleep curtain dismissed" "$OUT/wind-down.log" 40; then
+          sleep 2
+          xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-wind-down-dismissed.png" || true
+        else failures=$((failures+1)); fi
         cat "$OUT/wind-down.log"
-        if ! grep -F "sleep expired and both players stopped" "$OUT/wind-down.log" || ! grep -F "sleep curtain appeared" "$OUT/wind-down.log" || ! grep -F "sleep curtain dismissed" "$OUT/wind-down.log" || [[ ! -s "$OUT/FocusHaven-iPhone-wind-down-curtain.png" ]]; then
+        if ! grep -F "FocusHaven[$wind_pid:" "$OUT/wind-down.log" | grep -F "sleep expired and both players stopped" ||
+           [[ ! -s "$OUT/FocusHaven-iPhone-wind-down-curtain.png" ]]; then
           failures=$((failures+1))
         fi
         xcrun simctl terminate "$device" "$BUNDLE" || true

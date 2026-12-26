@@ -43,6 +43,13 @@ def verify_capture(path: Path):
         content = im.crop((int(w*.05), int(h*.10), int(w*.95), int(h*.90)))
         if max(ImageStat.Stat(content).stddev) <= 8:
             raise ValueError(f"{path.name}: blank or low-information app content")
+        if path.stem.endswith(("quiet-focus", "quiet-sleep")):
+            # Quiet mode must actually show the black background. Inspect the
+            # side margins where the timer/control text does not dominate.
+            left = im.crop((int(w*.02), int(h*.15), int(w*.13), int(h*.70)))
+            right = im.crop((int(w*.87), int(h*.15), int(w*.98), int(h*.70)))
+            if max(ImageStat.Stat(left).mean + ImageStat.Stat(right).mean) >= 16:
+                raise ValueError(f"{path.name}: expected black quiet-mode background")
     print(f"{path.name}: {im.size}, screenshot verified")
 
 
