@@ -6,6 +6,29 @@ import UIKit
 import OSLog
 #endif
 
+private enum WorkspaceUtility: String, CaseIterable, Identifiable {
+    case preparation, ambience, plan, progress, night
+    var id:Self {self}
+    var title:String {
+        switch self {
+        case .preparation: "旅程"
+        case .ambience: "音景"
+        case .plan: "计划"
+        case .progress: "进度"
+        case .night: "夜旅"
+        }
+    }
+    var symbol:String {
+        switch self {
+        case .preparation: "ticket"
+        case .ambience: "waveform"
+        case .plan: "checklist"
+        case .progress: "chart.bar"
+        case .night: "moon.haze"
+        }
+    }
+}
+
 private enum PendingTimerConfiguration {
     case mode(TimerMode), duration(Int)
 }
@@ -73,6 +96,8 @@ struct Dashboard: View {
     @State private var pendingCustomMinutes: Int?
     @State private var pendingTimerConfiguration: PendingTimerConfiguration?
     @State private var immersive = false
+    @State private var utility:WorkspaceUtility?
+    @AppStorage("sleep.durationMinutes") private var sleepMinutes=30
     @State private var newTask = ""
     @State private var editedTask: StudyTask?
     @State private var creatingTask = false
@@ -100,37 +125,16 @@ struct Dashboard: View {
             } toolbar: {
                 windowlineToolbar
             } content: {
-                if workspace == .focus {
-                    WorkspaceColumns(width:geometry.size.width,wide:wide) {
-                        VStack(spacing:wide ? 17:11) {
-                            focusHero(wide:wide)
-                            focusPreparation
-                            if wide {environmentCard} else {environmentLane}
-                        }
-                    } secondary: {
-                        VStack(spacing:12) {
-                            if wide {planRail} else {
-                                WindowlineFold(title:"学习计划",summary:"下一站的任务",symbol:"list.bullet",
-                                               accent:scene.accent,elaborate:elaborateMotion,
-                                               initiallyExpanded:showPlannerInPreview) {planRail}
-                            }
-                            todayRail
-                        }
-                    }
-                } else {
-                    WorkspaceColumns(width:geometry.size.width,wide:wide) {
-                        SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,
-                                        compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true})
-                    } secondary: {
-                        if wide {environmentCard} else {environmentLane}
-                    }
-                }
+                stageLayout(wide:wide)
+            } dock: {
+                if !immersive {utilityDock}
             } player: {
                 if !immersive {NowPlayingBar(quiet:quietWindow)}
             }
         }
         .onAppear {
             #if DEBUG
+            if showPlannerInPreview {utility = .plan}
             if ProcessInfo.processInfo.arguments.contains("--preview-sleep-workspace") {
                 workspaceKey=FocusWorkspaceMode.sleep.rawValue
             } else if ProcessInfo.processInfo.arguments.contains("--preview-immersive") {
@@ -341,11 +345,14 @@ struct Dashboard: View {
                     catch { log.error("shortcut launch wait cancelled"); return }
                     log.notice("shortcut launch wait completed")
                     let limit = Date.now.addingTimeInterval(12)
-                    while scenePhase != .active && Date.now < limit {
+                    // The previous View value can carry an inactive environment
+                    // snapshot. Read UIApplication's live state only for this fixture.
+                    while UIApplication.shared.applicationState != .active && Date.now < limit {
                         do { try await Task.sleep(for:.milliseconds(250)) }
                         catch { log.error("shortcut active wait cancelled"); return }
                     }
-                    guard scenePhase == .active else { log.error("shortcut foreground was not active"); return }
+                    guard UIApplication.shared.applicationState == .active else { log.error("shortcut foreground was not active"); return }
+                    log.notice("shortcut live foreground active")
                     store.resetTimer()
                     log.notice("shortcut debug reset for fixture")
                     if ProcessInfo.processInfo.arguments.contains("--preview-protected-shortcut") {
@@ -362,7 +369,15 @@ struct Dashboard: View {
                     // this is not a system Siri or Shortcuts-app invocation.
                     shortcutBridge.enqueue(.startClassic)
                     log.notice("shortcut request enqueued for foreground consumption")
-                    consumeShortcut()
+                    // Use the same current-view onChange/foreground consumer as a
+                    // real AppIntent; never consume from this earlier View snapshot.
+                    let consumeLimit=Date.now.addingTimeInterval(10)
+                    while shortcutBridge.pending != nil && Date.now < consumeLimit {
+                        do {try await Task.sleep(for:.milliseconds(250))}
+                        catch {log.error("shortcut consumption wait cancelled");return}
+                    }
+                    if shortcutBridge.pending == nil {log.notice("shortcut pending request consumed")}
+                    else {log.error("shortcut request was not consumed by active view")}
                 }
             }
             if ProcessInfo.processInfo.arguments.contains("--preview-focus-routine"),!didPrepareFocusRoutinePreview {
@@ -461,11 +476,22 @@ struct Dashboard: View {
                 sample.changeMode(.pomodoro, at: now)
                 store.session = sample
             }
+            if ProcessInfo.processInfo.arguments.contains("--preview-utility-plan") {
+                let before=store.session
+                let playback=sound.hasPlaybackRequest
+                let sleepDeadline=sound.sleepTimer.deadline
+                selectUtility(.plan)
+                if utility == .plan && store.session == before && sound.hasPlaybackRequest == playback && sound.sleepTimer.deadline == sleepDeadline {
+                    Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
+                        .notice("plan utility opened without changing timer or audio")
+                }
+            }
             #endif
             store.refreshLiveActivity()
             Task { await store.refreshNotificationSettings() }
             consumeShortcut()
         }
+        .onChange(of: workspaceKey) { _, _ in utility=nil }
         .onChange(of: shortcutBridge.pending?.id) { _, _ in consumeShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -686,6 +712,106 @@ struct Dashboard: View {
         }
     }
 
+    // The first screen contains one goal, clock and primary action. The dock
+    // opens one auxiliary workspace at a time; no competing permanent cards.
+    private func stageLayout(wide:Bool)->some View {
+        Group {
+            if let utility {
+                if wide {
+                    HStack(alignment:.center,spacing:24) {
+                        mainStage(wide:true).frame(maxWidth:.infinity)
+                        utilityPanel(utility).frame(width:330)
+                    }.frame(maxWidth:1060)
+                } else {
+                    // A utility temporarily replaces the tall stage; one tap
+                    // on its dock item or close returns to the same timer.
+                    utilityPanel(utility).frame(maxWidth:480)
+                }
+            } else {
+                mainStage(wide:wide).frame(maxWidth:wide ? 760:500)
+            }
+        }.frame(maxWidth:.infinity)
+    }
+    @ViewBuilder private func mainStage(wide:Bool)->some View {
+        if workspace == .focus {focusHero(wide:wide)}
+        else {
+            SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,
+                compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true})
+        }
+    }
+    private var utilityDock:some View {
+        let items:[WorkspaceUtility] = workspace == .focus ? [.preparation,.ambience,.plan,.progress]:[.night,.ambience]
+        return GlassEffectContainer(spacing:8) {
+            HStack(spacing:8) {
+                ForEach(items) {item in
+                    Button {
+                        selectUtility(utility == item ? nil:item)
+                    } label: {
+                        VStack(spacing:4) {
+                            Image(systemName:item.symbol).font(.system(size:18,weight:.medium))
+                            Text(item.title).font(.caption.weight(.medium)).lineLimit(1)
+                        }
+                        .frame(maxWidth:.infinity,minHeight:50)
+                        .foregroundStyle(utility == item ? scene.accent:.white)
+                    }.buttonStyle(.glass)
+                        .accessibilityLabel(item.title)
+                        .accessibilityAddTraits(utility == item ? .isSelected:[])
+                }
+            }
+        }
+    }
+    private func selectUtility(_ item:WorkspaceUtility?) {
+        withAnimation(elaborateMotion ? .spring(response:0.30,dampingFraction:0.94):nil) {utility=item}
+    }
+    private func utilityPanel(_ item:WorkspaceUtility)->some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Label(item.title,systemImage:item.symbol).font(.headline)
+                Spacer()
+                if compact {utilityClock}
+                Button {
+                    selectUtility(nil)
+                } label: {Image(systemName:"xmark").frame(width:44,height:44)}
+                    .buttonStyle(.glass).accessibilityLabel("返回计时")
+            }
+            ScrollView {
+                VStack(spacing:12) {
+                    switch item {
+                    case .preparation: focusPreparation
+                    case .ambience: environmentCard
+                    case .plan: planRail
+                    case .progress:
+                        FocusStatsCard(session:store.session,tasks:store.tasks,goal:goalMinutes,accent:scene.accent)
+                    case .night:
+                        SleepSetupPanel(sound:sound,scene:scene,compact:compact,elaborate:elaborateMotion)
+                    }
+                }.frame(maxWidth:.infinity)
+            }.scrollIndicators(.hidden).frame(height:compact ? 420:460)
+        }
+        .padding(14)
+        .background(.black.opacity(0.48),in:RoundedRectangle(cornerRadius:24))
+        .overlay {RoundedRectangle(cornerRadius:24).strokeBorder(.white.opacity(0.15),lineWidth:1).allowsHitTesting(false)}
+        .onAppear {
+            #if DEBUG
+            if item == .plan,ProcessInfo.processInfo.arguments.contains("--preview-utility-plan") {
+                Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke").notice("plan utility visibly mounted")
+            }
+            #endif
+        }
+    }
+
+    private var utilityClock:some View {
+        TimelineView(.periodic(from:.now,by:1)) {time in
+            let label = workspace == .focus
+                ? WindowlineFocusReadout.label(store.session.displaySeconds(at:time.date))
+                : SleepRoutine.label(seconds:sound.sleepTimer.isActive
+                    ? sound.sleepTimer.remaining(at:time.date)
+                    : sound.sleepCompletedAt != nil ? 0:Double(SleepRoutine.clampedMinutes(sleepMinutes)*60))
+            Text(label).font(.subheadline.monospacedDigit().weight(.medium))
+                .foregroundStyle(scene.accent).accessibilityLabel("计时器").accessibilityValue(label)
+        }
+    }
+
     private func focusHero(wide:Bool) -> some View {
         VStack(spacing:5) {
             if let notice=shortcutNotice {
@@ -699,7 +825,7 @@ struct Dashboard: View {
             }
             WindowlineFocusHero(session:store.session,intention:store.focusIntention,
                                 taskTitle:store.selectedTask?.title,accent:scene.accent,wide:wide,
-                                quiet:quietWindow,elaborate:elaborateMotion,
+                                quiet:quietWindow,elaborate:elaborateMotion && !immersive,
                                 style:ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey,
                                 completion:store.completionMessage,pulseID:store.completionPulseID,
                                 pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},

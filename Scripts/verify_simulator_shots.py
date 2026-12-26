@@ -9,7 +9,7 @@ def required_batch_shots(family=None):
     required = {
         f"FocusHaven-{family}{suffix}.png"
         for family in ("iPhone", "iPad")
-        for suffix in ("", "-immersive", "-sleep-home", "-sleep-sanctuary", "-multi-route", "-night-window-immersive")
+        for suffix in ("", "-immersive", "-immersive-clean", "-utility-plan", "-sleep-home", "-sleep-sanctuary", "-multi-route", "-night-window-immersive")
     }
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"

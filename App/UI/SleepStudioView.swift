@@ -17,48 +17,44 @@ struct SleepStudioView:View {
     @AppStorage("appearance.sleepDim") private var sleepDim=0.24
     @AppStorage("sleep.quietWindow") private var manualQuiet=false
     var body:some View {
-        VStack(spacing:compact ? 13:17) {
-            VStack(alignment:.leading,spacing:10) {
-                HStack(alignment:.top,spacing:8) {
-                    VStack(alignment:.leading,spacing:6) {
-                        WindowlineEyebrow(title:"助眠",symbol:"moon.stars")
-                        Text("夜间静屿").font(.system(size:compact ? 23:27,weight:.semibold,design:.rounded))
-                            .accessibilityAddTraits(.isHeader)
-                        Text("让声音陪你慢慢入夜。").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength:3)
-                    Button {onPresets()} label: {
-                        Image(systemName:"bookmark").frame(width:44,height:44)
-                    }.buttonStyle(.glass).tint(scene.accent).accessibilityLabel("音景收藏")
-                }
-                SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
-                               breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,
-                               quiet:quiet,diameter:compact ? 204:254,windowline:true)
-                    .frame(maxWidth:.infinity)
-                if sound.isSleepNightWindowVisible && !manualQuiet {
-                    Button("本次恢复背景",systemImage:"photo") {sound.restoreSleepNightWindow()}
-                        .font(.caption.weight(.medium)).buttonStyle(.glass).tint(scene.accent)
-                        .frame(maxWidth:.infinity)
-                }
-                SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate)
+        VStack(spacing:compact ? 15:20) {
+            Text(sound.sleepTimer.isActive ? "静夜旅程":"准备入夜")
+                .font(.caption.weight(.semibold)).tracking(2).foregroundStyle(scene.accent)
+            Text("让声音陪你慢慢入夜")
+                .font(.system(size:compact ? 24:30,weight:.medium,design:.rounded))
+                .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+            SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
+                           breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,
+                           quiet:quiet,diameter:compact ? 226:338,windowline:true)
+                .frame(maxWidth:.infinity)
+            if sound.isSleepNightWindowVisible && !manualQuiet {
+                Button("本次恢复背景",systemImage:"photo") {sound.restoreSleepNightWindow()}
+                    .font(.caption.weight(.medium)).buttonStyle(.glass).tint(scene.accent)
             }
-            .padding(.horizontal,compact ? 14:26)
-            .padding(.vertical,compact ? 16:26)
-            .background { WindowlineHeroShade() }
+            SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,showsOptions:false)
+                .frame(maxWidth:340)
+        }.padding(.vertical,16).frame(maxWidth:700)
+    }
+}
 
-            WindowlineFold(title:"夜旅设置",summary:"应用内暗度、渐暗与静听",symbol:"moon.haze.fill",
-                           accent:scene.accent,elaborate:elaborate) {
-                VStack(spacing:12) {
-                    HStack(alignment:.center) {
-                        Image(systemName:"sun.min").foregroundStyle(.secondary).font(.caption)
-                        Slider(value:$sleepDim,in:0...0.65).tint(scene.accent).accessibilityLabel("助眠背景暗度")
-                        Image(systemName:"moon.fill").foregroundStyle(.secondary).font(.caption)
-                    }
-                    SleepWindDownSettings(sound:sound,accent:scene.accent)
-                    Text("仅调暗应用内背景，到时停止环境音，不影响 Apple Music 或专注计时。")
-                        .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
+/// The expanded night preparation lane is intentionally separate from the clock.
+struct SleepSetupPanel:View {
+    @Bindable var sound:AmbientSound
+    let scene:AmbientScene
+    let compact:Bool
+    let elaborate:Bool
+    @AppStorage("appearance.sleepDim") private var sleepDim=0.24
+    var body:some View {
+        VStack(spacing:14) {
+            SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,showsPrimary:false)
+            HStack {
+                Image(systemName:"sun.min").foregroundStyle(.secondary)
+                Slider(value:$sleepDim,in:0...0.65).tint(scene.accent).accessibilityLabel("助眠背景暗度")
+                Image(systemName:"moon.fill").foregroundStyle(.secondary)
             }
+            SleepWindDownSettings(sound:sound,accent:scene.accent)
+            Text("仅调暗应用内背景，到时停止环境音，不影响 Apple Music 或专注计时。")
+                .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
     }
 }
@@ -163,12 +159,15 @@ struct SleepSessionControls:View {
     let scene:AmbientScene
     let compact:Bool
     let elaborate:Bool
+    var showsOptions=true
+    var showsPrimary=true
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
     @Namespace private var durationSelection
     @State private var custom=false
     var body:some View {
         VStack(spacing:11) {
+            if showsOptions {
             HStack(spacing:5) {
                 ForEach(SleepRoutine.presets,id:\.self) {value in
                     Button {
@@ -213,6 +212,8 @@ struct SleepSessionControls:View {
                 }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
                     .accessibilityValue(breathing ? "开启":"关闭")
             }
+            }
+            if showsPrimary {
             Button {
                 if sound.sleepTimer.isActive {sound.stop()}
                 else {sound.startSleepTimer(minutes:SleepRoutine.clampedMinutes(minutes),scene:scene)}
@@ -222,6 +223,7 @@ struct SleepSessionControls:View {
                     .font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)
                     .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
             }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
+            }
         }.sheet(isPresented:$custom) {
             NavigationStack {
                 Form {
@@ -261,6 +263,7 @@ struct SleepImmersiveView:View {
     @AppStorage("appearance.cinematicMotion") private var cinematic=true
     @State private var lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var chrome=true
+    @State private var nightDetails=false
     #if DEBUG
     @State private var windDownPreview=false
     #endif
@@ -434,20 +437,31 @@ struct SleepImmersiveView:View {
 
     private var sleepDockContents:some View {
         VStack(spacing:8) {
-            SleepSessionControls(sound:sound,scene:scene,compact:true,elaborate:elaborate)
-            HStack(spacing:8) {
-                AmbientSourceControl(sound:sound,scene:scene)
-                Spacer(minLength:0)
-                Button {presetLibrary=true} label: {
-                    Image(systemName:"bookmark").frame(width:44,height:44)
-                }.buttonStyle(.glass).accessibilityLabel("助眠音景收藏")
+            SleepSessionControls(sound:sound,scene:scene,compact:true,elaborate:elaborate,showsOptions:false)
+                .frame(maxWidth:340)
+            Button {
+                withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {nightDetails.toggle()}
+            } label: {
+                Label("夜旅与音景",systemImage:nightDetails ? "chevron.up":"moon.haze.fill")
+                    .font(.caption.weight(.medium)).frame(minHeight:44)
+            }.buttonStyle(.glass).accessibilityValue(nightDetails ? "已展开":"已折叠")
+            if nightDetails {
+                VStack(spacing:12) {
+                    SleepSetupPanel(sound:sound,scene:scene,compact:true,elaborate:elaborate)
+                    HStack(spacing:8) {
+                        AmbientSourceControl(sound:sound,scene:scene)
+                        Spacer(minLength:0)
+                        Button {presetLibrary=true} label: {
+                            Image(systemName:"bookmark").frame(width:44,height:44)
+                        }.buttonStyle(.glass).accessibilityLabel("助眠音景收藏")
+                    }
+                    HStack(spacing:10) {
+                        Image(systemName:"speaker.wave.2.fill").font(.caption).accessibilityHidden(true)
+                        Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("助眠环境音音量")
+                    }.foregroundStyle(.white.opacity(0.72))
+                }
+                .padding(10).background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:18))
             }
-            HStack(spacing:10) {
-                Image(systemName:"speaker.wave.2.fill").font(.caption).accessibilityHidden(true)
-                Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("助眠环境音音量")
-                Image(systemName:"moon.fill").font(.caption).accessibilityHidden(true)
-                Slider(value:$dim,in:0...0.65).tint(scene.accent).accessibilityLabel("助眠背景暗度")
-            }.foregroundStyle(.white.opacity(0.72))
         }
     }
 }

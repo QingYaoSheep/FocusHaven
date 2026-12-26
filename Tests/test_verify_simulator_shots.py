@@ -65,6 +65,18 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"night-window-restored"):
             self.validate(batch=True,family="iPhone")
 
+    def test_missing_clean_stage_rejected(self):
+        self.batch("iPad")
+        (self.directory / "FocusHaven-iPad-immersive-clean.png").unlink()
+        with self.assertRaisesRegex(ValueError,"immersive-clean"):
+            self.validate(batch=True,family="iPad")
+
+    def test_missing_utility_panel_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-utility-plan.png").unlink()
+        with self.assertRaisesRegex(ValueError,"utility-plan"):
+            self.validate(batch=True,family="iPhone")
+
     def test_missing_route_rejected(self):
         self.batch("iPad")
         (self.directory / "FocusHaven-iPad-multi-route.png").unlink()

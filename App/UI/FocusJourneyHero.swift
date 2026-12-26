@@ -18,17 +18,17 @@ struct WindowlineFocusHero: View {
     let onSkipRest: () -> Void
 
     var body: some View {
-        VStack(alignment:.leading,spacing:wide ? 19:14) {
+        VStack(alignment:.center,spacing:wide ? 25:18) {
             WindowlineFocusReadout(session:session,intention:intention,taskTitle:taskTitle,
                                    accent:accent,quiet:quiet,elaborate:elaborate,style:style,
                                    completion:completion,pulseID:pulseID,pulseAt:pulseAt,
-                                   clockSize:wide ? 100:78,tight:false,contextVisible:true)
+                                   clockSize:wide ? 124:86,tight:false,contextVisible:true)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest)
         }
-        .padding(.horizontal,wide ? 26:14)
-        .padding(.vertical,wide ? 28:16)
-        .background {WindowlineHeroShade()}
+        .padding(.horizontal,wide ? 24:10)
+        .padding(.vertical,wide ? 24:12)
+        .frame(maxWidth:700)
     }
 }
 
@@ -64,17 +64,17 @@ struct WindowlineFocusReadout: View {
             let progress=session.mode == .stopwatch
                 ? session.elapsedAt(now).truncatingRemainder(dividingBy:60)/60
                 : session.progress(at:now)
-            VStack(alignment:.leading,spacing:tight ? 6:11) {
+            VStack(alignment:.center,spacing:tight ? 6:14) {
                 if (contextVisible && effectiveStyle != .minimal) || effectiveStyle == .journey {
-                    HStack(alignment:.firstTextBaseline,spacing:8) {
-                        WindowlineEyebrow(title:"专注旅途",symbol:"tram.fill")
-                        Spacer(minLength:4)
-                        Text(journey.stage.rawValue).font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.81)).lineLimit(1)
-                    }
+                    Text(journey.stage.rawValue)
+                        .font(.caption.weight(.semibold)).tracking(2)
+                        .foregroundStyle(accent)
+                        .contentTransition(elaborate ? .opacity:.identity)
+                        .animation(elaborate ? .easeOut(duration:0.22):nil,value:journey.stage)
                     Text(journey.destination)
-                        .font(.system(size:tight ? 17:(clockSize >= 94 ? 27:23),weight:.semibold,design:.rounded))
-                        .lineLimit(tight ? 1:2).accessibilityAddTraits(.isHeader)
+                        .font(.system(size:tight ? 17:(clockSize >= 94 ? 30:24),weight:.medium,design:.rounded))
+                        .multilineTextAlignment(.center).lineLimit(tight ? 1:2)
+                        .accessibilityAddTraits(.isHeader)
                     if !tight,let route=session.activeRoute {
                         Text(route.stationLabel).font(.caption.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.70))
@@ -105,7 +105,7 @@ struct WindowlineFocusReadout: View {
                     Text(completion).font(.caption.weight(.medium)).foregroundStyle(accent)
                         .lineLimit(tight ? 1:2)
                 }
-            }.frame(maxWidth:.infinity,alignment:.leading)
+            }.frame(maxWidth:.infinity,alignment:.center)
         }
     }
 
@@ -157,9 +157,14 @@ struct WindowlineFocusActions:View {
                 Button {
                     withAnimation(elaborate ? .spring(response:0.28,dampingFraction:1):nil) {onToggle()}
                 } label: {
-                    Label(actionTitle,systemImage:session.isRunning ? "pause.fill" : (session.routeActionTitle == nil ? "play.fill":"tram.fill"))
-                        .font(.headline).lineLimit(1).minimumScaleFactor(0.72)
-                        .frame(maxWidth:.infinity,minHeight:44)
+                    HStack(spacing:9) {
+                        Image(systemName:session.isRunning ? "pause.fill" : (session.routeActionTitle == nil ? "play.fill":"tram.fill"))
+                            .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
+                        Text(actionTitle).contentTransition(elaborate ? .opacity:.identity)
+                    }
+                    .font(.headline).lineLimit(1).minimumScaleFactor(0.72)
+                    .frame(maxWidth:.infinity,minHeight:50)
+                    .accessibilityElement(children:.ignore).accessibilityLabel(actionTitle)
                 }.buttonStyle(.glassProminent).tint(accent).foregroundStyle(.black)
                 Button(action:onReset) {
                     Image(systemName:"arrow.counterclockwise").frame(width:46,height:46)
@@ -170,7 +175,7 @@ struct WindowlineFocusActions:View {
                         Image(systemName:"forward.end.fill").frame(width:44,height:44)
                     }.buttonStyle(.glass).accessibilityLabel("跳过休息")
                 }
-            }.frame(maxWidth:420).frame(maxWidth:.infinity)
+            }.frame(maxWidth:380).frame(maxWidth:.infinity)
         }
     }
 
@@ -197,7 +202,7 @@ struct WindowlineFocusPreparation: View {
 
     var body: some View {
         WindowlineFold(title:"旅程准备",summary:session.activeRoute?.stationLabel ?? session.mode.title,
-                       symbol:"slider.horizontal.3",accent:accent,elaborate:elaborate) {
+                       symbol:"slider.horizontal.3",accent:accent,elaborate:elaborate,initiallyExpanded:true) {
             VStack(alignment:.leading,spacing:12) {
                 HStack {
                     Button(action:onRoutine) {Label("规划旅途与旅票",systemImage:"ticket")}

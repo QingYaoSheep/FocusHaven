@@ -97,17 +97,18 @@ struct QuietWindowButton:View {
 
 /// A continuous scene behind a genuine scroll area. The toolbar and music
 /// strip occupy their own safe-area space, so neither can cover controls.
-struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Player:View>:View {
+struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Dock:View,Player:View>:View {
     let wide:Bool
     let backdrop:Backdrop
     let toolbar:Toolbar
     let content:Content
+    let dock:Dock
     let player:Player
 
     init(wide:Bool,@ViewBuilder backdrop:()->Backdrop,@ViewBuilder toolbar:()->Toolbar,
-         @ViewBuilder content:()->Content,@ViewBuilder player:()->Player) {
+         @ViewBuilder content:()->Content,@ViewBuilder dock:()->Dock,@ViewBuilder player:()->Player) {
         self.wide=wide; self.backdrop=backdrop(); self.toolbar=toolbar()
-        self.content=content(); self.player=player()
+        self.content=content(); self.dock=dock(); self.player=player()
     }
 
     var body:some View {
@@ -118,19 +119,27 @@ struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Player:V
                     .padding(.horizontal,wide ? 32:16)
                     .padding(.top,7).padding(.bottom,9)
                     .frame(maxWidth:1240).frame(maxWidth:.infinity)
-                ScrollView {
-                    content
-                        .padding(.horizontal,wide ? 32:16)
-                        .padding(.top,wide ? 14:8).padding(.bottom,14)
-                        .frame(maxWidth:1240).frame(maxWidth:.infinity)
+                GeometryReader { space in
+                    ScrollView {
+                        content
+                            .padding(.horizontal,wide ? 32:16)
+                            .padding(.vertical,12)
+                            .frame(maxWidth:1100)
+                            .frame(minHeight:max(0,space.size.height),alignment:.center)
+                            .frame(maxWidth:.infinity)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollIndicators(.hidden)
+                    .clipped()
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .scrollIndicators(.hidden)
-                .clipped()
+                dock
+                    .padding(.horizontal,wide ? 32:12)
+                    .padding(.vertical,5)
+                    .frame(maxWidth:580).frame(maxWidth:.infinity)
                 player
                     .padding(.horizontal,wide ? 32:16)
-                    .padding(.top,5).padding(.bottom,4)
-                    .frame(maxWidth:1240).frame(maxWidth:.infinity)
+                    .padding(.top,3).padding(.bottom,4)
+                    .frame(maxWidth:540).frame(maxWidth:.infinity)
             }
         }
     }
@@ -143,10 +152,10 @@ struct WindowlineSceneScrim:View {
 
     var body:some View {
         LinearGradient(stops:[
-            .init(color:.black.opacity(sleeping ? 0.68:0.57),location:0),
-            .init(color:.black.opacity(sleeping ? 0.48:0.33),location:0.21),
-            .init(color:.black.opacity(sleeping ? 0.31:0.12),location:0.51),
-            .init(color:.black.opacity(sleeping ? 0.82:0.74),location:1)
+            .init(color:.black.opacity(sleeping ? 0.58:0.48),location:0),
+            .init(color:.black.opacity(sleeping ? 0.32:0.18),location:0.21),
+            .init(color:.black.opacity(sleeping ? 0.22:0.08),location:0.51),
+            .init(color:.black.opacity(sleeping ? 0.72:0.65),location:1)
         ],startPoint:.top,endPoint:.bottom)
         .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -179,31 +188,42 @@ struct WindowlineModeSwitch:View {
     let elaborate:Bool
     let focusRunning:Bool
     let sleepRunning:Bool
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body:some View {
-        GlassEffectContainer(spacing:5) {
+        GlassEffectContainer(spacing:4) {
             HStack(spacing:4) {
                 ForEach(FocusWorkspaceMode.allCases) { item in
                     let selected = mode == item
                     let running = item == .focus ? focusRunning:sleepRunning
                     Button {
-                        withAnimation(elaborate ? .easeInOut(duration:0.23):nil) {mode=item}
+                        withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {mode=item}
                     } label: {
                         HStack(spacing:5) {
                             Image(systemName:item.symbol).font(.caption.weight(.semibold))
                             Text(item.title).font(.subheadline.weight(.semibold)).fixedSize()
-                            if running { Circle().fill(accent).frame(width:5,height:5) }
-                        }.padding(.horizontal,8).frame(minHeight:44)
-                            .foregroundStyle(selected ? .white:.white.opacity(0.65))
-                            .background(selected ? Color.white.opacity(0.12):Color.clear,in:Capsule())
-                            .contentShape(Capsule())
+                            if running {Circle().fill(accent).frame(width:5,height:5)}
+                        }.padding(.horizontal,12).frame(minHeight:44)
+                            .foregroundStyle(selected ? .white:.white.opacity(0.74))
+                            .background {
+                                if selected {
+                                    if reduceTransparency {Capsule().fill(Color(white:0.23))}
+                                    else if elaborate {
+                                        Color.clear.glassEffect(.regular.tint(accent.opacity(0.23)).interactive(),in:Capsule())
+                                            .glassEffectID("workspace-selection",in:selection)
+                                    } else {
+                                        Color.clear.glassEffect(.regular.tint(accent.opacity(0.23)),in:Capsule())
+                                    }
+                                }
+                            }.contentShape(Capsule())
                     }.buttonStyle(.plain)
                         .accessibilityLabel(item.title+"空间")
                         .accessibilityValue(running ? "进行中":"未运行")
                         .accessibilityAddTraits(selected ? .isSelected:[])
                 }
             }.padding(.horizontal,3)
-                .glassEffect(.regular.interactive(),in:Capsule())
+                .background(reduceTransparency ? Color(white:0.12):Color.black.opacity(0.32),in:Capsule())
         }
     }
 }

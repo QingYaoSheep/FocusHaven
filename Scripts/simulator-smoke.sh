@@ -112,6 +112,15 @@ batch_capture() {
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
+  elif [[ "$category" == FocusStageSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 35; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    if [[ "$name" == utility-plan ]] && ! wait_for_marker "$category" "$pid" "plan utility visibly mounted" "$logpath" 15; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
   elif [[ "$category" == FocusTicketSmoke || "$category" == ShortcutSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     local entered
@@ -377,6 +386,9 @@ while IFS=$'\t' read -r family device state model; do
     done
   fi
   if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
+    # Capture clean immersive and the separate utility opened state.
+    batch_capture immersive-clean 6 FocusStageSmoke "clean immersive stage mounted" --preview-immersive --preview-clean-stage -appearance.immersivePlan NO -focus.quietWindow NO
+    batch_capture utility-plan 6 FocusStageSmoke "plan utility opened without changing timer or audio" --preview-planner --preview-utility-plan -workspace.mode focus -focus.quietWindow NO
     batch_capture sleep-home 6 "" "" --preview-sleep-workspace
     batch_capture sleep-sanctuary 8 SleepWorkspaceSmoke "sleep active focus untouched" --preview-sleep-immersive --preview-sleep-running
     batch_capture multi-route 12 MultiRouteSmoke "multi-route explicit stop started; study history unchanged" --preview-multi-route

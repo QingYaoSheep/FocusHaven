@@ -35,7 +35,8 @@ struct ImmersiveView: View {
     private var elaborateMotion:Bool { !quiet && MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     @State private var showChrome = true
     @State private var showSceneGallery=false
-    @AppStorage("appearance.immersivePlan") private var widePlanVisible=true
+    @AppStorage("appearance.immersivePlan") private var widePlanVisible=false
+    @State private var soundDetails=false
     @State private var compactPlanVisible=false
     #if DEBUG
     @State private var galleryPreviewStarted=false
@@ -63,7 +64,9 @@ struct ImmersiveView: View {
                     if planVisible && (wide || landscape) {
                         HStack(spacing:12) {
                             immersiveContent
-                            planPanel(compact:short).frame(width:wide ? min(340,size.width*0.32):min(248,size.width*0.38))
+                            planPanel(compact:short)
+                                .frame(width:wide ? min(310,size.width*0.30):min(248,size.width*0.38))
+                                .frame(maxHeight:min(480,size.height*0.64))
                         }.frame(maxHeight:.infinity)
                     } else if planVisible {
                         VStack(spacing:8) {
@@ -93,6 +96,9 @@ struct ImmersiveView: View {
                 }
             }
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--preview-clean-stage"),!widePlanVisible,!compactPlanVisible {
+                Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke").notice("clean immersive stage mounted")
+            }
             if ProcessInfo.processInfo.arguments.contains("--preview-scene-gallery"), !galleryPreviewStarted {
                 galleryPreviewStarted=true
                 Task { @MainActor in
@@ -287,7 +293,7 @@ struct ImmersiveView: View {
             taskTitle:store.selectedTask?.title,accent:scene.accent,quiet:quiet,elaborate:elaborateMotion,
             style:dialStyle,completion:store.completionMessage,pulseID:store.completionPulseID,
             pulseAt:store.completionPulseAt,
-            clockSize:max(39,min(126,size.width*(showChrome ? 0.205:0.25),size.height*0.35)),
+            clockSize:max(39,min(146,size.width*(showChrome ? 0.23:0.28),size.height*0.35)),
             tight:tight,contextVisible:showChrome)
         .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
     }
@@ -304,7 +310,7 @@ struct ImmersiveView: View {
     }
 
     private var focusDockContents:some View {
-        VStack(spacing:7) {
+        VStack(spacing:8) {
             WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
                 onToggle:{store.toggleTimer()},onReset:{store.resetTimer()},onSkipRest:{store.skipRest()})
             HStack(spacing:8) {
@@ -313,28 +319,38 @@ struct ImmersiveView: View {
                             (sound.isPlaying ? "speaker.wave.2.fill":"speaker.slash.fill"))
                         .frame(width:44,height:44)
                 }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
-                Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("环境音音量")
+                Button {
+                    withAnimation(elaborateMotion ? .spring(response:0.30,dampingFraction:0.94):nil) {soundDetails.toggle()}
+                } label: {
+                    Label("音景",systemImage:soundDetails ? "chevron.up":"waveform")
+                        .font(.caption.weight(.semibold)).frame(minHeight:44)
+                }.buttonStyle(.glass).accessibilityValue(soundDetails ? "已展开":"已折叠")
                 Button {presetLibrary=true} label: {
                     Image(systemName:"bookmark").frame(width:44,height:44)
                 }.buttonStyle(.glass).accessibilityLabel("音景收藏")
             }
-            ScrollView(.horizontal) {
-                HStack(spacing:7) {
-                    AmbientSourceControl(sound:sound,scene:scene)
-                    SleepTimerControl(sound:sound,scene:scene)
-                    Menu {
-                        Picker("计时盘样式",selection:$dialStyleKey) {
-                            ForEach(ImmersiveDialStyle.allCases) {style in
-                                Label(style.title,systemImage:style.symbol).tag(style.rawValue)
-                            }
+            if soundDetails {
+                VStack(spacing:8) {
+                    Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("环境音音量")
+                    ScrollView(.horizontal) {
+                        HStack(spacing:7) {
+                            AmbientSourceControl(sound:sound,scene:scene)
+                            SleepTimerControl(sound:sound,scene:scene)
+                            Menu {
+                                Picker("计时盘样式",selection:$dialStyleKey) {
+                                    ForEach(ImmersiveDialStyle.allCases) {style in
+                                        Label(style.title,systemImage:style.symbol).tag(style.rawValue)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName:dialStyle.symbol).frame(width:44,height:44)
+                                    .glassEffect(.regular.interactive(),in:Capsule())
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel("全屏计时盘样式").accessibilityValue(dialStyle.title)
                         }
-                    } label: {
-                        Image(systemName:dialStyle.symbol).frame(width:44,height:44)
-                            .glassEffect(.regular.interactive(),in:Capsule())
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel("全屏计时盘样式").accessibilityValue(dialStyle.title)
-                }
-            }.scrollIndicators(.hidden)
+                    }.scrollIndicators(.hidden)
+                }.padding(10).background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:18))
+            }
             if sound.isAwaitingResume {
                 Text("环境音暂停 · 点击扬声器可取消恢复").font(.caption).foregroundStyle(.secondary)
             }

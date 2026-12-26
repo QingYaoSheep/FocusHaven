@@ -4,6 +4,31 @@ import Foundation
         guard actual == expected else { fatalError("\(message): got \(actual), expected \(expected)") }
     }
     @MainActor static func main() throws {
+        // Block the fake system IPC while submitting newer timer intents.
+        // The caller must remain responsive and only the newest add is issued.
+        let base=Date(timeIntervalSince1970:1000)
+        assertEqual(TimerNotificationIntent(generation:1,deadline:base.addingTimeInterval(12),title:"focus").seconds(at:base),12,"notification follows the actual deadline")
+        assertEqual(TimerNotificationIntent(generation:1,deadline:base,title:"focus").seconds(at:base),nil,"expired notification not scheduled")
+        let blocked=DispatchSemaphore(value:0), release=DispatchSemaphore(value:0), added=DispatchSemaphore(value:0)
+        let obsolete=DispatchSemaphore(value:0)
+        let worker=TimerNotificationWorker(now:{base},remove:{
+            blocked.signal()
+            _ = release.wait(timeout:.now()+3)
+        },add:{ title,seconds,completion in
+            // If an obsolete add escaped coalescing it cannot satisfy this.
+            if title=="new" && seconds==40 {added.signal()} else {obsolete.signal()}
+            completion(nil)
+        })
+        worker.cancel(generation:1)
+        assertEqual(blocked.wait(timeout:.now()+3),.success,"notification worker started")
+        worker.schedule(.init(generation:2,deadline:base.addingTimeInterval(20),title:"old")) {_ in }
+        worker.cancel(generation:3)
+        worker.schedule(.init(generation:4,deadline:base.addingTimeInterval(40),title:"new")) {_ in }
+        release.signal()
+        // The current schedule clears the old fixed identifier once more.
+        release.signal()
+        assertEqual(added.wait(timeout:.now()+3),.success,"latest notification proceeds after blocked IPC")
+        assertEqual(obsolete.wait(timeout:.now()),.timedOut,"obsolete notification never reached the transport")
         let bv = "BV1B7411m7LV"
         let direct = BilibiliVideoReference(bv)
         assertEqual(direct?.bvid, bv, "Bilibili BV parsing")

@@ -1,5 +1,5 @@
 # FocusHaven Windowline · 静屿窗景旅程
-Design authority: GPT-6.2 Astra. Implementation: GPT-6.2 Sol. Root integrates, tests, builds and delivers. Basis fee795d9 v0.43 and independent v0.44 automatic night window. This refactor supersedes the earlier incremental roadmap. Keep the public FocusHaven repository scope; no copying FocusFlight UI or protected assets. Continue another original roadmap after this one.
+Design, implementation and verification: GPT-6.2 Astra. Root integrates, builds and delivers. Basis fee795d9 v0.43 and independent v0.44 automatic night window. This refactor supersedes the earlier incremental roadmap. Keep the public FocusHaven repository scope; no copying FocusFlight UI or protected assets. Continue another original roadmap after this one.
 
 ## Product north star
 "打开窗，驶向目标；闭上窗，安心休息。" One goal and one time readout are primary. Real natural video fills the window, not tiny decorative cards or a fabricated map. Progress corresponds to actual FocusSession, including manual stopover, pause, arrival and stopwatch without destination; sleep follows its own absolute cutoff. MusicKit, task check-off and scene mixing are useful companions, never the main screen. No ads, gamification, streak pressure, location, sign-in, external telemetry, extra assets or sound.
