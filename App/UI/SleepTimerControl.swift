@@ -8,6 +8,7 @@ struct SleepTimerControl: View {
     let scene: AmbientScene
     @State private var customPanel = false
     @AppStorage("ambient.customSleepMinutes") private var customMinutes = 30
+    @Environment(\.scenePhase) private var phase
     var body: some View {
         Menu {
             ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
@@ -19,22 +20,22 @@ struct SleepTimerControl: View {
                     Text(seconds == 0 ? "到时立即停止" : "\(seconds) 秒").tag(seconds)
                 }
             }
-            if sound.sleepTimer.isActive {
-                Button("取消助眠定时", systemImage: "xmark", role: .destructive) {
-                    sound.cancelSleepTimer()
+            if let deadline=sound.sleepTimer.deadline {
+                let title=sound.isAwaitingResume ? "仅取消定时（仍等待恢复）":
+                    (sound.isPlaying ? "仅取消定时（继续环境音）":"仅取消定时")
+                Button(title,systemImage:"timer") {
+                    SleepControlActions.cancelOnly(sound,deadline:deadline)
+                }
+            }
+            if sound.sleepTimer.isActive || sound.hasPlaybackRequest {
+                Button("立即停止环境音",systemImage:"stop.fill",role:.destructive) {
+                    SleepControlActions.stopNow(sound)
                 }
             }
         } label: {
-            TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                let seconds = Int(sound.sleepTimer.remaining(at: timeline.date).rounded(.up))
-                HStack(spacing: 7) {
-                    Image(systemName: sound.sleepTimer.isActive ? "moon.zzz.fill" : "moon.zzz")
-                    Text(sound.sleepTimer.isActive ? "助眠 · " + String(format: "%02d:%02d", seconds / 60, seconds % 60) : "助眠定时")
-                        .monospacedDigit().lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption2)
-                }.font(.caption.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 9)
-                    .foregroundStyle(sound.sleepTimer.isActive ? scene.accent : Color.white.opacity(0.8))
-            }
+            if sound.sleepTimer.isActive && phase == .active {
+                TimelineView(.periodic(from:.now,by:1)) { timeline in timerLabel(at:timeline.date) }
+            } else {timerLabel(at:.now)}
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Capsule())
@@ -82,6 +83,17 @@ struct SleepTimerControl: View {
                 }
             }.presentationDetents([.medium, .large])
         }
+    }
+
+    private func timerLabel(at date:Date)->some View {
+        let seconds=sound.sleepTimer.remaining(at:date)
+        return HStack(spacing:7) {
+            Image(systemName:sound.sleepTimer.isActive ? "moon.zzz.fill":"moon.zzz")
+            Text(sound.sleepTimer.isActive ? "助眠 · "+SleepRoutine.label(seconds:seconds):"助眠定时")
+                .monospacedDigit().lineLimit(1)
+            Image(systemName:"chevron.down").font(.caption2)
+        }.font(.caption.weight(.medium)).padding(.horizontal,12).padding(.vertical,9)
+            .foregroundStyle(sound.sleepTimer.isActive ? scene.accent:Color.white.opacity(0.8))
     }
 }
 

@@ -20,6 +20,8 @@ struct WorkspacePreviewFlags {
     var didRequestRainOrientation = false
     var didApplyInitialWorkspacePreview = false
     var didOpenNightTimeline = false
+    var didPrepareResetProtection = false
+    var resetProtectionDeadline:Date?
 }
 
 /// The debug scenarios manipulate the original stores and live UI bindings.
@@ -55,6 +57,31 @@ struct WorkspacePreviewFlags {
     }
 
     func run() {
+        if ProcessInfo.processInfo.arguments.contains("--preview-reset-protection"),!flags.didPrepareResetProtection {
+            flags.didPrepareResetProtection=true
+            workspaceKey=FocusWorkspaceMode.focus.rawValue
+            immersive=false
+            Task { @MainActor in
+                await Task.yield()
+                guard !Task.isCancelled,workspaceKey == FocusWorkspaceMode.focus.rawValue,!immersive else {return}
+                let log=Logger(subsystem:"com.focushaven.study",category:"ResetProtectionSmoke")
+                let sleepBefore=sound.sleepTimer
+                let playbackBefore=sound.hasPlaybackRequest
+                let sceneBefore=sceneKey
+                store.setMode(.countdown)
+                store.configure(focus:25,rest:5,countdown:25)
+                store.toggleTimer()
+                let before=store.session
+                let request=FocusResetIntent(session:before)
+                guard before.isRunning,before.deadline != nil,request.protection == .interval,
+                      !store.resetTimer(ifUnchanged:request,confirmed:false),store.session == before,
+                      sound.sleepTimer == sleepBefore,sound.hasPlaybackRequest == playbackBefore,sceneKey == sceneBefore else {
+                    log.error("reset fixture changed real protected session or audio");return
+                }
+                flags.resetProtectionDeadline=before.deadline
+                log.notice("real countdown started and unconfirmed reset rejected; sleep audio scene unchanged")
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline"),!flags.didOpenNightTimeline {
             flags.didOpenNightTimeline=true
             workspaceKey=FocusWorkspaceMode.sleep.rawValue
@@ -66,8 +93,19 @@ struct WorkspacePreviewFlags {
                       !sound.sleepTimer.isActive,sound.sleepNightWindowMinutes == 5,sound.sleepFadeSeconds == 30 else {
                     log.error("night timeline fixture preconditions not met");return
                 }
+                // A real, long study leg is stable throughout this short test;
+                // the night choices must not change even a running focus session.
+                store.setMode(.countdown)
+                store.configure(focus:25,rest:5,countdown:25)
+                store.toggleTimer()
                 let focusBefore=store.session
                 let sceneBefore=sceneKey
+                let manualSleepBefore=sleepQuiet
+                let manualFocusBefore=focusQuiet
+                guard focusBefore.isRunning,focusBefore.duration == 1500,
+                      sound.prepareMixerPreview(scene:scene) else {
+                    log.error("night control fixture could not establish real independent focus and distinct sound");return
+                }
                 sound.startSleepTimer(minutes:15,scene:scene)
                 guard let deadline=sound.sleepTimer.deadline,sound.sleepTimer.duration == 900,
                       sound.isPlaying,store.session == focusBefore,sceneKey == sceneBefore else {
@@ -78,6 +116,21 @@ struct WorkspacePreviewFlags {
                     log.error("night settings unexpectedly changed timer or playback");return
                 }
                 log.notice("night utility opened with real sleep while focus and scene unchanged")
+                // The mounted settings fixture will receive the host's real
+                // capture acknowledgement, cancel only, then stop explicitly.
+                // Verify independent focus / visual selection after both.
+                for _ in 0..<720 {
+                    guard !Task.isCancelled else {return}
+                    if !sound.sleepTimer.isActive && !sound.hasPlaybackRequest {
+                        if sound.sleepCompletedAt == nil,store.session == focusBefore,sceneKey == sceneBefore,
+                           sleepQuiet == manualSleepBefore,focusQuiet == manualFocusBefore {
+                            log.notice("night controls retained independent running focus and manual quiet preferences")
+                        } else {log.error("night controls changed focus, scene, quiet or completion state")}
+                        return
+                    }
+                    try? await Task.sleep(for:.milliseconds(250))
+                }
+                log.error("night controls choices not observed within the fixture")
             }
         }
         let rainLandscape=ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape")
@@ -360,7 +413,47 @@ struct WorkspacePreviewFlags {
                     catch {log.error("shortcut consumption wait cancelled");return}
                 }
                 if shortcutBridge.pending == nil {log.notice("shortcut pending request consumed")}
-                else {log.error("shortcut request was not consumed by active view")}
+                else {log.error("shortcut request was not consumed by active view");return}
+                if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return") {
+                    // Exercise only the same app bridge the system tap uses;
+                    // a simulator is not proof of Lock Screen/Island delivery.
+                    guard store.liveActivityEnabled,store.session.isRunning,store.session.activeRoute != nil else {
+                        log.error("live activity return fixture lacks opted-in protected route");return
+                    }
+                    sound.startSleepTimer(minutes:30,scene:scene)
+                    let focusBefore=store.session,sleepBefore=sound.sleepTimer
+                    let playbackBefore=sound.hasPlaybackRequest,sceneBefore=sceneKey
+                    guard sleepBefore.isActive,playbackBefore else {return}
+                    workspaceKey=FocusWorkspaceMode.sleep.rawValue
+                    immersive=true
+                    let presentLimit=Date.now.addingTimeInterval(20)
+                    var coverPresented=false
+                    while Date.now < presentLimit {
+                        guard !Task.isCancelled else {return}
+                        if let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                            .first(where:{$0.activationState == .foregroundActive}),
+                           let presenter=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController,
+                           presenter.presentedViewController?.viewIfLoaded?.window != nil,
+                           workspaceKey == FocusWorkspaceMode.sleep.rawValue,immersive {
+                            coverPresented=true;break
+                        }
+                        try? await Task.sleep(for:.milliseconds(250))
+                    }
+                    guard coverPresented else {log.error("live activity fixture could not present real sleep cover");return}
+                    log.notice("live activity return fixture real sleep cover presented")
+                    shortcutBridge.enqueue(.showLiveActivity)
+                    let returnLimit=Date.now.addingTimeInterval(20)
+                    while Date.now < returnLimit && (immersive || workspaceKey != FocusWorkspaceMode.focus.rawValue || shortcutBridge.pending != nil) {
+                        guard !Task.isCancelled else {return}
+                        try? await Task.sleep(for:.milliseconds(250))
+                    }
+                    guard !immersive,workspaceKey == FocusWorkspaceMode.focus.rawValue,shortcutBridge.pending == nil,
+                          store.session == focusBefore,sound.sleepTimer == sleepBefore,
+                          sound.hasPlaybackRequest == playbackBefore,sceneKey == sceneBefore else {
+                        log.error("live activity return did not preserve both real timers audio and scene");return
+                    }
+                    log.notice("live activity return kept actual focus sleep and audio unchanged")
+                }
             }
         }
         if ProcessInfo.processInfo.arguments.contains("--preview-focus-routine"),!flags.didPrepareFocusRoutinePreview {

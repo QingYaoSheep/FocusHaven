@@ -226,6 +226,34 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         rescheduleSleepWake()
     }
 
+    /// Real player identities for the simulator control-choice check only.
+    /// Nothing private is printed or persisted, and obtaining this evidence
+    /// has no playback side effect.
+    struct SleepControlAudioEvidence:Equatable {
+        let primary:ObjectIdentifier
+        let secondary:ObjectIdentifier
+        let source:AmbientScene?
+        let layer:AmbientScene?
+        let overrideSource:AmbientScene?
+        let configuredLayer:AmbientScene?
+        let volume:Double
+        let blend:Double
+        let fade:Int
+        let nightLead:Int
+    }
+    func previewSleepControlAudio()->SleepControlAudioEvidence? {
+        guard let player,let layerPlayer,player.isPlaying,layerPlayer.isPlaying,
+              hasPlaybackRequest,(player.volume>0),(layerPlayer.volume>0) else {return nil}
+        return SleepControlAudioEvidence(primary:ObjectIdentifier(player),secondary:ObjectIdentifier(layerPlayer),
+                  source:requestedScene,layer:playingLayerScene,overrideSource:overrideScene,configuredLayer:layerScene,
+                  volume:volume,blend:blendFraction,
+                  fade:sleepFadeSeconds,nightLead:sleepNightWindowMinutes)
+    }
+    func previewSleepControlStopped()->Bool {
+        !sleepTimer.isActive && sleepCompletedAt == nil && !hasPlaybackRequest &&
+        player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil
+    }
+
     /// CI-only setup: explicit quiet start and distinct offline sources.
     /// Do not persist these fixture-only source/mix changes.
     func prepareMixerPreview(scene:AmbientScene)->Bool {
@@ -425,7 +453,7 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         interruptedPrimary=nil;interruptedSecondary=nil
         requestedScene = nil
         releasePlayers()
-        cancelSleepTimer()
+        clearSleepSchedule()
     }
     /// iOS 27 lifecycle events replace the legacy begin/end notifications.
     /// The system may recommend resumption; activation alone grants nothing.
@@ -549,7 +577,28 @@ enum AmbientScene: String, CaseIterable, Identifiable {
         tickSleep()
         rescheduleSleepWake()
     }
+    /// Cancel only this still-current, not-yet-due schedule. Preserve the
+    /// original playback/route/interruption intent; never start audio here.
+    /// At the real deadline, natural completion must take precedence.
+    @discardableResult func cancelSleepTimerKeepingSound(expectedDeadline:Date,at now:Date = .now)->Bool {
+        switch SleepScheduleChoice.cancel(timer:sleepTimer,expectedDeadline:expectedDeadline,now:now) {
+        case .unavailable:return false
+        case .completeDue:
+            tickSleep(now:now)
+            return false
+        case .cancelKeepingPlayback:
+            clearSleepSchedule()
+            return true
+        }
+    }
+
+    /// Preserve the existing entry point for callers without a rendered
+    /// deadline; semantics still reconcile a due cutoff before cancellation.
     func cancelSleepTimer() {
+        if let deadline=sleepTimer.deadline {cancelSleepTimerKeepingSound(expectedDeadline:deadline)}
+    }
+
+    private func clearSleepSchedule() {
         sleepTask?.cancel(); sleepTask = nil
         sleepTimer.cancel()
         sleepNightWindow.reset()

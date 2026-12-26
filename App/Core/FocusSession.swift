@@ -20,6 +20,38 @@ struct PomodoroRules: Codable, Equatable {
     var autoAdvance = false
 }
 
+/// A deliberate reset request is tied to the exact real session. It does not
+/// pause the clock, make a second deadline or change tracked history.
+struct FocusResetIntent:Equatable {
+    enum Protection:Equatable {case none,interval,route}
+    private let original:FocusSession
+    let protection:Protection
+
+    init(session:FocusSession) {
+        original=session
+        if let route=session.activeRoute,route.isValid,
+           !session.finishedCountdown || !route.isLast {
+            protection = .route
+        } else if session.isRunning || (!session.finishedCountdown && session.elapsed>0) {
+            protection = .interval
+        } else {
+            protection = .none
+        }
+    }
+    var requiresConfirmation:Bool {protection != .none}
+    var title:String {protection == .route ? "结束当前旅途？":"重置本段计时？"}
+    var actionTitle:String {protection == .route ? "结束旅途":"重置本段"}
+    var message:String {
+        if protection == .route {
+            return "未完成的站点将结束，已实际记录的专注时间会保留。取消后仍可暂停或继续。"
+        }
+        return "本段计时将清零，已实际记录的专注时间会保留。取消后可继续原计时。"
+    }
+    func permitsReset(current:FocusSession,confirmed:Bool)->Bool {
+        current == original && (!requiresConfirmation || confirmed)
+    }
+}
+
 /// Settings are a draft until Save; changing unrelated settings cannot reset a timer.
 struct TimerSettingsDraft: Equatable {
     var focus: Int

@@ -10,7 +10,11 @@ private struct RunningTimeText: View {
 
     var body: some View {
         Group {
-            if state.isFinished || (stale && state.deadline != nil) {
+            if state.displayStatus(stale:stale) == .waiting {
+                Text("待续")
+            } else if state.isFinished {
+                Text("—")
+            } else if stale && state.deadline != nil {
                 Text("00:00")
             } else if state.isRunning, let end = state.deadline, let start = state.rangeStart, start < end {
                 Text(timerInterval: start...end, countsDown: true, showsHours: true)
@@ -22,7 +26,7 @@ private struct RunningTimeText: View {
             }
         }
         .monospacedDigit().lineLimit(1).minimumScaleFactor(0.5).multilineTextAlignment(.trailing)
-        .accessibilityLabel("专注计时")
+
     }
 }
 
@@ -35,9 +39,9 @@ struct FocusHavenLiveActivity: Widget {
                     Image(systemName: "leaf.fill").font(.title2.weight(.medium)).foregroundStyle(accent)
                 }.frame(width: 48, height: 48)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(context.attributes.appName).font(.caption).foregroundStyle(accent)
-                    Text(context.isStale && context.state.deadline != nil ? "计时结束" : context.state.phaseTitle).font(.headline)
-                    Text(context.state.isRunning ? "正在进行" : "已暂停").font(.caption2).foregroundStyle(.secondary)
+                    Text("静屿").font(.caption).foregroundStyle(accent)
+                    Text(context.state.safePhaseTitle).font(.headline)
+                    Text(context.state.displayStatus(stale:context.isStale).title).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 12)
                 RunningTimeText(state: context.state, stale: context.isStale)
@@ -50,7 +54,7 @@ struct FocusHavenLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(context.attributes.appName, systemImage: "leaf.fill").foregroundStyle(accent).font(.caption.weight(.semibold))
+                    Label("静屿", systemImage: "leaf.fill").foregroundStyle(accent).font(.caption.weight(.semibold))
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     RunningTimeText(state: context.state, stale: context.isStale)
@@ -59,19 +63,19 @@ struct FocusHavenLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack {
-                        Text(context.isStale && context.state.deadline != nil ? "计时结束" : context.state.phaseTitle)
+                        Text(context.state.safePhaseTitle)
                         Spacer()
-                        Text(context.state.isRunning ? "点按返回静屿" : "已暂停")
+                        Text(context.state.displayStatus(stale:context.isStale).title)
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             } compactLeading: {
-                Image(systemName: context.state.isRunning ? "leaf.fill" : "pause.fill").foregroundStyle(accent)
+                Image(systemName:context.state.displayStatus(stale:context.isStale).symbol).foregroundStyle(accent)
             } compactTrailing: {
                 RunningTimeText(state: context.state, stale: context.isStale)
                     .font(.caption.weight(.medium)).foregroundStyle(accent).frame(width: 57)
             } minimal: {
-                Image(systemName: "timer").foregroundStyle(accent)
+                Image(systemName:context.state.displayStatus(stale:context.isStale).symbol).foregroundStyle(accent)
             }.keylineTint(accent)
         }
     }

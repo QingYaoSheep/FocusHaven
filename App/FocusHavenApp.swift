@@ -4,6 +4,7 @@ import Combine
 import UIKit
 import AppIntents
 import Observation
+import WidgetKit
 
 @main struct FocusHavenApp: App {
     @State private var store = StudyStore()
@@ -15,6 +16,12 @@ import Observation
         WindowGroup {
             Dashboard(store:store,sound:sound,presets:presets)
                 .preferredColorScheme(.dark)
+                // With no widgetURL or Link, ActivityKit supplies this system
+                // user activity on a tap. Do not register an external URL,
+                // expose data or start any timer from the system surface.
+                .onContinueUserActivity(NSUserActivityTypeLiveActivity) { _ in
+                    if store.liveActivityEnabled {FocusShortcutBridge.shared.enqueue(.showLiveActivity)}
+                }
                 .onChange(of:scenePhase,initial:true) { _, phase in
                     store.setForeground(phase == .active)
                 }

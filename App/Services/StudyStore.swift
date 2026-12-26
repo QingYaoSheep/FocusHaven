@@ -13,7 +13,7 @@ import OSLog
     var liveActivityEnabled = UserDefaults.standard.bool(forKey: "appearance.liveActivity") {
         didSet {
             defaults.set(liveActivityEnabled, forKey: "appearance.liveActivity")
-            liveActivity.sync(session, enabled: liveActivityEnabled)
+            liveActivity.sync(session,arrival:arrivalSnapshot,enabled:liveActivityEnabled)
         }
     }
     var session = FocusSession() {
@@ -146,8 +146,7 @@ import OSLog
         if session.selectedTaskID != nil && selectedTask == nil { session.selectTask(nil,at:now) }
     }
     func refreshLiveActivity() {
-        guard liveActivityEnabled else {return}
-        liveActivity.sync(session, enabled: true)
+        liveActivity.sync(session,arrival:arrivalSnapshot,enabled:liveActivityEnabled)
     }
     private func persist<T: Encodable>(_ value: T, key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
@@ -336,8 +335,23 @@ import OSLog
         }
     }
     func resetTimer() {
-        tick()
-        session.reset()
+        let now=Date.now
+        tick(now:now)
+        resetReconciledTimer(at:now)
+    }
+
+    /// The UI can confirm only the session it actually saw. Reconcile first,
+    /// so a natural deadline that occurs while the dialog is open is never
+    /// erased by a delayed destructive action.
+    @discardableResult func resetTimer(ifUnchanged request:FocusResetIntent,confirmed:Bool,at now:Date = .now)->Bool {
+        tick(now:now)
+        guard request.permitsReset(current:session,confirmed:confirmed) else {return false}
+        resetReconciledTimer(at:now)
+        return true
+    }
+
+    private func resetReconciledTimer(at now:Date) {
+        session.reset(at:now)
         focusIntention=nil
         clearCompletionPresentation()
         cancelTimerNotification()

@@ -1,5 +1,6 @@
 import SwiftUI
 #if DEBUG
+import UIKit
 import OSLog
 #endif
 
@@ -28,9 +29,10 @@ struct WindowlineFocusHero: View {
     let pulseID: UUID?
     let pulseAt: Date?
     let onToggle: () -> Void
-    let onReset: () -> Void
+    let onReset: (FocusResetIntent,Bool)->Bool
     let onSkipRest: () -> Void
     var short=false
+    var resetPreviewDeadline:Date?=nil
 
     var body: some View {
         VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
@@ -40,7 +42,7 @@ struct WindowlineFocusHero: View {
                                    onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
                                    clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
-                                   onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest)
+                                   onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest,resetPreviewDeadline:resetPreviewDeadline)
         }
         .padding(.horizontal,short ? 4:(wide ? 24:10))
         .padding(.vertical,short ? 2:(wide ? 24:12))
@@ -238,29 +240,53 @@ struct WindowlineFocusActions:View {
     let accent:Color
     let elaborate:Bool
     let onToggle:()->Void
-    let onReset:()->Void
+    let onReset:(FocusResetIntent,Bool)->Bool
     let onSkipRest:()->Void
+    var resetPreviewDeadline:Date?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var pendingReset:FocusResetIntent?
+    @State private var resetRejected=false
+    #if DEBUG
+    @State private var didPreviewResetProtection=false
+    #endif
 
     var body:some View {
-        GlassEffectContainer(spacing:10) {
-            // Large text must not compete with two fixed-size icon buttons.
-            if dynamicType.isAccessibilitySize {
-                VStack(spacing:8) {
-                    primaryAction
-                    HStack(spacing:10) {secondaryActions}
-                }.frame(maxWidth:380).frame(maxWidth:.infinity)
-            } else {
-                HStack(spacing:10) {
-                    primaryAction
-                    secondaryActions
-                }.frame(maxWidth:380).frame(maxWidth:.infinity)
+        VStack(spacing:4) {
+            GlassEffectContainer(spacing:10) {
+                // Large text must not compete with two fixed-size icon buttons.
+                if dynamicType.isAccessibilitySize {
+                    VStack(spacing:8) {
+                        primaryAction
+                        HStack(spacing:10) {secondaryActions}
+                    }.frame(maxWidth:380).frame(maxWidth:.infinity)
+                } else {
+                    HStack(spacing:10) {
+                        primaryAction
+                        secondaryActions
+                    }.frame(maxWidth:380).frame(maxWidth:.infinity)
+                }
+            }
+            if resetRejected {
+                Text("当前旅途已变化，未重置。")
+                    .font(.caption2).foregroundStyle(.white.opacity(0.86))
+                    .multilineTextAlignment(.center)
+                    .accessibilityLabel("当前旅途已变化，重置未执行")
             }
         }
+        #if DEBUG
+        .onChange(of:resetPreviewDeadline,initial:true) { _, deadline in
+            if let deadline,deadline == session.deadline,session.isRunning,!didPreviewResetProtection,
+               ProcessInfo.processInfo.arguments.contains("--preview-reset-protection") {
+                didPreviewResetProtection=true
+                requestReset()
+                verifyResetDialog()
+            }
+        }
+        #endif
     }
 
     private var primaryAction:some View {
-        Button(action:onToggle) {
+        Button {resetRejected=false;onToggle()} label: {
             FocusMomentLabel(title:actionTitle,symbol:actionSymbol,elaborate:elaborate)
                 .font(.headline).lineLimit(dynamicType.isAccessibilitySize ? nil:1)
                 .minimumScaleFactor(dynamicType.isAccessibilitySize ? 1:0.72)
@@ -271,16 +297,58 @@ struct WindowlineFocusActions:View {
     }
 
     @ViewBuilder private var secondaryActions:some View {
-        Button(action:onReset) {
+        Button(action:requestReset) {
             Image(systemName:"arrow.counterclockwise").frame(width:46,height:46)
         }.buttonStyle(.glass)
             .accessibilityLabel(session.activeRoute != nil ? "结束当前旅途":"重置")
+            .accessibilityHint(FocusResetIntent(session:session).requiresConfirmation ? "需要确认，取消可保留当前进度":"重置当前空闲计时")
+            .confirmationDialog(pendingReset?.title ?? "重置本段计时？",isPresented:Binding(
+                get:{pendingReset != nil},set:{if !$0 {pendingReset=nil}}),titleVisibility:.visible,presenting:pendingReset) { request in
+                    Button(request.actionTitle,role:.destructive) {applyReset(request,confirmed:true)}
+                    Button("取消",role:.cancel) {pendingReset=nil}
+            } message: { request in Text(request.message) }
         if session.mode == .pomodoro && session.phase != .focus {
-            Button(action:onSkipRest) {
+            Button {resetRejected=false;onSkipRest()} label: {
                 Image(systemName:"forward.end.fill").frame(width:44,height:44)
             }.buttonStyle(.glass).accessibilityLabel("跳过休息")
         }
     }
+
+    private func requestReset() {
+        resetRejected=false
+        let request=FocusResetIntent(session:session)
+        if request.requiresConfirmation {pendingReset=request}
+        else {applyReset(request,confirmed:false)}
+    }
+
+    private func applyReset(_ request:FocusResetIntent,confirmed:Bool) {
+        pendingReset=nil
+        resetRejected = !onReset(request,confirmed)
+    }
+
+    #if DEBUG
+    private func verifyResetDialog() {
+        // Confirm an actual system presentation, not merely a changed binding.
+        guard let request=pendingReset,request.requiresConfirmation,session.isRunning,
+              request.permitsReset(current:session,confirmed:true),
+              !request.permitsReset(current:session,confirmed:false) else {return}
+        let log=Logger(subsystem:"com.focushaven.study",category:"ResetProtectionSmoke")
+        Task { @MainActor in
+            for _ in 0..<40 {
+                guard !Task.isCancelled,pendingReset == request else {return}
+                if let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                    .first(where:{$0.activationState == .foregroundActive}),
+                   let root=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController,
+                   let presented=root.presentedViewController,presented.viewIfLoaded?.window != nil {
+                    log.notice("protected reset confirmation actually presented without confirming reset")
+                    return
+                }
+                try? await Task.sleep(for:.milliseconds(250))
+            }
+            log.error("protected reset confirmation presentation was not observed")
+        }
+    }
+    #endif
 
     private var actionSymbol:String {
         if session.isRunning {return "pause.fill"}

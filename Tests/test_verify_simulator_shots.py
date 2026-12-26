@@ -57,6 +57,18 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected device"):
             self.validate(batch=True,family="iPad")
 
+    def test_missing_reset_protection_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-reset-protection.png").unlink()
+        with self.assertRaisesRegex(ValueError, "reset-protection"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_reset_protection_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-reset-protection.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
     def test_missing_night_timeline_rejected(self):
         self.batch("iPhone")
         (self.directory / "FocusHaven-iPhone-night-timeline.png").unlink()

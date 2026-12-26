@@ -173,7 +173,11 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage
+  local launch pid logpath stage night_controls_token=""
+  if [[ "$category" == SleepTimelineSmoke && "$name" == night-timeline ]]; then
+    if ! night_controls_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --night-controls-token "$night_controls_token"
+  fi
   if ! launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" "$@")"; then failures=$((failures+1));return; fi
   echo "$launch"; pid="${launch##*: }"
   if [[ "$category" == QuietWindowSmoke ]]; then
@@ -228,6 +232,12 @@ batch_capture() {
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
+  elif [[ "$category" == ResetProtectionSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 45; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 1
   elif [[ "$category" == SleepTimelineSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
@@ -248,6 +258,10 @@ batch_capture() {
        ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 30; then
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
+    if [[ "$name" == protected-shortcut ]] &&
+       ! wait_for_marker "$category" "$pid" "live activity return kept actual focus sleep and audio unchanged" "$logpath" 50; then
+      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
     sleep 2
   else
     sleep "$delay"
@@ -256,6 +270,22 @@ batch_capture() {
     if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
+  if [[ "$category" == SleepTimelineSmoke && "$name" == night-timeline ]]; then
+    local night_container night_folder
+    # Preserve the active real timeline image before the app invokes the same
+    # cancel-only and stop handlers. Token/PID prevents stale acknowledgments.
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       night_container="$(xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      night_folder="$night_container/tmp/night-controls-$night_controls_token"
+      if mkdir -p "$night_folder" &&
+         printf '%s %s captured\n' "$pid" "$night_controls_token" > "$night_folder/.captured.tmp" &&
+         mv "$night_folder/.captured.tmp" "$night_folder/captured"; then
+        if ! wait_for_marker "$category" "$pid" "night controls retained independent running focus and manual quiet preferences" "$OUT/$family-$name.log" 45; then
+          failures=$((failures+1))
+        fi
+      else failures=$((failures+1)); fi
+    else failures=$((failures+1)); fi
+  fi
   if [[ "$category" == RainOrientationSmoke ]]; then
     if ! python3 Scripts/verify_simulator_shots.py "$target" --single; then failures=$((failures+1)); fi
     if [[ "$name" == rain-portrait ]]; then
@@ -287,8 +317,23 @@ batch_capture() {
     if [[ "$category" == FocusTicketSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "ticket saved without changing session or audio"); then
       failures=$((failures+1))
     fi
-    if [[ "$category" == SleepTimelineSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "night utility opened with real sleep while focus and scene unchanged"); then
+    if [[ "$category" == ResetProtectionSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "real countdown started and unconfirmed reset rejected; sleep audio scene unchanged"); then
       failures=$((failures+1))
+    fi
+    if [[ "$category" == SleepTimelineSmoke ]]; then
+      for marker in "night utility opened with real sleep while focus and scene unchanged" \
+          "night controls cancel-only removed cutoff and retained both original playing sources" \
+          "night controls immediate stop released both players without false completion" \
+          "night controls retained independent running focus and manual quiet preferences"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
+    fi
+    if [[ "$category" == ShortcutSmoke && "$name" == protected-shortcut ]]; then
+      for marker in "live activity return fixture real sleep cover presented" \
+          "live activity return navigated to focus after any actual cover dismissal" \
+          "live activity return kept actual focus sleep and audio unchanged"; do
+        if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
+      done
     fi
     if [[ "$category" == HomewardSmoke ]]; then
       for marker in "terminal homeward action mounted in focus cover" "homeward requested by real terminal receipt; waiting for cover dismissal" "homeward dismissal binding written" "homeward focus cover dismissed before workspace switch"; do
@@ -570,7 +615,7 @@ while IFS=$'\t' read -r family device state model; do
     if [[ "$family" == iPhone ]]; then
       batch_capture night-window-home 12 NightWindowSmoke "night window kept audio, deadlines and scene unchanged" --preview-night-window -sleep.quietWindow NO
       batch_capture night-timeline 8 SleepTimelineSmoke "night timeline mounted with actual deadline and five ordered boundaries" --preview-night-timeline \
-        -workspace.mode sleep -sleep.durationMinutes 15 -sleep.nightWindowLead 5 -sleep.autoDim YES -sleep.dimLead 10 -ambient.sleepFadeSeconds 30 -sleep.quietWindow NO
+        -workspace.mode sleep -sleep.durationMinutes 15 -sleep.nightWindowLead 5 -sleep.autoDim YES -sleep.dimLead 10 -ambient.sleepFadeSeconds 30 -ambient.volume 0.36 -ambient.blendFraction 0.35 -sleep.quietWindow NO
       # Real cutoff, black completion curtain and recovery, each bound to
       # a same-process state acknowledgement after its actual verified frame.
       if ! run_wind_down_case; then failures=$((failures+1)); fi
@@ -607,11 +652,12 @@ while IFS=$'\t' read -r family device state model; do
       for scene in window snow ocean fireplace; do
         batch_capture "standard-$scene" 8 StandardVideoSmoke "Standard video ready: $scene-live-loop.mp4" --preview-immersive -scene.v1 "$scene" -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES -focus.quietWindow NO
       done
+      batch_capture reset-protection 6 ResetProtectionSmoke "protected reset confirmation actually presented without confirming reset" --preview-reset-protection -workspace.mode focus -focus.quietWindow NO
       batch_capture quiet-focus 7 QuietWindowSmoke "focus quiet window preserves timer, audio and selection" --preview-quiet-focus
       batch_capture quiet-sleep 7 QuietWindowSmoke "sleep quiet window preserves timer, audio and selection" --preview-quiet-sleep
       batch_capture focus-ticket 10 FocusTicketSmoke "custom ticket started with real countdown and private goal" --preview-focus-ticket-run
       batch_capture quick-shortcut 10 ShortcutSmoke "shortcut started 25 minute focus without changing sound or sleep" --preview-quick-shortcut
-      batch_capture protected-shortcut 10 ShortcutSmoke "shortcut kept existing journey and audio unchanged" --preview-protected-shortcut
+      batch_capture protected-shortcut 10 ShortcutSmoke "shortcut kept existing journey and audio unchanged" --preview-protected-shortcut --preview-live-activity-return -appearance.liveActivity YES
       # Ask UIKit to rotate the real window. Capture the resulting native
       # pixels and actual selected media, never a rotated/postprocessed image.
       batch_capture rain-landscape 8 RainOrientationSmoke "rain landscape video first frame ready" --preview-rain-landscape \

@@ -100,6 +100,9 @@ struct Dashboard: View {
     @State private var immersive = false
     // This is only a pending user navigation choice, not an audio or timer state.
     @State private var pendingHomeward:FocusArrivalSnapshot?
+    // Only a short-lived system-surface navigation choice; no business state.
+    @State private var pendingLiveActivityReturn:FocusShortcutRequest?
+    private var hasPendingCoverNavigation:Bool {pendingHomeward != nil || pendingLiveActivityReturn != nil}
     #if DEBUG
     @State private var homewardSmokeBaseline:HomewardSmokeSnapshot?
     #endif
@@ -155,11 +158,12 @@ struct Dashboard: View {
             consumeShortcut()
             // A returning dashboard is another genuine lifecycle signal,
             // but UIKit must prove that its presenter has no cover.
-            if pendingHomeward != nil,!immersive {observeHomewardCoverDeparture()}
+            if hasPendingCoverNavigation,!immersive {observeWorkspaceCoverDeparture()}
         }
         .onChange(of: workspaceKey) { _, _ in
             utility=nil
             if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
+            if workspace != .sleep,pendingLiveActivityReturn != nil {pendingLiveActivityReturn=nil}
         }
         .onChange(of: shortcutBridge.pending?.id) { _, _ in consumeShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
@@ -170,11 +174,12 @@ struct Dashboard: View {
                 store.tick(); sound.refresh(); store.refreshLiveActivity()
                 Task { await store.refreshNotificationSettings() }
                 consumeShortcut()
-            } else if pendingHomeward != nil {
+            } else if hasPendingCoverNavigation {
                 // Do not treat transient presentation-driven inactivity as
                 // leaving the app. Backgrounding always cancels the intent.
                 if phase == .background || UIApplication.shared.applicationState == .background {
                     cancelPendingHomeward(reason:"backgrounded")
+                    pendingLiveActivityReturn=nil
                 }
             }
         }
@@ -207,15 +212,19 @@ struct Dashboard: View {
         }
         .fullScreenCover(isPresented:$immersive,onDismiss:{
             homewardTrace("SwiftUI cover onDismiss received")
-            finishHomewardAfterDismiss(confirmed:true)
+            finishPendingCoverNavigation(confirmed:true)
         }) {
-            if workspace == .sleep {SleepImmersiveView(sound:sound,presets:presets)}
-            else {
+            if workspace == .sleep {
+                SleepImmersiveView(sound:sound,presets:presets)
+                    .onDisappear {
+                        if pendingLiveActivityReturn != nil,!immersive {observeWorkspaceCoverDeparture()}
+                    }
+            } else {
                 ImmersiveView(store:store,sound:sound,presets:presets,onPrepareSleep:requestHomeward)
                     .onDisappear {
                         if pendingHomeward != nil,!immersive {
                             homewardTrace("focus cover content disappeared")
-                            observeHomewardCoverDeparture()
+                            observeWorkspaceCoverDeparture()
                         }
                     }
             }
@@ -366,16 +375,16 @@ struct Dashboard: View {
         return scene.windows.first(where:{$0.isKeyWindow})?.rootViewController
     }
 
-    private func observeHomewardCoverDeparture() {
-        guard pendingHomeward != nil,!immersive else {return}
+    private func observeWorkspaceCoverDeparture() {
+        guard hasPendingCoverNavigation,!immersive else {return}
         Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled,pendingHomeward != nil,!immersive,
+            guard !Task.isCancelled,hasPendingCoverNavigation,!immersive,
                   UIApplication.shared.applicationState == .active,
                   let root=homewardPresenter else {return}
             if root.presentedViewController == nil {
                 homewardTrace("UIKit presenter confirmed no focus cover")
-                finishHomewardAfterDismiss(confirmed:true)
+                finishPendingCoverNavigation(confirmed:true)
             } else if let transition=root.presentedViewController?.transitionCoordinator ?? root.transitionCoordinator {
                 // Use the real system transition completion, not a fixed delay
                 // or a guessed dismissal duration. Cancelled transitions cannot
@@ -384,14 +393,19 @@ struct Dashboard: View {
                     let cancelled=context.isCancelled
                     Task { @MainActor in
                         await Task.yield()
-                        guard !cancelled,!Task.isCancelled,pendingHomeward != nil,!immersive,
+                        guard !cancelled,!Task.isCancelled,hasPendingCoverNavigation,!immersive,
                               let root=homewardPresenter,root.presentedViewController == nil else {return}
                         homewardTrace("UIKit dismissal transition completed; presenter clear")
-                        finishHomewardAfterDismiss(confirmed:true)
+                        finishPendingCoverNavigation(confirmed:true)
                     }
                 }
             }
         }
+    }
+
+    private func finishPendingCoverNavigation(confirmed:Bool) {
+        finishHomewardAfterDismiss(confirmed:confirmed)
+        finishLiveActivityReturnAfterDismiss(confirmed:confirmed)
     }
 
     /// Both authoritative dismissal signals share one idempotent completion.
@@ -441,6 +455,38 @@ struct Dashboard: View {
     }
     #endif
 
+    /// An existing Live Activity tap is presentation-only. Even if its
+    /// displayed interval has ended, never plan or auto-start another one.
+    private func returnFromLiveActivity(_ request:FocusShortcutRequest) {
+        guard store.liveActivityEnabled,!homewardEditorOpen,!creatingTask else {return}
+        if immersive && workspace == .sleep {
+            pendingLiveActivityReturn=request
+            immersive=false
+        } else {
+            showFocusFromLiveActivity()
+        }
+    }
+
+    private func finishLiveActivityReturnAfterDismiss(confirmed:Bool) {
+        guard let request=pendingLiveActivityReturn else {return}
+        pendingLiveActivityReturn=nil
+        guard confirmed,!immersive,workspace == .sleep,store.liveActivityEnabled,
+              UIApplication.shared.applicationState == .active,!homewardEditorOpen,!creatingTask,
+              request.decision(for:store.session,now:.now) == .keepCurrent else {return}
+        showFocusFromLiveActivity()
+    }
+
+    private func showFocusFromLiveActivity() {
+        utility=nil
+        workspaceKey=FocusWorkspaceMode.focus.rawValue
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return") {
+            Logger(subsystem:"com.focushaven.study",category:"ShortcutSmoke")
+                .notice("live activity return navigated to focus after any actual cover dismissal")
+        }
+        #endif
+    }
+
     /// The shortcut is consumed on the active view only. No private goal is
     /// passed to Siri and no existing countdown, pause, or audio is replaced.
     private func consumeShortcut() {
@@ -462,6 +508,7 @@ struct Dashboard: View {
             return
         }
         if pendingHomeward != nil {cancelPendingHomeward()}
+        pendingLiveActivityReturn=nil
         store.tick()
         guard let decision = request.decision(for: store.session, now: .now) else {
             #if DEBUG
@@ -476,6 +523,10 @@ struct Dashboard: View {
             #if DEBUG
             shortcutLog?.error("shortcut blocked by active editor")
             #endif
+            return
+        }
+        if request.action == .showLiveActivity {
+            returnFromLiveActivity(request)
             return
         }
         let before = store.session
@@ -653,6 +704,14 @@ struct Dashboard: View {
             .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
     }
 
+    private var resetProtectionPreviewDeadline:Date? {
+        #if DEBUG
+        return previewFlags.resetProtectionDeadline
+        #else
+        return nil
+        #endif
+    }
+
     private func focusHero(wide:Bool,short:Bool=false) -> some View {
         VStack(spacing:5) {
             if let notice=shortcutNotice {
@@ -672,7 +731,8 @@ struct Dashboard: View {
                                 sleepActive:sound.sleepTimer.isActive,onPrepareSleep:requestHomeward,
                                 pulseID:store.completionPulseID,
                                 pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},
-                                onReset:{store.resetTimer()},onSkipRest:{store.skipRest()},short:short)
+                                onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},short:short,
+                                resetPreviewDeadline:resetProtectionPreviewDeadline)
         }
     }
 

@@ -44,6 +44,17 @@ struct SleepTimerState: Equatable {
 }
 
 
+/// Cancel a particular running sleep schedule without making a playback
+/// request. An already-due deadline wins; an old button cannot cancel a new one.
+enum SleepScheduleChoice {
+    enum Resolution:Equatable {case unavailable,completeDue,cancelKeepingPlayback}
+    static func cancel(timer:SleepTimerState,expectedDeadline:Date,now:Date)->Resolution {
+        guard now.timeIntervalSinceReferenceDate.isFinite,expectedDeadline.timeIntervalSinceReferenceDate.isFinite,
+              let actual=timer.deadline,actual == expectedDeadline else {return .unavailable}
+        return timer.isExpired(at:now) ? .completeDue:.cancelKeepingPlayback
+    }
+}
+
 /// An ephemeral fingerprint of the actual output ports. Neither port
 /// identifiers nor playback bookmarks are persisted or logged.
 struct AmbientOutputIdentity:Equatable {

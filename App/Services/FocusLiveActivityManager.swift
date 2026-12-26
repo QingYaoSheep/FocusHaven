@@ -8,27 +8,30 @@ import UIKit
     private(set) var supported = ActivityAuthorizationInfo().areActivitiesEnabled
     @ObservationIgnored private var pending: Request?
     @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var didReconcileDisabled=false
 
     private struct Request {
         var enabled: Bool
-        var isRunning: Bool
+        var canCreate: Bool
         var state: FocusActivityAttributes.ContentState?
     }
 
-    func sync(_ session: FocusSession, enabled: Bool, now: Date = .now) {
+    func sync(_ session: FocusSession,arrival:FocusArrivalSnapshot?=nil,enabled: Bool, now: Date = .now) {
+        // A fresh launch with the preference disabled must clean up an
+        // orphaned existing activity. Subsequent disabled session changes
+        // do not need ActivityKit IPC. Re-enable/disable resets this gate.
+        if !enabled {
+            guard !didReconcileDisabled else {return}
+            didReconcileDisabled=true
+        } else {didReconcileDisabled=false}
         supported = ActivityAuthorizationInfo().areActivitiesEnabled
-        let activeOrPaused = session.isRunning || (session.elapsedAt(now) > 0 && !session.finishedCountdown)
-        let state: FocusActivityAttributes.ContentState? = activeOrPaused ? .init(
-            phaseTitle: session.activeRoute != nil ? (session.isStudyPhase ? "专注旅途" : "中途停靠") :
-                (session.mode == .pomodoro ? session.phase.title : session.mode.title),
-            rangeStart: session.deadline.map { $0.addingTimeInterval(-session.duration) },
-            deadline: session.deadline,
-            countUpOrigin: session.mode == .stopwatch && session.isRunning ? now.addingTimeInterval(-session.elapsedAt(now)) : nil,
-            seconds: session.displaySeconds(at: now),
-            isRunning: session.isRunning,
-            isFinished: false
-        ) : nil
-        pending = Request(enabled: enabled && supported, isRunning: session.isRunning, state: state)
+        let projection=FocusActivitySnapshot(session:session,arrival:arrival,now:now)
+        let state=projection.map { value in
+            FocusActivityAttributes.ContentState(phaseTitle:value.phase.rawValue,rangeStart:value.rangeStart,
+                deadline:value.deadline,countUpOrigin:value.countUpOrigin,seconds:value.seconds,
+                isRunning:value.status == .running,isFinished:false,waitingForNext:value.status == .waiting)
+        }
+        pending = Request(enabled: enabled && supported,canCreate:projection?.canCreate == true,state:state)
         // Coalesce rapid updates and serialize ActivityKit calls so pauses or resets
         // always win over previous state changes.
         guard worker == nil else { return }
@@ -46,7 +49,7 @@ import UIKit
         let allActivities = Activity<FocusActivityAttributes>.activities
         guard request.enabled, let state = request.state else {
             let finished = FocusActivityAttributes.ContentState(
-                phaseTitle: "计时结束", rangeStart: nil, deadline: nil, countUpOrigin: nil,
+                phaseTitle: "专注计时", rangeStart: nil, deadline: nil, countUpOrigin: nil,
                 seconds: 0, isRunning: false, isFinished: true)
             for activity in allActivities {
                 await activity.end(ActivityContent(state: finished, staleDate: nil), dismissalPolicy: .immediate)
@@ -61,7 +64,8 @@ import UIKit
                 await duplicate.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .immediate)
             }
             errorMessage = nil
-        } else if request.isRunning, UIApplication.shared.applicationState == .active {
+        } else if request.canCreate,UIApplication.shared.applicationState == .active,
+                  state.deadline.map({$0>Date.now}) ?? (state.countUpOrigin != nil) {
             do {
                 _ = try Activity<FocusActivityAttributes>.request(
                     attributes: FocusActivityAttributes(appName: "静屿"),
@@ -72,6 +76,6 @@ import UIKit
             } catch {
                 errorMessage = "无法创建实时活动，请检查系统锁屏实时活动设置。"
             }
-        }
+        } else {errorMessage=nil}
     }
 }

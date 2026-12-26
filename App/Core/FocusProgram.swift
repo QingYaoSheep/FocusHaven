@@ -519,7 +519,58 @@ enum FocusHomewardNavigation {
 }
 
 /// System shortcuts contain only generic actions, never a student's goal.
-enum FocusShortcutAction: Equatable { case plan, startClassic, showJourney }
+/// Fixed, public-safe readout only. The external surface never receives
+/// the task, intention, route name, station title, or private history.
+struct FocusActivitySnapshot:Equatable {
+    enum Phase:String,Equatable {
+        case journey="专注旅途",stopover="中途停靠",focus="专注",shortRest="短休息",
+             longRest="长休息",countdown="倒计时",stopwatch="正计时"
+    }
+    enum Status:Equatable {case running,paused,waiting}
+    let phase:Phase
+    let status:Status
+    let rangeStart:Date?
+    let deadline:Date?
+    let countUpOrigin:Date?
+    let seconds:Int
+    let canCreate:Bool
+
+    init?(session:FocusSession,arrival:FocusArrivalSnapshot?,now:Date) {
+        if let route=session.activeRoute {
+            guard route.isValid,let current=route.current else {return nil}
+            phase=current.isStop ? .stopover:.journey
+        } else {
+            switch session.mode {
+            case .countdown:phase = .countdown
+            case .stopwatch:phase = .stopwatch
+            case .pomodoro:phase=session.phase == .focus ? .focus:(session.phase == .longRest ? .longRest:.shortRest)
+            }
+        }
+
+        let waitingRoute=session.activeRoute.map{$0.isValid && !$0.isLast && session.finishedCountdown} ?? false
+        let waitingPomodoro=session.mode == .pomodoro && session.elapsed == 0 &&
+            arrival.map{$0.isCurrent(for:session) && ($0.kind == .pomodoroStudy || $0.kind == .pomodoroRest)} == true
+        if session.isRunning {
+            status = .running
+            deadline=session.deadline
+            rangeStart=session.deadline != nil ? session.startedAt:nil
+            countUpOrigin=session.mode == .stopwatch ? now.addingTimeInterval(-session.elapsedAt(now)):nil
+            seconds=session.displaySeconds(at:now)
+            canCreate=deadline.map{$0>now} ?? (countUpOrigin != nil)
+        } else if waitingRoute || waitingPomodoro {
+            status = .waiting
+            deadline=nil;rangeStart=nil;countUpOrigin=nil;seconds=0
+            canCreate=false
+        } else if session.elapsedAt(now)>0 && !session.finishedCountdown {
+            status = .paused
+            deadline=nil;rangeStart=nil;countUpOrigin=nil
+            seconds=session.displaySeconds(at:now)
+            canCreate=false
+        } else {return nil}
+    }
+}
+
+enum FocusShortcutAction: Equatable { case plan, startClassic, showJourney, showLiveActivity }
 enum FocusShortcutDecision: Equatable { case plan, startClassic, keepCurrent }
 
 struct FocusShortcutRequest: Identifiable, Equatable {
@@ -534,6 +585,7 @@ struct FocusShortcutRequest: Identifiable, Equatable {
         switch action {
         case .plan: return .plan
         case .showJourney: return unfinished ? .keepCurrent : .plan
+        case .showLiveActivity: return .keepCurrent // even a stale tap only opens the current focus space
         case .startClassic: return unfinished ? .keepCurrent : .startClassic
         }
     }

@@ -57,6 +57,9 @@ struct SleepSetupPanel:View {
                 Image(systemName:"moon.fill").foregroundStyle(.secondary)
             }
             SleepWindDownSettings(sound:sound,accent:scene.accent)
+            if let deadline=sound.sleepTimer.deadline {
+                SleepCancellationControl(sound:sound,deadline:deadline,accent:scene.accent)
+            }
             Text("仅调暗应用内背景，到时停止环境音，不影响 Apple Music 或专注计时。")
                 .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
@@ -104,7 +107,12 @@ struct SleepClockFace:View {
                                                    remaining:seconds,quiet:quiet,
                                                    dimming:autoDim && seconds <= SleepWindDownPolicy.fadeDuration(lead),
                                                    fadeSeconds:SleepRoutine.normalizedFade(sound.sleepFadeSeconds))
-        let status=stage.readoutStatus(quiet:quiet,awaitingResume:sound.isAwaitingResume)
+        let status:String
+        if !sound.sleepTimer.isActive && sound.sleepCompletedAt == nil && sound.hasPlaybackRequest {
+            status=sound.isAwaitingResume ? "等待声音恢复 · 无定时":"环境音播放中 · 无定时"
+        } else {
+            status=stage.readoutStatus(quiet:quiet,awaitingResume:sound.isAwaitingResume)
+        }
         let endpoint=JourneyEndpoint.sleep(sound.sleepTimer)
         return ZStack {
             if !quiet && !windowline {
@@ -176,6 +184,91 @@ private struct RestOrbit:View {
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
+}
+
+/// Both menu and studio use the same two explicit actions. The immediate
+/// stop is always available without a confirmation or new playback request.
+@MainActor enum SleepControlActions {
+    static func stopNow(_ sound:AmbientSound) {sound.stop()}
+    @discardableResult static func cancelOnly(_ sound:AmbientSound,deadline:Date)->Bool {
+        sound.cancelSleepTimerKeepingSound(expectedDeadline:deadline)
+    }
+}
+
+/// A secondary control in the already expanded night settings, not another
+/// persistent control on the main stage. Explain the existing gain and quiet
+/// behavior before the user chooses to remove the cutoff.
+private struct SleepCancellationControl:View {
+    let sound:AmbientSound
+    let deadline:Date
+    let accent:Color
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var didRunControlPreview=false
+    #endif
+
+    private var explanation:String {
+        if sound.isAwaitingResume {
+            return "保留原恢复意图，不会立即播放；自动静听结束，手动静听不变。"
+        }
+        if sound.isPlaying {
+            return "环境音继续，回到设定音量；自动静听结束，手动静听不变。"
+        }
+        return "不启动环境音；自动静听结束，手动静听不变。"
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:4) {
+            Button {SleepControlActions.cancelOnly(sound,deadline:deadline)} label: {
+                Label("仅取消定时",systemImage:"timer")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+            }.buttonStyle(.plain).foregroundStyle(accent)
+                .accessibilityHint(explanation)
+            Text(explanation).font(.caption2).foregroundStyle(.secondary)
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("--preview-night-timeline"),!didRunControlPreview else {return}
+            didRunControlPreview=true
+            await verifyControlsAfterCapture()
+        }
+        #endif
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyControlsAfterCapture() async {
+        let args=ProcessInfo.processInfo.arguments
+        guard let i=args.firstIndex(of:"--night-controls-token"),args.indices.contains(i+1),
+              let uuid=UUID(uuidString:args[i+1]),uuid.uuidString.lowercased()==args[i+1] else {return}
+        let token=args[i+1],pid=ProcessInfo.processInfo.processIdentifier
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("night-controls-"+token,isDirectory:true)
+        let ack=folder.appendingPathComponent("captured")
+        let log=Logger(subsystem:"com.focushaven.study",category:"SleepTimelineSmoke")
+        do {try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)}
+        catch {log.error("night controls capture directory unavailable");return}
+        // Existing active timeline screenshot is captured and checked first.
+        // Use the same PID/token, then invoke both visible action handlers.
+        for _ in 0..<720 {
+            guard !Task.isCancelled,sound.sleepTimer.deadline == deadline else {return}
+            if (try? String(contentsOf:ack,encoding:.utf8)) == "\(pid) \(token) captured\n" {
+                guard let before=sound.previewSleepControlAudio(),
+                      SleepControlActions.cancelOnly(sound,deadline:deadline),
+                      !sound.sleepTimer.isActive,sound.sleepCompletedAt == nil,!sound.isSleepNightWindowVisible,
+                      sound.previewSleepControlAudio() == before else {
+                    log.error("cancel-only changed real sound or fabricated completion");return
+                }
+                log.notice("night controls cancel-only removed cutoff and retained both original playing sources")
+                SleepControlActions.stopNow(sound)
+                guard sound.previewSleepControlStopped() else {
+                    log.error("immediate stop retained sound, intent or timer");return
+                }
+                log.notice("night controls immediate stop released both players without false completion")
+                return
+            }
+            try? await Task.sleep(for:.milliseconds(250))
+        }
+        log.error("night controls host capture was not acknowledged")
+    }
+    #endif
 }
 
 /// Used by both the home sleep space and the full-screen sleep sanctuary.
@@ -258,14 +351,30 @@ struct SleepSessionControls:View {
             }
             }
             if showsPrimary {
-            Button {
-                if sound.sleepTimer.isActive {sound.stop()}
-                else {sound.startSleepTimer(minutes:SleepRoutine.clampedMinutes(minutes),scene:scene)}
-            } label: {
-                FocusMomentLabel(title:sound.sleepTimer.isActive ? "结束助眠":(sound.sleepCompletedAt != nil ? "开始下一次":"开始助眠"),
-                                 symbol:sound.sleepTimer.isActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
-                    .font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)
-            }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
+                let layout=dynamicType.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing:7)):AnyLayout(HStackLayout(spacing:7))
+                layout {
+                    Button {
+                        if sound.sleepTimer.isActive {SleepControlActions.stopNow(sound)}
+                        else {sound.startSleepTimer(minutes:SleepRoutine.clampedMinutes(minutes),scene:scene)}
+                    } label: {
+                        FocusMomentLabel(title:sound.sleepTimer.isActive ? "立即停止环境音":(sound.sleepCompletedAt != nil ? "开始下一次":"开始助眠"),
+                            symbol:sound.sleepTimer.isActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
+                            .font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)
+                    }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
+                        .accessibilityHint(sound.sleepTimer.isActive ? "同时结束本次定时，取消等待恢复的环境音，不影响 Apple Music 或专注计时":"明确开始新的助眠定时")
+                    // Undated ambient audio must remain immediately stoppable,
+                    // even after the user deliberately removes its cutoff.
+                    if !sound.sleepTimer.isActive && sound.hasPlaybackRequest {
+                        Button {SleepControlActions.stopNow(sound)} label: {
+                            Label("停声",systemImage:"stop.fill")
+                                .font(.caption.weight(.medium)).frame(minHeight:44)
+                                .padding(.horizontal,6)
+                        }.buttonStyle(.glass)
+                            .accessibilityLabel("立即停止环境音")
+                            .accessibilityHint("停止静屿环境音，不影响 Apple Music 或专注计时")
+                    }
+                }
             }
         }.sheet(isPresented:$custom) {
             NavigationStack {

@@ -18,7 +18,7 @@ def required_batch_shots(family=None):
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
-            "night-window-home", "night-window-restored", "night-timeline",
+            "night-window-home", "night-window-restored", "night-timeline", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
             "rain-landscape", "rain-portrait", "rain-portrait-second",
         )

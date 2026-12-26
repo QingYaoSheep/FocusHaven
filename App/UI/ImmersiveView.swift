@@ -319,7 +319,7 @@ struct ImmersiveView: View {
     private var focusDockContents:some View {
         VStack(spacing:8) {
             WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
-                onToggle:{store.toggleTimer()},onReset:{store.resetTimer()},onSkipRest:{store.skipRest()})
+                onToggle:{store.toggleTimer()},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()})
             HStack(spacing:8) {
                 Button {sound.toggle(scene:scene)} label: {
                     Image(systemName:sound.isAwaitingResume ? "speaker.badge.exclamationmark" :

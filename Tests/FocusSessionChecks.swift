@@ -1,5 +1,143 @@
 import Foundation
 @main struct FocusSessionChecks {
+    static func checkPrivateLiveActivity(at base:Date) {
+        var timer=FocusSession()
+        assertEqual(FocusActivitySnapshot(session:timer,arrival:nil,now:base),nil,"idle activity never manufactured")
+        let goal="不应公开的学习目标-测试"
+        let task=UUID()
+        let plan=FocusRoutePlan(goal:goal,studyMinutes:[1,2],stopMinutes:1)!
+        timer.selectTask(task,at:base)
+        assertEqual(timer.startRoute(plan,at:base),true,"private route setup")
+        let running=FocusActivitySnapshot(session:timer,arrival:nil,now:base)!
+        assertEqual(running.phase,.journey,"generic route title only")
+        assertEqual(running.status,.running,"actual ongoing phase")
+        assertEqual(running.deadline,timer.deadline,"actual existing deadline")
+        assertEqual(running.canCreate,true,"existing opt-in only may create on active interval")
+        assertEqual(String(reflecting:running).contains(goal),false,"no private goal in system projection")
+        assertEqual(String(reflecting:running).contains(task.uuidString),false,"no task ID in system projection")
+        timer.pause(at:base.addingTimeInterval(10))
+        let paused=FocusActivitySnapshot(session:timer,arrival:nil,now:base.addingTimeInterval(20))
+        assertEqual(paused?.status,.paused,"true pause")
+        assertEqual(paused?.deadline,nil,"no stale running cutoff while paused")
+        assertEqual(paused?.canCreate,false,"do not create an activity for a paused interval")
+        timer.start(at:base.addingTimeInterval(30))
+        let actualDeadline=timer.deadline!
+        let late=FocusActivitySnapshot(session:timer,arrival:nil,now:actualDeadline)
+        assertEqual(late?.status,.running,"unreconciled cutoff is not a fake arrival")
+        assertEqual(late?.canCreate,false,"never start a new system surface for an expired interval")
+        assertEqual(late?.rangeStart,timer.startedAt,"range uses current real resume start")
+        assertEqual(timer.reconcile(at:actualDeadline),true,"natural first station ended")
+        let waiting=FocusActivitySnapshot(session:timer,arrival:nil,now:actualDeadline)
+        assertEqual(waiting?.status,.waiting,"actual intermediate route retained for a waiting existing activity")
+        assertEqual(waiting?.deadline,nil,"waiting does not invent future cutoff")
+        assertEqual(waiting?.canCreate,false,"waiting may retain surface but not create one")
+        timer.start(at:actualDeadline.addingTimeInterval(1))
+        let stop=FocusActivitySnapshot(session:timer,arrival:nil,now:actualDeadline.addingTimeInterval(1))
+        assertEqual(stop?.phase,.stopover,"real generic stopover type")
+        assertEqual(stop?.status,.running,"explicit actual stop")
+        timer.reset(at:actualDeadline.addingTimeInterval(2))
+        assertEqual(FocusActivitySnapshot(session:timer,arrival:nil,now:actualDeadline.addingTimeInterval(2)),nil,"reset removes obsolete activity")
+
+        var pomodoro=FocusSession()
+        pomodoro.configure(focus:1,rest:1,countdown:1,at:base)
+        pomodoro.configurePomodoro(longBreak:1,rounds:2,autoAdvance:false)
+        pomodoro.start(at:base)
+        let prior=pomodoro
+        _=pomodoro.reconcile(at:base.addingTimeInterval(60))
+        let receipt=FocusArrivalSnapshot(before:prior,after:pomodoro,at:base.addingTimeInterval(60),
+            intention:goal,taskTitle:"私密作业")
+        let next=FocusActivitySnapshot(session:pomodoro,arrival:receipt,now:base.addingTimeInterval(60))
+        assertEqual(next?.phase,.shortRest,"actual next rest, generic")
+        assertEqual(next?.status,.waiting,"actual completed phase awaiting user action")
+        assertEqual(next?.canCreate,false,"no unattended new Activity")
+        assertEqual(FocusActivitySnapshot(session:pomodoro,arrival:nil,now:base.addingTimeInterval(60)),nil,"unverified rest draft does not fabricate activity")
+        let liveReturn=FocusShortcutRequest(action:.showLiveActivity,issuedAt:base)
+        assertEqual(liveReturn.decision(for:timer,now:base),.keepCurrent,"even stale visual context opens current focus without planning")
+        assertEqual(liveReturn.decision(for:pomodoro,now:base.addingTimeInterval(60)),.keepCurrent,"waiting phase returns current state")
+        assertEqual(liveReturn.decision(for:pomodoro,now:base.addingTimeInterval(121)),nil,"stale navigation request expires")
+    }
+
+    static func checkSleepCancellation(at base:Date) {
+        var timer=SleepTimerState()
+        assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:base,now:base),.unavailable,"no inactive cutoff to cancel")
+        timer.start(minutes:1,at:base)
+        let deadline=timer.deadline!
+        let original=timer
+        assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:deadline,now:base.addingTimeInterval(1)),
+                    .cancelKeepingPlayback,"only still-current, future cutoff may be removed")
+        assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:deadline,now:deadline),.completeDue,
+                    "exact deadline wins over cancel-only, no unexpected continued sound")
+        assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:deadline,now:deadline.addingTimeInterval(20)),
+                    .completeDue,"late timer wake still completes naturally")
+        assertEqual(timer,original,"cancellation decision does not itself change real timer")
+        timer.start(minutes:2,at:base.addingTimeInterval(1))
+        assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:deadline,now:base.addingTimeInterval(3)),
+                    .unavailable,"stale visible action cannot remove a replacement cutoff")
+        let current=timer.deadline!
+        assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:current,now:base.addingTimeInterval(4)),
+                    .cancelKeepingPlayback,"current replacement choice may cancel")
+        timer.cancel()
+        assertEqual(timer.isActive,false,"cancel only removes deadline")
+        assertEqual(timer.gain(at:base.addingTimeInterval(5),fadeSeconds:30),1,"cancelled schedule restores selected master gain")
+        assertEqual(timer.completionDeadline(at:base.addingTimeInterval(500)),nil,"manual cancellation cannot fabricate a completion")
+    }
+
+    static func checkResetProtection(at base:Date) {
+        var session=FocusSession()
+        session.changeMode(.countdown,at:base)
+        session.configure(focus:25,rest:5,countdown:1,at:base)
+        let idle=FocusResetIntent(session:session)
+        assertEqual(idle.requiresConfirmation,false,"idle reset needs no extra dialog")
+        assertEqual(idle.permitsReset(current:session,confirmed:false),true,"idle direct reset is valid")
+        session.start(at:base)
+        let running=FocusResetIntent(session:session)
+        assertEqual(running.protection,.interval,"running countdown protected")
+        assertEqual(running.permitsReset(current:session,confirmed:false),false,"never reset running session without confirmation")
+        assertEqual(running.permitsReset(current:session,confirmed:true),true,"same session can explicitly reset")
+        assertEqual(idle.permitsReset(current:session,confirmed:true),false,"old idle intent cannot reset a running replacement")
+        let unchanged=session
+        _=running.permitsReset(current:session,confirmed:false)
+        assertEqual(session,unchanged,"cancelling has no state effect")
+        session.pause(at:base.addingTimeInterval(20))
+        let paused=FocusResetIntent(session:session)
+        assertEqual(paused.protection,.interval,"paused real time protected")
+        assertEqual(running.permitsReset(current:session,confirmed:true),false,"pause invalidates old confirmation")
+        assertEqual(paused.permitsReset(current:session,confirmed:true),true,"explicit paused reset allowed")
+        session.start(at:base.addingTimeInterval(30))
+        let beforeArrival=FocusResetIntent(session:session)
+        assertEqual(session.reconcile(at:base.addingTimeInterval(70)),true,"actual endpoint while dialog open")
+        assertEqual(beforeArrival.permitsReset(current:session,confirmed:true),false,"natural arrival cannot be reset by stale confirmation")
+        assertEqual(FocusResetIntent(session:session).requiresConfirmation,false,"completed ordinary interval not protected")
+        assertEqual(session.history?.reduce(0){$0+$1.end.timeIntervalSince($1.start)},60,"all real completed study retained")
+
+        var route=FocusSession()
+        let plan=FocusRoutePlan(goal:"数学",studyMinutes:[1,2],stopMinutes:1)!
+        assertEqual(route.startRoute(plan,at:base),true,"actual multi-route")
+        assertEqual(FocusResetIntent(session:route).protection,.route,"running route protection")
+        _=route.reconcile(at:base.addingTimeInterval(60))
+        let waiting=FocusResetIntent(session:route)
+        assertEqual(waiting.protection,.route,"intermediate completed station still protects future route")
+        assertEqual(waiting.permitsReset(current:route,confirmed:false),false,"waiting route cannot be reset accidentally")
+        route.start(at:base.addingTimeInterval(65))
+        assertEqual(waiting.permitsReset(current:route,confirmed:true),false,"new actual stop invalidates older request")
+        let stop=FocusResetIntent(session:route)
+        let history=route.history
+        assertEqual(stop.permitsReset(current:route,confirmed:true),true,"explicit route stop can end")
+        route.reset(at:base.addingTimeInterval(75))
+        assertEqual(route.history,history,"actual rest is never counted as focus on reset")
+        assertEqual(route.activeRoute,nil,"confirmed end clears old route")
+
+        var free=FocusSession()
+        free.changeMode(.stopwatch,at:base)
+        free.start(at:base)
+        assertEqual(FocusResetIntent(session:free).protection,.interval,"running stopwatch protected")
+        free.pause(at:base.addingTimeInterval(15))
+        assertEqual(FocusResetIntent(session:free).protection,.interval,"paused stopwatch protected")
+        let beforeReset=free.history
+        free.reset(at:base.addingTimeInterval(25))
+        assertEqual(free.history,beforeReset,"reset keeps already recorded stopwatch time")
+    }
+
     static func checkActualEndpoints(at base:Date) {
         var focus=FocusSession()
         focus.changeMode(.countdown,at:base)
@@ -442,6 +580,9 @@ import Foundation
         checkJourneyRoutePresentation(at: base)
         checkSleepTimeline(at:base)
         checkActualEndpoints(at:base)
+        checkResetProtection(at:base)
+        checkSleepCancellation(at:base)
+        checkPrivateLiveActivity(at:base)
         let bv = "BV1B7411m7LV"
         let direct = BilibiliVideoReference(bv)
         assertEqual(direct?.bvid, bv, "Bilibili BV parsing")
