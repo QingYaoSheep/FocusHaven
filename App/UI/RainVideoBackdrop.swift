@@ -595,6 +595,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
     private var videoGravity:AVLayerVideoGravity {presentation.fitsOriginal ? .resizeAspect:.resizeAspectFill}
     #if DEBUG
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
+    @Environment(\.trainGlanceExterior) private var trainGlanceExterior
     @Environment(\.snowBedroomAperture) private var snowBedroomAperture
     #endif
 
@@ -724,8 +725,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
            let player=context.coordinator.player {
             SnowBedroomSmoke.shared.observeVideo(view:view,layer:view.playerLayer,player:player,aperture:snowBedroomAperture)
         }
-        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token"),
-           ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape"),
+        let cabinArgs=ProcessInfo.processInfo.arguments
+        if ((cabinArgs.contains("--cabin-tone-token") && cabinArgs.contains("--preview-rain-landscape")) ||
+            (trainGlanceExterior && cabinArgs.contains("--preview-window-glance"))),
            trainApertureEvidence != nil,
            ["rain-landscape-live-loop.mp4","rain-live-loop.mp4"].contains(url.lastPathComponent),
            let player=context.coordinator.player {
@@ -775,7 +777,8 @@ struct RainVideoBackdrop: UIViewRepresentable {
         if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
             SnowBedroomSmoke.shared.removeVideo(layer:uiView.playerLayer)
         }
-        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") ||
+           ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
             CabinToneSmoke.shared.removeVideo(layer:uiView.playerLayer)
         }
         #endif

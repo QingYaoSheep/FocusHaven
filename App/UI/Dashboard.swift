@@ -61,7 +61,10 @@ private enum PendingLocalMovieAction {
 /// Test-only evidence; never used to drive or restore production navigation.
 private struct HomewardSmokeSnapshot:Equatable {
     let focus:FocusSession
+    let arrival:FocusArrivalSnapshot?
     let sleep:SleepTimerState
+    let sleepRevision:UInt64
+    let playbackIntent:AmbientPlaybackControlIntent
     let requested:Bool
     let playing:Bool
     let sceneKey:String
@@ -153,6 +156,7 @@ struct Dashboard: View {
     #if DEBUG
     @State private var homewardSmokeBaseline:HomewardSmokeSnapshot?
     #if targetEnvironment(simulator)
+    @State private var homewardCaptureInProgress=false
     @State private var destinationPreviewIntent:FocusDestinationNavigationIntent?
     #endif
     #endif
@@ -504,6 +508,10 @@ struct Dashboard: View {
             }
             homewardSmokeBaseline=homewardSmokeState()
             log.notice("homeward requested by real terminal receipt; waiting for cover dismissal")
+            #if targetEnvironment(simulator)
+            guard let bridge=PureControlsCaptureBridge(argument:"--homeward-token",directoryPrefix:"homeward-"),
+                  bridge.received("homeward-action-mounted"),bridge.publish("homeward-requested") else {return}
+            #endif
         }
         #endif
         switch decision {
@@ -512,6 +520,11 @@ struct Dashboard: View {
             pendingHomeward=receipt
             immersive=false
             homewardTrace("homeward dismissal binding written")
+            #if DEBUG && targetEnvironment(simulator)
+            if let bridge=PureControlsCaptureBridge(argument:"--homeward-token",directoryPrefix:"homeward-") {
+                _=bridge.publish("homeward-binding-written")
+            }
+            #endif
         case .showSleepWorkspace:
             showSleepPreparation()
         }
@@ -575,6 +588,11 @@ struct Dashboard: View {
         #if DEBUG
         if homewardSmokeBaseline != nil {
             Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke").notice("homeward focus cover dismissed before workspace switch")
+            #if targetEnvironment(simulator)
+            if let bridge=PureControlsCaptureBridge(argument:"--homeward-token",directoryPrefix:"homeward-") {
+                _=bridge.publish("homeward-cover-dismissed")
+            }
+            #endif
         }
         #endif
         showSleepPreparation()
@@ -655,7 +673,8 @@ struct Dashboard: View {
 
     #if DEBUG
     private func homewardSmokeState()->HomewardSmokeSnapshot {
-        .init(focus:store.session,sleep:sound.sleepTimer,requested:sound.hasPlaybackRequest,
+        .init(focus:store.session,arrival:store.arrivalSnapshot,sleep:sound.sleepTimer,
+              sleepRevision:sound.sleepScheduleRevision,playbackIntent:sound.playbackControlIntent,requested:sound.hasPlaybackRequest,
               playing:sound.isPlaying,sceneKey:sceneKey,independentSource:sound.overrideScene,
               layer:sound.layerScene,volume:sound.volume,blend:sound.blendFraction,
               fade:sound.sleepFadeSeconds,nightLead:sound.sleepNightWindowMinutes,
@@ -663,12 +682,37 @@ struct Dashboard: View {
     }
     private func verifyHomewardSleepMounted() {
         guard let before=homewardSmokeBaseline else {return}
-        homewardSmokeBaseline=nil
         let log=Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke")
+        #if targetEnvironment(simulator)
+        guard !homewardCaptureInProgress,
+              let bridge=PureControlsCaptureBridge(argument:"--homeward-token",directoryPrefix:"homeward-") else {return}
+        homewardCaptureInProgress=true
+        Task { @MainActor in
+            defer {homewardSmokeBaseline=nil;homewardCaptureInProgress=false}
+            @MainActor func unchanged()->Bool {
+                guard let root=homewardPresenter,root.viewIfLoaded?.window != nil else {return false}
+                return workspace == .sleep && !immersive && pendingHomeward==nil &&
+                    root.presentedViewController==nil && before==homewardSmokeState() &&
+                    sound.sleepTimer.isActive && sound.hasPlaybackRequest && sound.isPlaying
+            }
+            guard bridge.received("homeward-cover-dismissed"),
+                  await bridge.wait(seconds:25,condition:{unchanged()}),
+                  bridge.publish("homeward-presenter-clear"),bridge.publish("homeward-ready") else {
+                bridge.fail("actual sleep workspace or original terminal/focus/night/audio/presenter changed",category:"HomewardSmoke");return
+            }
+            log.notice("homeward sleep workspace mounted; focus, active sleep deadline, audio and scene unchanged")
+            guard await bridge.wait(seconds:120,condition:{bridge.received("homeward-captured")}),
+                  unchanged(),bridge.publish("homeward-complete") else {
+                bridge.fail("actual homeward screenshot not acknowledged in original unchanged sleep state",category:"HomewardSmoke");return
+            }
+        }
+        #else
+        homewardSmokeBaseline=nil
         if workspace == .sleep,!immersive,pendingHomeward == nil,
            before == homewardSmokeState(),sound.sleepTimer.isActive,sound.hasPlaybackRequest {
             log.notice("homeward sleep workspace mounted; focus, active sleep deadline, audio and scene unchanged")
         } else {log.error("homeward navigation changed original focus, sleep or audio state")}
+        #endif
     }
     #endif
 
@@ -998,7 +1042,8 @@ struct Dashboard: View {
                                     return store.adjustUpcomingStudy(request,minutes:minutes)
                                 },
                                 onEditContinuation:requestContinuation,short:short,
-                                resetPreviewDeadline:resetProtectionPreviewDeadline)
+                                resetPreviewDeadline:resetProtectionPreviewDeadline,departurePulse:store.departurePulse,
+                                departureOwnerVisible:workspace == .focus && !immersive && !destinationEditorOpen)
         }
     }
 

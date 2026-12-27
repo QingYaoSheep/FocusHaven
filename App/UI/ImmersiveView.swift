@@ -16,6 +16,72 @@ struct PreviewVisibleDockMount: ViewModifier {
             .onDisappear {report(id,false)}
     }
 }
+/// Actual mounted full-screen TimelineView and actual compact native view
+/// frames. A covered home readout or calculated layout alone is not proof.
+@MainActor final class WindowGlanceNativeSmoke {
+    static let shared=WindowGlanceNativeSmoke()
+    private var timelines:[UUID:Bool]=[:]
+    private var musicOwners=Set<UUID>()
+    func appearTimeline(id:UUID,glance:Bool) {timelines[id]=glance}
+    func updateTimeline(id:UUID,glance:Bool) {if timelines[id] != nil {timelines[id]=glance}}
+    func disappearTimeline(id:UUID) {timelines[id]=nil}
+    func singleTimeline(glance:Bool)->Bool {timelines.count==1 && timelines.values.first==glance}
+    func music(id:UUID,visible:Bool) {if visible {musicOwners.insert(id)} else {musicOwners.remove(id)}}
+    var musicOwner:UUID? {musicOwners.count==1 ? musicOwners.first:nil}
+}
+struct WindowGlanceTimelineMount:ViewModifier {
+    let enabled:Bool
+    let glance:Bool
+    @State private var id=UUID()
+    func body(content:Content)->some View {
+        content.onAppear {
+            if enabled,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                WindowGlanceNativeSmoke.shared.appearTimeline(id:id,glance:glance)
+            }
+        }.onChange(of:glance) {_,value in
+            if enabled,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                WindowGlanceNativeSmoke.shared.updateTimeline(id:id,glance:value)
+            }
+        }.onDisappear {WindowGlanceNativeSmoke.shared.disappearTimeline(id:id)}
+    }
+}
+struct WindowGlanceMusicOwnerMount:ViewModifier {
+    @State private var id=UUID()
+    func body(content:Content)->some View {
+        content.onAppear {
+            if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                WindowGlanceNativeSmoke.shared.music(id:id,visible:true)
+            }
+        }.onDisappear {WindowGlanceNativeSmoke.shared.music(id:id,visible:false)}
+    }
+}
+enum WindowGlanceFrameArea:Equatable {case ticket,clock,goal,station,restore,safeControl,exit}
+struct WindowGlanceFrame:Equatable {
+    let area:WindowGlanceFrameArea
+    let rect:CGRect
+    let value:String?
+    let seconds:Int?
+}
+struct WindowGlanceFrames:PreferenceKey {
+    static let defaultValue:[WindowGlanceFrame]=[]
+    static func reduce(value:inout [WindowGlanceFrame],nextValue:()->[WindowGlanceFrame]) {value.append(contentsOf:nextValue())}
+}
+struct WindowGlanceFrameProbe:ViewModifier {
+    let area:WindowGlanceFrameArea
+    var enabled=true
+    var value:String?=nil
+    var seconds:Int?=nil
+    func body(content:Content)->some View {
+        content.background {
+            if enabled,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                GeometryReader {geometry in
+                    Color.clear.preference(key:WindowGlanceFrames.self,value:[
+                        WindowGlanceFrame(area:area,rect:geometry.frame(in:.global),value:value,seconds:seconds)])
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+}
 private enum PlanCaptureArea:Equatable {case panel,stage,music}
 private struct PlanCaptureFrame:Equatable {
     let area:PlanCaptureArea
@@ -33,7 +99,8 @@ private struct PlanCaptureProbe:ViewModifier {
     var completed:Set<UUID>=[]
     func body(content:Content)->some View {
         content.background {
-            if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") {
+            if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
+                ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
                 GeometryReader {geometry in
                     Color.clear.preference(key:PlanCaptureFrames.self,value:[
                         PlanCaptureFrame(area:area,rect:geometry.frame(in:.global),filter:filter,completed:completed)
@@ -111,6 +178,8 @@ struct ImmersiveView: View {
     @Environment(\.dynamicTypeSize) private var dynamicType
     @AppStorage("focus.quietWindow") private var quiet=false
     @AppStorage("focus.stillScene") private var still=false
+    @AppStorage("appearance.trainJourney") private var trainJourney=true
+    @AppStorage("appearance.trainSeatPerspective") private var seatPerspectiveKey=TrainSeatPerspective.rightSeat.rawValue
     @AppStorage("appearance.immersiveDial") private var dialStyleKey=ImmersiveDialStyle.journey.rawValue
     private var dialStyle:ImmersiveDialStyle {ImmersiveDialStyle(rawValue:dialStyleKey) ?? .journey}
     @AppStorage("rain.useBilibili") private var useBilibili = false
@@ -127,6 +196,15 @@ struct ImmersiveView: View {
     #endif
     private var elaborateMotion:Bool { !quiet && MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     @State private var showChrome = true
+    // Only this live cover owns the user's deliberate alternate layout.
+    // Original pure/plan/filter/scene preferences are never written.
+    @State private var windowGlanceRequested=false
+    private var windowGlanceAvailable:Bool {
+        FocusWindowGlancePolicy.eligible(session:store.session,at:.now,train:trainJourney,quiet:quiet,
+            sceneKey:sceneKey,localVideo:useRainVideo,onlineVideo:useBilibili,accessibility:dynamicType.isAccessibilitySize)
+    }
+    private var windowGlanceActive:Bool {windowGlanceRequested && windowGlanceAvailable}
+    private var visibleChrome:Bool {showChrome && !windowGlanceActive}
     #if DEBUG && targetEnvironment(simulator)
     @State private var pureFocusMounted:FocusPureControlIntent.Action?
     // ViewThatFits measures/replaces more than one real dock candidate.
@@ -148,6 +226,7 @@ struct ImmersiveView: View {
     @State private var previewContinuationEditorVerified=false
     @State private var previewPlanFrames:[PlanCaptureFrame]=[]
     @State private var previewPlanViewport:CGRect = .zero
+    @State private var previewGlanceFrames:[WindowGlanceFrame]=[]
     @State private var previewQuickTaskAction:ImmersiveQuickTaskSmokeAction?
     #endif
     @State private var showSceneGallery=false
@@ -170,7 +249,7 @@ struct ImmersiveView: View {
             let landscape=size.width>size.height*1.15
             let wide=size.width>=700
             let short=size.height<510
-            let planVisible=planPresentation.visible(chrome:showChrome,wide:wide,widePreference:widePlanVisible)
+            let planVisible=planPresentation.visible(chrome:visibleChrome,wide:wide,widePreference:widePlanVisible)
             ZStack {
                 FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still)
                 if !quiet { WindowlineSceneScrim(sleeping:false) }
@@ -192,10 +271,11 @@ struct ImmersiveView: View {
                     } else {
                         immersiveContent
                     }
-                    NowPlayingBar(immersive:true,quiet:quiet,summaryOnly:!showChrome)
+                    NowPlayingBar(immersive:true,quiet:quiet,summaryOnly:!visibleChrome)
                         .frame(maxWidth:500)
                         #if DEBUG && targetEnvironment(simulator)
                         .modifier(PlanCaptureProbe(area:.music))
+                        .modifier(WindowGlanceMusicOwnerMount())
                         #endif
                 }
                 .padding(.horizontal,short ? 12:18)
@@ -204,10 +284,15 @@ struct ImmersiveView: View {
             }
             #if DEBUG && targetEnvironment(simulator)
             .onPreferenceChange(PlanCaptureFrames.self) {actual in
-                if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") {previewPlanFrames=actual}
+                if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
+                    ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {previewPlanFrames=actual}
+            }
+            .onPreferenceChange(WindowGlanceFrames.self) {actual in
+                if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {previewGlanceFrames=actual}
             }
             .onChange(of:geometry.frame(in:.global),initial:true) {_,actual in
-                if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") {previewPlanViewport=actual}
+                if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
+                    ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {previewPlanViewport=actual}
             }
             #endif
             .onChange(of:size,initial:true) {_,actual in
@@ -222,6 +307,12 @@ struct ImmersiveView: View {
         .background {ImmersiveActionWindowProbe(owner:actionWindow).frame(width:0,height:0)
             .allowsHitTesting(false).accessibilityHidden(true)}
         .statusBarHidden(true)
+        // A changed real stage, scene, accessibility size or quiet mode
+        // reveals the previous composition; it never silently re-enters.
+        .onChange(of:windowGlanceAvailable) {_,available in
+            if !available {windowGlanceRequested=false}
+        }
+        .animation(nil,value:windowGlanceRequested)
         #if DEBUG && targetEnvironment(simulator)
         .task {await runPureFocusCapture()}
         #endif
@@ -245,13 +336,13 @@ struct ImmersiveView: View {
             }
         }
         .onChange(of:quickTaskWorkspaceKey) {_,value in
-            if value != FocusWorkspaceMode.focus.rawValue {quickTaskDraft=nil}
+            if value != FocusWorkspaceMode.focus.rawValue {quickTaskDraft=nil;windowGlanceRequested=false}
         }
         .onChange(of:scenePhase) {_,value in
             if value == .background {quickTaskDraft=nil}
         }
         .onChange(of:coverIsPresented) {_,value in
-            if !value {quickTaskDraft=nil}
+            if !value {quickTaskDraft=nil;windowGlanceRequested=false}
         }
         .sheet(isPresented:$presetLibrary) {
             ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.focus)
@@ -356,27 +447,54 @@ struct ImmersiveView: View {
             Button {quickTaskDraft=nil;dismiss()} label: {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出沉浸模式")
+            #if DEBUG && targetEnvironment(simulator)
+            .modifier(WindowGlanceFrameProbe(area:.exit,enabled:windowGlanceActive))
+            #endif
         } center: {
-            if showChrome {scenePicker} else {sceneTitle}
+            if windowGlanceActive {
+                Button {restoreWindowGlance()} label: {
+                    Label("恢复原界面",systemImage:"eye").font(.caption.weight(.medium))
+                        .multilineTextAlignment(.center).frame(minHeight:44)
+                }.buttonStyle(.glass).tint(scene.accent)
+                    .accessibilityHint("恢复之前的计时和计划布局，不改变声音")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .modifier(WindowGlanceFrameProbe(area:.restore))
+                    #endif
+            } else if showChrome {scenePicker} else {sceneTitle}
         } trailing: {
             HStack(spacing:5) {
-                if showChrome {
+                if visibleChrome {
                     Button {togglePlan(wide:wide)} label: {
                         Image(systemName:"list.bullet.clipboard").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
                             .foregroundStyle(planPresentation.visibleChoice(wide:wide,widePreference:widePlanVisible) ? scene.accent:.white)
                     }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
                         .accessibilityLabel(planPresentation.visibleChoice(wide:wide,widePreference:widePlanVisible) ? "隐藏学习计划":"显示学习计划")
                 }
-                if !showChrome,let intent=FocusPureControlIntent(session:store.session) {
+                if !visibleChrome,let intent=FocusPureControlIntent(session:store.session) {
                     pureFocusAction(intent)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .modifier(WindowGlanceFrameProbe(area:.safeControl,enabled:windowGlanceActive))
+                        #endif
                 }
-                if showChrome || quiet {QuietWindowButton(enabled:$quiet,accent:scene.accent)}
-                Button {
-                    toggleChrome()
-                } label: {
-                    Image(systemName:showChrome ? "eye.slash":"eye").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
-                        .contentTransition(elaborateMotion ? .symbolEffect(.replace):.identity)
-                }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
+                if !windowGlanceActive {
+                    if showChrome || quiet {QuietWindowButton(enabled:$quiet,accent:scene.accent)}
+                    let displayed=store.session
+                    Button {
+                        toggleChrome()
+                    } label: {
+                        Image(systemName:showChrome ? "eye.slash":"eye").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
+                            .contentTransition(elaborateMotion ? .symbolEffect(.replace):.identity)
+                    }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
+                        .accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
+                        .accessibilityHint(windowGlanceAvailable ? "长按可进入望窗时刻":"")
+                        .contextMenu {
+                            if windowGlanceAvailable {
+                                Button("望窗时刻 · 小钟",systemImage:"window.horizontal") {
+                                    _=requestWindowGlance(displayed:displayed)
+                                }
+                            }
+                        }
+                }
             }
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -733,9 +851,191 @@ struct ImmersiveView: View {
             bridge.fail("restoring original focus controls changed state",category:category);return
         }
         log.notice("pure focus actual pause and resume kept independent sleep audio scene and restored normal dock")
-        guard bridge.publish("focus-resume-accepted"),bridge.publish("complete") else {
+        guard bridge.publish("focus-resume-accepted") else {
+            bridge.fail("could not preserve original actual focus resume evidence",category:category);return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+            guard await verifyWindowGlance(bridge:bridge,originalSleep:sleep,originalAudio:audio) else {return}
+        }
+        guard bridge.publish("complete") else {
             bridge.fail("could not preserve actual restored focus evidence",category:category);return
         }
+    }
+
+    @MainActor private func verifyWindowGlance(bridge:PureControlsCaptureBridge,originalSleep:SleepTimerState,
+                                               originalAudio:AmbientSound.SleepControlAudioEvidence) async->Bool {
+        let category="FocusStageSmoke",native=WindowGlanceNativeSmoke.shared,cabin=CabinToneSmoke.shared
+        // The original clean/pure/pause/resume captures are already accepted.
+        // A separate real named, task-linked route makes the new compact goal
+        // and station visible, without changing the independent night/audio.
+        store.resetTimer()
+        let task=StudyTask(title:"望窗数学练习")
+        store.addTask(task);store.selectTask(task.id)
+        guard let route=FocusRoutePlan(goal:"完成两组数学练习",studyMinutes:[25,15],stopMinutes:5,
+                                       stationNames:["基础题","错题复盘"]) else {
+            bridge.fail("actual named glance route missing",category:category);return false
+        }
+        // A genuine explicit start while the actual dock is hidden must not
+        // animate, including when the same live route is subsequently revealed.
+        showChrome=false
+        guard await bridge.wait(seconds:25,condition:{!previewFocusDockMounted && !showChrome}),
+              store.startRoute(route),let hiddenPulse=store.departurePulse,
+              hiddenPulse.matches(store.session),store.selectedTask?.id==task.id,
+              await bridge.wait(seconds:25,condition:{pureFocusMounted == .pause && !previewFocusDockMounted}),
+              !DepartureVisualRegistry.claimed(hiddenPulse.id) else {
+            bridge.fail("actual hidden departure was not suppressed",category:category);return false
+        }
+        let hiddenSession=store.session
+        showChrome=true
+        guard await bridge.wait(seconds:25,condition:{previewFocusDockMounted && pureFocusMounted==nil}),
+              store.session==hiddenSession,sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==originalAudio else {
+            bridge.fail("actual hidden departure restore changed clocks or audio",category:category);return false
+        }
+        do {try await Task.sleep(for:.milliseconds(600))} catch {return false}
+        guard !DepartureVisualRegistry.claimed(hiddenPulse.id),store.session==hiddenSession,
+              bridge.publish("departure-hidden-not-replayed") else {
+            bridge.fail("revealed dock replayed hidden departure",category:category);return false
+        }
+        store.resetTimer()
+        guard store.startRoute(route),let shownPulse=store.departurePulse,
+              shownPulse.id != hiddenPulse.id,shownPulse.matches(store.session),
+              store.selectedTask?.id==task.id else {
+            bridge.fail("new actual visible departure missing",category:category);return false
+        }
+        let shownSession=store.session
+        guard await bridge.wait(seconds:12,condition:{DepartureVisualRegistry.completed(shownPulse.id)}),
+              store.session==shownSession,shownPulse.matches(store.session),
+              sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==originalAudio,
+              bridge.publish("departure-native-once") else {
+            bridge.fail("visible departure native label keyframes did not settle or changed actual clocks/audio",category:category);return false
+        }
+        planPresentation.chooseVisible(true);planPresentation.filter = .all
+        let originalFocus=store.session,originalReceipt=store.arrivalSnapshot,originalTask=store.selectedTask
+        let originalTasks=store.tasks,originalPlan=planPresentation,originalWide=widePlanVisible
+        let originalGoal=store.focusIntention,originalChrome=showChrome,originalDetails=soundDetails
+        let originalScene=sceneKey,originalQuiet=quiet,originalStill=still,originalRevision=sound.sleepScheduleRevision
+        @MainActor func unchanged()->Bool {
+            store.session==originalFocus && store.arrivalSnapshot==originalReceipt && store.selectedTask==originalTask &&
+                store.tasks==originalTasks && store.focusIntention==originalGoal &&
+                planPresentation==originalPlan && widePlanVisible==originalWide && showChrome==originalChrome &&
+                soundDetails==originalDetails && sound.sleepTimer==originalSleep &&
+                sound.sleepScheduleRevision==originalRevision && sound.previewSleepControlAudio()==originalAudio &&
+                sceneKey==originalScene && quiet==originalQuiet && still==originalStill &&
+                !useRainVideo && !useBilibili && trainJourney && coverIsPresented && actionWindow.foreground
+        }
+        @MainActor func orientation(_ landscape:Bool)->Bool {
+            guard let window=actionWindow.window,let scene=window.windowScene,
+                  window.bounds.width>0,window.bounds.height>0 else {return false}
+            let current=scene.effectiveGeometry.interfaceOrientation
+            return landscape ? current.isLandscape && window.bounds.width>window.bounds.height:
+                current.isPortrait && window.bounds.height>window.bounds.width
+        }
+        @MainActor func requestOrientation(_ landscape:Bool)->Bool {
+            guard let window=actionWindow.window,let scene=window.windowScene,
+                  let root=window.rootViewController else {return false}
+            var top=root
+            while let next=top.presentedViewController {top=next}
+            guard top !== root,top.viewIfLoaded?.window === window else {return false}
+            root.setNeedsUpdateOfSupportedInterfaceOrientations();top.setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations:landscape ? .landscape:.portrait)) {error in
+                Logger(subsystem:"com.focushaven.study",category:category).error("actual glance rotation denied: \(error.localizedDescription,privacy:.public)")
+            }
+            return true
+        }
+        @MainActor func ordinaryReady(_ landscape:Bool)->Bool {
+            let panels=previewPlanFrames.filter{$0.area == .panel}
+            return orientation(landscape) && !windowGlanceRequested && !windowGlanceActive && unchanged() &&
+                native.singleTimeline(glance:false) && native.musicOwner != nil && previewFocusDockMounted &&
+                pureFocusMounted==nil && panels.count==1 && panels.first?.filter==originalPlan.filter
+        }
+        guard await bridge.wait(seconds:30,condition:{ordinaryReady(false)}),
+              let musicOwner=native.musicOwner else {
+            bridge.fail("actual original portrait plan/readout/music owner before glance missing",category:category);return false
+        }
+        @MainActor func oneFrame(_ area:WindowGlanceFrameArea)->WindowGlanceFrame? {
+            let frames=previewGlanceFrames.filter{$0.area==area}
+            return frames.count==1 ? frames.first:nil
+        }
+        @MainActor func compactLayoutReady(_ landscape:Bool)->Bool {
+            guard orientation(landscape),let ticket=oneFrame(.ticket),let clock=oneFrame(.clock),
+                  let goal=oneFrame(.goal),let station=oneFrame(.station),
+                  let restore=oneFrame(.restore),let control=oneFrame(.safeControl),let exit=oneFrame(.exit),
+                  let music=previewPlanFrames.first(where:{$0.area == .music}),
+                  previewPlanFrames.filter({$0.area == .music}).count==1,
+                  !previewPlanFrames.contains(where:{$0.area == .panel}),
+                  let actual=clock.seconds,previewPlanViewport.width>0,previewPlanViewport.height>0 else {return false}
+            let now=Date.now
+            let journey=FocusJourney(session:store.session,intention:store.focusIntention,taskTitle:store.selectedTask?.title,at:now)
+            let safe=previewPlanViewport.insetBy(dx:-2,dy:-2)
+            let card=ticket.rect.insetBy(dx:-1,dy:-1)
+            let controls=[restore.rect,control.rect,exit.rect]
+            return ticket.rect.width>0 && ticket.rect.width<=246 && ticket.rect.height>0 && ticket.rect.height<=125 &&
+                ticket.rect.width<previewPlanViewport.width*0.72 && ticket.rect.midY>=previewPlanViewport.midY &&
+                ticket.rect.maxY<=music.rect.minY+2 && safe.contains(ticket.rect) && safe.contains(music.rect) &&
+                card.contains(clock.rect) && card.contains(goal.rect) && card.contains(station.rect) &&
+                clock.rect.width>0 && clock.rect.height>0 &&
+                abs(actual-store.session.displaySeconds(at:now))<=2 &&
+                goal.value==journey.destination && station.value==journey.routePresentation.glance?.compactCurrentTitle &&
+                controls.allSatisfy{safe.contains($0) && $0.width>=43.5 && $0.height>=43.5 && $0.maxY<=ticket.rect.minY+2} &&
+                restore.rect.intersection(control.rect).isEmpty && restore.rect.intersection(exit.rect).isEmpty &&
+                exit.rect.intersection(control.rect).isEmpty
+        }
+        @MainActor func phase(_ landscape:Bool)->Bool {
+            ordinaryReady(landscape) && native.musicOwner==musicOwner &&
+                cabin.mounted.map {mounted in
+                    mounted.aperture.portrait != landscape &&
+                    cabin.captureBaseline(tone:mounted.tone,landscape:landscape,perspective:mounted.perspective)
+                } == true
+        }
+        @MainActor func captureGlance(landscape:Bool) async->Bool {
+            let prefix=landscape ? "glance-landscape":"glance-portrait"
+            guard await bridge.wait(seconds:60,condition:{phase(landscape)}),
+                  let exterior=cabin.mounted,requestWindowGlance(displayed:originalFocus) else {
+                bridge.fail("actual original cabin geometry/native source or glance owner unavailable: "+prefix,category:category);return false
+            }
+            @MainActor func actualReady()->Bool {
+                windowGlanceRequested && windowGlanceActive && unchanged() &&
+                    native.singleTimeline(glance:true) && native.musicOwner==musicOwner &&
+                    !previewFocusDockMounted && pureFocusMounted == .pause && compactLayoutReady(landscape) &&
+                    cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,perspective:exterior.perspective)
+            }
+            guard await bridge.wait(seconds:30,condition:{actualReady()}),bridge.publish(prefix+"-ready"),
+                  await bridge.wait(seconds:125,condition:{
+                      if bridge.received("failure") {return false}
+                      if bridge.received(prefix+"-retry-request"),!bridge.received(prefix+"-retry-ready") {
+                          guard actualReady() else {
+                              bridge.fail("actual glance changed before host-only retry: "+prefix,category:category);return false
+                          }
+                          guard bridge.publish(prefix+"-retry-ready") else {return false}
+                      }
+                      return bridge.received(prefix+"-captured")
+                  }),actualReady(),bridge.publish(prefix+"-accepted") else {
+                bridge.fail("actual glance compact safe geometry, single readout, original media or state failed: "+prefix,category:category);return false
+            }
+            restoreWindowGlance()
+            guard await bridge.wait(seconds:30,condition:{
+                      ordinaryReady(landscape) && native.musicOwner==musicOwner &&
+                          cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,perspective:exterior.perspective)
+                  }),bridge.publish(prefix+"-restored") else {
+                bridge.fail("actual restored original layout/plan/native source failed: "+prefix,category:category);return false
+            }
+            return true
+        }
+        guard await captureGlance(landscape:false) else {return false}
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            guard requestOrientation(true),await captureGlance(landscape:true),
+                  requestOrientation(false),await bridge.wait(seconds:45,condition:{phase(false)}),
+                  bridge.publish("glance-portrait-returned") else {
+                bridge.fail("actual glance landscape or exact normal portrait restoration absent",category:category);return false
+            }
+        }
+        guard DepartureVisualRegistry.completed(shownPulse.id),!DepartureVisualRegistry.claimed(hiddenPulse.id),
+              bridge.publish("departure-still-once-after-glance") else {
+            bridge.fail("actual departure feedback replayed across glance or rotation",category:category);return false
+        }
+        Logger(subsystem:"com.focushaven.study",category:category)
+            .notice("actual window glance retained original native exterior in each direction, one readout, real controls and independent states")
+        return true
     }
     #endif
 
@@ -764,14 +1064,14 @@ struct ImmersiveView: View {
     }
 
     private func requestContinuation(_ request:FocusSession) {
-        guard showChrome,quickTaskDraft==nil,continuationRequest == nil,request == store.session,
+        guard visibleChrome,quickTaskDraft==nil,continuationRequest == nil,request == store.session,
               request.canEditContinuationCue else {return}
         continuationRequest=request
     }
 
     private var ownsVisibleQuickTask:Bool {
         coverIsPresented && actionWindow.foreground && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
-        showChrome && planPresentation.requested==true && !presetLibrary && continuationRequest==nil && !showSceneGallery
+        visibleChrome && planPresentation.requested==true && !presetLibrary && continuationRequest==nil && !showSceneGallery
     }
 
     private func requestQuickTask() {
@@ -794,12 +1094,25 @@ struct ImmersiveView: View {
         if quickTaskDraft?.id==id {quickTaskDraft=nil}
     }
 
+    @discardableResult private func requestWindowGlance(displayed:FocusSession,fromGallery:Bool=false)->Bool {
+        guard !windowGlanceRequested,windowGlanceAvailable,store.session==displayed,
+              coverIsPresented,actionWindow.foreground,quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,
+              !presetLibrary,continuationRequest==nil,quickTaskDraft==nil,showSceneGallery==fromGallery else {return false}
+        if fromGallery {showSceneGallery=false}
+        windowGlanceRequested=true
+        return true
+    }
+
+    private func restoreWindowGlance() {windowGlanceRequested=false}
+
     private func toggleChrome() {
+        guard !windowGlanceActive else {return}
         if showChrome {quickTaskDraft=nil}
         withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0):nil) {showChrome.toggle()}
     }
 
     private func togglePlan(wide:Bool) {
+        guard visibleChrome else {return}
         if planPresentation.visibleChoice(wide:wide,widePreference:widePlanVisible) {quickTaskDraft=nil}
         withAnimation(elaborateMotion ? .spring(response:0.38,dampingFraction:0.92):nil) {
             if let choice=planPresentation.toggle(wide:wide,widePreference:widePlanVisible) {
@@ -832,7 +1145,11 @@ struct ImmersiveView: View {
             .lineLimit(dynamicType.isAccessibilitySize ? 3:2)
     }
     private var scenePicker: some View {
-        Button {
+        let displayed=store.session
+        let glanceAction:(()->Void)?=windowGlanceAvailable ? {
+            _=requestWindowGlance(displayed:displayed,fromGallery:true)
+        }:nil
+        return Button {
             showSceneGallery=true
         } label: {
             HStack(spacing: 4) {
@@ -851,7 +1168,8 @@ struct ImmersiveView: View {
                     highQualityRain:{hdScenes=true;photoScenes=true;bundledVideo=false;useBilibili=false;useRainVideo=false;selectScene(.rain)},
                     localRain:{useBilibili=false;useRainVideo=true;selectScene(.rain)},
                     bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)},showsTrainChoice:true,
-                    visualOnlyMenu:VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.focus))
+                    visualOnlyMenu:VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.focus),
+                    onWindowGlance:glanceAction)
                     .presentationCompactAdaptation(.sheet)
                     .presentationDetents([.medium,.large])
             }
@@ -867,7 +1185,15 @@ struct ImmersiveView: View {
     }
 
     @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool,tight:Bool)->some View {
-        if landscape && tight && showChrome && !dynamicType.isAccessibilitySize {
+        if windowGlanceActive {
+            // Only the existing real readout changes its composition. The
+            // window aperture remains full-size under this small cabin ticket.
+            let width=min(244,max(1,size.width*0.66))
+            let right=TrainSeatPerspective(stored:seatPerspectiveKey) == .leftSeat
+            readout(size:CGSize(width:width,height:size.height),tight:true,windowGlance:true)
+                .frame(width:width)
+                .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:right ? .bottomTrailing:.bottomLeading)
+        } else if landscape && tight && showChrome && !dynamicType.isAccessibilitySize {
             HStack(spacing:12) {
                 readout(size:CGSize(width:size.width*0.54,height:size.height),tight:true)
                     .frame(maxWidth:.infinity)
@@ -924,23 +1250,25 @@ struct ImmersiveView: View {
         }
     }
 
-    private func readout(size:CGSize,tight:Bool)->some View {
+    private func readout(size:CGSize,tight:Bool,windowGlance:Bool=false)->some View {
         WindowlineFocusReadout(session:store.session,intention:store.focusIntention,
-            taskTitle:store.selectedTask?.title,accent:scene.accent,quiet:quiet,elaborate:elaborateMotion,
+            taskTitle:store.selectedTask?.title,accent:scene.accent,quiet:quiet,elaborate:elaborateMotion && !windowGlance,
             style:dialStyle,completion:store.completionMessage,arrival:store.arrivalSnapshot,
             sleepActive:sound.sleepTimer.isActive,onPrepareSleep:onPrepareSleep,pulseID:store.completionPulseID,
             pulseAt:store.completionPulseAt,
-            clockSize:max(39,min(146,size.width*(showChrome ? 0.23:0.28),size.height*0.35)),
-            tight:tight,contextVisible:showChrome,immersiveSurface:true,onPrepareDestination:{intent in
-                guard showChrome,!presetLibrary,continuationRequest==nil else {return}
+            clockSize:windowGlance ? 38:max(39,min(146,size.width*(showChrome ? 0.23:0.28),size.height*0.35)),
+            tight:tight,contextVisible:showChrome && !windowGlance,immersiveSurface:true,onPrepareDestination:{intent in
+                guard visibleChrome,!presetLibrary,continuationRequest==nil else {return}
                 onPrepareDestination(intent)
             },onwardChoices:store.onwardDepartureOptions,onShortDeparture:{request in
                 guard coverIsPresented,actionWindow.foreground,
                       quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,
-                      showChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil else {return}
+                      visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil else {return}
                 _=store.departAfterArrival(request)
-            })
-        .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
+            },windowGlance:windowGlance,departurePulse:store.departurePulse,
+            departureOwnerVisible:coverIsPresented && actionWindow.foreground && !presetLibrary &&
+                continuationRequest==nil && !showSceneGallery && quickTaskDraft==nil)
+        .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion && !windowGlance))
     }
 
     private func focusDock(maxHeight:CGFloat?)->some View {
@@ -969,7 +1297,7 @@ struct ImmersiveView: View {
                 onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
                 onAdjustUpcomingStudy:{request,minutes in
                     guard coverIsPresented,actionWindow.foreground,
-                          quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,showChrome,
+                          quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,
                           !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil else {return false}
                     return store.adjustUpcomingStudy(request,minutes:minutes)
                 },

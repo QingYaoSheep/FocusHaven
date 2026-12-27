@@ -1155,7 +1155,8 @@ struct WorkspacePreviewFlags {
         let originalSleep=sound.sleepTimer,originalRequest=sound.hasPlaybackRequest,originalPlaying=sound.isPlaying
         let originalScene=sceneKey,originalVolume=sound.volume,originalBlend=sound.blendFraction
         guard originalSleep.isActive,originalRequest,originalPlaying,
-              let plan=FocusRoutePlan(goal:"完成两组数学练习",studyMinutes:[1,2],stopMinutes:3) else {
+              let plan=FocusRoutePlan(goal:"完成两组数学练习",studyMinutes:[1,2],stopMinutes:3,
+                                      stationNames:["基础题","错题复盘"]) else {
             log.error("early stopover fixture could not establish independent actual sleep and sound");return
         }
         store.resetTimer()
@@ -1185,6 +1186,7 @@ struct WorkspacePreviewFlags {
               let started=next.startedAt,let oldStopStarted,
               abs(started.timeIntervalSince(oldStopStarted)-shortened)<0.02,
               next.deadline == started.addingTimeInterval(120),
+              store.departurePulse?.matches(next)==true,
               next.history == stopHistory,next.completedFocusSessions == oldCount,
               !next.finishedCountdown,store.arrivalSnapshot == nil,
               sound.sleepTimer == originalSleep,sound.hasPlaybackRequest == originalRequest,sound.isPlaying == originalPlaying,
@@ -1543,7 +1545,11 @@ struct WorkspacePreviewFlags {
                             UserDefaults.standard.bool(forKey:"sleep.stillScene")==otherStill &&
                             UserDefaults.standard.bool(forKey:"sleep.quietWindow")==otherQuiet
                     }
-                    guard stillProbe.rememberDynamic(),unchanged(),!focusStill,!focusQuiet else {
+                    let launchPreferences=UserDefaults.standard.volatileDomain(forName:UserDefaults.argumentDomain)
+                    guard stillProbe.rememberDynamic(),unchanged(),!focusStill,!focusQuiet,
+                          launchPreferences["focus.quietWindow"]==nil,launchPreferences["focus.stillScene"]==nil,
+                          !UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+                          !UserDefaults.standard.bool(forKey:"focus.stillScene") else {
                         bridge.fail("actual original native local cabin player missing after original capture",category:"LocalMovieSmoke");return
                     }
                     let selection=WindowSceneSelection.binding(quiet:$focusQuiet,still:$focusStill)
@@ -1564,8 +1570,12 @@ struct WorkspacePreviewFlags {
                     log.notice("actual native static local frame reused its original pixels for cabin fill and verified two unchanged backgrounds")
                     selection.wrappedValue = .quiet
                     guard await bridge.wait(seconds:25,condition:{stillProbe.blackReady}),focusQuiet,focusStill,unchanged(),
+                          UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+                          UserDefaults.standard.bool(forKey:"focus.stillScene"),
                           bridge.publish("local-still-quiet-verified") else {
-                        let details="\(stillProbe.diagnostics) quiet=\(focusQuiet) still=\(focusStill) unchanged=\(unchanged()) focusSame=\(store.session==focusBefore) sleepSame=\(sound.sleepTimer==sleepBefore) audioSame=\(sound.previewSleepControlAudio()==audioBefore)"
+                        let defaultsQuiet=UserDefaults.standard.bool(forKey:"focus.quietWindow")
+                        let defaultsStill=UserDefaults.standard.bool(forKey:"focus.stillScene")
+                        let details="\(stillProbe.diagnostics) quiet=\(focusQuiet) still=\(focusStill) defaultsQuiet=\(defaultsQuiet) defaultsStill=\(defaultsStill) unchanged=\(unchanged()) focusSame=\(store.session==focusBefore) sleepSame=\(sound.sleepTimer==sleepBefore) audioSame=\(sound.previewSleepControlAudio()==audioBefore)"
                         bridge.fail("actual quiet window did not remove local static image and video: "+details,category:"LocalMovieSmoke");return
                     }
                     log.notice("actual quiet window removed own still image and video while preserving old local choice and independent states")

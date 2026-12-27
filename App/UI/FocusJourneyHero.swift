@@ -12,9 +12,13 @@ import OSLog
     static let shared=UpcomingStudyMenuEvidence()
     private var owner:UUID?
     private var request:FocusNextStudyAdjustmentIntent?
-    private var action:((Int)->Bool)?
-    func observe(id:UUID,request:FocusNextStudyAdjustmentIntent,action:@escaping(Int)->Bool) {
+    private var action:(@MainActor (Int)->Bool)?
+    func observe(id:UUID,request:FocusNextStudyAdjustmentIntent,action:@escaping @MainActor (Int)->Bool) {
         owner=id;self.request=request;self.action=action
+    }
+    func update(id:UUID,request:FocusNextStudyAdjustmentIntent,action:@escaping @MainActor (Int)->Bool) {
+        guard owner==id else {return}
+        self.request=request;self.action=action
     }
     func remove(id:UUID) {
         guard owner==id else {return}
@@ -73,6 +77,8 @@ struct WindowlineFocusHero: View {
     let onEditContinuation:(FocusSession)->Void
     var short=false
     var resetPreviewDeadline:Date?=nil
+    var departurePulse:FocusDeparturePulse?=nil
+    var departureOwnerVisible=true
 
     var body: some View {
         VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
@@ -80,7 +86,8 @@ struct WindowlineFocusHero: View {
                                    accent:accent,quiet:quiet,elaborate:elaborate,style:style,
                                    completion:completion,arrival:arrival,sleepActive:sleepActive,
                                    onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
-                                   clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false)
+                                   clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false,
+                                   departurePulse:departurePulse,departureOwnerVisible:departureOwnerVisible)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
                                    onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline)
@@ -114,6 +121,9 @@ struct WindowlineFocusReadout: View {
     var onPrepareDestination:((FocusDestinationNavigationIntent)->Void)?=nil
     var onwardChoices:[FocusOnwardDepartureIntent]=[]
     var onShortDeparture:((FocusOnwardDepartureIntent)->Void)?=nil
+    var windowGlance=false
+    var departurePulse:FocusDeparturePulse?=nil
+    var departureOwnerVisible=true
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -153,6 +163,9 @@ struct WindowlineFocusReadout: View {
                 : session.progress(at:now)
             let sideRail=TrainJourneyPolicy.verticalRail(enabled:trainJourney,quiet:quiet,
                 journeyStyle:effectiveStyle == .journey,hasProgress:journey.progress != nil,largeAccessibility:dynamicType.isAccessibilitySize)
+            if windowGlance {
+                glanceTicket(journey:journey,seconds:session.displaySeconds(at:now))
+            } else {
             HStack(alignment:.center,spacing:tight ? 8:14) {
             if sideRail {
                 VerticalJourneyRail(journey:journey,accent:accent,tight:tight,elaborate:readoutMotion)
@@ -166,6 +179,11 @@ struct WindowlineFocusReadout: View {
                         .foregroundStyle(FocusJourneyMomentStyle.tint(journey.signal,accent:accent))
                         .contentTransition(readoutMotion ? .opacity:.identity)
                         .animation(readoutMotion ? .easeOut(duration:0.22):nil,value:journey.signal)
+                        .modifier(DepartureMomentFeedback(pulse:departurePulse,session:session,
+                            eligible:FocusDeparturePulse.allowsMotion(elaborate:elaborate,quiet:quiet,
+                                visible:readoutVisible && departureOwnerVisible,foreground:phase == .active,context:contextVisible,
+                                glance:windowGlance,accessibility:dynamicType.isAccessibilitySize),
+                            accent:accent,immersive:immersiveSurface))
                         #if DEBUG
                         .onChange(of:journey.signal,initial:true) {_,signal in
                             let args=ProcessInfo.processInfo.arguments
@@ -252,7 +270,11 @@ struct WindowlineFocusReadout: View {
                 }
             }.frame(maxWidth:.infinity,alignment:.center)
             }.frame(maxWidth:.infinity,alignment:.center)
+            }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(WindowGlanceTimelineMount(enabled:immersiveSurface,glance:windowGlance))
+        #endif
         #if DEBUG
         .onChange(of:immersiveSurface && refreshesClock,initial:true) { _, visibleRunning in
             #if targetEnvironment(simulator)
@@ -303,6 +325,45 @@ struct WindowlineFocusReadout: View {
             }
         }
         #endif
+    }
+
+    /// This compact cabin ticket is a second *layout* of the same existing
+    /// TimelineView value, never an additional clock, progress or decoder.
+    private func glanceTicket(journey:FocusJourney,seconds:Int)->some View {
+        VStack(alignment:.leading,spacing:4) {
+            HStack(alignment:.firstTextBaseline,spacing:6) {
+                Text(Self.label(seconds))
+                    .font(JourneyClockStyle.font(size:min(42,max(28,clockSize*scale)),compact:true))
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.60)
+                    .accessibilityLabel(session.mode == .stopwatch ? "已计时":(session.isStudyPhase ? "专注剩余时间":"休息剩余时间"))
+                    .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
+                    #if DEBUG && targetEnvironment(simulator)
+                    .modifier(WindowGlanceFrameProbe(area:.clock,seconds:seconds))
+                    #endif
+                Spacer(minLength:4)
+                Text(journey.momentTitle)
+                    .font(.caption.weight(.medium)).foregroundStyle(FocusJourneyMomentStyle.tint(journey.signal,accent:accent))
+                    .lineLimit(1)
+            }
+            Text(journey.destination).font(.system(.subheadline,design:.rounded).weight(.medium))
+                .lineLimit(1).accessibilityLabel("目的地："+journey.destination)
+                #if DEBUG && targetEnvironment(simulator)
+                .modifier(WindowGlanceFrameProbe(area:.goal,value:journey.destination))
+                #endif
+            if let station=journey.routePresentation.glance?.compactCurrentTitle {
+                Text(station).font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.78))
+                    .lineLimit(1).accessibilityLabel(station)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .modifier(WindowGlanceFrameProbe(area:.station,value:station))
+                    #endif
+            }
+        }.foregroundStyle(.white).padding(11)
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:20))
+            .glassEffect(.regular,in:RoundedRectangle(cornerRadius:20))
+            #if DEBUG && targetEnvironment(simulator)
+            .modifier(WindowGlanceFrameProbe(area:.ticket))
+            #endif
     }
 
     /// Occupies the old completion text slot only. No new card or recurring motion.
@@ -414,6 +475,10 @@ struct WindowlineFocusReadout: View {
                     // real terminal receipt and actual action have mounted.
                     Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke")
                         .notice("terminal homeward action mounted in focus cover")
+                    #if targetEnvironment(simulator)
+                    guard let bridge=PureControlsCaptureBridge(argument:"--homeward-token",directoryPrefix:"homeward-"),
+                          bridge.publish("homeward-action-mounted") else {return}
+                    #endif
                     Task { @MainActor in
                         await Task.yield()
                         onPrepareSleep(result)
@@ -564,9 +629,16 @@ struct WindowlineFocusActions:View {
             .accessibilityValue("第\(request.station)站，\(request.minutes)分钟")
             .accessibilityHint("仅改变当前旅途未开始的下一站计划时间；保留所有实际记录，不结束停靠、不启动计时")
             #if DEBUG && targetEnvironment(simulator)
-            .onChange(of:request,initial:true) {_,value in
+            .onAppear {
                 if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
-                    UpcomingStudyMenuEvidence.shared.observe(id:upcomingStudyMenuID,request:value) {minutes in
+                    UpcomingStudyMenuEvidence.shared.observe(id:upcomingStudyMenuID,request:request) {minutes in
+                        applyUpcomingStudy(request,minutes:minutes)
+                    }
+                }
+            }
+            .onChange(of:request) {_,value in
+                if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
+                    UpcomingStudyMenuEvidence.shared.update(id:upcomingStudyMenuID,request:value) {minutes in
                         applyUpcomingStudy(value,minutes:minutes)
                     }
                 }

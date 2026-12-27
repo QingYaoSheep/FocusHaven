@@ -12,6 +12,23 @@ import WidgetKit
     @State private var presets=ScenePresetStore()
     @Environment(\.scenePhase) private var scenePhase
 
+    #if DEBUG && targetEnvironment(simulator)
+    init() {
+        // These two fixtures must EDIT the real persisted preference later.
+        // A command-line defaults override takes precedence over the app
+        // domain and can mask a real AppStorage write in another view.
+        let args=ProcessInfo.processInfo.arguments
+        let defaults=UserDefaults.standard
+        if args.contains("--preview-snow-bedroom") {
+            defaults.set(AmbientScene.snow.rawValue,forKey:"scene.v1")
+        }
+        if args.contains("--preview-local-movie-fit") {
+            defaults.set(false,forKey:"focus.quietWindow")
+            defaults.set(false,forKey:"focus.stillScene")
+        }
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             Dashboard(store:store,sound:sound,presets:presets)

@@ -431,6 +431,27 @@ enum AmbientOutputPresentation:Equatable {
     }
 }
 
+/// A closed-eye exception is an actual existing output state, not a new
+/// timer or a diagnosis of hardware. Ordinary playback (including a zero
+/// setting), silent, ready and natural completion need no new message.
+struct SleepClosedEyesAudioNotice:Equatable {
+    let title:String
+    let accessibilityExplanation:String
+
+    static func resolve(closedEyes:Bool,curtainVisible:Bool,
+                        output:AmbientOutputPresentation)->Self? {
+        guard closedEyes,!curtainVisible else {return nil}
+        switch output {
+        case .awaitingSystem:
+            return Self(title:"环境音暂停 · 等待系统",accessibilityExplanation:output.title)
+        case .safetyStopped(let notice):
+            return Self(title:notice.cancelledSleepSchedule ? "已安全停声 · 定时已取消":"已安全停声",
+                        accessibilityExplanation:notice.title)
+        case .silent,.playing:return nil
+        }
+    }
+}
+
 /// A setting, not physical loudness or a PCM measurement. Preserve the
 /// difference between exact zero and a small but nonzero configured level.
 struct AmbientMasterLevel:Equatable {

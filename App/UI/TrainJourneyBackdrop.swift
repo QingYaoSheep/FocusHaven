@@ -6,10 +6,17 @@ import UIKit
 private struct TrainApertureEvidenceKey:EnvironmentKey {
     static let defaultValue:CGSize?=nil
 }
+private struct TrainGlanceExteriorKey:EnvironmentKey {
+    static let defaultValue=false
+}
 extension EnvironmentValues {
     var trainApertureEvidence:CGSize? {
         get {self[TrainApertureEvidenceKey.self]}
         set {self[TrainApertureEvidenceKey.self]=newValue}
+    }
+    var trainGlanceExterior:Bool {
+        get {self[TrainGlanceExteriorKey.self]}
+        set {self[TrainGlanceExteriorKey.self]=newValue}
     }
 }
 
@@ -42,6 +49,7 @@ extension EnvironmentValues {
     private var videoLight:String?
 
     func observeCabin(id:UUID,value:Mounted?) {cabinID=id;mounted=value}
+    func updateCabin(id:UUID,value:Mounted) {if cabinID==id {mounted=value}}
     func removeCabin(id:UUID) {if cabinID==id {mounted=nil;cabinID=nil}}
     func observePhoto(id:UUID,value:PhotoMount?) {
         if let value {photoID=id;photoMount=value}
@@ -66,8 +74,8 @@ extension EnvironmentValues {
         guard let photoMount,photoMount.name=="photo-hd-rain-portrait",photoMount.light==light,photoID != nil else {return false}
         return abs(Double(photoMount.size.width)-aperture.width)<1.5 && abs(Double(photoMount.size.height)-aperture.height)<1.5
     }
-    func captureBaseline(tone:TrainCabinTone,landscape:Bool)->Bool {
-        guard let mounted,mounted.tone==tone,mounted.perspective == .rightSeat,mounted.aperture.portrait != landscape else {return false}
+    func captureBaseline(tone:TrainCabinTone,landscape:Bool,perspective:TrainSeatPerspective = .rightSeat)->Bool {
+        guard let mounted,mounted.tone==tone,mounted.perspective==perspective,mounted.aperture.portrait != landscape else {return false}
         if landscape {
             guard videoReady(aperture:mounted.aperture,light:tone.mood.rawValue),
                   let view=currentView,let player=currentPlayer,let layer=currentLayer else {return false}
@@ -91,9 +99,10 @@ extension EnvironmentValues {
 }
 #endif
 private extension View {
-    @ViewBuilder func expectedTrainAperture(_ size:CGSize?)->some View {
+    @ViewBuilder func expectedTrainAperture(_ size:CGSize?,glanceScope:Bool)->some View {
         #if DEBUG
         self.environment(\.trainApertureEvidence,size)
+            .environment(\.trainGlanceExterior,glanceScope && size != nil)
         #else
         self
         #endif
@@ -157,6 +166,10 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     let exterior:Exterior
     #if DEBUG
     @State private var debugCabinID=UUID()
+    private var tracksActualCabin:Bool {
+        let args=ProcessInfo.processInfo.arguments
+        return args.contains("--cabin-tone-token") || (immersiveSurface && args.contains("--preview-window-glance"))
+    }
     #endif
     init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,@ViewBuilder exterior:()->Exterior) {
         self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective;self.exterior=exterior()
@@ -180,7 +193,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 // Structural identity stays stable in both placements. The
                 // media gets the real window size rather than a raster crop
                 // of a second full-screen rendering.
-                exterior.expectedTrainAperture(layout == nil ? nil:window.size)
+                exterior.expectedTrainAperture(layout == nil ? nil:window.size,glanceScope:immersiveSurface)
                     .frame(width:window.width,height:window.height)
                     .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
                     .position(x:window.midX,y:window.midY)
@@ -193,13 +206,19 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                     .scaleEffect(x:CGFloat(perspective.foregroundScale),y:1,anchor:.center)
                     .transaction {$0.animation=nil}
                     #if DEBUG
-                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective),initial:true) {_,value in
-                        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
-                            CabinToneSmoke.shared.observeCabin(id:debugCabinID,value:value)
+                    .onAppear {
+                        if tracksActualCabin {
+                            CabinToneSmoke.shared.observeCabin(id:debugCabinID,
+                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective))
+                        }
+                    }
+                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective)) {_,value in
+                        if tracksActualCabin {
+                            CabinToneSmoke.shared.updateCabin(id:debugCabinID,value:value)
                         }
                     }
                     .onDisappear {
-                        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {CabinToneSmoke.shared.removeCabin(id:debugCabinID)}
+                        if tracksActualCabin {CabinToneSmoke.shared.removeCabin(id:debugCabinID)}
                     }
                     #endif
                 }

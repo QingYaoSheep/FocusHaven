@@ -177,6 +177,7 @@ struct SceneGalleryPicker: View {
     let bilibiliRain: ()->Void
     var showsTrainChoice=false
     var visualOnlyMenu:VisualOnlyWindowMenu?=nil
+    var onWindowGlance:(()->Void)?=nil
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
@@ -218,6 +219,13 @@ struct SceneGalleryPicker: View {
                                 .font(.subheadline.weight(.medium))
                         }.tint(selected.accent)
                         TrainSeatPerspectiveMenu(scene:selected,hasLocal:hasLocal)
+                        if let onWindowGlance {
+                            Button(action:onWindowGlance) {
+                                Label("望窗时刻 · 小钟",systemImage:"window.horizontal")
+                                    .font(.caption.weight(.medium)).frame(minHeight:44)
+                            }.buttonStyle(.glass)
+                             .accessibilityHint("保留真实时钟和目标，暂时收起原控制区，恢复后原布局不变")
+                        }
                     }
                     HStack {
                         Text(still ? "当前场景 · 静态照片":"实拍场景 · 离线循环").font(.caption).foregroundStyle(.secondary)

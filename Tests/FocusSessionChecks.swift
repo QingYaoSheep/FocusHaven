@@ -643,6 +643,32 @@ import Foundation
     }
 
     static func checkTrainJourney(at base:Date) {
+        var glanceTimer=FocusSession()
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base,train:true,quiet:false,
+                    sceneKey:"rain",localVideo:false,onlineVideo:false,accessibility:false),false,"idle does not acquire hidden departure")
+        glanceTimer.changeMode(.countdown,at:base);glanceTimer.configure(focus:25,rest:5,countdown:1,at:base)
+        glanceTimer.start(at:base)
+        let unchangedGlance=glanceTimer
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base,train:true,quiet:false,
+                    sceneKey:"rain",localVideo:false,onlineVideo:false,accessibility:false),true,"actual focus in original train window")
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base,train:true,quiet:true,
+                    sceneKey:"rain",localVideo:false,onlineVideo:false,accessibility:false),false,"quiet retains original readout")
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base,train:true,quiet:false,
+                    sceneKey:"rain",localVideo:false,onlineVideo:false,accessibility:true),false,"large accessibility retains full controls")
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base,train:true,quiet:false,
+                    sceneKey:"rain",localVideo:true,onlineVideo:false,accessibility:false),false,"no imported film authority in original glance")
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base,train:true,quiet:false,
+                    sceneKey:"rain",localVideo:false,onlineVideo:true,accessibility:false),false,"official online player stays separate")
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base.addingTimeInterval(60),train:true,quiet:false,
+                    sceneKey:"rain",localVideo:false,onlineVideo:false,accessibility:false),false,"real due deadline cannot hide arrival")
+        assertEqual(glanceTimer,unchangedGlance,"glance policy never changes real timer")
+        glanceTimer.pause(at:base.addingTimeInterval(10))
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base.addingTimeInterval(11),train:true,quiet:false,
+                    sceneKey:"rain",localVideo:false,onlineVideo:false,accessibility:false),true,"actual paused protected focus")
+        glanceTimer.start(at:base.addingTimeInterval(11))
+        _=glanceTimer.reconcile(at:base.addingTimeInterval(61))
+        assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base.addingTimeInterval(61),train:true,quiet:false,
+                    sceneKey:"rain",localVideo:false,onlineVideo:false,accessibility:false),false,"real natural receipt restores original layout")
         assertEqual(TrainSeatPerspective(stored:"invalid-future-value"),.rightSeat,"invalid cabin setting preserves original default")
         assertEqual(TrainSeatPerspective(stored:"rightSeat").foregroundScale,1,"original right seat composition")
         assertEqual(TrainSeatPerspective(stored:"leftSeat").foregroundScale,-1,"mirror the foreground without reflecting exterior")
@@ -2354,6 +2380,22 @@ import Foundation
         assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:true,curtainVisible:false),false,"closed eyes removes readout")
         assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:false,curtainVisible:true),false,"natural curtain has original priority")
         assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:true,curtainVisible:true),false,"natural curtain also overrides hidden readout")
+        do {
+            let pending=SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:.awaitingSystem)
+            assertEqual(pending?.title,"环境音暂停 · 等待系统","actual pending recommendation only")
+            assertEqual(pending?.accessibilityExplanation,AmbientOutputPresentation.awaitingSystem.title,"truthful accessible reason")
+            let safety=AmbientSafetyStopNotice(cause:.systemResumeNotPermitted,cancelledSleepSchedule:true)
+            let stopped=SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:.safetyStopped(safety))
+            assertEqual(stopped?.title,"已安全停声 · 定时已取消","actual timed safety stop explains real cancellation")
+            assertEqual(stopped?.accessibilityExplanation,safety.title,"actual system rejection reason")
+            let untimed=AmbientSafetyStopNotice(cause:.outputUnavailable,cancelledSleepSchedule:false)
+            assertEqual(SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:.safetyStopped(untimed))?.title,
+                        "已安全停声","untimed safety stop never claims a cancelled schedule")
+            assertEqual(SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:.silent),nil,"ordinary manual or natural stop is not an exception")
+            assertEqual(SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:.playing(.unknown)),nil,"configured playing or zero remains playing")
+            assertEqual(SleepClosedEyesAudioNotice.resolve(closedEyes:false,curtainVisible:false,output:.awaitingSystem),nil,"normal readout already owns sound status")
+            assertEqual(SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:true,output:.safetyStopped(safety)),nil,"natural completion curtain always wins")
+        }
         assertEqual(eyesTimer.deadline,midnight.addingTimeInterval(60),"readout policy does not alter original real cutoff")
         var nightWindow = SleepNightWindowState()
         let nightDeadline = midnight.addingTimeInterval(600)
@@ -2745,6 +2787,32 @@ import Foundation
         assertEqual(endingCountdown.displaySeconds(at:midnight.addingTimeInterval(60)),0,"completed countdown displays zero")
         assertEqual(endingCountdown.isRunning,false,"completed countdown stops")
         assertEqual(endingCountdown.advanceIfDue(at:midnight.addingTimeInterval(61),inForeground:true),false,"no duplicate completion")
+        do {
+            var departureSession=FocusSession()
+            departureSession.changeMode(.countdown,at:midnight)
+            assertEqual(FocusDeparturePulse(session:departureSession,at:midnight)==nil,true,"idle never emits departure evidence")
+            departureSession.start(at:midnight)
+            guard let departure=FocusDeparturePulse(session:departureSession,at:midnight) else {fatalError("real start can emit departure")}
+            assertEqual(departure.matches(departureSession),true,"departure reflects same actual clock")
+            assertEqual(FocusDeparturePulse(session:departureSession,at:midnight.addingTimeInterval(1))==nil,true,"no event on later refresh")
+            assertEqual(FocusDeparturePulse.celebrates(.nextStudy),true,"actual next study can celebrate")
+            assertEqual(FocusDeparturePulse.celebrates(.resume),false,"pause resume never emits departure")
+            assertEqual(FocusDeparturePulse.celebrates(.nextStop),false,"stopover is not departure")
+            assertEqual(FocusDeparturePulse.celebrates(.startRest),false,"rest is not departure")
+            let eligibilityCases:[(Bool,Bool,Bool,Bool,Bool,Bool,Bool)]=[
+                (false,false,true,true,true,false,false),(true,true,true,true,true,false,false),
+                (true,false,false,true,true,false,false),(true,false,true,false,true,false,false),
+                (true,false,true,true,false,false,false),(true,false,true,true,true,true,false),
+                (true,false,true,true,true,false,true)]
+            for flags in eligibilityCases {
+                assertEqual(FocusDeparturePulse.allowsMotion(elaborate:flags.0,quiet:flags.1,visible:flags.2,
+                    foreground:flags.3,context:flags.4,glance:flags.5,accessibility:flags.6),false,"motion must be suppressed by each policy independently")
+            }
+            assertEqual(FocusDeparturePulse.allowsMotion(elaborate:true,quiet:false,visible:true,
+                foreground:true,context:true,glance:false,accessibility:false),true,"normal visible departure is eligible")
+            departureSession.pause(at:midnight.addingTimeInterval(1))
+            assertEqual(departure.matches(departureSession),false,"old event not eligible after pause")
+        }
         var presentationGate=CompletionPresentationGate()
         let pulse=UUID(), secondPulse=UUID()
         assertEqual(presentationGate.claim(token:pulse,occurredAt:midnight,now:midnight,eligible:false),false,"hidden or quiet view cannot claim a completion")

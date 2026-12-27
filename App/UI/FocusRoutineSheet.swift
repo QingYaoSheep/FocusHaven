@@ -78,6 +78,7 @@ struct FocusRoutineSheet:View {
     @State private var customSmokeVerified:RoutineDurationSmokeChoice?
     @State private var customSmokeDismissed=false
     @State private var routeNameSmokeAction:RouteNameSmokeAction?
+    @State private var routeNameSmokeDismissed=false
     #endif
     private var taskSelection:FocusDepartureTaskSelection {
         if let chosenTask {return chosenTask}
@@ -201,7 +202,11 @@ struct FocusRoutineSheet:View {
                 editor.presentationDetents([.large])
                 #endif
             }
-            .sheet(isPresented: $showRouteEditor) {
+            .sheet(isPresented:$showRouteEditor,onDismiss:{
+                #if DEBUG && targetEnvironment(simulator)
+                routeNameSmokeDismissed=true
+                #endif
+            }) {
                 let routeEditor=FocusRouteEditor(plan: routeDraft ?? store.lastRoutePlan,
                                  goal: intention.isEmpty ? (store.lastRoutePlan?.goal ?? "") : intention,
                                  accent: scene.accent) { route in
@@ -520,6 +525,20 @@ struct FocusRoutineSheet:View {
               ready() else {
             bridge.fail("actual first viewport goal summary or safe departure action missing",category:category);return
         }
+        @MainActor func visibleBoardOwner()->UIViewController? {
+            guard let windowScene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                    .first(where:{$0.activationState == .foregroundActive}),
+                  let root=windowScene.windows.first(where:{$0.isKeyWindow})?.rootViewController else {return nil}
+            var top=root
+            while let next=top.presentedViewController {top=next}
+            guard top !== root,top.viewIfLoaded?.window != nil,top.transitionCoordinator==nil,
+                  !top.isBeingDismissed,!top.isBeingPresented else {return nil}
+            return top
+        }
+        guard await bridge.wait(seconds:15,condition:{visibleBoardOwner() != nil}),
+              let boardOwner=visibleBoardOwner() else {
+            bridge.fail("actual original native departure board presenter missing",category:category);return
+        }
         log.notice("actual departure goal 25 minute selection and action remained together in the first safe viewport without starting time or audio")
         // The captured first viewport must remain the original draft. Only
         // then exercise the same real menu selection method without a start.
@@ -644,23 +663,38 @@ struct FocusRoutineSheet:View {
         log.notice("actual native one-off editor applied 35 minute draft then cancelled edited 40 and restored original board without modifying time audio or tickets")
         let oldRoute=store.lastRoutePlan,oldTasks=store.tasks,oldArrival=store.arrivalSnapshot
         let actualGoal=store.focusIntention
+        // Do not ask SwiftUI to present another nested native editor while
+        // the prior one is still dismissing. Compare the original real owner.
+        guard await bridge.wait(seconds:20,condition:{visibleBoardOwner()===boardOwner && ready()}),
+              boardOwner.presentedViewController==nil else {
+            bridge.fail("original departure presenter still occupied after previous native duration editor",category:category);return
+        }
         routeNameSmokeAction = .cancel
+        routeNameSmokeDismissed=false
         showRouteEditor=true
-        guard await bridge.wait(seconds:35,condition:{
-            bridge.received("route-name-cancelled") && !showRouteEditor && routeDraft==nil && unchanged()
+        guard await bridge.wait(seconds:40,condition:{
+            bridge.received("route-name-cancelled") && !showRouteEditor && routeNameSmokeDismissed &&
+                visibleBoardOwner()===boardOwner && boardOwner.presentedViewController==nil && routeDraft==nil && unchanged()
         }),store.lastRoutePlan==oldRoute,store.tasks==oldTasks,store.arrivalSnapshot==oldArrival,
-              store.focusIntention==actualGoal else {
-            bridge.fail("actual named route cancel changed original preparation or state",category:category);return
+              store.focusIntention==actualGoal,bridge.publish("route-name-cancel-dismissed") else {
+            if !bridge.received("failure") {
+                let details="childMounted=\(bridge.received("route-name-cancel-mounted")) inputVerified=\(bridge.received("route-name-cancelled")) dismissed=\(routeNameSmokeDismissed) sameOwner=\(visibleBoardOwner()===boardOwner) binding=\(showRouteEditor) noDraft=\(routeDraft==nil) unchanged=\(unchanged())"
+                bridge.fail("actual named route cancel changed original preparation or state: "+details,category:category)
+            }
+            return
         }
         routeNameSmokeAction = .save
+        routeNameSmokeDismissed=false
         showRouteEditor=true
-        guard await bridge.wait(seconds:35,condition:{
+        guard await bridge.wait(seconds:40,condition:{
             guard let route=routeDraft else {return false}
-            return bridge.received("route-name-saved") && !showRouteEditor && route.stationName(at:1)==RouteNameSmokeAction.example &&
+            return bridge.received("route-name-saved") && !showRouteEditor && routeNameSmokeDismissed &&
+                visibleBoardOwner()===boardOwner && boardOwner.presentedViewController==nil &&
+                route.stationName(at:1)==RouteNameSmokeAction.example &&
                 departureDraft?.destination == .route(route) && boardRenderedPlan == .route(route) && unchanged()
         }),let route=routeDraft,store.lastRoutePlan==route,store.tasks==oldTasks,store.arrivalSnapshot==oldArrival,
               store.focusIntention==actualGoal,departureDraft?.taskSelection==originalDraft.taskSelection,
-              bridge.publish("departure-named-route-verified") else {
+              bridge.publish("route-name-save-dismissed"),bridge.publish("departure-named-route-verified") else {
             bridge.fail("actual named route save or protected departure state missing",category:category);return
         }
         routeNameSmokeAction=nil
@@ -951,7 +985,7 @@ private struct FocusTicketEditor: View {
 }
 
 #if DEBUG && targetEnvironment(simulator)
-private enum RouteNameSmokeAction {case cancel,save
+private enum RouteNameSmokeAction:Equatable {case cancel,save
     static let example="复习基础题"
     func changedName(from original:String)->String {
         switch self {
@@ -1026,6 +1060,7 @@ private struct FocusRouteEditor: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader {scroll in
             Form {
                 Section("沿途站点") {
                     Stepper(value: stationCount, in: 2...4) {
@@ -1050,6 +1085,7 @@ private struct FocusRouteEditor: View {
                         ForEach(stationMinutes.indices,id:\.self) {index in
                             TextField("第 \(index+1) 站名称",text:nameBinding(index))
                                 .focused($focusedStation,equals:index)
+                                .id("route-name-\(index)")
                                 .accessibilityLabel("第 \(index+1) 站名称，可选")
                                 .submitLabel(.done)
                         }
@@ -1094,10 +1130,11 @@ private struct FocusRouteEditor: View {
                         Button("使用路线",action:saveEditing).disabled(plan == nil)
                     }
                 }
+            #if DEBUG && targetEnvironment(simulator)
+            .task {await verifyNativeStationName(scrollToField:{scroll.scrollTo("route-name-0",anchor:.center)})}
+            #endif
+            }
         }
-        #if DEBUG && targetEnvironment(simulator)
-        .task {await verifyNativeStationName()}
-        #endif
     }
 
     #if DEBUG && targetEnvironment(simulator)
@@ -1119,17 +1156,25 @@ private struct FocusRouteEditor: View {
         guard let range=input.textRange(from:input.beginningOfDocument,to:input.endOfDocument) else {return nil}
         return input.text(in:range)
     }
-    @MainActor private func verifyNativeStationName() async {
-        guard let action=nameSmokeAction,!namesSmokeStarted,
+    @MainActor private func verifyNativeStationName(scrollToField:@MainActor ()->Void) async {
+        guard !namesSmokeStarted,
               let bridge=PureControlsCaptureBridge(argument:"--departure-board-token",directoryPrefix:"departure-board-") else {return}
         namesSmokeStarted=true
-        let category="DepartureBoardSmoke",original=stationNames,originalMinutes=stationMinutes,originalStop=stopMinutes
+        let category="DepartureBoardSmoke"
+        guard let action=nameSmokeAction else {
+            bridge.fail("actual native route editor mounted without its requested test action",category:category);return
+        }
+        let mountedPhase=action == .cancel ? "route-name-cancel-mounted":"route-name-save-mounted"
+        guard bridge.publish(mountedPhase) else {return}
+        let original=stationNames,originalMinutes=stationMinutes,originalStop=stopMinutes
         let typed=action.changedName(from:original.first ?? "")
         guard original.first != typed else {
             bridge.fail("native station name fixture must edit a genuinely distinct value",category:category);return
         }
         namesExpanded=true
-        try? await Task.sleep(for:.milliseconds(300))
+        do {try await Task.sleep(for:.milliseconds(300))} catch {return}
+        scrollToField()
+        do {try await Task.sleep(for:.milliseconds(300))} catch {return}
         focusedStation=0
         guard await bridge.wait(seconds:12,condition:{
             focusedStation==0 && self.nativeInput().flatMap{self.nativeText($0)}==original.first

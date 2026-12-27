@@ -74,7 +74,12 @@ struct PhotographicSceneRenderer: View {
     @Environment(\.displayScale) private var displayScale
     #if DEBUG
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
+    @Environment(\.trainGlanceExterior) private var trainGlanceExterior
     @State private var debugCabinPhotoID=UUID()
+    private var tracksCabinPhoto:Bool {
+        let args=ProcessInfo.processInfo.arguments
+        return args.contains("--cabin-tone-token") || (trainGlanceExterior && args.contains("--preview-window-glance"))
+    }
     @Environment(\.snowBedroomAperture) private var snowBedroomAperture
     @State private var debugSnowPhotoID=UUID()
     private func bedroomPhotoMount(name:String,size:CGSize,decoded:Bool)->SnowBedroomSmoke.Photo? {
@@ -160,12 +165,12 @@ struct PhotographicSceneRenderer: View {
                 }
             }
             .onChange(of:cabinPhotoMount(ready:portraitWeatherReady,name:name,size:size),initial:true) {_,value in
-                if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+                if tracksCabinPhoto {
                     CabinToneSmoke.shared.observePhoto(id:debugCabinPhotoID,value:value)
                 }
             }
             .onDisappear {
-                if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+                if tracksCabinPhoto {
                     CabinToneSmoke.shared.observePhoto(id:debugCabinPhotoID,value:nil)
                 }
             }

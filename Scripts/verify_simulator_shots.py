@@ -9,13 +9,13 @@ def required_batch_shots(family=None):
     required = {
         f"FocusHaven-{family}{suffix}.png"
         for family in ("iPhone", "iPad")
-        for suffix in ("", "-immersive", "-immersive-clean", "-focus-pure", "-utility-plan", "-sleep-home", "-sleep-sanctuary", "-sleep-pure", "-sleep-closed-eyes", "-multi-route", "-night-window-immersive")
+        for suffix in ("", "-immersive", "-immersive-clean", "-focus-pure", "-focus-window-glance", "-utility-plan", "-sleep-home", "-sleep-sanctuary", "-sleep-pure", "-sleep-closed-eyes", "-multi-route", "-night-window-immersive")
     }
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
-            "focus-pure-large", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
+            "focus-pure-large", "focus-window-glance-landscape", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep", "multi-route-shortened",
             "multi-route-editor-landscape", "immersive-plan-landscape",
@@ -45,9 +45,9 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-focus-pure","-sleep-pure","-sleep-closed-eyes","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-focus-pure","-focus-window-glance","-sleep-pure","-sleep-closed-eyes","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:

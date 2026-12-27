@@ -1152,6 +1152,27 @@ extension AmbientSourcePresentation {
         isAwaitingResume && hasPlaybackRequest && !isPlaying && player==nil && layerPlayer==nil &&
             retiringPlayer==nil && retiringLayer==nil
     }
+    #if targetEnvironment(simulator)
+    /// Isolated fixture inputs only: exercise the real recovery pause and
+    /// safety-stop paths. Never manufacture an AVAudioSession notification or
+    /// claim a hardware interruption; never request a real resumption.
+    func previewClosedEyesHold()->Bool {
+        let args=ProcessInfo.processInfo.arguments
+        guard args.contains("--preview-sleep-running"),args.contains("--pure-controls-token"),
+              sleepTimer.isActive,previewSleepControlAudio() != nil else {return false}
+        let original=sleepTimer
+        holdForSystemRecovery()
+        return sleepTimer==original && previewVisualOnlyAwaitingWithoutPlayers
+    }
+    func previewClosedEyesRejectRecovery()->Bool {
+        let args=ProcessInfo.processInfo.arguments
+        guard args.contains("--preview-sleep-running"),args.contains("--pure-controls-token"),
+              previewVisualOnlyAwaitingWithoutPlayers,sleepTimer.isActive else {return false}
+        stopForSafety(.systemResumeNotPermitted)
+        return previewSleepControlStopped() &&
+            outputPresentation == .safetyStopped(.init(cause:.systemResumeNotPermitted,cancelledSleepSchedule:true))
+    }
+    #endif
     #endif
 
     func handleAudioResumption(_ notification:Notification) {
@@ -1486,20 +1507,26 @@ extension AmbientSourcePresentation {
                player == nil,layerPlayer == nil {
                 let log=Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke")
                 log.notice("sleep expired and both players stopped")
-                if let trace,sameWindDownPlayers,!trace.invalid,trace.verifiedCount>0,
-                   trace.verifiedPositiveCount>0,
-                   trace.timer.deadline==completedDeadline && retiringPlayer==nil && retiringLayer==nil {
-                    log.notice("actual deadline-aligned gain ramps issued to both original players before natural cutoff")
-                    if trace.reachedZeroTarget {
-                        // An actual terminal positive-time wake is observed
-                        // when scheduling permits. A late suspension never
-                        // fakes one: the core tests and hard cutoff still hold.
-                        log.notice("actual final scheduled gain ramp targeted zero at original cutoff")
+                // Only the original explicitly instrumented wind-down
+                // owns the original gain-ramp assertion. The separate real
+                // closed-eye night still proves both actual players stopped,
+                // but cannot be judged against the first night's trace.
+                if let trace {
+                    if sameWindDownPlayers,!trace.invalid,trace.verifiedCount>0,
+                       trace.verifiedPositiveCount>0,
+                       trace.timer.deadline==completedDeadline && retiringPlayer==nil && retiringLayer==nil {
+                        log.notice("actual deadline-aligned gain ramps issued to both original players before natural cutoff")
+                        if trace.reachedZeroTarget {
+                            // An actual terminal positive-time wake is observed
+                            // when scheduling permits. A late suspension never
+                            // fakes one: the core tests and hard cutoff still hold.
+                            log.notice("actual final scheduled gain ramp targeted zero at original cutoff")
+                        }
+                    } else {
+                        log.error("real wind-down gain ramp identity, arguments or cutoff proof failed")
                     }
-                } else {
-                    log.error("real wind-down gain ramp identity, arguments or cutoff proof failed")
+                    windDownGainTrace=nil
                 }
-                windDownGainTrace=nil
             }
             #endif
         } else {applyGain(fade:0.95,scheduledTick:true)}

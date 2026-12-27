@@ -867,6 +867,10 @@ private struct SnowBedroomConditionalEvidence:ViewModifier {
     enum Part:Hashable {case clock,periodic,scene,musicOwner,restore,stop}
     static let shared=ClosedEyesVisualSmoke()
     private var mounted:[Part:Set<UUID>]=[:]
+    private var notices:[UUID:SleepClosedEyesAudioNotice]=[:]
+    func observeNotice(id:UUID,value:SleepClosedEyesAudioNotice?) {notices[id]=value}
+    func hasNotice(_ value:SleepClosedEyesAudioNotice)->Bool {notices.count==1 && notices.values.first==value}
+    var noticeAbsent:Bool {notices.isEmpty}
     func observe(_ part:Part,id:UUID,visible:Bool) {
         if visible {mounted[part,default:[]].insert(id)}
         else {mounted[part]?.remove(id)}
@@ -1062,6 +1066,26 @@ private struct SleepMasterVolumeSheet:View {
     #endif
 }
 
+/// No new action or periodic work. The restore button owns its only
+/// exceptional caption; VoiceOver receives the reason through that button.
+private struct ClosedEyesNoticeCaption:View {
+    let notice:SleepClosedEyesAudioNotice
+    var body:some View {
+        Text(notice.title).font(.caption2.weight(.regular))
+            .foregroundStyle(.white.opacity(0.72)).multilineTextAlignment(.center)
+            .fixedSize(horizontal:false,vertical:true).accessibilityHidden(true)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-sleep-running") {
+                    LocalMovieRenderMount {id,mounted in
+                        ClosedEyesVisualSmoke.shared.observeNotice(id:id,value:mounted ? notice:nil)
+                    }
+                }
+            }
+            #endif
+    }
+}
+
 struct SleepImmersiveView:View {
     @Bindable var sound:AmbientSound
     let presets:ScenePresetStore
@@ -1121,6 +1145,10 @@ struct SleepImmersiveView:View {
     private func restoreClosedEyes() {
         guard !curtainVisible else {return}
         closedEyes=false
+    }
+    private var closedEyesAudioNotice:SleepClosedEyesAudioNotice? {
+        SleepClosedEyesAudioNotice.resolve(closedEyes:closedEyes,curtainVisible:curtainVisible,
+                                          output:sound.outputPresentation)
     }
     private func dismissCompletionCurtain() {
         // This is the user's explicit restoration after a real completion.
@@ -1411,12 +1439,18 @@ struct SleepImmersiveView:View {
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出助眠全屏")
         } center: {
             if closedEyes {
+                let notice=closedEyesAudioNotice
                 Button {restoreClosedEyes()} label: {
-                    Label(sound.sleepCompletedAt != nil ? "已结束 · 恢复倒计时":"恢复倒计时",systemImage:"eye")
-                        .font(.caption.weight(.medium)).multilineTextAlignment(.center)
-                        .frame(minHeight:44)
+                    VStack(spacing:2) {
+                        Label(sound.sleepCompletedAt != nil ? "已结束 · 恢复倒计时":"恢复倒计时",systemImage:"eye")
+                            .font(.caption.weight(.medium)).multilineTextAlignment(.center)
+                        if let notice {
+                            ClosedEyesNoticeCaption(notice:notice)
+                        }
+                    }.frame(minHeight:44)
                 }.buttonStyle(.glass).tint(scene.accent)
-                    .accessibilityHint("显示原来的助眠计时和控件，不开始声音")
+                    .accessibilityHint(notice.map{$0.accessibilityExplanation+"。显示原助眠控件，不开始声音"} ??
+                        "显示原来的助眠计时和控件，不开始声音")
                     #if DEBUG && targetEnvironment(simulator)
                     .modifier(ClosedEyesVisualMount(part:.restore))
                     #endif
@@ -1603,18 +1637,30 @@ struct SleepImmersiveView:View {
                 sound.volume==oldVolume && sound.blendFraction==oldBlend && sound.overrideScene==oldSource && sound.layerScene==oldLayer
         }
         guard original == .snow,chrome,!quiet,!still,!snowBedroom,elaborate,
+              UserDefaults.standard.volatileDomain(forName:UserDefaults.argumentDomain)["scene.v1"]==nil,
+              UserDefaults.standard.string(forKey:"scene.v1")==original.rawValue,
               ProcessInfo.processInfo.thermalState != .serious,ProcessInfo.processInfo.thermalState != .critical,
-              unchanged() else {bridge.fail("calm scene fixture requires original still-idle snow and ordinary motion budget",category:category);return false}
+              unchanged() else {bridge.fail("calm scene fixture requires writable original idle snow and ordinary motion budget",category:category);return false}
+        guard await bridge.wait(seconds:20,condition:{probe.owner(for:original) != nil}),
+              let sceneOwner=probe.owner(for:original) else {
+            bridge.fail("actual original sleep scene native owner missing: "+probe.diagnostics,category:category);return false
+        }
         defer {if scene != original {selectSleepScene(original)}}
         probe.expect(from:original,to:.ocean)
         selectSleepScene(.ocean)
-        guard await bridge.wait(seconds:12,condition:{probe.complete && scene == .ocean && unchanged()}),
+        guard await bridge.wait(seconds:12,condition:{
+            probe.complete && probe.owner(for:.ocean)==sceneOwner && scene == .ocean &&
+                UserDefaults.standard.string(forKey:"scene.v1")==AmbientScene.ocean.rawValue && unchanged()
+        }),
               bridge.publish("sleep-calm-scene-out") else {
             bridge.fail("actual sleep outgoing cached photo did not fade at fixed scale or release: "+probe.diagnostics+" unchanged=\(unchanged()) sceneChanged=\(scene == .ocean)",category:category);return false
         }
         probe.expect(from:.ocean,to:original)
         selectSleepScene(original)
-        guard await bridge.wait(seconds:12,condition:{probe.complete && scene==original && unchanged()}),
+        guard await bridge.wait(seconds:12,condition:{
+            probe.complete && probe.owner(for:original)==sceneOwner && scene==original &&
+                UserDefaults.standard.string(forKey:"scene.v1")==original.rawValue && unchanged()
+        }),
               bridge.publish("sleep-calm-scene-restored") else {
             bridge.fail("actual sleep return cached photo did not fade at fixed scale or release: "+probe.diagnostics+" unchanged=\(unchanged()) sceneRestored=\(scene==original)",category:category);return false
         }
@@ -1670,6 +1716,72 @@ struct SleepImmersiveView:View {
         }
         Logger(subsystem:"com.focushaven.study",category:category)
             .notice("actual original dual gentle gain commands and cutoff verified; existing audio attach did not re-enter and explicit stop released both")
+        return true
+    }
+
+    @MainActor private func verifyClosedEyesAudioException(bridge:PureControlsCaptureBridge,
+                                                          originalFocus:FocusSession) async->Bool {
+        let category="SleepWorkspaceSmoke",probe=ClosedEyesVisualSmoke.shared
+        let originalScene=sceneKey,originalQuiet=manualQuiet,originalStill=still,originalBedroom=snowBedroom
+        let originalChrome=chrome,originalDetails=nightDetails
+        let originalLevel=sound.volume,originalBlend=sound.blendFraction,source=sound.overrideScene,layer=sound.layerScene
+        let originalFade=sound.sleepFadeSeconds,originalLead=sound.sleepNightWindowMinutes
+        @MainActor func unchanged()->Bool {
+            focusSnapshot()==originalFocus && sceneKey==originalScene && manualQuiet==originalQuiet &&
+                still==originalStill && snowBedroom==originalBedroom && chrome==originalChrome && nightDetails==originalDetails &&
+                sound.volume==originalLevel && sound.blendFraction==originalBlend && sound.overrideScene==source &&
+                sound.layerScene==layer && sound.sleepFadeSeconds==originalFade && sound.sleepNightWindowMinutes==originalLead &&
+                !curtainVisible
+        }
+        guard !closedEyes,sound.previewSleepControlStopped(),probe.noticeAbsent,unchanged(),
+              sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:30),scene:scene),
+              await bridge.wait(seconds:20,condition:{sound.previewSleepControlAudio() != nil &&
+                  probe.single(.clock) != nil && probe.single(.periodic) != nil}),
+              let sceneOwner=probe.single(.scene),let musicOwner=probe.single(.musicOwner),
+              let originalAudio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive,requestClosedEyes() else {
+            bridge.fail("actual closed-eye exception fixture original active dual sources or ordinary owner absent",category:category);return false
+        }
+        let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision
+        @MainActor func closedReady()->Bool {
+            closedEyes && unchanged() && probe.single(.restore) != nil &&
+                probe.absent(.clock) && probe.absent(.periodic) &&
+                probe.single(.scene)==sceneOwner && probe.single(.musicOwner)==musicOwner &&
+                !previewSleepDockMounted && previewMasterButtons.isEmpty
+        }
+        guard await bridge.wait(seconds:20,condition:{closedReady() && probe.single(.stop) != nil && probe.noticeAbsent}),
+              sound.previewSleepControlAudio()==originalAudio,sound.sleepTimer==timer,
+              sound.sleepScheduleRevision==revision,bridge.publish("closed-exception-normal-hidden"),
+              sound.previewClosedEyesHold(),
+              let pending=SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:sound.outputPresentation),
+              sound.outputPresentation == .awaitingSystem,
+              await bridge.wait(seconds:20,condition:{closedReady() && probe.single(.stop) != nil && probe.hasNotice(pending)}),
+              sound.sleepTimer==timer,sound.sleepScheduleRevision==revision,
+              sound.previewVisualOnlyAwaitingWithoutPlayers,bridge.publish("closed-exception-awaiting") else {
+            bridge.fail("actual pending recovery did not mount a truthful quiet hint with unchanged cutoff and no playing AVs",category:category);return false
+        }
+        let expectedStop=AmbientSafetyStopNotice(cause:.systemResumeNotPermitted,cancelledSleepSchedule:true)
+        guard sound.previewClosedEyesRejectRecovery(),
+              let stopped=SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:sound.outputPresentation),
+              sound.outputPresentation == .safetyStopped(expectedStop),
+              await bridge.wait(seconds:20,condition:{closedReady() && probe.absent(.stop) && probe.hasNotice(stopped)}),
+              sound.previewSleepControlStopped(),sound.pureStopIntent==nil,bridge.publish("closed-exception-safety-stop") else {
+            bridge.fail("actual safety stop did not remove original cutoff/players and mount truthful still-closed explanation",category:category);return false
+        }
+        restoreClosedEyes()
+        guard await bridge.wait(seconds:20,condition:{
+            !closedEyes && probe.noticeAbsent && probe.single(.clock) != nil && probe.absent(.periodic) &&
+                probe.absent(.restore) && probe.absent(.stop) && previewSleepDockMounted
+        }),unchanged(),probe.single(.scene)==sceneOwner,probe.single(.musicOwner)==musicOwner,
+              sound.outputPresentation == .safetyStopped(expectedStop),sound.previewSleepControlStopped() else {
+            bridge.fail("actual explicit restore changed the safety stop, restarted sound or failed to remove quiet hint",category:category);return false
+        }
+        sound.stop()
+        guard sound.outputPresentation == .silent,sound.previewSleepControlStopped(),unchanged(),
+              bridge.publish("closed-exception-restored") else {
+            bridge.fail("actual closed-eye exception fixture did not return to original stopped state",category:category);return false
+        }
+        Logger(subsystem:"com.focushaven.study",category:category)
+            .notice("actual closed-eye exception showed truthful pending and safety-stop captions without readout or automatic sound; fixture input, not hardware")
         return true
     }
 
@@ -1906,6 +2018,8 @@ struct SleepImmersiveView:View {
         log.notice("pure sleep actual stop released both players without false completion and retained focus restored normal dock")
         guard bridge.publish("sleep-stop-accepted"),
               await verifyGentleOnset(bridge:bridge,originalFocus:originalFocus),
+              sound.previewSleepControlStopped(),unchangedPreferences(),
+              await verifyClosedEyesAudioException(bridge:bridge,originalFocus:originalFocus),
               sound.previewSleepControlStopped(),unchangedPreferences(),bridge.publish("complete") else {
             bridge.fail("could not preserve actual completed pure sleep evidence",category:category);return
         }

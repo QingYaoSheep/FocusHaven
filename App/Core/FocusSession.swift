@@ -1092,6 +1092,20 @@ enum TrainSeatPerspective:String,CaseIterable {
     var showsSeat:Bool {self != .windowFirst}
 }
 
+/// A temporary full-screen composition of the already mounted built-in
+/// train rain window. The user's real protected interval is still the only
+/// clock; an actual waiting/terminal/idle or due interval must reveal its
+/// original controls instead. No external media is opened by this policy.
+enum FocusWindowGlancePolicy {
+    static func eligible(session:FocusSession,at now:Date,train:Bool,quiet:Bool,sceneKey:String,
+                         localVideo:Bool,onlineVideo:Bool,accessibility:Bool)->Bool {
+        guard !accessibility,TrainJourneyPolicy.framesOfflineRain(enabled:train,quiet:quiet,sceneKey:sceneKey,
+                localVideo:localVideo,onlineVideo:onlineVideo),
+              let safe=FocusPureControlIntent(session:session) else {return false}
+        return safe.permits(current:session,at:now)
+    }
+}
+
 enum TrainJourneyPolicy {
     struct Aperture:Equatable {
         let x:Double

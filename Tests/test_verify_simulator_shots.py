@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
         if patterned:
             if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
@@ -248,6 +248,33 @@ class ScreenshotGateTests(unittest.TestCase):
         image.save(self.directory / "FocusHaven-iPhone-multi-route-editor-landscape.png")
         with self.assertRaisesRegex(ValueError,"landscape"):
             self.validate(batch=True,family="iPhone")
+
+    def test_missing_window_glance_portrait_rejected_for_each_device(self):
+        for family in ("iPhone","iPad"):
+            self.batch(family)
+            (self.directory/f"FocusHaven-{family}-focus-window-glance.png").unlink()
+            with self.assertRaisesRegex(ValueError,"focus-window-glance"):
+                self.validate(batch=True,family=family)
+            for path in self.directory.glob("*.png"):
+                path.unlink()
+
+    def test_missing_window_glance_landscape_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-focus-window-glance-landscape.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-window-glance-landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_window_glance_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        for suffix,message in (("focus-window-glance","expected actual portrait"),
+                               ("focus-window-glance-landscape","expected actual landscape")):
+            path=self.directory/f"FocusHaven-iPhone-{suffix}.png"
+            with Image.open(path) as source:
+                rotated=source.rotate(90,expand=True)
+            rotated.save(path)
+            with self.assertRaisesRegex(ValueError,message):
+                self.validate(batch=True,family="iPhone")
+            self.fixture(path.name,patterned=True)
 
     def test_missing_closed_eyes_rejected_for_each_device(self):
         for family in ("iPhone","iPad"):

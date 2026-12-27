@@ -57,6 +57,8 @@ import OSLog
     }
     private(set) var completionPulseID: UUID?
     private(set) var completionPulseAt: Date?
+    // Only explicit successful departures emit this ephemeral visual token.
+    private(set) var departurePulse:FocusDeparturePulse?
     @ObservationIgnored private var tickerID: UUID?
     @ObservationIgnored private var tickerDeadline: Date?
     @ObservationIgnored private var tickerTask: Task<Void, Never>?
@@ -273,7 +275,7 @@ import OSLog
         tasks.filter { filter.includes($0, on: now) }
     }
     private func clearCompletionPresentation() {
-        completionMessage=nil;completionPulseID=nil;completionPulseAt=nil;arrivalSnapshot=nil
+        completionMessage=nil;completionPulseID=nil;completionPulseAt=nil;arrivalSnapshot=nil;departurePulse=nil
     }
 
     func tick(now: Date = .now, allowAutoAdvance: Bool = false) {
@@ -413,6 +415,7 @@ import OSLog
         focusIntention=FocusProgram.cleanedIntention(intention)
         clearCompletionPresentation()
         session=next
+        departurePulse=FocusDeparturePulse(session:next,at:now)
         cancelTimerNotification()
         scheduleCurrentTimer(at:now)
         return true
@@ -435,6 +438,9 @@ import OSLog
             if session.activeRoute == nil && (session.finishedCountdown || session.elapsedAt(now)==0 && session.phase == .focus) {focusIntention=nil}
             clearCompletionPresentation()
             session.start(at:now)
+            if FocusDeparturePulse.celebrates(intent.action) {
+                departurePulse=FocusDeparturePulse(session:session,at:now)
+            }
             scheduleCurrentTimer(at:now)
         }
         return true
@@ -568,6 +574,7 @@ import OSLog
         guard next.endStopoverEarly(ifUnchanged:request,confirmed:confirmed,at:now) else {return false}
         clearCompletionPresentation()
         session=next
+        departurePulse=FocusDeparturePulse(session:next,at:now)
         cancelTimerNotification()
         scheduleCurrentTimer(at:now)
         return true

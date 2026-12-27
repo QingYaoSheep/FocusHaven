@@ -18,6 +18,14 @@ import OSLog
     private var sawPhoto=false
     private var invalidScale=false
     private var eligibility="not-observed"
+    private var surfaces:[UUID:AmbientScene]=[:]
+    func surface(id:UUID,scene:AmbientScene,mounted:Bool) {
+        if mounted {surfaces[id]=scene} else {surfaces[id]=nil}
+    }
+    func owner(for scene:AmbientScene)->UUID? {
+        guard surfaces.count==1,let value=surfaces.first,value.value==scene else {return nil}
+        return value.key
+    }
     func expect(from:AmbientScene,to:AmbientScene) {
         expectedFrom=from;expectedTo=to;rootIDs.removeAll();photoIDs.removeAll()
         sawRoot=false;sawPhoto=false;invalidScale=false;eligibility="not-observed"
@@ -36,7 +44,7 @@ import OSLog
     }
     var complete:Bool {sawRoot && sawPhoto && rootIDs.isEmpty && photoIDs.isEmpty && !invalidScale}
     var diagnostics:String {
-        "sawRoot=\(sawRoot) sawPhoto=\(sawPhoto) rootCount=\(rootIDs.count) photoCount=\(photoIDs.count) invalidScale=\(invalidScale) policy=\(eligibility)"
+        "sawRoot=\(sawRoot) sawPhoto=\(sawPhoto) rootCount=\(rootIDs.count) photoCount=\(photoIDs.count) invalidScale=\(invalidScale) actualSceneOwners=\(surfaces.values.map{$0.rawValue}) policy=\(eligibility)"
     }
 }
 #endif
@@ -197,6 +205,15 @@ struct SceneBackdrop: View {
         .transaction { $0.animation = nil }
         .overlay { if !quiet && !still { sceneTransitionLayer } }
         .overlay { Color.black.opacity(min(max(sceneDim,0),0.4)).ignoresSafeArea().allowsHitTesting(false) }
+        #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                LocalMovieRenderMount {id,mounted in
+                    SleepSceneTransitionSmoke.shared.surface(id:id,scene:scene,mounted:mounted)
+                }
+            }
+        }
+        #endif
         .onChange(of: scene) { oldScene, _ in beginTransition(from: oldScene) }
         .onChange(of: quiet,initial:true) { _, enabled in
             if enabled { clearTransition(); PhotoBackplateCache.purge(); SceneThumbnailCache.purge() }
@@ -565,6 +582,9 @@ private struct CinematicVideoSurface<Poster:View>:View {
     let presentation:LocalMoviePresentation
     let rainLight:PhotographicRainLight
     let poster:Poster
+    #if DEBUG
+    @Environment(\.trainGlanceExterior) private var trainGlanceExterior
+    #endif
     @State private var frameFullyPresented=false
     private var completeLocalFrame:Bool {imported && presentation.fitsOriginal}
 
@@ -602,8 +622,9 @@ private struct CinematicVideoSurface<Poster:View>:View {
         }
         #if DEBUG
         .onChange(of:frameFullyPresented && !imported && scene == .rain ? rainLight.rawValue:"",initial:true) {_,light in
-            if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token"),
-               ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape") {
+            let args=ProcessInfo.processInfo.arguments
+            if (args.contains("--cabin-tone-token") && args.contains("--preview-rain-landscape")) ||
+                (trainGlanceExterior && args.contains("--preview-window-glance")) {
                 CabinToneSmoke.shared.observeVideoLight(light.isEmpty ? nil:light)
             }
         }
