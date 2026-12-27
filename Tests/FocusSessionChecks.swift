@@ -486,6 +486,33 @@ import Foundation
         var superseded=LocalMovieImportIntent(snapshot:original,replacing:false)
         assertEqual(superseded.reconcile(activeID:newer.id,current:original,eligible:true),false,"same choice in another editor revokes old")
         assertEqual(superseded.reconcile(activeID:superseded.id,current:original,eligible:true),false,"old editor ID never revived")
+        let filename="rain-"+UUID().uuidString+".mp4"
+        defaults.set(filename,forKey:"rain.videoFilename")
+        defaults.set(true,forKey:"rain.useVideo")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),nil,"dynamic choice never extracts static image")
+        defaults.set(true,forKey:"focus.stillScene")
+        let still=LocalMovieStillIdentity(workspace:.focus,filename:filename)
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),still,"actual current local still source selected")
+        defaults.set("cabinFill",forKey:"rain.localMoviePresentation")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),still,"fit/fill changes geometry not frame identity")
+        defaults.set(true,forKey:"focus.quietWindow")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),nil,"quiet wins over current still selection")
+        defaults.removeObject(forKey:"focus.quietWindow")
+        defaults.set(true,forKey:"rain.useBilibili")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),nil,"external reference never extracted")
+        defaults.removeObject(forKey:"rain.useBilibili")
+        defaults.set("snow",forKey:"scene.v1")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),nil,"unrelated scene cannot inspect old local source")
+        defaults.removeObject(forKey:"scene.v1")
+        defaults.set("../original.mp4",forKey:"rain.videoFilename")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),nil,"only app-owned filename eligible")
+        defaults.set(filename,forKey:"rain.videoFilename")
+        defaults.set("sleep",forKey:"workspace.mode")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),nil,"old focus still never applies to current sleep owner")
+        defaults.set(true,forKey:"sleep.stillScene")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),LocalMovieStillIdentity(workspace:.sleep,filename:filename),"explicit same valid local source in sleep has distinct identity")
+        defaults.set(true,forKey:"sleep.quietWindow")
+        assertEqual(LocalMovieStillIdentity.capture(defaults:defaults),nil,"sleep black excludes still decoding")
     }
 
     static func checkLocalMovieFraming() {
@@ -511,6 +538,16 @@ import Foundation
         assertEqual(filled.width>400 && abs(filled.midX-200)<0.0001,true,"explicit fill crops equally around center")
         assertEqual(LocalMoviePresentation.complete.frame(width:0,height:800,sourceWidth:1920,sourceHeight:1080),nil,"invalid viewport rejected")
         assertEqual(LocalMoviePresentation.complete.frame(width:400,height:800,sourceWidth:.nan,sourceHeight:1080),nil,"invalid media geometry rejected")
+        assertEqual(LocalMovieStillBudget.pixelBand(width:400,height:800,scale:3,efficient:false),
+                    PhotoDecodePolicy.cacheMaxPixel(width:400,height:800,scale:3,efficient:false),"reuse actual viewport photo budget")
+        assertEqual(LocalMovieStillBudget.pixelBand(width:900,height:1500,scale:3,efficient:true),2200,"efficient single-frame cap")
+        assertEqual(LocalMovieStillBudget.pixelBand(width:900,height:1500,scale:3,efficient:false),4096,"normal existing maximum")
+        assertEqual(LocalMovieStillBudget.pixelBand(width:0,height:800,scale:3,efficient:false),nil,"invalid viewport no decode")
+        assertEqual(LocalMovieStillBudget.pixelBand(width:400,height:800,scale:.nan,efficient:false),nil,"invalid scale no decode")
+        assertEqual(LocalMovieStillBudget.sourceLimit(pixelBand:2200,nativeWidth:1080,nativeHeight:1920),1920,"no upscale of native portrait")
+        assertEqual(LocalMovieStillBudget.sourceLimit(pixelBand:2200,nativeWidth:3840,nativeHeight:2160),2200,"large landscape bounded")
+        assertEqual(LocalMovieStillBudget.sourceLimit(pixelBand:9000,nativeWidth:4000,nativeHeight:2000),nil,"unbounded request rejected")
+        assertEqual(LocalMovieStillBudget.sourceLimit(pixelBand:2200,nativeWidth:.infinity,nativeHeight:1920),nil,"invalid source geometry rejected")
     }
 
     static func checkTrainJourney(at base:Date) {
@@ -1244,6 +1281,7 @@ import Foundation
         assertEqual(rest?.kind,.pomodoroRest,"actual rest transition")
         assertEqual(rest?.durationSeconds,60,"completed rest duration shown")
         assertEqual(rest?.focusSeconds,0,"rest never credited to study")
+        assertEqual(rest?.durationScopeTitle,"休息","ordinary Pomodoro rest wording unchanged")
         assertEqual(recorded(pomodoro),60,"rest does not change real study history")
         assertEqual(study?.isCurrent(for:pomodoro),false,"subsequent auto phase invalidates earlier receipt")
 
@@ -1253,6 +1291,7 @@ import Foundation
         let station=receipt(&route,at:base.addingTimeInterval(60))
         assertEqual(station?.kind,.routeStudy,"intermediate real study arrival")
         assertEqual(station?.displayTitle,"本站完成，准备停靠","preserve actual next route action")
+        assertEqual(station?.durationScopeTitle,"本站专注","intermediate receipt labels only the completed station")
         assertEqual(station?.focusSeconds,60,"intermediate study credit")
         assertEqual(station?.permitsHomeward(for:route),false,"unfinished route cannot be replaced")
         route.start(at:base.addingTimeInterval(65))
@@ -1260,6 +1299,7 @@ import Foundation
         let stop=receipt(&route,at:base.addingTimeInterval(125))
         assertEqual(stop?.kind,.routeStop,"real route timed stop")
         assertEqual(stop?.focusSeconds,0,"route stop is not study")
+        assertEqual(stop?.durationScopeTitle,"本次停靠","timed stop names its own actual duration, never study")
         assertEqual(stop?.permitsHomeward(for:route),false,"route stop cannot offer homeward")
         assertEqual(recorded(route),60,"route stop history unchanged")
         route.start(at:base.addingTimeInterval(130))
@@ -1268,6 +1308,8 @@ import Foundation
         assertEqual(final?.destination,plan.goal,"original route target")
         assertEqual(final?.completedAt,base.addingTimeInterval(190),"route late wake retains real final deadline")
         assertEqual(final?.focusSeconds,60,"receipt shows this station, not fabricated total")
+        assertEqual(final?.displayTitle,"旅途抵达","true terminal journey arrival retained")
+        assertEqual(final?.durationScopeTitle,"末站专注","terminal receipt explicitly scopes minutes to final station")
         assertEqual(final?.permitsHomeward(for:route),true,"genuine final route may choose homeward")
         assertEqual(recorded(route),120,"existing history is the only total credit")
 
@@ -1715,6 +1757,30 @@ import Foundation
         assertEqual(savedWindow("snow","rain",online:true),nil,"target external rain can't be opened implicitly")
         assertEqual(savedWindow("snow","window",online:true),.pinOriginal("snow"),"unrelated unused rain choice remains untouched")
         assertEqual(savedWindow("rain","malformed"),nil,"only legal bundled source identifiers")
+        var naturePreset=ScenePreset(name:"自然声",workspace:.sleep,sceneKey:"rain",
+            independentKey:"ocean",layerKey:"creek",master:0.13,blend:0.84,sleepMinutes:93,fadeSeconds:15,dim:0.61)
+        let naturalIdle=SavedNatureAudioPlan.resolve(naturePreset,playing:false,awaiting:false,requestedKey:nil)
+        assertEqual(naturalIdle,SavedNatureAudioPlan(stage:.idle,primaryKey:"ocean",layerKey:"creek",blend:0.84),
+                    "silent favorite selects only next independent source and blend")
+        assertEqual(SavedNatureAudioPlan.resolve(naturePreset,playing:true,awaiting:false,requestedKey:"snow"),
+                    SavedNatureAudioPlan(stage:.playing,primaryKey:"ocean",layerKey:"creek",blend:0.84),
+                    "actual active request may explicitly choose the saved mix")
+        assertEqual(SavedNatureAudioPlan.resolve(naturePreset,playing:false,awaiting:true,requestedKey:"snow"),
+                    SavedNatureAudioPlan(stage:.held,primaryKey:"ocean",layerKey:"creek",blend:0.84),
+                    "held stage remains held, not playing")
+        assertEqual(SavedNatureAudioPlan.resolve(naturePreset,playing:true,awaiting:true,requestedKey:"snow"),nil,
+                    "contradictory audio status rejected")
+        assertEqual(SavedNatureAudioPlan.resolve(naturePreset,playing:true,awaiting:false,requestedKey:nil),nil,
+                    "active command requires real existing source")
+        assertEqual(SavedNatureAudioPlan.resolve(naturePreset,playing:false,awaiting:false,requestedKey:"snow"),nil,
+                    "silent stale request rejected")
+        naturePreset.independentKey=nil;naturePreset.layerKey="rain"
+        assertEqual(SavedNatureAudioPlan.resolve(naturePreset,playing:false,awaiting:false,requestedKey:nil),
+                    SavedNatureAudioPlan(stage:.idle,primaryKey:"rain",layerKey:"rain",blend:0.84),
+                    "saved visual is the original recording fallback; configured duplicate preserved")
+        naturePreset.sceneKey="external"
+        assertEqual(SavedNatureAudioPlan.resolve(naturePreset,playing:false,awaiting:false,requestedKey:nil),nil,
+                    "no unlicensed URL or arbitrary source can be selected")
         let externalSelected=AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"snow",independentKey:nil,
             requestedKey:"snow",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",localSelected:true,
             onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false)!
@@ -2803,6 +2869,38 @@ import Foundation
         assertEqual(FocusSingleDeparture(minutes:241),nil,"one-off timer upper boundary")
         assertEqual(FocusSingleDeparture(minutes:1)?.minutes,1,"one-minute one-off allowed")
         assertEqual(FocusSingleDeparture(minutes:240)?.minutes,240,"four-hour one-off allowed")
+        var planningCalendar=Calendar(identifier:.gregorian)
+        planningCalendar.timeZone=TimeZone(secondsFromGMT:0)!
+        let referenceNow=planningCalendar.date(from:DateComponents(year:2026,month:12,day:26,hour:10,minute:0,second:20))!
+        let localTarget=planningCalendar.date(from:DateComponents(year:2026,month:12,day:26,hour:10,minute:35))!
+        let timeReference=FocusArrivalTimeReference(selected:localTarget,at:referenceNow,calendar:planningCalendar)!
+        assertEqual(timeReference.minutes,34,"reference floors genuine available seconds, never rounds past local target")
+        assertEqual(timeReference.matches(at:referenceNow.addingTimeInterval(20),calendar:planningCalendar),true,"same whole minutes still valid")
+        assertEqual(timeReference.matches(at:referenceNow.addingTimeInterval(41),calendar:planningCalendar),false,"elapsed complete minute rejects old displayed reference")
+        assertEqual(FocusArrivalTimeReference(selected:referenceNow,at:referenceNow,calendar:planningCalendar),nil,"past local target rejected")
+        assertEqual(FocusArrivalTimeReference(selected:referenceNow.addingTimeInterval(14460),at:referenceNow,calendar:planningCalendar),nil,"beyond four hours not silently capped")
+        let midnight=planningCalendar.date(from:DateComponents(year:2026,month:12,day:27,hour:0,minute:0))!
+        assertEqual(FocusArrivalTimeReference(selected:midnight,at:midnight.addingTimeInterval(-120),calendar:planningCalendar),nil,"cross-day local target rejected")
+        assertEqual(FocusArrivalTimeReference.suggested(at:midnight.addingTimeInterval(-30),calendar:planningCalendar),nil,"no valid today reference near midnight")
+        var changedZone=planningCalendar;changedZone.timeZone=TimeZone(secondsFromGMT:3600)!
+        assertEqual(timeReference.matches(at:referenceNow,calendar:changedZone),false,"timezone change revokes old local reference")
+        var dstCalendar=Calendar(identifier:.gregorian);dstCalendar.timeZone=TimeZone(identifier:"America/New_York")!
+        let fallStart=dstCalendar.date(from:DateComponents(year:2026,month:11,day:1,hour:0,minute:45))!
+        let repeated=DateComponents(hour:1,minute:30,second:0)
+        let earlyRepeat=dstCalendar.nextDate(after:fallStart,matching:repeated,matchingPolicy:.strict,repeatedTimePolicy:.first,direction:.forward)!
+        let lateRepeat=dstCalendar.nextDate(after:fallStart,matching:repeated,matchingPolicy:.strict,repeatedTimePolicy:.last,direction:.forward)!
+        assertEqual(FocusArrivalTimeReference(selected:earlyRepeat,at:fallStart,calendar:dstCalendar),nil,"repeated local clock minute rejected")
+        assertEqual(FocusArrivalTimeReference(selected:lateRepeat,at:fallStart,calendar:dstCalendar),nil,"second occurrence also rejected")
+        let springBefore=dstCalendar.date(from:DateComponents(year:2026,month:3,day:8,hour:1,minute:20))!
+        let springAfter=dstCalendar.date(from:DateComponents(year:2026,month:3,day:8,hour:3,minute:20))!
+        assertEqual(FocusArrivalTimeReference(selected:springAfter,at:springBefore,calendar:dstCalendar),nil,"intervening local clock change rejected")
+        let plannedTime=FocusSingleDeparture(reference:timeReference)
+        var staleTimeSession=FocusSession()
+        let beforeStaleTime=staleTimeSession
+        assertEqual(plannedTime.start(&staleTimeSession,at:referenceNow.addingTimeInterval(41),calendar:planningCalendar),false,"stale time reference never starts session")
+        assertEqual(staleTimeSession,beforeStaleTime,"rejected local time leaves original session untouched")
+        assertEqual(plannedTime.start(&staleTimeSession,at:referenceNow,calendar:planningCalendar),true,"fresh local-time plan uses the real countdown")
+        assertEqual(staleTimeSession.deadline,referenceNow.addingTimeInterval(2040),"single existing clock remains duration-based")
         let actualSingle=FocusSingleDeparture(minutes:35)!
         let singleDraft=FocusDepartureDraft(destination:.single(actualSingle),intention:"本次自填目标",
                                            withSound:false,enterImmersive:true,taskSelection:newAttribution)

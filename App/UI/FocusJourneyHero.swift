@@ -150,12 +150,18 @@ struct WindowlineFocusReadout: View {
                                journey.momentTitle.contains("待续程"),args.contains("--preview-multi-route") {
                                 Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                                     .notice("actual completed intermediate station presents explicit waiting for continuation")
+                                    #if targetEnvironment(simulator)
+                                    _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-wait-mounted")
+                                    #endif
                             }
                             if immersiveSurface,readoutVisible,signal == .resting,
                                journey.endpoint?.kind == .stopover,session.isRunning,
                                !digitMotion,updateInterval==1,args.contains("--preview-multi-route") {
                                 Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                                     .notice("actual timed stopover presents calm one second clock with original cutoff")
+                                    #if targetEnvironment(simulator)
+                                    _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-stop-clock")
+                                    #endif
                             }
                             if immersiveSurface,readoutVisible,signal == .paused,!session.isRunning,
                                journey.endpoint==nil,args.contains("--pure-controls-token") {
@@ -278,7 +284,7 @@ struct WindowlineFocusReadout: View {
     private func arrivalReceipt(_ result:FocusArrivalSnapshot)->some View {
         let time=result.completedAt.formatted(date:Calendar.current.isDateInToday(result.completedAt) ? .omitted:.abbreviated,
                                               time:.shortened)
-        let credit=result.kind.isStudy ? "专注":"休息"
+        let credit=result.durationScopeTitle
         return Text("\(result.displayTitle) · \(credit) \(result.durationSeconds/60) 分钟 · \(time)")
             .font(.caption.weight(.medium)).foregroundStyle(accent)
             .multilineTextAlignment(.center)
@@ -559,6 +565,9 @@ struct WindowlineFocusActions:View {
                         didPreviewEarlyStop=true
                         Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                             .notice("actual early stopover secondary action mounted")
+                            #if targetEnvironment(simulator)
+                            _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-early-action")
+                            #endif
                         pendingEarlyStop=request
                         verifyEarlyStopDialog(request)
                     }
@@ -600,6 +609,9 @@ struct WindowlineFocusActions:View {
                     if let alert=top as? UIAlertController,
                        alert.title == "提前结束停靠？",alert.viewIfLoaded?.window != nil {
                         log.notice("actual early stopover native confirmation presented")
+                        #if targetEnvironment(simulator)
+                        _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-early-confirmation")
+                        #endif
                         guard !onAdvanceStop(request,false) else {
                             log.error("unconfirmed early stop unexpectedly accepted");return
                         }
@@ -860,6 +872,9 @@ struct FocusContinuationEditor:View {
         }
         bridge.diagnostic("portrait-input",continuationGeometry(expected:original,originalController:originalController))
         log.notice("actual continuation native text input focused in real sheet")
+        #if targetEnvironment(simulator)
+        _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-editor-focused")
+        #endif
         let suffix="，未保存草稿"
         let edited=original+suffix
         guard edited.count<=FocusSession.continuationCueLimit else {
@@ -874,6 +889,9 @@ struct FocusContinuationEditor:View {
         }
         bridge.diagnostic("portrait-edited",continuationGeometry(expected:edited,originalController:originalController))
         log.notice("actual continuation native text insertion matched draft binding")
+        #if targetEnvironment(simulator)
+        _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-editor-inserted")
+        #endif
         // Dismiss the real software keyboard before asking the scene to
         // rotate; keep the same actual presented editor and draft. Refocus
         // and verify the native field in the new orientation afterwards.
@@ -909,6 +927,9 @@ struct FocusContinuationEditor:View {
         }
         bridge.diagnostic("landscape-focused",continuationGeometry(expected:edited,originalController:originalController))
         log.notice("actual continuation draft persisted in native landscape sheet")
+        #if targetEnvironment(simulator)
+        _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-editor-landscape")
+        #endif
         previewFocused=false
         _=modalScene()?.1.endEditing(true)
         guard await bridge.wait(seconds:15,condition:{self.continuationKeyboardClear()}),
@@ -933,6 +954,9 @@ struct FocusContinuationEditor:View {
         bridge.diagnostic("portrait-return-focused",continuationGeometry(expected:edited,originalController:originalController))
         previewFocused=false
         log.notice("actual continuation unsaved draft survived native portrait return")
+        #if targetEnvironment(simulator)
+        _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-editor-portrait")
+        #endif
         // The exact real Cancel action, never Save, then the parent waits for
         // actual onDismiss and unchanged stored session before proceeding.
         onVerified()

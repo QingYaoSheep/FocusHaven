@@ -8,7 +8,7 @@ import unittest
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Scripts"))
-from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair
+from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair, train_window_regions, verify_local_movie_still_pair
 
 
 class ScreenshotGateTests(unittest.TestCase):
@@ -40,6 +40,16 @@ class ScreenshotGateTests(unittest.TestCase):
             pigment=(70,76,80) if name.endswith("-night.png") else (105,111,118)
             for left,right in ((.01,.025),(.975,.99)):
                 draw.rectangle((int(w*left),int(h*.27),int(w*right),int(h*.40)),fill=pigment)
+        if patterned and name.endswith(("-local-movie-still.png","-local-movie-still-second.png")):
+            # Synthetic static textured window regions, distinct timer
+            # rectangles outside these regions. Native state is tested elsewhere.
+            draw=ImageDraw.Draw(image)
+            for _,bands in train_window_regions(image):
+                for _,_,_,_,box in bands:
+                    x,y,r,b=box
+                    for row in range(y,b):
+                        value=55+(row%8)*4
+                        draw.line((x,row,r-1,row),fill=(value,value+7,value+13))
         if patterned and "-sleep-bedroom" in name:
             w,h=image.size
             draw=ImageDraw.Draw(image)
@@ -448,6 +458,41 @@ class ScreenshotGateTests(unittest.TestCase):
         image.save(self.directory/"FocusHaven-iPhone-local-movie-fit.png")
         with self.assertRaisesRegex(ValueError,"actual portrait"):
             self.validate(batch=True,family="iPhone")
+
+    def test_missing_local_movie_still_second_fails(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-local-movie-still-second.png").unlink()
+        with self.assertRaisesRegex(ValueError,"local-movie-still-second"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_local_movie_still_moving_window_rejected(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-local-movie-still-second.png"
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        _,bands=next(train_window_regions(image))
+        ImageDraw.Draw(image).rectangle(bands[0][-1],fill=(200,160,150))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"unexpected moving background"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_local_movie_still_black_window_not_just_controls(self):
+        a=Image.new("RGB",(600,800),(0,0,0))
+        b=a.copy()
+        ImageDraw.Draw(b).rectangle((260,380,340,465),fill=(255,255,255))
+        with self.assertRaisesRegex(ValueError,"missing visible image texture"):
+            verify_local_movie_still_pair(a,b)
+
+    def test_local_movie_still_duplicate_whole_screenshot_rejected(self):
+        a=Image.new("RGB",(600,800),(30,40,50))
+        with self.assertRaisesRegex(ValueError,"two actual distinct frames"):
+            verify_local_movie_still_pair(a,a.copy())
+
+    def test_local_movie_still_wrong_native_shape_rejected(self):
+        a=Image.new("RGB",(800,600),(30,40,50))
+        b=Image.new("RGB",(800,600),(40,50,60))
+        with self.assertRaisesRegex(ValueError,"native portrait pair"):
+            verify_local_movie_still_pair(a,b)
 
     def test_missing_train_landscape_fails(self):
         self.batch("iPhone")

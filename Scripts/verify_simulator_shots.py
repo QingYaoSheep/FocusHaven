@@ -25,7 +25,7 @@ def required_batch_shots(family=None):
             "rain-landscape", "rain-portrait", "rain-portrait-second",
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
             "train-landscape-night", "train-portrait-night",
-            "local-movie-fit", "local-movie-train",
+            "local-movie-fit", "local-movie-train", "local-movie-still", "local-movie-still-second",
         )
     }
     for scene in ("window", "creek", "rain"):
@@ -47,7 +47,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-sleep-bedroom-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
@@ -145,6 +145,26 @@ def verify_train_still(a, b):
             if fraction > .0015:
                 raise ValueError("train-still: unexpected moving background in static photo aperture")
             print(f"train-still window background {side} {l:.2f}–{r:.2f}, {t:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
+
+
+def verify_local_movie_still_pair(first, second):
+    if first.size != second.size or first.height <= first.width:
+        raise ValueError("local-movie-still: expected same-size native portrait pair")
+    # The actual clock continues to tick, so a duplicate whole screenshot
+    # cannot substitute for two native captures.
+    if ImageChops.difference(first,second).getbbox() is None:
+        raise ValueError("local-movie-still: expected two actual distinct frames")
+    # Reuse exactly the established unobstructed window regions and static
+    # 0.15% threshold. The native test explicitly requests cabin fill.
+    verify_train_still(first,second)
+    # At least one actual image-bearing region on each side must have real
+    # nonblack texture. A dark/blank fill or merely the controls cannot pass.
+    for side,bands in train_window_regions(first):
+        if not any(max(stats.mean)>6 and max(stats.stddev)>1.5
+                   for _,_,_,_,box in bands
+                   for stats in (ImageStat.Stat(first.crop(box)),)):
+            raise ValueError(f"local-movie-still: missing visible image texture on {side}")
+        print(f"local-movie-still {side} actual filled window texture retained")
 
 
 def verify_cabin_material(original, night, orientation):
@@ -248,6 +268,8 @@ def verify(directory: Path, *, batch=False, family=None):
                     verify_train_portrait_weather(a,b)
         with Image.open(captures["FocusHaven-iPhone-train-still.png"]) as first, Image.open(captures["FocusHaven-iPhone-train-still-second.png"]) as second:
             verify_train_still(first.convert("RGB"),second.convert("RGB"))
+        with Image.open(captures["FocusHaven-iPhone-local-movie-still.png"]) as first, Image.open(captures["FocusHaven-iPhone-local-movie-still-second.png"]) as second:
+            verify_local_movie_still_pair(first.convert("RGB"),second.convert("RGB"))
         for orientation in ("portrait","landscape"):
             stem=f"FocusHaven-iPhone-train-{orientation}"
             with Image.open(captures[f"{stem}.png"]) as original, Image.open(captures[f"{stem}-night.png"]) as night:
@@ -269,6 +291,7 @@ if __name__ == "__main__":
     parser.add_argument("--family", choices=("iPhone","iPad"), help="Enforce the selected matrix device")
     parser.add_argument("--single", action="store_true", help="Verify one screenshot during capture")
     parser.add_argument("--rain-portrait-pair",type=Path,help="Verify the actual second native portrait before capture acknowledgment")
+    parser.add_argument("--local-movie-still-pair",type=Path,help="Verify the real local filled static native viewport pair before acknowledgment")
     parser.add_argument("--snow-bedroom-captures",nargs=3,type=Path,metavar=("DYNAMIC","STILL","SECOND"),
                         help="Strictly check the actual same-process bedroom phase captures before acknowledgment")
     args = parser.parse_args()
@@ -282,6 +305,11 @@ if __name__ == "__main__":
                 with Image.open(path) as source:
                     images.append(source.convert("RGB"))
             verify_snow_bedroom(*images)
+        elif args.local_movie_still_pair is not None:
+            verify_capture(args.directory)
+            verify_capture(args.local_movie_still_pair)
+            with Image.open(args.directory) as first, Image.open(args.local_movie_still_pair) as second:
+                verify_local_movie_still_pair(first.convert("RGB"),second.convert("RGB"))
         elif args.rain_portrait_pair is not None:
             verify_capture(args.directory)
             verify_capture(args.rain_portrait_pair)

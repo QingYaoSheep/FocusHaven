@@ -123,6 +123,28 @@ enum SavedWindowAudioPlan:Equatable {
     }
 }
 
+/// One explicitly selected saved mix, independent of the currently visible window.
+struct SavedNatureAudioPlan:Equatable {
+    enum Stage:Equatable {case idle,held,playing}
+    let stage:Stage
+    let primaryKey:String
+    let layerKey:String?
+    let blend:Double
+
+    static func resolve(_ preset:ScenePreset,playing:Bool,awaiting:Bool,requestedKey:String?)->Self? {
+        guard let safe=preset.normalized(),!(playing && awaiting) else {return nil}
+        let active=playing || awaiting
+        if active {
+            guard let requestedKey,ScenePreset.sceneKeys.contains(requestedKey) else {return nil}
+        } else if requestedKey != nil {return nil}
+        let primary=safe.independentKey ?? safe.sceneKey
+        // Keep the original configured secondary, even if currently identical;
+        // the existing mixer handles deduplication when actually playing.
+        return Self(stage:playing ? .playing:awaiting ? .held:.idle,primaryKey:primary,
+                    layerKey:safe.layerKey,blend:safe.blend)
+    }
+}
+
 enum ScenePresetCatalog {
     static let curated:[ScenePreset] = [
         ScenePreset(name:"长时间专注 · 林间细雨",workspace:.focus,sceneKey:"rain",visualMode:.photo,

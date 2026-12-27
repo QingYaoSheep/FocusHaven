@@ -391,6 +391,11 @@ batch_capture() {
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
   local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false ticket_token="" ticket_folder="" ticket_phase_complete=false
+  local quiet_sleep_token="" quiet_sleep_folder="" quiet_sleep_retried=false
+  if [[ "$name" == quiet-sleep ]]; then
+    if ! quiet_sleep_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --quiet-sleep-token "$quiet_sleep_token"
+  fi
   if [[ "$name" == focus-ticket ]]; then
     if ! ticket_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --ticket-token "$ticket_token"
@@ -452,7 +457,15 @@ batch_capture() {
     echo "Invalid launch PID for $name: $pid" >&2
     failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
   fi
-  if [[ "$category" == QuietWindowSmoke ]]; then
+  if [[ -n "$quiet_sleep_token" ]]; then
+    local quiet_container
+    if quiet_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      quiet_sleep_folder="$quiet_container/tmp/quiet-sleep-$quiet_sleep_token"
+      if ! wind_wait_phase "$quiet_sleep_folder" "$pid" "$quiet_sleep_token" quiet-ready 60 "Actual quiet sleep"; then
+        failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
+  elif [[ "$category" == QuietWindowSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     if [[ "$name" == quiet-focus ]]; then stage=focus; else stage=sleep; fi
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 35 ||
@@ -467,7 +480,7 @@ batch_capture() {
     logpath="$OUT/$family-$name.log"
     # Separate UI startup, optional real modal resize and the original
     # actual deadline/reconcile budget. No previous route proof is replaced.
-    if ! wait_for_marker "$category" "$pid" "multi-route debug hook entered" "$logpath" 45; then
+    if [[ -z "$stopover_token" ]] && ! wait_for_marker "$category" "$pid" "multi-route debug hook entered" "$logpath" 45; then
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     local stop_budget=30
@@ -475,7 +488,8 @@ batch_capture() {
       local editor_container editor_folder editor_target="$OUT/FocusHaven-$family-multi-route-editor-landscape.png"
       if editor_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
         editor_folder="$editor_container/tmp/early-stop-$stopover_token"
-        if wind_wait_phase "$editor_folder" "$pid" "$stopover_token" continuation-ready 120 "Continuation editor" &&
+        if wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-entered 45 "Actual route entry" &&
+           wind_wait_phase "$editor_folder" "$pid" "$stopover_token" continuation-ready 120 "Continuation editor" &&
            bounded_host 45 xcrun simctl io "$device" screenshot "$editor_target" &&
            python3 Scripts/verify_simulator_shots.py "$editor_target" --single &&
            wind_send_phase "$editor_folder" "$pid" "$stopover_token" continuation-captured; then
@@ -495,16 +509,23 @@ batch_capture() {
         failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
       fi
     fi
-    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" "$stop_budget"; then
+    if { [[ -n "$stopover_token" ]] &&
+         ! wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-stop-started "$stop_budget" "Actual first stop"; } ||
+       { [[ -z "$stopover_token" ]] && ! wait_for_marker "$category" "$pid" "$expected" "$logpath" "$stop_budget"; }; then
       if [[ -n "$stopover_token" ]]; then
         archive_continuation_diagnostics "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-$name-continuation-native.txt"
       fi
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     if [[ -n "$stopover_token" ]]; then
+      # Capture the real one-minute stop immediately, not after host log polling.
+      if ! wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-stop-clock 15 "Actual mounted stop clock" ||
+         ! wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-glance 10 "Actual mounted stop glance" ||
+         ! wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-cutoff-mounted 10 "Actual stop cutoff"; then
+        failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
       archive_continuation_diagnostics "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-$name-continuation-native.txt"
-    fi
-    sleep 2
+    else sleep 2; fi
   elif [[ "$category" == NightWindowSmoke && -n "$night_window_token" ]]; then
     logpath="$OUT/$family-$name.log"
     local night_window_container
@@ -559,7 +580,8 @@ batch_capture() {
   elif [[ "$category" == SoundscapeSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 100 ||
-       ! wait_for_marker "$category" "$pid" "actual favorite only-window action mounted" "$logpath" 40; then
+       ! wait_for_marker "$category" "$pid" "actual favorite only-window action mounted" "$logpath" 40 ||
+       ! wait_for_marker "$category" "$pid" "actual favorite selective menu mounted with only-nature action available" "$logpath" 40; then
       failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
@@ -720,6 +742,12 @@ batch_capture() {
       else
         rm -f "$target"
       fi
+    elif [[ -n "$quiet_sleep_token" ]]; then
+      if wind_send_phase "$quiet_sleep_folder" "$pid" "$quiet_sleep_token" quiet-retry-request &&
+         wind_wait_phase "$quiet_sleep_folder" "$pid" "$quiet_sleep_token" quiet-retry-ready 20 "Actual quiet sleep retry" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
+        quiet_sleep_retried=true
+      else rm -f "$target"; fi
     elif [[ -n "${display:-}" ]] && ! bounded_host 45 xcrun simctl io "$device" screenshot --display="$display" "$target"; then rm -f "$target"; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
@@ -748,9 +776,9 @@ batch_capture() {
   if [[ -n "$departure_token" ]]; then
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
        wind_send_phase "$departure_folder" "$pid" "$departure_token" departure-captured &&
-       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 150 "Original departure board" &&
+       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 180 "Original departure board" &&
        capture_phase_receipts "$departure_folder" "$pid" "$departure_token" "$OUT/$family-$name.receipts" \
-         departure-ready departure-captured departure-remaining-verified departure-complete; then
+         departure-ready departure-captured departure-remaining-verified departure-local-time-verified departure-complete; then
       :
     else
       failures=$((failures+1))
@@ -795,23 +823,58 @@ batch_capture() {
     fi
   fi
   if [[ "$category" == MultiRouteSmoke && "$family" == iPhone ]]; then
-    local stop_container stop_folder early_target="$OUT/FocusHaven-$family-multi-route-shortened.png"
+    local early_target="$OUT/FocusHaven-$family-multi-route-shortened.png"
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
-       stop_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
-      stop_folder="$stop_container/tmp/early-stop-$stopover_token"
-      if mkdir -p "$stop_folder" &&
-         printf '%s %s captured\n' "$pid" "$stopover_token" > "$stop_folder/.captured.tmp" &&
-         mv "$stop_folder/.captured.tmp" "$stop_folder/captured" &&
-         wait_for_marker "$category" "$pid" "actual confirmed early stopover started next study without changing prior history or independent sleep and audio" "$OUT/$family-$name.log" 85 &&
-         wait_for_marker "$category" "$pid" "actual shortened stop rail keeps unspent planned portion unfilled" "$OUT/$family-$name.log" 25; then
-        sleep 2
-        if ! bounded_host 45 xcrun simctl io "$device" screenshot "$early_target" ||
-           ! python3 Scripts/verify_simulator_shots.py "$early_target" --single; then failures=$((failures+1)); fi
-      else failures=$((failures+1)); fi
-    else failures=$((failures+1)); fi
+       wind_send_phase "$editor_folder" "$pid" "$stopover_token" captured &&
+       wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-early-started 85 "Actual shortened stop" &&
+       wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-shortened-rail 25 "Actual shortened rail" &&
+       bounded_host 45 xcrun simctl io "$device" screenshot "$early_target" &&
+       python3 Scripts/verify_simulator_shots.py "$early_target" --single &&
+       wind_send_phase "$editor_folder" "$pid" "$stopover_token" route-early-captured &&
+       wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-complete 25 "Actual route complete" &&
+       capture_phase_receipts "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-$name.receipts" \
+         route-entered route-ticker route-departed route-waiting route-cue-saved route-cue-mounted route-wait-mounted \
+         route-editor-focused route-editor-inserted route-editor-landscape continuation-ready continuation-captured route-editor-portrait route-editor-cancelled \
+         route-cue-cleared route-stop-started route-stop-clock route-glance route-cutoff-mounted captured route-stop-captured \
+         route-early-action route-early-confirmation route-early-started route-shortened-rail route-early-captured route-complete; then
+      :
+    else
+      failures=$((failures+1))
+      local rejected
+      for rejected in "$target" "$early_target" "$OUT/FocusHaven-$family-multi-route-editor-landscape.png"; do
+        if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
+      done
+      capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+    fi
+    if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
+      echo "Route unified-log diagnostic unavailable; all exact native receipts remain required."
+    fi
+    if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return
+  fi
+  if [[ -n "$quiet_sleep_token" ]]; then
+    local quiet_receipts=(quiet-black-mounted quiet-ready quiet-captured quiet-complete)
+    if [[ "$quiet_sleep_retried" == true ]]; then quiet_receipts+=(quiet-retry-request quiet-retry-ready); fi
+    if ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
+       ! wind_send_phase "$quiet_sleep_folder" "$pid" "$quiet_sleep_token" quiet-captured ||
+       ! wind_wait_phase "$quiet_sleep_folder" "$pid" "$quiet_sleep_token" quiet-complete 30 "Actual quiet sleep" ||
+       ! capture_phase_receipts "$quiet_sleep_folder" "$pid" "$quiet_sleep_token" "$OUT/$family-$name.receipts" "${quiet_receipts[@]}"; then
+      failures=$((failures+1))
+      if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+      capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+    fi
+    if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
+      echo "Quiet sleep unified-log diagnostic unavailable; exact actual native receipts remain required."
+    fi
+    if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return
   fi
   if [[ "$category" == LocalMovieSmoke ]]; then
     local movie_container movie_folder cabin_target="$OUT/FocusHaven-$family-local-movie-train.png"
+    local still_target="$OUT/FocusHaven-$family-local-movie-still.png"
+    local still_second="$OUT/FocusHaven-$family-local-movie-still-second.png"
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
        movie_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
       movie_folder="$movie_container/tmp/local-movie-$local_movie_token"
@@ -819,8 +882,25 @@ batch_capture() {
          printf '%s %s captured\n' "$pid" "$local_movie_token" > "$movie_folder/.captured.tmp" &&
          mv "$movie_folder/.captured.tmp" "$movie_folder/captured" &&
          wait_for_marker "$category" "$pid" "actual local movie cabin cycle kept focus sleep and audio unchanged" "$OUT/$family-$name.log" 85; then
-        if ! bounded_host 45 xcrun simctl io "$device" screenshot "$cabin_target" ||
-           ! python3 Scripts/verify_simulator_shots.py "$cabin_target" --single; then failures=$((failures+1)); fi
+        if bounded_host 45 xcrun simctl io "$device" screenshot "$cabin_target" &&
+           python3 Scripts/verify_simulator_shots.py "$cabin_target" --single &&
+           wind_send_phase "$movie_folder" "$pid" "$local_movie_token" local-cabin-captured &&
+           wind_wait_phase "$movie_folder" "$pid" "$local_movie_token" local-still-ready 80 "Actual own static cabin" &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$still_target" &&
+           sleep 2 &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$still_second" &&
+           python3 Scripts/verify_simulator_shots.py "$still_target" --local-movie-still-pair "$still_second" &&
+           wind_send_phase "$movie_folder" "$pid" "$local_movie_token" local-still-captured &&
+           wind_wait_phase "$movie_folder" "$pid" "$local_movie_token" local-still-complete 90 "Actual own static cabin" &&
+           capture_phase_receipts "$movie_folder" "$pid" "$local_movie_token" "$OUT/$family-local-movie-still.receipts" \
+             captured local-cabin-captured local-still-fit-verified local-still-ready local-still-captured local-still-quiet-verified local-still-complete; then
+          :
+        else
+          failures=$((failures+1))
+          if [[ -s "$still_target" ]]; then mv "$still_target" "${still_target%.png}-unverified.png"; fi
+          if [[ -s "$still_second" ]]; then mv "$still_second" "${still_second%.png}-unverified.png"; fi
+          capture_rejected_phase_log "$category" "$pid" "$OUT/$family-local-movie-still-diagnostic.log"
+        fi
       else failures=$((failures+1)); fi
     else failures=$((failures+1)); fi
   fi
@@ -1150,6 +1230,10 @@ batch_capture() {
           "actual saved window kept silent prospective source and preferences while restoring bundled room; edited deleted and stale owner rejected" \
           "actual saved window pinned original followed dual players and kept replacement real cutoff; stale schedule rejected and bundled rain restored" \
           "actual favorite only-window action mounted" \
+          "actual favorite selective menu mounted with only-nature action available" \
+          "explicit saved nature mix crossfaded actual dual sound on existing request; original master cutoff window focus retained and stale owner schedule rejected" \
+          "explicit saved nature mix updated actual held source without starting either player or changing cutoff and window" \
+          "explicit saved nature mix kept silent future recording only; edited and deleted favorite rejected" \
           "preset applied without playback"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done

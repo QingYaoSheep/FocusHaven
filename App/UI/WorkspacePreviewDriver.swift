@@ -403,6 +403,7 @@ struct WorkspacePreviewFlags {
         }
         guard let activeBefore=activeAudio,let firstCutoff=sound.sleepTimer.deadline,
               let oldTimed=ScenePresetCoordinator.windowRequest(rainFavorite,owner:.sleep,visual:.snow,sound:sound),
+              let oldNature=ScenePresetCoordinator.natureRequest(rainFavorite,owner:.sleep,visual:.snow,sound:sound),
               sound.cancelSleepTimerKeepingSound(expectedDeadline:firstCutoff),
               !sound.sleepTimer.isActive,sound.previewSleepControlAudio() != nil else {return false}
         sound.startSleepTimer(minutes:31,scene:.snow)
@@ -410,6 +411,7 @@ struct WorkspacePreviewFlags {
         guard realSleep.isActive,realSleep.deadline != firstCutoff,let beforeActive=sound.previewSleepControlAudio(),
               beforeActive.primary==activeBefore.primary,beforeActive.secondary==activeBefore.secondary,
               ScenePresetCoordinator.applyWindow(oldTimed,presets:fixtureStore,saved:true,sound:sound)==nil,
+              !ScenePresetCoordinator.applyNature(oldNature,presets:fixtureStore,saved:true,sound:sound),
               isCurrent(.sleep,.snow),sound.previewSleepControlAudio()==beforeActive,
               let activeRequest=ScenePresetCoordinator.windowRequest(rainFavorite,owner:.sleep,visual:.snow,sound:sound) else {return false}
         let activeDisplay=displayValues()
@@ -427,6 +429,72 @@ struct WorkspacePreviewFlags {
             log.error("saved only-window changed either actual player, real cutoff or protected display settings");return false
         }
         log.notice("actual saved window pinned original followed dual players and kept replacement real cutoff; stale schedule rejected and bundled rain restored")
+
+        // Use the same actual selective-menu gateway. The old live window,
+        // every displayed visual setting, full cutoff and original master
+        // remain exact even though the user explicitly changes the mix.
+        let natureKeys=keys+protectedKeys+["rain.localMoviePresentation"]
+        @MainActor func natureVisuals()->[NSObject?] {natureKeys.map{defaults.object(forKey:$0) as? NSObject}}
+        let originalVisuals=natureVisuals(),master=sound.volume,fade=sound.sleepFadeSeconds,lead=sound.sleepNightWindowMinutes
+        guard let activeNature=ScenePresetCoordinator.natureRequest(rainFavorite,owner:.sleep,visual:.rain,sound:sound),
+              sound.previewSleepControlAudio()==afterActive else {return false}
+        workspaceKey=FocusWorkspaceMode.focus.rawValue
+        guard !ScenePresetCoordinator.applyNature(activeNature,presets:fixtureStore,saved:true,sound:sound),
+              sound.previewSleepControlAudio()==afterActive,sound.sleepTimer==realSleep else {return false}
+        workspaceKey=FocusWorkspaceMode.sleep.rawValue
+        guard ScenePresetCoordinator.applyNature(activeNature,presets:fixtureStore,saved:true,sound:sound) else {
+            log.error("actual saved nature sound rejected current active route or request");return false
+        }
+        var changed:AmbientSound.SleepControlAudioEvidence?
+        for _ in 0..<30 {
+            if let actual=sound.previewSleepControlAudio(),actual.source == .ocean,actual.layer == .creek {
+                changed=actual;break
+            }
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+        }
+        guard let changed,changed.primary != afterActive.primary,changed.secondary != afterActive.secondary,
+              changed.overrideSource == .ocean,changed.configuredLayer == .creek,
+              changed.volume==master,changed.blend==rainFavorite.blend,
+              changed.fade==fade,changed.nightLead==lead,sound.sleepTimer==realSleep,
+              sound.playbackControlIntent==realPlayback,natureVisuals()==originalVisuals,protectedUnchanged(),
+              !ScenePresetCoordinator.applyNature(activeNature,presets:fixtureStore,saved:true,sound:sound) else {
+            log.error("actual saved nature mix did not preserve cutoff master window or reject stale active mix");return false
+        }
+        log.notice("explicit saved nature mix crossfaded actual dual sound on existing request; original master cutoff window focus retained and stale owner schedule rejected")
+
+        guard sound.previewHoldVisualOnlyRecovery(),sound.previewVisualOnlyAwaitingWithoutPlayers,
+              let heldNature=ScenePresetCoordinator.natureRequest(savedRoom,owner:.sleep,visual:.rain,sound:sound) else {return false}
+        let heldNatureIntent=sound.playbackControlIntent
+        let roomPrimary=savedRoom.independentKey ?? savedRoom.sceneKey
+        guard ScenePresetCoordinator.applyNature(heldNature,presets:fixtureStore,saved:true,sound:sound),
+              sound.previewVisualOnlyAwaitingWithoutPlayers,sound.playbackControlIntent==heldNatureIntent,
+              sound.sourcePresentation(visual:.rain).primaryKey==roomPrimary,sound.overrideScene?.rawValue==roomPrimary,
+              sound.layerScene?.rawValue==savedRoom.layerKey,sound.blendFraction==savedRoom.blend,
+              sound.volume==master,sound.sleepFadeSeconds==fade,sound.sleepNightWindowMinutes==lead,
+              sound.sleepTimer==realSleep,natureVisuals()==originalVisuals,protectedUnchanged() else {
+            log.error("saved nature mix resumed held audio or changed the real night or window");return false
+        }
+        log.notice("explicit saved nature mix updated actual held source without starting either player or changing cutoff and window")
+
+        sound.stop()
+        let idleIntent=sound.playbackControlIntent,idleTimer=sound.sleepTimer
+        guard let idleNature=ScenePresetCoordinator.natureRequest(rainFavorite,owner:.sleep,visual:.rain,sound:sound) else {return false}
+        var changedFavorite=rainFavorite;changedFavorite.blend=0.12
+        guard fixtureStore.save(changedFavorite),
+              !ScenePresetCoordinator.applyNature(idleNature,presets:fixtureStore,saved:true,sound:sound) else {return false}
+        fixtureStore.remove(id:rainFavorite.id)
+        guard !ScenePresetCoordinator.applyNature(idleNature,presets:fixtureStore,saved:true,sound:sound),
+              fixtureStore.save(rainFavorite),
+              let freshNature=ScenePresetCoordinator.natureRequest(rainFavorite,owner:.sleep,visual:.rain,sound:sound),
+              ScenePresetCoordinator.applyNature(freshNature,presets:fixtureStore,saved:true,sound:sound),
+              sound.previewSleepControlStopped(),sound.playbackControlIntent==idleIntent,sound.sleepTimer==idleTimer,
+              sound.sourcePresentation(visual:.rain).primaryKey=="ocean",sound.overrideScene == .ocean,
+              sound.layerScene == .creek,sound.blendFraction==rainFavorite.blend,sound.volume==master,
+              sound.sleepFadeSeconds==fade,sound.sleepNightWindowMinutes==lead,
+              natureVisuals()==originalVisuals,protectedUnchanged() else {
+            log.error("saved nature silent choice started audio or changed the original window or receipt");return false
+        }
+        log.notice("explicit saved nature mix kept silent future recording only; edited and deleted favorite rejected")
         return true
     }
 
@@ -937,7 +1005,14 @@ struct WorkspacePreviewFlags {
             if (try? String(contentsOf:ack,encoding:.utf8)) == expected {captured=true;break}
             do {try await Task.sleep(for:.milliseconds(200))} catch {return}
         }
-        guard captured else {log.error("original actual stopover image not acknowledged");return}
+        guard captured,store.session.isRunning,!store.session.isStudyPhase,
+              store.session.activeRoute?.segmentIndex == 1,
+              let deadline=store.session.deadline,Date.now<deadline else {
+            log.error("original actual stopover image not acknowledged within real stop deadline");return
+        }
+        #if targetEnvironment(simulator)
+        guard PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-stop-captured") == true else {return}
+        #endif
 
         // A second actual route has a sufficient stop window even on slow CI
         // hosts. The original 1-minute stop and its real screenshot remain
@@ -983,6 +1058,17 @@ struct WorkspacePreviewFlags {
             log.error("actual early stopover changed history, failed next deadline, or changed independent audio or sleep");return
         }
         log.notice("actual confirmed early stopover started next study without changing prior history or independent sleep and audio")
+        #if targetEnvironment(simulator)
+        guard let bridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-"),bridge.publish("route-early-started"),
+              await bridge.wait(seconds:80,condition:{bridge.received("route-early-captured")}),
+              store.session.isRunning,store.session.isStudyPhase,store.session.activeRoute==next.activeRoute,
+              store.session.deadline==next.deadline,store.session.history==next.history,
+              sound.sleepTimer==originalSleep,sound.hasPlaybackRequest==originalRequest,
+              sound.isPlaying==originalPlaying,sceneKey==originalScene,
+              sound.volume==originalVolume,sound.blendFraction==originalBlend,
+              store.session.completedFocusSessions==oldCount,store.arrivalSnapshot==nil else {return}
+        _=bridge.publish("route-complete")
+        #endif
     }
 
     func run() {
@@ -991,7 +1077,7 @@ struct WorkspacePreviewFlags {
             workspaceKey=FocusWorkspaceMode.focus.rawValue
             immersive=false
             sceneKey=AmbientScene.rain.rawValue
-            focusQuiet=false
+            focusQuiet=false;focusStill=false
             Task { @MainActor in
                 let log=Logger(subsystem:"com.focushaven.study",category:"LocalMovieSmoke")
                 var activeWindow: UIWindowScene?
@@ -1144,6 +1230,7 @@ struct WorkspacePreviewFlags {
                             accepted.permits(id:acceptedID,phase:.copy,current:.capture(),eligible:true)}) { name in
                         coordinator.releaseImportIntent(acceptedID)
                         probe.begin(filename:name)
+                        LocalMovieStillSmoke.shared.begin(filename:name)
                         rainVideoFilename=name
                         localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
                         useBilibili=false
@@ -1182,13 +1269,63 @@ struct WorkspacePreviewFlags {
                     guard await probe.wait(for:5) else {log.error("actual cabin fill frame or player identity not verified");return}
                     localMoviePresentationKey=LocalMoviePresentation.cabinComplete.rawValue
                     guard await probe.wait(for:6) else {log.error("actual cabin restored fit or player identity not verified");return}
-                    if store.session == focusBefore,sound.sleepTimer == sleepBefore,
-                       sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore,
-                       rainVideoFilename == filename,useRainVideo,!useBilibili,
-                       localMoviePresentationKey == LocalMoviePresentation.cabinComplete.rawValue,
-                       sound.previewSleepControlAudio()==audioBefore {
-                        log.notice("actual local movie cabin cycle kept focus sleep and audio unchanged")
-                    } else {log.error("local cabin frame change mutated independent state")}
+                    guard store.session == focusBefore,sound.sleepTimer == sleepBefore,
+                          sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore,
+                          rainVideoFilename == filename,useRainVideo,!useBilibili,
+                          localMoviePresentationKey == LocalMoviePresentation.cabinComplete.rawValue,
+                          sound.previewSleepControlAudio()==audioBefore else {
+                        log.error("local cabin frame change mutated independent state");return
+                    }
+                    log.notice("actual local movie cabin cycle kept focus sleep and audio unchanged")
+                    #if targetEnvironment(simulator)
+                    guard let bridge=PureControlsCaptureBridge(argument:"--local-movie-token",directoryPrefix:"local-movie-"),
+                          await bridge.wait(seconds:100,condition:{bridge.received("local-cabin-captured")}),
+                          let selectedURL=RainVideoStorage.url(for:filename) else {return}
+                    let stillProbe=LocalMovieStillSmoke.shared
+                    let otherStill=UserDefaults.standard.bool(forKey:"sleep.stillScene")
+                    let otherQuiet=UserDefaults.standard.bool(forKey:"sleep.quietWindow")
+                    @MainActor func unchanged()->Bool {
+                        store.session==focusBefore && sound.sleepTimer==sleepBefore &&
+                            sound.previewSleepControlAudio()==audioBefore &&
+                            workspaceKey==FocusWorkspaceMode.focus.rawValue && sceneKey==AmbientScene.rain.rawValue &&
+                            rainVideoFilename==filename && useRainVideo && !useBilibili &&
+                            RainVideoStorage.url(for:filename)==selectedURL &&
+                            UserDefaults.standard.bool(forKey:"sleep.stillScene")==otherStill &&
+                            UserDefaults.standard.bool(forKey:"sleep.quietWindow")==otherQuiet
+                    }
+                    guard stillProbe.rememberDynamic(),unchanged(),!focusStill,!focusQuiet else {
+                        bridge.fail("actual original native local cabin player missing after original capture",category:"LocalMovieSmoke");return
+                    }
+                    let selection=WindowSceneSelection.binding(quiet:$focusQuiet,still:$focusStill)
+                    selection.wrappedValue = .still
+                    guard await bridge.wait(seconds:35,condition:{stillProbe.stillReady(.cabinComplete)}),
+                          stillProbe.rememberStill(),focusStill,!focusQuiet,unchanged(),
+                          bridge.publish("local-still-fit-verified") else {
+                        bridge.fail("real selected local movie static frame or native complete window not ready",category:"LocalMovieSmoke");return
+                    }
+                    log.notice("actual local movie own static frame kept original oriented source and complete cabin; video player released")
+                    localMoviePresentationKey=LocalMoviePresentation.cabinFill.rawValue
+                    guard await bridge.wait(seconds:15,condition:{stillProbe.stillReady(.cabinFill,sameFrame:true)}),
+                          unchanged(),bridge.publish("local-still-ready"),
+                          await bridge.wait(seconds:120,condition:{bridge.received("local-still-captured")}),
+                          stillProbe.stillReady(.cabinFill,sameFrame:true),focusStill,!focusQuiet,unchanged() else {
+                        bridge.fail("actual static cabin fill or verified still pair acknowledgment failed",category:"LocalMovieSmoke");return
+                    }
+                    log.notice("actual native static local frame reused its original pixels for cabin fill and verified two unchanged backgrounds")
+                    selection.wrappedValue = .quiet
+                    guard await bridge.wait(seconds:25,condition:{stillProbe.blackReady}),focusQuiet,focusStill,unchanged(),
+                          bridge.publish("local-still-quiet-verified") else {
+                        bridge.fail("actual quiet window did not remove local static image and video",category:"LocalMovieSmoke");return
+                    }
+                    log.notice("actual quiet window removed own still image and video while preserving old local choice and independent states")
+                    localMoviePresentationKey=LocalMoviePresentation.cabinComplete.rawValue
+                    selection.wrappedValue = .dynamic
+                    guard await bridge.wait(seconds:35,condition:{stillProbe.restoredDynamicReady}),
+                          !focusStill,!focusQuiet,unchanged(),bridge.publish("local-still-complete") else {
+                        bridge.fail("actual same authorized local movie dynamic restoration failed",category:"LocalMovieSmoke");return
+                    }
+                    log.notice("actual own local static-to-dynamic restoration kept exact focus sleep and both sound players and original local copy")
+                    #endif
                 } catch {log.error("local movie fixture import failed")}
             }
         }
@@ -1606,6 +1743,30 @@ struct WorkspacePreviewFlags {
                     else {log.notice("focus quiet window preserves timer, audio and selection")}
                 } else {log.error("quiet preview failed to preserve active timer, selection or audio")}
                 immersive=true
+                #if targetEnvironment(simulator)
+                if sleeping,let bridge=PureControlsCaptureBridge(argument:"--quiet-sleep-token",directoryPrefix:"quiet-sleep-") {
+                    let night=sound.sleepTimer,request=sound.playbackControlIntent
+                    @MainActor func unchangedQuiet()->Bool {
+                        immersive && sleepQuiet && quietWindow && sound.hasPlaybackRequest &&
+                            sound.sleepTimer==night && night.isActive && sound.playbackControlIntent==request &&
+                            store.session==before && sceneKey==selection && night.deadline==deadline
+                    }
+                    guard await bridge.wait(seconds:30,condition:{bridge.received("quiet-black-mounted") && unchangedQuiet()}),
+                          bridge.publish("quiet-ready") else {bridge.fail("actual quiet sleep not ready",category:"QuietWindowSmoke");return}
+                    guard await bridge.wait(seconds:180,condition:{bridge.received("quiet-captured") || bridge.received("quiet-retry-request")}) else {
+                        bridge.fail("actual quiet sleep capture not acknowledged",category:"QuietWindowSmoke");return
+                    }
+                    if bridge.received("quiet-retry-request") {
+                        guard unchangedQuiet(),bridge.publish("quiet-retry-ready"),
+                              await bridge.wait(seconds:70,condition:{bridge.received("quiet-captured")}) else {
+                            bridge.fail("actual quiet sleep retry lost original state",category:"QuietWindowSmoke");return
+                        }
+                    }
+                    guard unchangedQuiet(),bridge.publish("quiet-complete") else {
+                        bridge.fail("actual quiet sleep changed during capture",category:"QuietWindowSmoke");return
+                    }
+                }
+                #endif
             }
         }
         if ProcessInfo.processInfo.arguments.contains("--preview-focus-routine-run"),!flags.didPrepareFocusRoutineRun {
@@ -1847,6 +2008,9 @@ struct WorkspacePreviewFlags {
             flags.didPrepareMultiRoutePreview = true
             let log = Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
             log.notice("multi-route debug hook entered")
+            #if targetEnvironment(simulator)
+            _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-entered")
+            #endif
             workspaceKey = FocusWorkspaceMode.focus.rawValue
             Task { @MainActor in
                 do {try await Task.sleep(for:.seconds(2))}
@@ -1885,6 +2049,9 @@ struct WorkspacePreviewFlags {
                     return
                 }
                 log.notice("multi-route departed on real deadline")
+                #if targetEnvironment(simulator)
+                _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-departed")
+                #endif
                 immersive = true
                 // Observe, never manually tick. Only the production foreground
                 // reconciler may put the journey into its completed waiting state.
@@ -1903,6 +2070,9 @@ struct WorkspacePreviewFlags {
                     return
                 }
                 log.notice("multi-route waiting at first station; audio and sleep unchanged")
+                #if targetEnvironment(simulator)
+                _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-waiting")
+                #endif
                 // Current real waiting state, using the same save handler as
                 // the user. The test note is local; only generic facts are logged.
                 let waiting=store.session
@@ -1914,6 +2084,9 @@ struct WorkspacePreviewFlags {
                     log.error("continuation cue changed real route or independent audio");return
                 }
                 log.notice("waiting cue saved without changing real progress or audio")
+                #if targetEnvironment(simulator)
+                _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-cue-saved")
+                #endif
                 let mountedBy=Date.now.addingTimeInterval(12)
                 while !store.previewContinuationMounted && Date.now < mountedBy {
                     do {try await Task.sleep(for:.milliseconds(250))}
@@ -1955,6 +2128,9 @@ struct WorkspacePreviewFlags {
                         log.error("continuation cancel did not preserve real fullscreen route sleep and dual player identities");return
                     }
                     log.notice("actual continuation cancelled after portrait return retained original cue focus sleep and both players")
+                    #if targetEnvironment(simulator)
+                    _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-editor-cancelled")
+                    #endif
                 }
                 #endif
                 let recorded = store.session.history
@@ -1964,7 +2140,13 @@ struct WorkspacePreviewFlags {
                    store.session.activeRoute?.current?.isStop == true,store.session.history == recorded,
                    store.session.continuationCue == nil {
                     log.notice("explicit continuation cleared the temporary cue")
+                    #if targetEnvironment(simulator)
+                    _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-cue-cleared")
+                    #endif
                     log.notice("multi-route explicit stop started; study history unchanged")
+                    #if targetEnvironment(simulator)
+                    _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-stop-started")
+                    #endif
                     if ProcessInfo.processInfo.arguments.contains("--stopover-token") {
                         await verifyEarlyStopoverAfterCapture()
                     }

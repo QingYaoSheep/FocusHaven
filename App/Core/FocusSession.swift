@@ -923,6 +923,24 @@ enum LocalMoviePresentation:String,CaseIterable,Identifiable {
     }
 }
 
+/// The still decoder is one bounded, oriented image, never another
+/// playing surface. The existing photo budget is reused at actual viewport
+/// scale; a low-resolution source is never enlarged during extraction.
+enum LocalMovieStillBudget {
+    static func pixelBand(width:Double,height:Double,scale:Double,efficient:Bool)->Int? {
+        guard width.isFinite,height.isFinite,scale.isFinite,width>0,height>0,scale>0 else {return nil}
+        return PhotoDecodePolicy.cacheMaxPixel(width:width,height:height,scale:scale,efficient:efficient)
+    }
+
+    static func sourceLimit(pixelBand:Int,nativeWidth:Double,nativeHeight:Double)->Int? {
+        guard (1...4096).contains(pixelBand),nativeWidth.isFinite,nativeHeight.isFinite,
+              nativeWidth>0,nativeHeight>0 else {return nil}
+        let longest=min(Double(pixelBand),max(nativeWidth,nativeHeight))
+        guard longest>=1 else {return nil}
+        return Int(longest.rounded(.down))
+    }
+}
+
 /// Select media using actual viewport geometry, not a device name or orientation flag.
 /// Never magnify a horizontal movie to fill a portrait viewport.
 enum RainViewportMediaPolicy {

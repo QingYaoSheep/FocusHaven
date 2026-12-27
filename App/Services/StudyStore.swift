@@ -77,6 +77,9 @@ import OSLog
         previewContinuationMounted=true
         Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
             .notice("actual waiting-route continuation cue control mounted")
+            #if targetEnvironment(simulator)
+            _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-cue-mounted")
+            #endif
     }
     #endif
     /// Exactly one timer reconciler for the entire window; presenting or dismissing
@@ -107,6 +110,9 @@ import OSLog
         if ProcessInfo.processInfo.arguments.contains("--preview-multi-route") {
             Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                 .notice("multi-route deadline registered with foreground ticker")
+                #if targetEnvironment(simulator)
+                _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-ticker")
+                #endif
         }
         #endif
         tickerTask=Task { @MainActor [weak self] in

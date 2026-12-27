@@ -81,6 +81,42 @@ import Foundation
         return target
     }
 
+    struct NatureRequest:Equatable {
+        let preset:ScenePreset
+        fileprivate let owner:FocusWorkspaceMode
+        fileprivate let visual:AmbientScene
+        fileprivate let preferences:[String?]
+        fileprivate let automaticQuiet:Bool
+        fileprivate let audio:AmbientSound.SavedNatureSoundRequest
+    }
+
+    private static func naturePreferences()->[String?] {
+        // Compare actual external selections without reading files or network.
+        // This process-local snapshot is never logged or persisted.
+        let defaults=UserDefaults.standard
+        let mediaKeys=["rain.videoFilename","rain.bilibiliURL","rain.localMoviePresentation"]
+        let mediaValues:[String?]=mediaKeys.map {key in
+            defaults.object(forKey:key).map {String(describing:$0)}
+        }
+        return windowPreferences()+mediaValues
+    }
+
+    static func natureRequest(_ value:ScenePreset,owner:FocusWorkspaceMode,visual:AmbientScene,
+                              sound:AmbientSound)->NatureRequest? {
+        guard let preset=value.normalized(),preset.workspace==owner,
+              let audio=sound.savedNatureSoundRequest(preset,owner:owner,visual:visual) else {return nil}
+        return NatureRequest(preset:preset,owner:owner,visual:visual,preferences:naturePreferences(),
+                             automaticQuiet:sound.isSleepNightWindowVisible,audio:audio)
+    }
+
+    @discardableResult static func applyNature(_ request:NatureRequest,presets:ScenePresetStore,saved:Bool,
+                                               sound:AmbientSound,at now:Date = .now)->Bool {
+        guard let value=(saved ? presets.saved:ScenePresetCatalog.curated).first(where:{$0.id==request.preset.id}),
+              natureRequest(value,owner:request.owner,visual:request.visual,sound:sound)==request else {return false}
+        // No visual setter, media resolver, sleep preference or timer writer.
+        return sound.applySavedNatureSound(request.audio,preset:request.preset,at:now)
+    }
+
     private static func applyBundledVisual(_ preset:ScenePreset,scene:AmbientScene,
                                            defaults:UserDefaults,replaceExternal:Bool) {
         // Only a complete original combination replaces an external choice.

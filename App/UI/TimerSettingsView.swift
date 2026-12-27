@@ -184,9 +184,12 @@ enum TimerDurationEditorPurpose:Equatable {
 
 #if DEBUG && targetEnvironment(simulator)
 enum RoutineDurationSmokeChoice:Equatable {
-    case apply(Int),cancelAfterEdit(Int)
-    var target:Int {
-        switch self {case .apply(let value),.cancelAfterEdit(let value):return value}
+    case apply(Int),cancelAfterEdit(Int),applyArrivalTime(Date),rejectArrivalTime(Date)
+    var target:Int? {
+        switch self {
+        case .apply(let value),.cancelAfterEdit(let value):return value
+        case .applyArrivalTime,.rejectArrivalTime:return nil
+        }
     }
 }
 #endif
@@ -194,11 +197,21 @@ enum RoutineDurationSmokeChoice:Equatable {
 struct TimerDurationEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var minutes:Int
+    @State private var prepareByTime=false
+    @State private var arrivalTime:Date
+    @State private var planningNow=Date.now
+    @State private var referenceChanged=false
     let range:ClosedRange<Int>
     let purpose:TimerDurationEditorPurpose
+    let saveArrival:((FocusArrivalTimeReference)->Bool)?
     let save:(Int)->Void
+    private var arrivalReference:FocusArrivalTimeReference? {
+        FocusArrivalTimeReference(selected:arrivalTime,at:planningNow)
+    }
     #if DEBUG && targetEnvironment(simulator)
     @State private var renderedSmokeMinutes:Int?
+    @State private var renderedSmokeArrival:FocusArrivalTimeReference?
+    @State private var renderedSmokeInvalidArrival=false
     @State private var didVerifySmoke=false
     @Environment(\.scenePhase) private var smokePhase
     private var smokeChoice:RoutineDurationSmokeChoice?
@@ -209,14 +222,20 @@ struct TimerDurationEditor: View {
     }
     #endif
     init(minutes:Int,range:ClosedRange<Int>,purpose:TimerDurationEditorPurpose = .currentConfiguration,
+         initialArrival:Date?=nil,saveArrival:((FocusArrivalTimeReference)->Bool)?=nil,
          save:@escaping (Int)->Void) {
-        self.range=range;self.purpose=purpose;self.save=save
+        self.range=range;self.purpose=purpose;self.save=save;self.saveArrival=saveArrival
         _minutes=State(initialValue:min(range.upperBound,max(range.lowerBound,minutes)))
+        let now=Date.now
+        let currentArrival=initialArrival.flatMap {Calendar.current.isDate($0,inSameDayAs:now) ? $0:nil}
+        _arrivalTime=State(initialValue:currentArrival ?? FocusArrivalTimeReference.suggested(at:now) ?? now)
+        _planningNow=State(initialValue:now)
+        _prepareByTime=State(initialValue:initialArrival != nil && saveArrival != nil)
     }
     var body: some View {
         NavigationStack {
             Form {
-                Section("计时长度") {
+                if !prepareByTime {Section("计时长度") {
                     HStack(alignment:.firstTextBaseline) {
                         Text("\(minutes)").font(.system(size:42,weight:.light,design:.rounded)).monospacedDigit()
                             #if DEBUG && targetEnvironment(simulator)
@@ -229,6 +248,36 @@ struct TimerDurationEditor: View {
                     Slider(value: Binding(get: { Double(minutes) }, set: { minutes = Int($0.rounded()) }),
                            in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
                     Stepper("精确调整",value:$minutes,in:range)
+                }}
+                if saveArrival != nil {
+                    Section {
+                        Toggle("按今日时刻准备",isOn:$prepareByTime)
+                        if prepareByTime {
+                            DatePicker("希望在此前抵达",selection:$arrivalTime,displayedComponents:.hourAndMinute)
+                                .datePickerStyle(.compact)
+                                .onChange(of:arrivalTime) {_,_ in planningNow = .now;referenceChanged=false}
+                            if let reference=arrivalReference {
+                                Text("现在可准备 \(reference.minutes) 整分钟").font(.headline)
+                                    .monospacedDigit()
+                                    #if DEBUG && targetEnvironment(simulator)
+                                    .onChange(of:reference,initial:true) {_,actual in renderedSmokeArrival=actual}
+                                    #endif
+                            } else {
+                                Text("请选择今天尚未过去、距离现在 1–240 分钟的明确时刻。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    #if DEBUG && targetEnvironment(simulator)
+                                    .onAppear {renderedSmokeInvalidArrival=true}
+                                    .onDisappear {renderedSmokeInvalidArrival=false}
+                                    #endif
+                            }
+                            if referenceChanged {
+                                Text("可用时间或当前旅途已变化，请查看新时长或重新打开。")
+                                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            }
+                            Text("这只是时长参考，不是闹钟。出发前重新核对；暂停会推迟实际抵达。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.onChange(of:prepareByTime) {_,_ in planningNow = .now;referenceChanged=false}
                 }
                 Section {
                     Text(purpose == .departureDraft ?
@@ -239,7 +288,10 @@ struct TimerDurationEditor: View {
             }.navigationTitle(purpose == .departureDraft ? "本次单段时长":"自定义计时").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                    ToolbarItem(placement:.confirmationAction) {Button("应用") {applyMinutes()}}
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button("应用") {applySelection()}
+                            .disabled(prepareByTime && arrivalReference==nil)
+                    }
                 }
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -248,13 +300,51 @@ struct TimerDurationEditor: View {
     }
 
     private func applyMinutes() {save(minutes);dismiss()}
+    private func applySelection() {
+        guard prepareByTime,let saveArrival else {applyMinutes();return}
+        let now=Date.now
+        guard let reference=arrivalReference,reference.matches(at:now) else {
+            planningNow=now;referenceChanged=true;return
+        }
+        if saveArrival(reference) {dismiss()}
+        else {planningNow=now;referenceChanged=true}
+    }
 
     #if DEBUG && targetEnvironment(simulator)
     @MainActor private func verifyDepartureDurationEditor() async {
         guard purpose == .departureDraft,let choice=smokeChoice,!didVerifySmoke,
-              ProcessInfo.processInfo.arguments.contains("--departure-board-token"),
-              range.contains(choice.target) else {return}
+              ProcessInfo.processInfo.arguments.contains("--departure-board-token") else {return}
         didVerifySmoke=true
+        if case .rejectArrivalTime(let date)=choice {
+            guard saveArrival != nil else {return}
+            prepareByTime=true;arrivalTime=date;planningNow = .now
+            for _ in 0..<50 {
+                if arrivalReference==nil,renderedSmokeInvalidArrival,smokePhase == .active {
+                    smokeVerified?(choice);dismiss();return
+                }
+                do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+            }
+            return
+        }
+        if case .applyArrivalTime(let date)=choice {
+            guard saveArrival != nil,smokePhase == .active else {return}
+            prepareByTime=true;arrivalTime=date;planningNow = .now
+            for _ in 0..<50 {
+                if let reference=arrivalReference,renderedSmokeArrival==reference,smokePhase == .active {
+                    if reference.matches(at:.now) {
+                        smokeVerified?(choice)
+                        applySelection()
+                        return
+                    }
+                    // A real minute elapsed: invoke the same production
+                    // refresh/reject action and wait for its updated Text.
+                    applySelection()
+                }
+                do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+            }
+            return
+        }
+        guard let target=choice.target,range.contains(target) else {return}
         let initial=minutes
         for _ in 0..<50 {
             if renderedSmokeMinutes==initial && smokePhase == .active {break}
@@ -263,16 +353,17 @@ struct TimerDurationEditor: View {
         guard renderedSmokeMinutes==initial,smokePhase == .active else {return}
         // The same state bound to the real Slider and Stepper, then wait
         // for the actual value Text in the presented editor to update.
-        minutes=choice.target
+        minutes=target
         for _ in 0..<50 {
-            if renderedSmokeMinutes==choice.target && smokePhase == .active {break}
+            if renderedSmokeMinutes==target && smokePhase == .active {break}
             do {try await Task.sleep(for:.milliseconds(100))} catch {return}
         }
-        guard renderedSmokeMinutes==choice.target,smokePhase == .active else {return}
+        guard renderedSmokeMinutes==target,smokePhase == .active else {return}
         smokeVerified?(choice)
         switch choice {
         case .apply:applyMinutes()
         case .cancelAfterEdit:dismiss()
+        case .applyArrivalTime,.rejectArrivalTime:break
         }
     }
     #endif

@@ -50,6 +50,8 @@ struct FocusRoutineSheet:View {
     @State private var routeDraft: FocusRoutePlan?
     @State private var singlePlan:FocusSingleDeparture?
     @State private var singleDurationRequest:RoutineSingleDurationRequest?
+    // In-memory original owner/session/receipt for the local-time preparation.
+    @State private var timeOrigin:RoutineSingleDurationRequest?
     // Only the reference at selection/edit, no ticking or future schedule.
     @State private var routeReference=Date.now
     @State private var showRouteEditor = false
@@ -74,6 +76,7 @@ struct FocusRoutineSheet:View {
     @State private var boardRenderedActionMinutes:Int?
     @State private var customSmokeChoice:RoutineDurationSmokeChoice?
     @State private var customSmokeVerified:RoutineDurationSmokeChoice?
+    @State private var customSmokeDismissed=false
     #endif
     private var taskSelection:FocusDepartureTaskSelection {
         if let chosenTask {return chosenTask}
@@ -175,14 +178,23 @@ struct FocusRoutineSheet:View {
                     Button("保持当前计时",role:.cancel) {pendingDeparture=nil}
                 } message: { _ in Text("已记录的专注时长会保留，但当前暂停的计时或尚未走完的路线将重置。") }
             .onChange(of:scenePhase) {_,value in
-                if value == .background {pendingDeparture=nil;singleDurationRequest=nil}
+                if value == .background {pendingDeparture=nil;singleDurationRequest=nil;timeOrigin=nil}
             }
-            .sheet(item:$singleDurationRequest) {request in
-                let editor=TimerDurationEditor(minutes:request.minutes,range:1...240,purpose:.departureDraft) {minutes in
+            .sheet(item:$singleDurationRequest,onDismiss:{
+                #if DEBUG && targetEnvironment(simulator)
+                customSmokeDismissed=true
+                #endif
+            }) {request in
+                let editor=TimerDurationEditor(minutes:request.minutes,range:1...240,purpose:.departureDraft,
+                    initialArrival:singlePlan?.arrivalReference?.target,
+                    saveArrival:{reference in
+                        applySinglePlan(FocusSingleDeparture(reference:reference),request:request)
+                    }) {minutes in
                     applySingleDuration(minutes,request:request)
                 }
                 #if DEBUG && targetEnvironment(simulator)
                 editor.previewDepartureChoice(customSmokeChoice) {actual in customSmokeVerified=actual}
+                    .id(request.id)
                     .presentationDetents([.large])
                 #else
                 editor.presentationDetents([.large])
@@ -357,9 +369,11 @@ struct FocusRoutineSheet:View {
             title="票卡已不存在"
             subtitle="请选择现有票卡或任一专注方案"
             symbol="exclamationmark.circle"
-        } else if singlePlan != nil {
+        } else if let singlePlan {
             title="自己的这段旅途"
-            subtitle="一次性倒计时 · 不保存为旅票"
+            if let reference=singlePlan.arrivalReference {
+                subtitle="今日 "+reference.target.formatted(date:.omitted,time:.shortened)+" 前 · 整分钟参考"
+            } else {subtitle="一次性倒计时 · 不保存为旅票"}
             symbol="timer"
         } else {
             title=selected.title
@@ -415,7 +429,9 @@ struct FocusRoutineSheet:View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if departureRejected || (ticketID != nil && selectedTicket == nil) {
-                Text("当前旅途或方案已变化。请确认当前内容后再出发。")
+                Text(singlePlan?.arrivalReference != nil ?
+                     "可用时间或当前旅途已变化。请重新打开自定义单段并应用新的时长。" :
+                     "当前旅途或方案已变化。请确认当前内容后再出发。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Button {
@@ -566,11 +582,11 @@ struct FocusRoutineSheet:View {
         // Neither a local Apply nor a later Cancel can depart or save a ticket.
         guard let custom=FocusSingleDeparture(minutes:35) else {return}
         customSmokeChoice = .apply(35)
-        customSmokeVerified=nil
+        customSmokeDismissed=false;customSmokeVerified=nil
         requestSingleDuration()
         guard singleDurationRequest?.minutes==25,
               await bridge.wait(seconds:20,condition:{
-                  singleDurationRequest==nil && customSmokeVerified == .apply(35) &&
+                  singleDurationRequest==nil && customSmokeDismissed && customSmokeVerified == .apply(35) &&
                       boardRenderedPlan == .single(custom) && boardRenderedActionMinutes==35 &&
                       departureDraft?.destination == .single(custom) && intention==originalDraft.intention &&
                       departureDraft?.taskSelection==originalDraft.taskSelection && unchanged()
@@ -578,15 +594,40 @@ struct FocusRoutineSheet:View {
             bridge.fail("actual custom duration editor or 35-minute local board did not update",category:category);return
         }
         customSmokeChoice = .cancelAfterEdit(40)
-        customSmokeVerified=nil
+        customSmokeDismissed=false;customSmokeVerified=nil
         requestSingleDuration()
         guard singleDurationRequest?.minutes==35,
               await bridge.wait(seconds:20,condition:{
-                  singleDurationRequest==nil && customSmokeVerified == .cancelAfterEdit(40) &&
+                  singleDurationRequest==nil && customSmokeDismissed && customSmokeVerified == .cancelAfterEdit(40) &&
                       boardRenderedPlan == .single(custom) && boardRenderedActionMinutes==35 &&
                       departureDraft?.destination == .single(custom) && unchanged()
               }) else {
-            bridge.fail("actual native custom cancel changed the existing one-off draft",category:category);return
+            let details="requestClear=\(singleDurationRequest==nil) dismissed=\(customSmokeDismissed) verified=\(customSmokeVerified == .cancelAfterEdit(40)) renderedPlan=\(boardRenderedPlan == .single(custom)) renderedMinutes=\(boardRenderedActionMinutes==35) actualDraft=\(departureDraft?.destination == .single(custom)) unchanged=\(unchanged())"
+            bridge.fail("actual native custom cancel did not prove the existing one-off draft: "+details,category:category);return
+        }
+        // Try the real local-time option while the older 35-minute draft is
+        // still present. Near midnight or a clock transition the honest
+        // unavailable branch must render instead of inventing tomorrow.
+        let clockNow=Date.now
+        let suggested=FocusArrivalTimeReference.suggested(at:clockNow)
+        let wallChoice:RoutineDurationSmokeChoice
+        if let suggested {wallChoice = .applyArrivalTime(suggested)}
+        else {wallChoice = .rejectArrivalTime(clockNow)}
+        customSmokeChoice=wallChoice;customSmokeDismissed=false;customSmokeVerified=nil
+        requestSingleDuration()
+        guard await bridge.wait(seconds:25,condition:{
+            guard singleDurationRequest==nil,customSmokeDismissed,customSmokeVerified==wallChoice,unchanged(),
+                  departureDraft?.taskSelection==originalDraft.taskSelection,
+                  intention==originalDraft.intention else {return false}
+            if let suggested {
+                guard let plan=singlePlan,let reference=plan.arrivalReference,
+                      reference.target==suggested,boardRenderedPlan == .single(plan),
+                      boardRenderedActionMinutes==plan.minutes else {return false}
+                return (1...240).contains(plan.minutes)
+            }
+            return boardRenderedPlan == .single(custom) && boardRenderedActionMinutes==35
+        }),bridge.publish("departure-local-time-verified") else {
+            bridge.fail("actual local-time duration reference failed or changed original time/audio",category:category);return
         }
         customSmokeChoice=nil
         customSmokeVerified=nil
@@ -723,17 +764,33 @@ struct FocusRoutineSheet:View {
     }
 
     private func applySingleDuration(_ minutes:Int,request:RoutineSingleDurationRequest) {
+        guard let plan=FocusSingleDeparture(minutes:minutes) else {departureRejected=true;return}
+        _=applySinglePlan(plan,request:request)
+    }
+
+    @discardableResult private func applySinglePlan(_ plan:FocusSingleDeparture,request:RoutineSingleDurationRequest)->Bool {
+        let now=Date.now
         guard routineOwnerIsCurrent(),singleDurationRequest?.id==request.id,
               request.session==store.session,request.arrival==store.arrivalSnapshot,
               request.originalDraft==departureDraft,
-              request.session.deadline.map({Date.now<$0}) ?? true,
-              let plan=FocusSingleDeparture(minutes:minutes) else {
-            departureRejected=true;return
+              request.session.deadline.map({now<$0}) ?? true,
+              plan.permits(at:now) else {
+            departureRejected=true;return false
         }
         withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88):nil) {
             singlePlan=plan;ticketID=nil;routeDraft=nil
+            timeOrigin=plan.arrivalReference==nil ? nil:request
         }
         departureRejected=false
+        return true
+    }
+
+    private func timePreparationCurrent(_ intent:FocusDepartureIntent,at now:Date)->Bool {
+        guard case .single(let plan)=intent.draft.destination,plan.arrivalReference != nil else {return true}
+        guard let origin=timeOrigin,
+              origin.session==store.session,origin.arrival==store.arrivalSnapshot,
+              routineOwnerIsCurrent() else {return false}
+        return plan.permits(at:now)
     }
 
     private func programTile(_ program:FocusProgram)->some View {
@@ -765,7 +822,7 @@ struct FocusRoutineSheet:View {
     private func requestDeparture(_ intent:FocusDepartureIntent) {
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,
+        guard scenePhase == .active,timePreparationCurrent(intent,at:now),
               intent.permits(current:store.session,tickets:store.focusTickets,currentDraft:departureDraft,
                              confirmed:true,at:now,tasks:store.tasks) else {
             departureRejected=true;return
@@ -776,8 +833,10 @@ struct FocusRoutineSheet:View {
     }
     private func start(_ intent:FocusDepartureIntent,confirmed:Bool) {
         pendingDeparture=nil
-        guard scenePhase == .active,
-              store.depart(intent,currentDraft:departureDraft,confirmed:confirmed) else {
+        let now=Date.now
+        store.tick(now:now)
+        guard scenePhase == .active,timePreparationCurrent(intent,at:now),
+              store.depart(intent,currentDraft:departureDraft,confirmed:confirmed,at:now) else {
             departureRejected=true;return
         }
         // Only a successfully validated, explicitly requested new departure

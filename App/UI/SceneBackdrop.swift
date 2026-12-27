@@ -38,6 +38,11 @@ struct SceneBackdrop: View {
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var thermalState = ProcessInfo.processInfo.thermalState
     private var thermalPressure:Bool {thermalState == .serious || thermalState == .critical}
+    private var stillPhoto:some View {
+        PhotographicSceneRenderer(scene:scene,animate:false,
+            highDefinition:scene == .rain || HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),
+            forcedEfficient:thermalPressure,directionAwareRain:scene == .rain,staticOnly:true)
+    }
     private var weatherAnimated:Bool {
         BackgroundRenderBudget.weatherAnimated(active:animate && scenePhase == .active,
                                                reduceMotion:reduceMotion,criticalThermal:thermalState == .critical)
@@ -59,6 +64,9 @@ struct SceneBackdrop: View {
                     if ProcessInfo.processInfo.arguments.contains("--still-scene-token") {
                         StillScenePreviewEvidence.shared.observeQuiet()
                     }
+                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                        LocalMovieStillSmoke.shared.observeQuiet()
+                    }
                     if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),scene == .snow {
                         SnowBedroomSmoke.shared.observeQuiet()
                     }
@@ -66,6 +74,9 @@ struct SceneBackdrop: View {
                         log.notice("focus scene render tree replaced by black window")
                     } else if ProcessInfo.processInfo.arguments.contains("--preview-quiet-sleep") {
                         log.notice("sleep scene render tree replaced by black window")
+                        #if targetEnvironment(simulator)
+                        _=PureControlsCaptureBridge(argument:"--quiet-sleep-token",directoryPrefix:"quiet-sleep-")?.publish("quiet-black-mounted")
+                        #endif
                     } else if ProcessInfo.processInfo.arguments.contains("--preview-night-window") {
                         debugNightWasBlack = true
                         Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
@@ -79,11 +90,16 @@ struct SceneBackdrop: View {
                     #endif
                 }
             } else if BackgroundRenderBudget.sceneMode(quiet:quiet,still:still) == .still {
-                // Photo-only: no media URL lookup, AV/Web player or weather
-                // Timeline/Canvas branch. The chosen dynamic source is retained.
-                PhotographicSceneRenderer(scene:scene,animate:false,
-                    highDefinition:scene == .rain || HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),
-                    forcedEfficient:thermalPressure,directionAwareRain:scene == .rain,staticOnly:true)
+                // Explicitly selected local footage keeps its own real still
+                // image, never an AVPlayer, Web player or weather timeline.
+                // Hidden/thermal fallback preserves all original preferences.
+                if scene == .rain,useRainVideo,!useBilibili,scenePhase == .active,!thermalPressure,
+                   let identity=LocalMovieStillIdentity.capture(),identity.filename==rainVideoFilename,
+                   let url=RainVideoStorage.url(for:identity.filename) {
+                    LocalMovieStillBackdrop(identity:identity,url:url,
+                        presentation:LocalMoviePresentation(stored:localMoviePresentationKey),
+                        efficient:economy || lowPower) {stillPhoto}
+                } else {stillPhoto}
             } else {
                 Group {
                 if scene == .rain {
@@ -161,7 +177,11 @@ struct SceneBackdrop: View {
             clearTransition()
             PhotoBackplateCache.purge()
         }
-        .ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
+        // The bedroom already owns an exact native aperture. Expanding this
+        // child into the enclosing window's safe area changes its AV bounds
+        // at the landscape edge even though the outer clip stays fixed.
+        .ignoresSafeArea(.all,edges:snowWindowExterior ? []:.all)
+        .accessibilityHidden(true).allowsHitTesting(false)
     }
     private var sceneVideoURL:URL? {
         if HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes),

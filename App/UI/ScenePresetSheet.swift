@@ -36,7 +36,7 @@ struct ScenePresetSheet:View {
                         Text(workspace == .sleep ? "在自然声音里慢慢放松。选择组合不会自动开始助眠。" :
                                 "为不同的专注时刻准备一组声音，不改变正在进行的计时。")
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Text("只用窗景保留原声音与计时；异景的跟随声音保持独立，直到手动恢复跟随。")
+                        Text("可只用窗景或自然声，另一项与计时保持原样；独立声音可手动恢复跟随。")
                             .font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     VStack(alignment:.leading,spacing:9) {
@@ -92,6 +92,7 @@ struct ScenePresetSheet:View {
         let primary=AmbientScene(rawValue:preset.independentKey ?? preset.sceneKey) ?? visual
         let secondary:AmbientScene?=preset.layerKey.flatMap(AmbientScene.init(rawValue:)).flatMap {$0 == primary ? nil:$0}
         let windowRequest=ScenePresetCoordinator.windowRequest(preset,owner:workspace,visual:scene,sound:sound)
+        let natureRequest=ScenePresetCoordinator.natureRequest(preset,owner:workspace,visual:scene,sound:sound)
         return VStack(alignment:.leading,spacing:11) {
             HStack(spacing:12) {
                 ZStack {
@@ -116,17 +117,32 @@ struct ScenePresetSheet:View {
                 Button {apply(preset,startSleep:false)} label: {
                     Text("使用组合").font(.caption.weight(.semibold)).frame(maxWidth:.infinity,minHeight:34)
                 }.buttonStyle(.glass)
-                Button {applyWindow(preset,saved:saved,request:windowRequest)} label: {
-                    Text("只用窗景").font(.caption.weight(.medium)).frame(maxWidth:.infinity,minHeight:44)
+                Menu {
+                    Button {applyWindow(preset,saved:saved,request:windowRequest)} label: {
+                        Label("只用窗景",systemImage:"photo")
+                    }.disabled(windowRequest==nil)
+                        .accessibilityHint("保留原声音，不开始播放或改变计时")
+                    Button {applyNature(preset,saved:saved,request:natureRequest)} label: {
+                        Label("只用自然声",systemImage:"waveform")
+                    }.disabled(natureRequest==nil)
+                        .accessibilityHint("保留窗景、当前总音量和定时，不自行开始或恢复声音")
+                } label: {
+                    Label("仅使用",systemImage:"chevron.down")
+                        .font(.caption.weight(.medium)).frame(maxWidth:.infinity,minHeight:44)
                 }.buttonStyle(.glass)
-                    .disabled(windowRequest==nil)
-                    .accessibilityHint(windowRequest == nil ? "请先恢复内置窗景或重新打开当前收藏":
-                        "保留原声音，包括下次拟播放的声音，不开始播放或改变计时")
+                    .disabled(windowRequest==nil && natureRequest==nil)
+                    .accessibilityLabel("仅使用此收藏的窗景或自然声")
                     #if DEBUG
                     .onChange(of:windowRequest != nil,initial:true) {_,available in
                         if ProcessInfo.processInfo.arguments.contains("--preview-soundscapes"),available {
                             Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
                                 .notice("actual favorite only-window action mounted")
+                        }
+                    }
+                    .onChange(of:natureRequest != nil,initial:true) {_,available in
+                        if ProcessInfo.processInfo.arguments.contains("--preview-soundscapes"),available {
+                            Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+                                .notice("actual favorite selective menu mounted with only-nature action available")
                         }
                     }
                     #endif
@@ -166,6 +182,15 @@ struct ScenePresetSheet:View {
               request.preset==preset.normalized(),
               ScenePresetCoordinator.applyWindow(request,presets:presets,saved:saved,sound:sound) != nil else {
             error="当前窗景、声音或收藏已变化。请先恢复内置窗景并重新打开收藏。";return
+        }
+        dismiss()
+    }
+
+    private func applyNature(_ preset:ScenePreset,saved:Bool,request:ScenePresetCoordinator.NatureRequest?) {
+        guard scenePhase == .active,ownerWorkspaceIsCurrent,let request,
+              request.preset==preset.normalized(),
+              ScenePresetCoordinator.applyNature(request,presets:presets,saved:saved,sound:sound) else {
+            error="当前声音、窗景或收藏已变化，请重新打开收藏。";return
         }
         dismiss()
     }

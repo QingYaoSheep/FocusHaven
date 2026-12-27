@@ -89,17 +89,64 @@ enum FocusDepartureTaskSelection: Equatable {
     }
 }
 
+/// An ordinary same-day local reference, not an alarm or running cutoff.
+/// Reject repeated/nonexistent clock minutes, timezone changes and any
+/// intervening transition; use only the complete minutes genuinely available.
+struct FocusArrivalTimeReference:Equatable {
+    let target:Date
+    let minutes:Int
+    let calendarIdentifier:Calendar.Identifier
+    let timeZoneIdentifier:String
+
+    init?(selected:Date,at now:Date,calendar:Calendar = .current) {
+        guard selected.timeIntervalSinceReferenceDate.isFinite,now.timeIntervalSinceReferenceDate.isFinite,
+              let day=calendar.dateInterval(of:.day,for:now),
+              let minute=calendar.dateInterval(of:.minute,for:selected)?.start,
+              minute>=day.start,minute<day.end,
+              calendar.timeZone.secondsFromGMT(for:now)==calendar.timeZone.secondsFromGMT(for:minute) else {return nil}
+        let components=calendar.dateComponents([.hour,.minute,.second],from:minute)
+        let search=day.start.addingTimeInterval(-1)
+        guard let first=calendar.nextDate(after:search,matching:components,matchingPolicy:.strict,
+                                         repeatedTimePolicy:.first,direction:.forward),
+              let last=calendar.nextDate(after:search,matching:components,matchingPolicy:.strict,
+                                         repeatedTimePolicy:.last,direction:.forward),
+              first==minute,last==minute else {return nil}
+        let interval=minute.timeIntervalSince(now)
+        guard interval.isFinite,(60...14400).contains(interval) else {return nil}
+        target=minute;minutes=Int(floor(interval/60))
+        calendarIdentifier=calendar.identifier;timeZoneIdentifier=calendar.timeZone.identifier
+    }
+    func matches(at now:Date,calendar:Calendar = .current)->Bool {
+        Self(selected:target,at:now,calendar:calendar)==self
+    }
+    static func suggested(at now:Date,calendar:Calendar = .current)->Date? {
+        guard now.timeIntervalSinceReferenceDate.isFinite,
+              let day=calendar.dateInterval(of:.day,for:now),
+              let ordinary=calendar.dateInterval(of:.minute,for:now.addingTimeInterval(1800))?.start,
+              let last=calendar.dateInterval(of:.minute,for:day.end.addingTimeInterval(-1))?.start else {return nil}
+        let candidate=min(ordinary,last)
+        return Self(selected:candidate,at:now,calendar:calendar)?.target
+    }
+}
+
 /// A one-time countdown, with no ticket, extra persistence or second
 /// clock. The same original FocusSession receives the selected duration.
 struct FocusSingleDeparture:Equatable {
     let minutes:Int
+    let arrivalReference:FocusArrivalTimeReference?
     init?(minutes:Int) {
         guard (1...240).contains(minutes) else {return nil}
-        self.minutes=minutes
+        self.minutes=minutes;arrivalReference=nil
     }
-    @discardableResult func start(_ session:inout FocusSession,at now:Date)->Bool {
-        guard (1...240).contains(minutes),!session.isRunning,
-              now.timeIntervalSinceReferenceDate.isFinite else {return false}
+    init(reference:FocusArrivalTimeReference) {
+        minutes=reference.minutes;arrivalReference=reference
+    }
+    func permits(at now:Date,calendar:Calendar = .current)->Bool {
+        now.timeIntervalSinceReferenceDate.isFinite && (1...240).contains(minutes) &&
+            (arrivalReference?.matches(at:now,calendar:calendar) ?? true)
+    }
+    @discardableResult func start(_ session:inout FocusSession,at now:Date,calendar:Calendar = .current)->Bool {
+        guard permits(at:now,calendar:calendar),!session.isRunning else {return false}
         session.changeMode(.countdown,at:now)
         session.configure(focus:session.focusMinutes,rest:session.breakMinutes,countdown:minutes,at:now)
         session.start(at:now)
@@ -169,7 +216,7 @@ struct FocusDepartureIntent:Equatable {
               confirmed || !requiresConfirmation(at:now) else {return false}
         switch draft.destination {
         case .program:return true
-        case .single(let single):return (1...240).contains(single.minutes)
+        case .single(let single):return single.permits(at:now)
         case .ticket(let ticket):
             return ticket.normalized==ticket && tickets.first(where:{$0.id==ticket.id})==ticket
         case .route(let route):
@@ -661,6 +708,17 @@ struct FocusArrivalSnapshot: Equatable {
     let durationSeconds: Int
     let destination: String
     var focusSeconds: Int {kind.isStudy ? durationSeconds:0}
+    /// The receipt carries one naturally completed phase, not a historical
+    /// journey aggregate. Keep that scope explicit even on the final station.
+    var durationScopeTitle:String {
+        switch kind {
+        case .routeStudy:return "本站专注"
+        case .routeFinal:return "末站专注"
+        case .routeStop:return "本次停靠"
+        case .countdown,.pomodoroStudy:return "专注"
+        case .pomodoroRest:return "休息"
+        }
+    }
     var displayTitle:String {
         switch kind {
         case .routeStudy: return route?.next?.isStop == true ? "本站完成，准备停靠":"本站完成，准备下一站"

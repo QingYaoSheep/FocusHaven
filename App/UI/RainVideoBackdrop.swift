@@ -221,7 +221,292 @@ enum RainVideoStorage {
         return true
     }
 }
+
+/// Native evidence for the real imported static image and actual prior /
+/// restored player. A weak baseline never retains a decoder or a file.
+@MainActor final class LocalMovieStillSmoke {
+    static let shared=LocalMovieStillSmoke()
+    struct Mount:Equatable {
+        let id:UUID
+        let filename:String
+        let owner:FocusWorkspaceMode
+        let presentation:LocalMoviePresentation
+        let pixels:CGSize
+        let nativeSize:CGSize
+        let limit:Int
+        let actualTime:Double
+        let viewport:CGRect
+        let imageRect:CGRect
+        let aperture:CGSize?
+    }
+
+    private var filename:String?
+    private var mount:Mount?
+    private var videoPresentation:LocalMoviePresentation?
+    private var videoAperture:CGSize?
+    private weak var videoView:UIView?
+    private weak var videoLayer:AVPlayerLayer?
+    private weak var videoPlayer:AVQueuePlayer?
+    private weak var originalLayer:AVPlayerLayer?
+    private weak var originalPlayer:AVQueuePlayer?
+    private var originalStillID:UUID?
+    private var observedQuiet=false
+
+    func begin(filename:String) {
+        self.filename=filename;mount=nil;originalStillID=nil;observedQuiet=false
+        videoPresentation=nil;videoAperture=nil;videoView=nil;videoLayer=nil;videoPlayer=nil
+        originalLayer=nil;originalPlayer=nil
+    }
+
+    func observeVideo(filename:String,presentation:LocalMoviePresentation,view:UIView,
+                      layer:AVPlayerLayer,player:AVQueuePlayer,aperture:CGSize?) {
+        guard filename==self.filename else {return}
+        videoPresentation=presentation;videoAperture=aperture
+        videoView=view;videoLayer=layer;videoPlayer=player
+    }
+    func removeVideo(layer:AVPlayerLayer) {
+        if videoLayer===layer {videoView=nil;videoLayer=nil;videoPlayer=nil;videoPresentation=nil;videoAperture=nil}
+    }
+    func observeStill(_ value:Mount) {
+        guard value.filename==filename else {return}
+        mount=value;observedQuiet=false
+    }
+    func removeStill(id:UUID) {if mount?.id==id {mount=nil}}
+    func observeQuiet() {observedQuiet=true}
+
+    private func matches(_ lhs:CGSize,_ rhs:CGSize)->Bool {
+        abs(lhs.width-rhs.width)<=2.5 && abs(lhs.height-rhs.height)<=2.5
+    }
+
+    var dynamicReady:Bool {
+        guard let view=videoView,let layer=videoLayer,let player=videoPlayer,view.window != nil,
+              layer.player===player,layer.isReadyForDisplay,layer.opacity==1,player.rate>0,
+              player.isMuted,player.volume==0,videoPresentation == .cabinComplete,
+              let aperture=videoAperture,matches(layer.bounds.size,aperture),
+              let size=player.currentItem?.presentationSize,
+              let expected=LocalMoviePresentation.cabinComplete.frame(width:Double(aperture.width),height:Double(aperture.height),
+                  sourceWidth:Double(size.width),sourceHeight:Double(size.height)) else {return false}
+        let actual=layer.videoRect
+        return layer.videoGravity == .resizeAspect && abs(actual.width-CGFloat(expected.width))<=2.5 &&
+            abs(actual.height-CGFloat(expected.height))<=2.5 &&
+            abs(actual.midX-layer.bounds.midX)<=2.5 && abs(actual.midY-layer.bounds.midY)<=2.5 &&
+            layer.bounds.insetBy(dx:-2.5,dy:-2.5).contains(actual)
+    }
+    func rememberDynamic()->Bool {
+        guard dynamicReady,let layer=videoLayer,let player=videoPlayer else {return false}
+        originalLayer=layer;originalPlayer=player
+        return true
+    }
+    private var originalReleased:Bool {
+        (originalLayer==nil || originalLayer?.player==nil) &&
+            (originalPlayer==nil || originalPlayer?.rate==0)
+    }
+    func stillReady(_ presentation:LocalMoviePresentation,sameFrame:Bool=false)->Bool {
+        guard let m=mount,m.filename==filename,m.owner == .focus,m.presentation==presentation,
+              videoView==nil,videoLayer==nil,videoPlayer==nil,originalReleased,
+              let aperture=m.aperture,matches(m.viewport.size,aperture),
+              m.pixels.width>0,m.pixels.height>0,m.nativeSize.width>0,m.nativeSize.height>0,
+              m.actualTime.isFinite,m.actualTime>=0,m.limit>0,
+              max(m.pixels.width,m.pixels.height)<=CGFloat(m.limit),
+              max(m.pixels.width,m.pixels.height)<=max(m.nativeSize.width,m.nativeSize.height),
+              abs(m.pixels.width/m.pixels.height-m.nativeSize.width/m.nativeSize.height)<0.04,
+              !sameFrame || m.id==originalStillID,
+              let expected=presentation.frame(width:Double(m.viewport.width),height:Double(m.viewport.height),
+                  sourceWidth:Double(m.pixels.width),sourceHeight:Double(m.pixels.height)) else {return false}
+        let actual=m.imageRect
+        let target=CGRect(x:m.viewport.minX+CGFloat(expected.x),y:m.viewport.minY+CGFloat(expected.y),
+                          width:CGFloat(expected.width),height:CGFloat(expected.height))
+        guard matches(actual.size,target.size),abs(actual.minX-target.minX)<=2.5,abs(actual.minY-target.minY)<=2.5 else {return false}
+        return presentation.fitsOriginal
+            ? m.viewport.insetBy(dx:-2.5,dy:-2.5).contains(actual)
+            : actual.insetBy(dx:-2.5,dy:-2.5).contains(m.viewport)
+    }
+    func rememberStill()->Bool {
+        guard stillReady(.cabinComplete),let mount else {return false}
+        originalStillID=mount.id;return true
+    }
+    var blackReady:Bool {
+        observedQuiet && mount==nil && videoView==nil && videoLayer==nil && videoPlayer==nil && originalReleased
+    }
+    var restoredDynamicReady:Bool {
+        dynamicReady && mount==nil && originalReleased
+    }
+}
 #endif
+
+private struct LocalMovieStillKey:Hashable {
+    let identity:LocalMovieStillIdentity
+    let pixelBand:Int
+}
+
+/// No player, audio session or file mutation. At most one actual decoded
+/// frame, with a view-owned cancellable local-only generator.
+@MainActor @Observable private final class LocalMovieStillLoader {
+    struct Frame {
+        let id:UUID
+        let key:LocalMovieStillKey
+        let image:UIImage
+        let sourceSize:CGSize
+        let pixels:CGSize
+        let actualTime:Double
+        let limit:Int
+    }
+    private(set) var frame:Frame?
+    @ObservationIgnored private var activeID:UUID?
+    @ObservationIgnored private var generator:AVAssetImageGenerator?
+    @ObservationIgnored private var asset:AVURLAsset?
+    @ObservationIgnored private var timeout:Task<Void,Never>?
+
+    func clear() {
+        activeID=nil
+        timeout?.cancel();timeout=nil
+        generator?.cancelAllCGImageGeneration();generator=nil
+        asset?.cancelLoading();asset=nil
+        frame=nil
+    }
+
+    func load(key:LocalMovieStillKey,url:URL,authorized:@escaping @MainActor ()->Bool) async {
+        guard !Task.isCancelled,authorized(),url.isFileURL else {return}
+        if frame?.key==key {return}
+        clear()
+        let id=UUID();activeID=id
+        // A local QuickTime file can reference other media. Forbid every
+        // external reference, even aliases/remote URLs, not merely network
+        // inferred from the selected filename.
+        let source=AVURLAsset(url:url,options:[
+            AVURLAssetReferenceRestrictionsKey:NSNumber(value:AVAssetReferenceRestrictions.forbidAll.rawValue),
+            AVURLAssetShouldSupportAliasDataReferencesKey:false
+        ])
+        guard source.referenceRestrictions == .forbidAll else {clear();return}
+        asset=source
+        timeout=Task { @MainActor [weak self] in
+            do {try await Task.sleep(for:.seconds(12))} catch {return}
+            guard let self,self.activeID==id else {return}
+            self.clear()
+        }
+        defer {
+            if activeID==id {
+                activeID=nil;timeout?.cancel();timeout=nil
+                generator=nil;asset=nil
+            }
+        }
+        @MainActor func current()->Bool {
+            activeID==id && !Task.isCancelled && authorized()
+        }
+        do {
+            let protected=try await source.load(.hasProtectedContent)
+            guard !protected,current(),
+                  let track=try await source.loadTracks(withMediaType:.video).first else {return}
+            let native=try await track.load(.naturalSize)
+            let transform=try await track.load(.preferredTransform)
+            let duration=try await source.load(.duration)
+            guard current(),duration.seconds.isFinite,duration.seconds>0 else {return}
+            let oriented=CGRect(origin:.zero,size:native).applying(transform).standardized.size
+            guard let limit=LocalMovieStillBudget.sourceLimit(pixelBand:key.pixelBand,
+                    nativeWidth:Double(oriented.width),nativeHeight:Double(oriented.height)) else {return}
+            let decoder=AVAssetImageGenerator(asset:source)
+            decoder.appliesPreferredTrackTransform=true
+            decoder.maximumSize=CGSize(width:CGFloat(limit),height:CGFloat(limit))
+            decoder.requestedTimeToleranceBefore = .zero
+            decoder.requestedTimeToleranceAfter=CMTime(seconds:0.5,preferredTimescale:600)
+            generator=decoder
+            // An early representative frame, not a claim that the moving
+            // player was paused at this exact timestamp.
+            let seconds=min(0.5,duration.seconds*0.1)
+            let result:(image:CGImage,actualTime:CMTime)
+            do {
+                result=try await decoder.image(at:CMTime(seconds:seconds,preferredTimescale:600))
+            } catch {
+                guard current() else {return}
+                result=try await decoder.image(at:.zero)
+            }
+            guard current(),result.actualTime.seconds.isFinite,result.actualTime.seconds>=0,
+                  result.image.width>0,result.image.height>0,
+                  max(result.image.width,result.image.height)<=limit else {return}
+            let pixels=CGSize(width:CGFloat(result.image.width),height:CGFloat(result.image.height))
+            frame=Frame(id:id,key:key,image:UIImage(cgImage:result.image),sourceSize:oriented,
+                        pixels:pixels,actualTime:result.actualTime.seconds,limit:limit)
+        } catch {
+            // Honest existing static fallback; no error-driven new request,
+            // network, permission, playback or change to the selected file.
+        }
+    }
+}
+
+@MainActor struct LocalMovieStillBackdrop<Fallback:View>:View {
+    let identity:LocalMovieStillIdentity
+    let url:URL
+    let presentation:LocalMoviePresentation
+    let efficient:Bool
+    let fallback:Fallback
+    @State private var loader=LocalMovieStillLoader()
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var phase
+    #if DEBUG
+    @Environment(\.trainApertureEvidence) private var trainApertureEvidence
+    #endif
+
+    init(identity:LocalMovieStillIdentity,url:URL,presentation:LocalMoviePresentation,
+         efficient:Bool,@ViewBuilder fallback:()->Fallback) {
+        self.identity=identity;self.url=url;self.presentation=presentation
+        self.efficient=efficient;self.fallback=fallback()
+    }
+
+    @MainActor private func authorized()->Bool {
+        phase == .active && UIApplication.shared.applicationState == .active &&
+            ProcessInfo.processInfo.thermalState != .serious && ProcessInfo.processInfo.thermalState != .critical &&
+            LocalMovieStillIdentity.capture()==identity &&
+            RainVideoStorage.url(for:identity.filename)==url
+    }
+
+    var body:some View {
+        GeometryReader {geometry in
+            let size=geometry.size
+            let key=LocalMovieStillBudget.pixelBand(width:Double(size.width),height:Double(size.height),
+                scale:Double(displayScale),efficient:efficient).map {LocalMovieStillKey(identity:identity,pixelBand:$0)}
+            ZStack {
+                if authorized(),let key,let frame=loader.frame,frame.key==key,
+                   let placement=presentation.frame(width:Double(size.width),height:Double(size.height),
+                       sourceWidth:Double(frame.pixels.width),sourceHeight:Double(frame.pixels.height)) {
+                    ZStack(alignment:.topLeading) {
+                        Color.black
+                        Image(uiImage:frame.image).resizable()
+                            .frame(width:CGFloat(placement.width),height:CGFloat(placement.height))
+                            #if DEBUG
+                            .background {
+                                GeometryReader {actual in
+                                    let proof=LocalMovieStillSmoke.Mount(id:frame.id,filename:identity.filename,
+                                        owner:identity.workspace,presentation:presentation,pixels:frame.pixels,
+                                        nativeSize:frame.sourceSize,limit:frame.limit,actualTime:frame.actualTime,
+                                        viewport:geometry.frame(in:.global),imageRect:actual.frame(in:.global),
+                                        aperture:trainApertureEvidence)
+                                    Color.clear.onChange(of:proof,initial:true) {_,value in
+                                        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                                            LocalMovieStillSmoke.shared.observeStill(value)
+                                        }
+                                    }.onDisappear {
+                                        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                                            LocalMovieStillSmoke.shared.removeStill(id:frame.id)
+                                        }
+                                    }
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                            #endif
+                            .position(x:CGFloat(placement.midX),
+                                      y:CGFloat(placement.y+placement.height/2))
+                    }.frame(width:size.width,height:size.height).clipped()
+                } else {fallback}
+            }.task(id:key) {
+                guard let key else {loader.clear();return}
+                await loader.load(key:key,url:url,authorized:authorized)
+            }
+        }
+        .onDisappear {loader.clear()}
+        .onChange(of:phase) {_,value in if value != .active {loader.clear()}}
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) {_ in loader.clear()}
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
 
 struct RainVideoBackdrop: UIViewRepresentable {
     let url: URL
@@ -368,6 +653,10 @@ struct RainVideoBackdrop: UIViewRepresentable {
            let player=context.coordinator.player {
             CabinToneSmoke.shared.observeVideo(view:view,layer:view.playerLayer,player:player)
         }
+        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),let player=context.coordinator.player {
+            LocalMovieStillSmoke.shared.observeVideo(filename:url.lastPathComponent,presentation:presentation,
+                view:view,layer:view.playerLayer,player:player,aperture:trainApertureEvidence)
+        }
         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),
            // AppStorage and native host geometry may publish on separate
            // updates; wait until this real view has the matching placement.
@@ -406,5 +695,10 @@ struct RainVideoBackdrop: UIViewRepresentable {
         #endif
         uiView.playerLayer.player = nil
         coordinator.reset()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+            LocalMovieStillSmoke.shared.removeVideo(layer:uiView.playerLayer)
+        }
+        #endif
     }
 }

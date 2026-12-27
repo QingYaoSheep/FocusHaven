@@ -189,7 +189,9 @@ struct EnvironmentControlsView: View {
                   .accessibilityHint("只更改画面，不影响原有声音或计时")
             }
             if stillBinding.wrappedValue {
-                Text("仅显示当前场景的静态照片；动态视频、实时天气与联网播放器停止，原背景设置保留。")
+                Text(scene == .rain && localVideoSelected && !useBilibili ?
+                    "本地影片静帧；读取期间或不可用时显示内置静景。不持续播放、保留画幅与原声音。" :
+                    "仅显示当前场景的静态照片；动态视频、实时天气与联网播放器停止，原背景设置保留。")
                     .font(.caption2).foregroundStyle(.secondary)
             } else if scene == .rain {
                 HStack {

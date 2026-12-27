@@ -338,6 +338,91 @@ extension AmbientSourcePresentation {
         }
     }
 
+    /// A local-only command, capturing source/route/cutoff identities and
+    /// the actual terminal receipt, never a new audio request.
+    struct SavedNatureSoundRequest:Equatable {
+        fileprivate let owner:FocusWorkspaceMode
+        fileprivate let visual:AmbientScene
+        let plan:SavedNatureAudioPlan
+        fileprivate let playback:AmbientPlaybackControlIntent
+        fileprivate let timer:SleepTimerState
+        fileprivate let completed:Date?
+        fileprivate let dismissed:Date?
+        fileprivate let selection:AmbientSourceSelection
+        fileprivate let requested:AmbientScene?
+        fileprivate let configuredLayer:AmbientScene?
+        fileprivate let activeLayer:AmbientScene?
+        fileprivate let primary:ObjectIdentifier?
+        fileprivate let secondary:ObjectIdentifier?
+        fileprivate let output:AmbientOutputIdentity?
+        fileprivate let interruption:AmbientInterruptionState
+        fileprivate let volume:Double
+        fileprivate let blend:Double
+        fileprivate let fade:Int
+        fileprivate let nightLead:Int
+    }
+
+    func savedNatureSoundRequest(_ preset:ScenePreset,owner:FocusWorkspaceMode,visual:AmbientScene)->SavedNatureSoundRequest? {
+        let defaults=UserDefaults.standard
+        let actualOwner=FocusWorkspaceMode(rawValue:defaults.string(forKey:"workspace.mode") ?? "") ?? .focus
+        let actualVisual=AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? "") ?? .rain
+        guard actualOwner==owner,actualVisual==visual,preset.workspace==owner,
+              !isPlaying || (player?.isPlaying==true && (layerPlayer==nil || layerPlayer?.isPlaying==true)),
+              hasPlaybackRequest || (player==nil && layerPlayer==nil),
+              !isAwaitingResume || (player==nil && layerPlayer==nil),
+              let plan=SavedNatureAudioPlan.resolve(preset,playing:isPlaying,awaiting:isAwaitingResume,
+                                                     requestedKey:requestedScene?.rawValue) else {return nil}
+        return SavedNatureSoundRequest(owner:owner,visual:visual,plan:plan,playback:playbackControlIntent,
+            timer:sleepTimer,completed:sleepCompletedAt,dismissed:dismissedSleepCurtainAt,
+            selection:sourceSelection,requested:requestedScene,configuredLayer:layerScene,activeLayer:playingLayerScene,
+            primary:player.map{ObjectIdentifier($0)},secondary:layerPlayer.map{ObjectIdentifier($0)},
+            output:playbackOutput,interruption:interruption,volume:volume,blend:blendFraction,
+            fade:sleepFadeSeconds,nightLead:sleepNightWindowMinutes)
+    }
+
+    /// Only an explicitly chosen existing mix. Pending/idle never call play;
+    /// the active branch may crossfade on the original verified output.
+    @discardableResult func applySavedNatureSound(_ request:SavedNatureSoundRequest,preset:ScenePreset,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tickSleep(now:now)
+        guard savedNatureSoundRequest(preset,owner:request.owner,visual:request.visual)==request,
+              !sleepTimer.isExpired(at:now),
+              let source=AmbientScene(rawValue:request.plan.primaryKey) else {return false}
+        let secondary=request.plan.layerKey.flatMap(AmbientScene.init(rawValue:))
+        // The explicit selection configures the original ambient mixer.
+        // Never activate a new route, even if the system changed between menu
+        // presentation and the user's action.
+        if request.plan.stage == .playing {
+            guard let output=request.output,output.permitsPlayback(on:currentOutputIdentity()) else {return false}
+        }
+        batchingPreset=true
+        sourceSelection.choose(source.rawValue)
+        UserDefaults.standard.set(source.rawValue,forKey:"ambient.independentSource")
+        layerScene=secondary
+        UserDefaults.standard.set(secondary?.rawValue,forKey:"ambient.layerScene")
+        blendFraction=request.plan.blend
+        batchingPreset=false
+        switch request.plan.stage {
+        case .idle:
+            // A prospective recording only. No call to AVAudioSession.
+            break
+        case .held:
+            // The existing system recommendation remains the only resume path.
+            requestedScene=source
+            if request.requested != source {interruptedPrimary=nil}
+            if request.configuredLayer != secondary {interruptedSecondary=nil}
+        case .playing:
+            if requestedScene != source {
+                play(source,respectingSleepDeadline:true,expectedOutput:request.output)
+            } else {
+                syncLayer(for:source,expectedOutput:request.output)
+            }
+        }
+        // Startup may naturally expire or encounter route safety. Do not
+        // claim an actual player succeeded; existing output status reports it.
+        return true
+    }
+
     func setSoundSource(_ source:AmbientScene?,visual scene:AmbientScene) {
         sourceSelection.choose(source?.rawValue)
         UserDefaults.standard.set(source?.rawValue,forKey:"ambient.independentSource")

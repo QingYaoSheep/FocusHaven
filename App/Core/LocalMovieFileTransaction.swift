@@ -138,6 +138,25 @@ struct LocalMovieSelectionSnapshot:Equatable {
     }
 }
 
+/// Read-only identity for one explicitly selected, already-owned local
+/// movie's manual still view. Never carries the external URL or source path.
+struct LocalMovieStillIdentity:Hashable {
+    let workspace:FocusWorkspaceMode
+    let filename:String
+
+    static func capture(defaults:UserDefaults = .standard)->Self? {
+        let workspaceKey=defaults.string(forKey:"workspace.mode") ?? "focus"
+        let filename=defaults.string(forKey:"rain.videoFilename") ?? ""
+        guard let workspace=FocusWorkspaceMode(rawValue:workspaceKey),
+              (defaults.string(forKey:"scene.v1") ?? "rain")=="rain",
+              defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              LocalMovieFileTransaction.ownsFilename(filename) else {return nil}
+        let prefix=workspace == .sleep ? "sleep":"focus"
+        guard defaults.bool(forKey:prefix+".stillScene"),!defaults.bool(forKey:prefix+".quietWindow") else {return nil}
+        return Self(workspace:workspace,filename:filename)
+    }
+}
+
 /// A cancelled, superseded or changed choice is never revived by later
 /// returning to the old snapshot. Native picker inactivity is not cancellation.
 struct LocalMovieImportIntent:Equatable {

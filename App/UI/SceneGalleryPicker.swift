@@ -207,7 +207,7 @@ struct SceneGalleryPicker: View {
                         }
                     }
                     if still {
-                        Text("暂停动态背景，保留原视频来源和画幅；关闭静景即可恢复。")
+                        Text("静景保留原来源及画幅：已选本地影片用真实单帧，读取或不可用时使用内置静态照片；关闭即可恢复。")
                             .font(.caption2).foregroundStyle(.secondary)
                     } else {
                     VStack(alignment:.leading,spacing:9) {

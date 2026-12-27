@@ -202,6 +202,9 @@ struct JourneyDeadlineLabel:View {
                 if value.kind == .stopover && args.contains("--preview-multi-route") {
                     Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                         .notice("actual stopover deadline label mounted")
+                        #if targetEnvironment(simulator)
+                        _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-cutoff-mounted")
+                        #endif
                 } else if value.kind == .sleep && args.contains("--preview-sleep-running") {
                     Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke")
                         .notice("actual sleep cutoff label mounted")
@@ -298,6 +301,9 @@ struct JourneyRoute: View {
                    presentation.accessibilityStops.contains("提前结束") {
                     Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                         .notice("actual shortened stop rail keeps unspent planned portion unfilled")
+                        #if targetEnvironment(simulator)
+                        _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-shortened-rail")
+                        #endif
                 }
             }
             #endif
@@ -417,6 +423,9 @@ struct JourneyRoute: View {
                value.compactNextTitle == "下一站 · 第2站",value.compactNextDetail == "计划2分" {
                 Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                     .notice("compact journey glance mounted for actual stop and next study station")
+                    #if targetEnvironment(simulator)
+                    _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-glance")
+                    #endif
             }
             if ProcessInfo.processInfo.arguments.contains("--preview-train-window"),
                value.current.kind == .study,value.current.state == .current,
