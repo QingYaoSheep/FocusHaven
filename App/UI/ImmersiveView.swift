@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 #if DEBUG
 import OSLog
 #endif
@@ -6,7 +7,7 @@ import OSLog
 #if DEBUG && targetEnvironment(simulator)
 /// Instance-scoped evidence of the actual dock lifecycle, never a new product
 /// state. The stable token belongs to this mounted modifier, not its parent.
-private struct PreviewFocusDockMount: ViewModifier {
+struct PreviewVisibleDockMount: ViewModifier {
     @State private var id=UUID()
     let report:(UUID,Bool)->Void
 
@@ -28,6 +29,10 @@ struct ImmersiveView: View {
     // This previously lived inside the responsive dock. A rotation, plan
     // reflow or keyboard resize must not replace an in-progress draft.
     @State private var continuationRequest:FocusSession?
+    // Fixed device idiom, never a changing orientation/size class. The
+    // native phone full-screen editor supports true rotation; iPad keeps
+    // the existing medium/large sheet for a short note.
+    private var continuationUsesFullScreen:Bool {UIDevice.current.userInterfaceIdiom == .phone}
     @AppStorage("scene.v1") private var sceneKey = AmbientScene.rain.rawValue
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
@@ -121,21 +126,15 @@ struct ImmersiveView: View {
         .sheet(isPresented:$presetLibrary) {
             ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.focus)
         }
-        .sheet(isPresented:Binding(get:{continuationRequest != nil},set:{if !$0 {continuationRequest=nil}}),onDismiss:{
-            #if DEBUG && targetEnvironment(simulator)
-            if previewContinuationEditorVerified,
-               previewContinuationPlanBaseline == [showChrome,widePlanVisible,compactPlanVisible,soundDetails] {
-                store.previewContinuationModalVerified=true
-            }
-            #endif
-        }) {
-            if let request=continuationRequest {
-                FocusContinuationEditor(request:request,onSave:{store.updateContinuationCue($0,ifUnchanged:$1)})
-                    #if DEBUG && targetEnvironment(simulator)
-                    .previewResize(onVerified:{previewContinuationEditorVerified=true})
-                    #endif
-                    .presentationDetents([.medium,.large])
-            }
+        .sheet(isPresented:Binding(get:{!continuationUsesFullScreen && continuationRequest != nil},
+                                   set:{if !$0 && !continuationUsesFullScreen {continuationRequest=nil}}),
+               onDismiss:continuationDidDismiss) {
+            continuationEditor.presentationDetents([.medium,.large])
+        }
+        .fullScreenCover(isPresented:Binding(get:{continuationUsesFullScreen && continuationRequest != nil},
+                                             set:{if !$0 && continuationUsesFullScreen {continuationRequest=nil}}),
+                         onDismiss:continuationDidDismiss) {
+            continuationEditor
         }
         .onAppear {
             if !revealed {
@@ -363,6 +362,24 @@ struct ImmersiveView: View {
     }
     #endif
 
+    @ViewBuilder private var continuationEditor:some View {
+        if let request=continuationRequest {
+            FocusContinuationEditor(request:request,onSave:{store.updateContinuationCue($0,ifUnchanged:$1)})
+                #if DEBUG && targetEnvironment(simulator)
+                .previewResize(onVerified:{previewContinuationEditorVerified=true})
+                #endif
+        }
+    }
+
+    private func continuationDidDismiss() {
+        #if DEBUG && targetEnvironment(simulator)
+        if previewContinuationEditorVerified,
+           previewContinuationPlanBaseline == [showChrome,widePlanVisible,compactPlanVisible,soundDetails] {
+            store.previewContinuationModalVerified=true
+        }
+        #endif
+    }
+
     private func requestContinuation(_ request:FocusSession) {
         guard showChrome,continuationRequest == nil,request == store.session,
               request.canEditContinuationCue else {return}
@@ -507,7 +524,7 @@ struct ImmersiveView: View {
             }
         }
         #if DEBUG && targetEnvironment(simulator)
-        .modifier(PreviewFocusDockMount { id, mounted in
+        .modifier(PreviewVisibleDockMount { id, mounted in
             guard PureControlsCaptureBridge.requested else {return}
             if mounted {previewFocusDockIDs.insert(id)}
             else {previewFocusDockIDs.remove(id)}
@@ -516,7 +533,8 @@ struct ImmersiveView: View {
     }
 
     private var focusDockContents:some View {
-        VStack(spacing:8) {
+        let displayedPlayback = sound.playbackControlIntent
+        return VStack(spacing:8) {
             WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
                 onToggle:{store.toggleTimer()},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
                 onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
@@ -540,11 +558,11 @@ struct ImmersiveView: View {
                     #endif
                 })
             HStack(spacing:8) {
-                Button {sound.toggle(scene:scene)} label: {
-                    Image(systemName:sound.isAwaitingResume ? "speaker.badge.exclamationmark" :
-                            (sound.isPlaying ? "speaker.wave.2.fill":"speaker.slash.fill"))
+                Button {_ = sound.performPlaybackControl(displayedPlayback,scene:scene)} label: {
+                    Image(systemName:displayedPlayback.action == .cancelResume ? "speaker.badge.exclamationmark" :
+                            (displayedPlayback.action == .stop ? "speaker.wave.2.fill":"speaker.slash.fill"))
                         .frame(width:44,height:44)
-                }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
+                }.buttonStyle(.glass).accessibilityLabel(displayedPlayback.action.label)
                 Button {
                     withAnimation(elaborateMotion ? .spring(response:0.30,dampingFraction:0.94):nil) {soundDetails.toggle()}
                 } label: {

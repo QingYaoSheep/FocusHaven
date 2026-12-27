@@ -189,6 +189,7 @@ struct CompletionHalo: View {
 struct JourneyDeadlineLabel:View {
     let endpoint:JourneyEndpoint
     let accent:Color
+    @Environment(\.workspaceReadoutVisible) private var readoutVisible
     var body:some View {
         Text(endpoint.label(relativeTo:.now))
             .font(.caption2.monospacedDigit().weight(.medium))
@@ -204,10 +205,27 @@ struct JourneyDeadlineLabel:View {
                 } else if value.kind == .sleep && args.contains("--preview-sleep-running") {
                     Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke")
                         .notice("actual sleep cutoff label mounted")
+                    #if targetEnvironment(simulator)
+                    reportSleepCutoff(value)
+                    #endif
                 }
             }
+            #if targetEnvironment(simulator)
+            .onAppear {reportSleepCutoff(endpoint)}
+            .onChange(of:readoutVisible) {_,visible in
+                if visible {reportSleepCutoff(endpoint)}
+            }
+            #endif
             #endif
     }
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func reportSleepCutoff(_ value:JourneyEndpoint) {
+        guard readoutVisible,value.kind == .sleep,
+              ProcessInfo.processInfo.arguments.contains("--preview-sleep-running"),
+              let bridge=PureControlsCaptureBridge() else {return}
+        _=bridge.publish("sleep-cutoff-\(value.date.timeIntervalSinceReferenceDate)")
+    }
+    #endif
 }
 
 struct JourneyRoute: View {

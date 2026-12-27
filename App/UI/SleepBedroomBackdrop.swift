@@ -19,12 +19,49 @@ extension EnvironmentValues {
     static let shared=SnowBedroomSmoke()
     struct Mount:Equatable {
         let viewport:CGSize
+        let viewportFrame:CGRect
+        let composition:SnowBedroomPolicy.Composition
         let opening:SnowBedroomPolicy.Aperture?
         let quiet:Bool
     }
     struct Photo:Equatable {
         let name:String
         let size:CGSize
+    }
+    enum Part:Equatable {case readout,primary,content}
+    private var readouts:[UUID:CGRect]=[:]
+    private var controls:[UUID:CGRect]=[:]
+    private var contentBounds:[UUID:CGRect]=[:]
+    func observePart(id:UUID,part:Part,frame:CGRect) {
+        switch part {
+        case .readout:readouts[id]=frame
+        case .primary:controls[id]=frame
+        case .content:contentBounds[id]=frame
+        }
+    }
+    func removePart(id:UUID,part:Part) {
+        switch part {
+        case .readout:readouts[id]=nil
+        case .primary:controls[id]=nil
+        case .content:contentBounds[id]=nil
+        }
+    }
+    func layoutReady(landscape:Bool)->Bool {
+        guard let surface,let opening=surface.opening,
+              surface.composition == (landscape ? .windowBeside:.windowAbove),
+              (surface.viewport.width>surface.viewport.height)==landscape else {return false}
+        let viewport=surface.viewportFrame
+        let exterior=CGRect(x:viewport.minX+CGFloat(opening.x),y:viewport.minY+CGFloat(opening.y),
+                            width:CGFloat(opening.width),height:CGFloat(opening.height))
+        func separated(_ rect:CGRect)->Bool {
+            guard viewport.insetBy(dx:-1,dy:-1).contains(rect),rect.width>=44,rect.height>=44 else {return false}
+            if landscape {return rect.minX>=exterior.maxX+1}
+            return rect.minY>=exterior.maxY+1
+        }
+        return contentBounds.values.contains { content in
+            readouts.values.contains { rect in separated(rect) && content.insetBy(dx:-1,dy:-1).contains(rect) } &&
+            controls.values.contains { rect in separated(rect) && content.insetBy(dx:-1,dy:-1).contains(rect) }
+        }
     }
     private var surfaceID:UUID?
     private var surface:Mount?
@@ -103,6 +140,23 @@ extension EnvironmentValues {
         photo==nil && layer==nil && player==nil && releasedOriginal
     }
 }
+/// Actual mounted readout/primary-control geometry, in the same global
+/// coordinate space as the live aperture, never inferred from a PNG.
+struct SnowBedroomPartEvidence:ViewModifier {
+    let part:SnowBedroomSmoke.Part
+    @State private var id=UUID()
+    func body(content:Content)->some View {
+        content.background {
+            GeometryReader {geometry in
+                let rect=geometry.frame(in:.global)
+                Color.clear
+                    .onAppear {SnowBedroomSmoke.shared.observePart(id:id,part:part,frame:rect)}
+                    .onChange(of:rect) {_,value in SnowBedroomSmoke.shared.observePart(id:id,part:part,frame:value)}
+                    .onDisappear {SnowBedroomSmoke.shared.removePart(id:id,part:part)}
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
 #endif
 
 /// Sleep-only original setting. Snow is the same existing silent offline film
@@ -113,6 +167,7 @@ struct SleepBedroomBackdrop:View {
     var animate=true
     var quiet=false
     var still=false
+    var composition:SnowBedroomPolicy.Composition = .original
     @AppStorage("appearance.sleepSnowBedroom") private var selected=false
 
     var body:some View {
@@ -121,7 +176,7 @@ struct SleepBedroomBackdrop:View {
         // SceneBackdrop owns its original cached-photo scene transition.
         // In quiet there is only this inert geometry and the true black
         // branch; no room foreground, photo, video or weather survives.
-        BedroomWindowSurface(scene:scene,animate:animate,quiet:quiet,still:still,
+        BedroomWindowSurface(scene:scene,animate:animate,quiet:quiet,still:still,composition:composition,
             enabled:SnowBedroomPolicy.enabled(sceneKey:scene.rawValue,sleep:true,selected:selected,quiet:quiet))
     }
 }
@@ -131,6 +186,7 @@ private struct BedroomWindowSurface:View {
     let animate:Bool
     let quiet:Bool
     let still:Bool
+    let composition:SnowBedroomPolicy.Composition
     let enabled:Bool
     #if DEBUG
     @State private var debugID=UUID()
@@ -139,7 +195,7 @@ private struct BedroomWindowSurface:View {
     var body:some View {
         GeometryReader {geometry in
             let size=geometry.size
-            let opening=enabled ? SnowBedroomPolicy.aperture(width:Double(size.width),height:Double(size.height)):nil
+            let opening=enabled ? SnowBedroomPolicy.aperture(width:Double(size.width),height:Double(size.height),composition:composition):nil
             let window=opening.map {CGRect(x:CGFloat($0.x),y:CGFloat($0.y),width:CGFloat($0.width),height:CGFloat($0.height))}
                 ?? CGRect(origin:.zero,size:size)
             let radius=CGFloat(opening?.cornerRadius ?? 0)
@@ -151,6 +207,13 @@ private struct BedroomWindowSurface:View {
                                            Color(red:0.18,green:0.15,blue:0.14),
                                            Color(red:0.075,green:0.065,blue:0.066)],
                                    startPoint:.topLeading,endPoint:.bottomTrailing)
+                    if composition != .original {
+                        // Static, indirect reflection on the wall, not a
+                        // lamp graphic or a new animation/decoding pass.
+                        RadialGradient(colors:[Color(red:0.43,green:0.32,blue:0.23).opacity(0.18),.clear],
+                            center:composition == .windowBeside ? UnitPoint(x:0.31,y:0.66):UnitPoint(x:0.5,y:0.43),
+                            startRadius:0,endRadius:max(size.width,size.height)*0.44)
+                    }
                 }
                 // Stable original scene instance and real aperture. If the
                 // existing snow video is already in use, the same URL/layer
@@ -182,7 +245,8 @@ private struct BedroomWindowSurface:View {
                 }
             }.frame(width:size.width,height:size.height).clipped()
             #if DEBUG
-            .onChange(of:SnowBedroomSmoke.Mount(viewport:size,opening:opening,quiet:quiet),initial:true) {_,value in
+            .onChange(of:SnowBedroomSmoke.Mount(viewport:size,viewportFrame:geometry.frame(in:.global),
+                                                composition:composition,opening:opening,quiet:quiet),initial:true) {_,value in
                 if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
                     SnowBedroomSmoke.shared.observeSurface(id:debugID,value:value)
                 }
@@ -255,9 +319,10 @@ private struct BedroomWindowSurface:View {
         // and a small warm reflected edge are completely static.
         for left in [true,false] {
             let edge=left ? max(0,frame.minX-depth*0.30):min(w,frame.maxX+depth*0.30)
-            let curtainWidth=left ? edge:w-edge
+            let availableWidth=left ? edge:w-edge
+            let curtainWidth=composition == .windowBeside ? min(availableWidth,w*0.10):availableWidth
             guard curtainWidth>2 else {continue}
-            let origin=left ? 0:edge
+            let origin=left ? edge-curtainWidth:edge
             let length=min(h,lip.maxY+max(depth,h*0.015))
             let curtain=CGRect(x:origin,y:0,width:curtainWidth,height:length)
             context.fill(Path(curtain),with:.linearGradient(Gradient(colors:[

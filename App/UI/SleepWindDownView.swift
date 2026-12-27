@@ -38,7 +38,7 @@ import OSLog
         return steady.values.contains(deadline) && periodic.isEmpty
     }
     func diagnostics(deadline:Date?,stage:SleepNightJourneyStage)->String {
-        "timelineCount=\(timelines.count) clockCount=\(clocks.count) periodicCount=\(periodic.count) steadyCount=\(steady.count) verifiedMainPhases=\(verifiedMainClocks.count) matchingClock=\(clocks.values.contains(where:{$0.deadline==deadline && $0.stage==stage}))"
+        "timelineCount=\(timelines.count) clockCount=\(clocks.count) periodicCount=\(periodic.count) steadyCount=\(steady.count) verifiedMainPhases=\(verifiedMainClocks.count) matchingClock=\(clocks.values.contains(where:{$0.deadline==deadline && $0.stage==stage})) matchingPeriodicDeadline=\(deadline.map{periodic.values.contains($0)} ?? false) matchingSteadyDeadline=\(deadline.map{steady.values.contains($0)} ?? false)"
     }
     func matches(projection:SleepTimelineProjection,stage:SleepNightJourneyStage,
                  periodicBranch:Bool,phase:Phase)->Bool {
@@ -76,7 +76,12 @@ import OSLog
                     defaults.double(forKey:"sleep.dimFinal")==final && defaults.integer(forKey:"sleep.dimLead")==lead &&
                     defaults.bool(forKey:"sleep.autoDim") && unchanged()
             }) else {
-                log.error("actual main dim evidence: \(self.diagnostics(deadline:deadline,stage:stage),privacy:.public)")
+                let exactClock=self.clocks.values.contains(wanted)
+                let exactDim=self.dimMatches(deadline:deadline,periodicBranch:periodicBranch)
+                let choicesMatch=defaults.double(forKey:"appearance.sleepDim")==base &&
+                    defaults.double(forKey:"sleep.dimFinal")==final && defaults.integer(forKey:"sleep.dimLead")==lead &&
+                    defaults.bool(forKey:"sleep.autoDim")
+                log.error("actual main dim evidence: \(self.diagnostics(deadline:deadline,stage:stage),privacy:.public) exactClock=\(exactClock) exactDim=\(exactDim) choicesMatch=\(choicesMatch) independentState=\(unchanged())")
                 bridge.fail("ordered main clock or actual dim branch missing",category:category);return false
             }
             // Record only the actual matching mounted Text, never an inferred
@@ -132,6 +137,14 @@ struct SleepDimmingLayer:View {
                         SleepEffectiveDimmingSmoke.shared.observeDim(id:dimmerSmokeID,deadline:sound.sleepTimer.deadline,periodicBranch:true)
                     }
                 }
+                .onChange(of:sound.sleepTimer.deadline) {_,deadline in
+                    // The real scheduled branch may stay mounted when a
+                    // relative cutoff is replaced by the explicit exact one
+                    // within one UI update. Observe its current real deadline.
+                    if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
+                        SleepEffectiveDimmingSmoke.shared.observeDim(id:dimmerSmokeID,deadline:deadline,periodicBranch:true)
+                    }
+                }
                 .onDisappear {SleepEffectiveDimmingSmoke.shared.removeDim(id:dimmerSmokeID,periodicBranch:true)}
                 #endif
             } else {
@@ -141,6 +154,11 @@ struct SleepDimmingLayer:View {
                 .onAppear {
                     if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
                         SleepEffectiveDimmingSmoke.shared.observeDim(id:dimmerSmokeID,deadline:sound.sleepTimer.deadline,periodicBranch:false)
+                    }
+                }
+                .onChange(of:sound.sleepTimer.deadline) {_,deadline in
+                    if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
+                        SleepEffectiveDimmingSmoke.shared.observeDim(id:dimmerSmokeID,deadline:deadline,periodicBranch:false)
                     }
                 }
                 .onDisappear {SleepEffectiveDimmingSmoke.shared.removeDim(id:dimmerSmokeID,periodicBranch:false)}

@@ -1,6 +1,7 @@
 import SwiftUI
 #if DEBUG
 import OSLog
+import UIKit
 #endif
 
 /// Independent sleep workspace: an absolute audio cutoff plus a visual rest
@@ -225,7 +226,12 @@ private struct RestOrbit:View {
 /// Both menu and studio use the same two explicit actions. The immediate
 /// stop is always available without a confirmation or new playback request.
 @MainActor enum SleepControlActions {
-    static func stopNow(_ sound:AmbientSound) {sound.stop()}
+    @discardableResult static func stopNow(_ sound:AmbientSound,intent:AmbientPlaybackControlIntent)->Bool {
+        // A Stop/Cancel Recovery is always bound to the previous rendered
+        // request; no fresh snapshot, no unconditional clear and no Play.
+        guard intent.action != .start else {return false}
+        return sound.performPlaybackControl(intent)
+    }
     @discardableResult static func cancelOnly(_ sound:AmbientSound,deadline:Date)->Bool {
         sound.cancelSleepTimerKeepingSound(expectedDeadline:deadline)
     }
@@ -287,7 +293,9 @@ private struct SleepCancellationControl:View {
         for _ in 0..<720 {
             guard !Task.isCancelled,sound.sleepTimer.deadline == deadline else {return}
             if (try? String(contentsOf:ack,encoding:.utf8)) == "\(pid) \(token) captured\n" {
-                guard let before=sound.previewSleepControlAudio(),
+                let oldTimedStop=sound.playbackControlIntent
+                guard oldTimedStop.includesSchedule,oldTimedStop.action == .stop,
+                      let before=sound.previewSleepControlAudio(),
                       let bridge=PureControlsCaptureBridge(argument:"--night-controls-token",directoryPrefix:"night-controls-"),
                       await verifyEffectiveDimmingAfterCapture(bridge:bridge,audio:before),
                       sound.previewSleepControlAudio()==before,
@@ -297,8 +305,32 @@ private struct SleepCancellationControl:View {
                     log.error("cancel-only changed real sound or fabricated completion");return
                 }
                 log.notice("night controls cancel-only removed cutoff and retained both original playing sources")
-                SleepControlActions.stopNow(sound)
-                guard sound.previewSleepControlStopped() else {
+                let oldUntimedStop=sound.playbackControlIntent
+                guard !oldUntimedStop.includesSchedule,oldUntimedStop.action == .stop,
+                      !SleepControlActions.stopNow(sound,intent:oldTimedStop),
+                      !sound.sleepTimer.isActive,sound.previewSleepControlAudio()==before,
+                      let source=before.source else {
+                    log.error("old scheduled Stop changed original now-undated audio");return
+                }
+                let next=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:30)
+                guard sound.startSleepTimer(relative:next,scene:source),
+                      let newDeadline=sound.sleepTimer.deadline,newDeadline != deadline,
+                      sound.previewSleepControlAudio()==before else {
+                    log.error("fresh real cutoff failed to attach to original players");return
+                }
+                let newTimer=sound.sleepTimer
+                guard !SleepControlActions.stopNow(sound,intent:oldTimedStop),
+                      !SleepControlActions.stopNow(sound,intent:oldUntimedStop),
+                      sound.sleepTimer==newTimer,sound.previewSleepControlAudio()==before,
+                      SleepControlActions.cancelOnly(sound,deadline:newDeadline),
+                      !sound.sleepTimer.isActive,sound.previewSleepControlAudio()==before else {
+                    log.error("old scheduled or untimed stop changed newly attached cutoff or original players");return
+                }
+                log.notice("actual old timed and untimed Stops rejected without disturbing a newer attached cutoff or either original player")
+                let freshUntimedStop=sound.playbackControlIntent
+                guard !freshUntimedStop.includesSchedule,
+                      SleepControlActions.stopNow(sound,intent:freshUntimedStop),
+                      sound.previewSleepControlStopped() else {
                     log.error("immediate stop retained sound, intent or timer");return
                 }
                 sound.previewNightControlsOriginalCompleted=true
@@ -414,7 +446,9 @@ struct SleepSessionControls:View {
     var body:some View {
         // The visible action is fixed for this render. A stale Start cannot
         // change into Stop if a different window starts a schedule meanwhile.
-        let wasActive=sound.sleepTimer.isActive
+        let displayedStop=sound.playbackControlIntent
+        let presentation=SleepControlPresentation(intent:displayedStop,completed:sound.sleepCompletedAt != nil)
+        let wasActive=displayedStop.includesSchedule
         let relativeStart=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
         VStack(spacing:11) {
             if showsOptions {
@@ -477,23 +511,23 @@ struct SleepSessionControls:View {
                     ? AnyLayout(VStackLayout(spacing:7)):AnyLayout(HStackLayout(spacing:7))
                 layout {
                     Button {
-                        if wasActive {SleepControlActions.stopNow(sound)}
+                        if wasActive {SleepControlActions.stopNow(sound,intent:displayedStop)}
                         else {_=sound.startSleepTimer(relative:relativeStart,scene:scene)}
                     } label: {
-                        FocusMomentLabel(title:wasActive ? "立即停止环境音":(sound.sleepCompletedAt != nil ? "开始下一次":"开始助眠"),
+                        FocusMomentLabel(title:presentation.primaryTitle,
                             symbol:wasActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
-                            .font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)
+                            .font(.headline).frame(maxWidth:.infinity,minHeight:44).padding(.vertical,8)
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
-                        .accessibilityHint(wasActive ? "同时结束本次定时，取消等待恢复的环境音，不影响 Apple Music 或专注计时":"明确开始新的助眠定时")
+                        .accessibilityHint(presentation.primaryHint)
                     // Undated ambient audio must remain immediately stoppable,
                     // even after the user deliberately removes its cutoff.
-                    if !sound.sleepTimer.isActive && sound.hasPlaybackRequest {
-                        Button {SleepControlActions.stopNow(sound)} label: {
-                            Label("停声",systemImage:"stop.fill")
+                    if !wasActive && displayedStop.action != .start {
+                        Button {_=SleepControlActions.stopNow(sound,intent:displayedStop)} label: {
+                            Label(presentation.shortStopTitle,systemImage:"stop.fill")
                                 .font(.caption.weight(.medium)).frame(minHeight:44)
                                 .padding(.horizontal,6)
                         }.buttonStyle(.glass)
-                            .accessibilityLabel("立即停止环境音")
+                            .accessibilityLabel(presentation.stopTitle)
                             .accessibilityHint("停止静屿环境音，不影响 Apple Music 或专注计时")
                     }
                 }
@@ -561,6 +595,18 @@ struct SleepSessionControls:View {
 }
 #endif
 
+#if DEBUG
+private struct SnowBedroomConditionalEvidence:ViewModifier {
+    let enabled:Bool
+    let part:SnowBedroomSmoke.Part
+    @ViewBuilder func body(content:Content)->some View {
+        if enabled,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+            content.modifier(SnowBedroomPartEvidence(part:part))
+        } else {content}
+    }
+}
+#endif
+
 /// The full-screen sleep sanctuary shows only sleep state and optional controls.
 /// No changes to system brightness, device settings or the focus timer.
 struct SleepImmersiveView:View {
@@ -595,7 +641,8 @@ struct SleepImmersiveView:View {
     @State private var windDownCurtainMounted=false
     @State private var windDownActiveReadoutMounted=false
     @State private var pureSleepMounted=false
-    @State private var previewSleepDockMounted=false
+    @State private var previewSleepDockIDs=Set<UUID>()
+    private var previewSleepDockMounted:Bool {!previewSleepDockIDs.isEmpty}
     @State private var previewToolbarStress=false
     #endif
     private var scene:AmbientScene {AmbientScene(rawValue:sceneKey) ?? .rain}
@@ -605,15 +652,24 @@ struct SleepImmersiveView:View {
             let size=geometry.size
             let short=size.height<510
             let horizontal=size.width>size.height*1.15
+            let room=SnowBedroomPolicy.composition(width:Double(size.width),height:Double(size.height),
+                accessibility:dynamicType.isAccessibilitySize,
+                enabled:SnowBedroomPolicy.enabled(sceneKey:scene.rawValue,sleep:true,selected:snowBedroom,quiet:quiet))
+            let full=CGSize(width:size.width+geometry.safeAreaInsets.leading+geometry.safeAreaInsets.trailing,
+                            height:size.height+geometry.safeAreaInsets.top+geometry.safeAreaInsets.bottom)
+            let roomOpening=SnowBedroomPolicy.aperture(width:Double(full.width),height:Double(full.height),composition:room)
+            let roomBottom=roomOpening.map {
+                geometry.frame(in:.global).minY-geometry.safeAreaInsets.top+CGFloat($0.y+$0.height)+min(18,CGFloat($0.width)*0.05)
+            }
             ZStack {
-                SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still)
+                SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still,composition:room)
                 if !quiet {
                     WindowlineSceneScrim(sleeping:true)
                     SleepDimmingLayer(sound:sound)
                 }
                 VStack(spacing:short ? 5:10) {
                     sleepToolbar
-                    sleepContent(size:size,wideAndShort:horizontal && short)
+                    sleepContent(size:size,wideAndShort:horizontal && short,room:room,roomBottom:roomBottom)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
@@ -680,7 +736,11 @@ struct SleepImmersiveView:View {
             bridge.fail("harness start missing");return
         }
         blankOnComplete=true
-        guard let deadline=sound.previewWindDown(scene:scene),
+        guard let deadline=sound.previewWindDown(scene:scene) else {
+            bridge.fail("real start or original Play rejection missing");return
+        }
+        let oldStop=sound.playbackControlIntent
+        guard oldStop.action == .stop,
               await bridge.wait(seconds:15,condition:{
                   windDownActiveReadoutMounted && sound.previewWindDownActive(deadline:deadline)
               }),
@@ -693,10 +753,23 @@ struct SleepImmersiveView:View {
         guard bridge.publish("active-accepted"),
               await bridge.wait(seconds:90,condition:{
                   curtainVisible && windDownCurtainMounted && sound.previewWindDownCompleted(deadline:deadline)
-              }),
-              bridge.publish("curtain-ready") else {
+              }) else {
             bridge.fail("real deadline or curtain state missing");return
         }
+        let oldDismissedAt=sound.dismissedSleepCurtainAt
+        let oldNightWindow=sound.isSleepNightWindowVisible
+        // The previously offered Stop now runs through the production handler
+        // against the naturally completed night. It must not restart playback
+        // or erase either the cutoff receipt or the mounted completion curtain.
+        guard !SleepControlActions.stopNow(sound,intent:oldStop),
+              sound.previewWindDownCompleted(deadline:deadline),
+              sound.dismissedSleepCurtainAt==oldDismissedAt,
+              sound.isSleepNightWindowVisible==oldNightWindow,
+              curtainVisible,windDownCurtainMounted,
+              bridge.publish("curtain-ready") else {
+            bridge.fail("old Stop changed completed night or curtain");return
+        }
+        log.notice("old Stop rejected after actual cutoff without restarting audio or clearing curtain")
         guard await bridge.wait(seconds:120,condition:{bridge.received("curtain-ack")}),
               curtainVisible,windDownCurtainMounted,sound.previewWindDownCompleted(deadline:deadline) else {
             // A bounded failed fixture can still be dismissed, never accepted.
@@ -807,23 +880,60 @@ struct SleepImmersiveView:View {
 
         // The identical real action used by the visible snow-only menu.
         toggleSnowBedroom()
-        guard await bridge.wait(seconds:30,condition:{probe.framedReady}),
+        guard await bridge.wait(seconds:30,condition:{probe.framedReady && probe.layoutReady(landscape:false)}),
               let position=probe.position,unchanged(),
               await bridge.wait(seconds:8,condition:{
                   if let next=probe.position {return abs(next-position)>0.06}
                   return false
               }),bridge.publish("snow-bedroom-dynamic-ready"),
               await bridge.wait(seconds:90,condition:{bridge.received("snow-bedroom-dynamic-captured")}),
-              probe.framedReady,unchanged(),snowBedroom,!still,!quiet else {return false}
+              probe.framedReady,probe.layoutReady(landscape:false),unchanged(),snowBedroom,!still,!quiet else {return false}
         log.notice("bedroom snow actual original silent player and native window aperture progressed without replacing player")
+        log.notice("bedroom portrait actual clock and primary control separated below native window")
+
+        // Rotate the actual UIWindowScene, never an edited screenshot.
+        // The original native exterior/player stays the same on both axes.
+        guard let windowScene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}) else {return false}
+        func requestOrientation(_ landscape:Bool) {
+            for window in windowScene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                window.rootViewController?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:landscape ? .landscape:.portrait)) {error in
+                log.error("bedroom actual geometry request denied: \(error.localizedDescription,privacy:.public)")
+            }
+        }
+        requestOrientation(true)
+        guard await bridge.wait(seconds:35,condition:{
+            windowScene.effectiveGeometry.interfaceOrientation.isLandscape &&
+                probe.framedReady && probe.layoutReady(landscape:true)
+        }),let landscapePosition=probe.position,unchanged(),
+              await bridge.wait(seconds:8,condition:{
+                  if let next=probe.position {return abs(next-landscapePosition)>0.06}
+                  return false
+              }),bridge.publish("snow-bedroom-landscape-ready"),
+              await bridge.wait(seconds:90,condition:{bridge.received("snow-bedroom-landscape-captured")}),
+              windowScene.effectiveGeometry.interfaceOrientation.isLandscape,
+              probe.framedReady,probe.layoutReady(landscape:true),unchanged() else {
+            bridge.fail("bedroom actual landscape aperture, separate controls or original player missing",category:category);return false
+        }
+        log.notice("bedroom landscape actual native window and separate clock and primary control kept original progressing player")
+        requestOrientation(false)
+        guard await bridge.wait(seconds:35,condition:{
+            windowScene.effectiveGeometry.interfaceOrientation.isPortrait &&
+                probe.framedReady && probe.layoutReady(landscape:false)
+        }),unchanged() else {
+            bridge.fail("bedroom portrait return lost original player, aperture or actual controls",category:category);return false
+        }
 
         // The original still selection must release the AV layer and mount
         // the actual matched landscape photograph with no weather timeline.
         still=true
-        guard await bridge.wait(seconds:30,condition:{probe.framedStillReady}),
+        guard await bridge.wait(seconds:30,condition:{probe.framedStillReady && probe.layoutReady(landscape:false)}),
               unchanged(),bridge.publish("snow-bedroom-still-ready"),
               await bridge.wait(seconds:120,condition:{bridge.received("snow-bedroom-still-captured")}),
-              probe.framedStillReady,unchanged(),snowBedroom,still,!quiet else {return false}
+              probe.framedStillReady,probe.layoutReady(landscape:false),unchanged(),snowBedroom,still,!quiet else {return false}
         log.notice("bedroom snow native still photograph mounted without video or weather timeline")
 
         // A real black-window branch removes both interior and exterior.
@@ -855,13 +965,32 @@ struct SleepImmersiveView:View {
                 bridge.fail("ordinary actual snow scene or dual audio was not ready",category:category);return
             }
         }
-        guard await bridge.wait(seconds:240,condition:{bridge.received("original-captured")}),
-              chrome,previewSleepDockMounted,!curtainVisible,
-              sound.sleepTimer.isActive,let audio=sound.previewSleepControlAudio() else {
-            bridge.fail("original real night and audio missing",category:category);return
+        // Both actual old markers have independent same-process receipts
+        // at their real production/visible Text origin. This is stronger
+        // than querying a congested host log before the actual capture.
+        func actualOriginalReady()->Bool {
+            let focus=focusSnapshot()
+            guard chrome,previewSleepDockMounted,!curtainVisible,focus.isRunning,
+                  let deadline=sound.sleepTimer.deadline,let started=focus.startedAt,
+                  sound.previewSleepControlAudio() != nil else {return false}
+            return bridge.received("sleep-active-\(deadline.timeIntervalSinceReferenceDate)-\(started.timeIntervalSinceReferenceDate)") &&
+                bridge.received("sleep-cutoff-\(deadline.timeIntervalSinceReferenceDate)")
+        }
+        guard await bridge.wait(seconds:60,condition:{actualOriginalReady()}),
+              let audio=sound.previewSleepControlAudio() else {
+            bridge.fail("actual original sleep start, mounted cutoff, normal dock or real dual audio missing",category:category);return
         }
         let originalFocus=focusSnapshot(),originalSleep=sound.sleepTimer
         let originalScene=sceneKey,originalQuiet=manualQuiet,originalStill=still
+        guard bridge.publish("sleep-original-ready"),
+              await bridge.wait(seconds:240,condition:{bridge.received("original-captured")}),
+              actualOriginalReady(),focusSnapshot()==originalFocus,sound.sleepTimer==originalSleep,
+              sound.previewSleepControlAudio()==audio,sceneKey==originalScene,
+              manualQuiet==originalQuiet,still==originalStill,
+              bridge.publish("sleep-original-accepted") else {
+            bridge.fail("original real sleep image acknowledgment changed session, audio or visible cutoff",category:category);return
+        }
+        log.notice("original sleep screenshot acknowledged with actual mounted cutoff and unchanged original two timers and players")
         func unchangedPreferences()->Bool {
             focusSnapshot()==originalFocus && sceneKey==originalScene &&
                 manualQuiet==originalQuiet && still==originalStill &&
@@ -963,8 +1092,37 @@ struct SleepImmersiveView:View {
         }.accessibilityLabel("助眠场景与画面模式")
     }
 
-    @ViewBuilder private func sleepContent(size:CGSize,wideAndShort:Bool)->some View {
-        if wideAndShort && chrome && !dynamicType.isAccessibilitySize {
+    @ViewBuilder private func sleepContent(size:CGSize,wideAndShort:Bool,room:SnowBedroomPolicy.Composition,roomBottom:CGFloat?)->some View {
+        if room != .original && (!chrome || !nightDetails) {
+            // The explicit bedroom's actual aperture gets the calm visual
+            // priority. The clock/actions occupy a separate room surface.
+            // Normal/quiet, accessibility and expanded settings keep the
+            // established responsive scrolling path.
+            GeometryReader {available in
+                let area=available.size
+                if room == .windowBeside {
+                    HStack(spacing:12) {
+                        Color.clear.frame(width:area.width*0.49).accessibilityHidden(true)
+                        VStack(spacing:4) {
+                            sleepReadout(diameter:min(148,area.height*0.49,area.width*0.36),bedroom:true)
+                            if chrome {sleepDock(maxHeight:max(74,area.height*0.48),bedroom:true)}
+                        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }
+                } else {
+                    let top=max(0,min(area.height,max(0,(roomBottom ?? available.frame(in:.global).minY)-available.frame(in:.global).minY)))
+                    let lower=max(1,area.height-top)
+                    ScrollView {
+                        VStack(spacing:6) {
+                            sleepReadout(diameter:min(208,area.width*0.60,max(112,lower*0.57)),bedroom:true)
+                            if chrome {sleepDock(maxHeight:nil,bedroom:true)}
+                        }.frame(maxWidth:.infinity,minHeight:lower,alignment:.center)
+                    }.scrollIndicators(.hidden).frame(height:lower).padding(.top,top)
+                }
+            }
+            #if DEBUG
+            .modifier(SnowBedroomConditionalEvidence(enabled:true,part:.content))
+            #endif
+        } else if wideAndShort && chrome && !dynamicType.isAccessibilitySize {
             HStack(spacing:12) {
                 sleepReadout(diameter:min(248,size.height*0.52,size.width*0.48))
                     .frame(maxWidth:.infinity)
@@ -993,36 +1151,43 @@ struct SleepImmersiveView:View {
         }
     }
 
-    private func sleepReadout(diameter:CGFloat)->some View {
+    private func sleepReadout(diameter:CGFloat,bedroom:Bool=false)->some View {
         VStack(spacing:0) {
-            WindowlineEyebrow(title:"静夜旅程",symbol:"moon.stars")
+            if !bedroom {WindowlineEyebrow(title:"静夜旅程",symbol:"moon.stars")}
             SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
                 breathing:breathing && sound.sleepCompletedAt == nil,
                 elaborate:elaborate,quiet:quiet,diameter:max(112,diameter),windowline:true,pure:!chrome)
         }.frame(maxWidth:.infinity)
-    }
-
-    private func sleepDock(maxHeight:CGFloat?)->some View {
-        Group {
-            if let maxHeight {
-                ScrollView {sleepDockContents}
-                    .scrollIndicators(.hidden).frame(maxHeight:maxHeight)
-            } else {
-                sleepDockContents
-            }
-        }
-        #if DEBUG && targetEnvironment(simulator)
-        .task {
-            if PureControlsCaptureBridge.requested {previewSleepDockMounted=true}
-        }
-        .onDisappear {previewSleepDockMounted=false}
+        #if DEBUG
+        .modifier(SnowBedroomConditionalEvidence(enabled:bedroom,part:.readout))
         #endif
     }
 
-    private var sleepDockContents:some View {
+    private func sleepDock(maxHeight:CGFloat?,bedroom:Bool=false)->some View {
+        Group {
+            if let maxHeight {
+                ScrollView {sleepDockContents(bedroom:bedroom)}
+                    .scrollIndicators(.hidden).frame(maxHeight:maxHeight)
+            } else {
+                sleepDockContents(bedroom:bedroom)
+            }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(PreviewVisibleDockMount {id,mounted in
+            guard PureControlsCaptureBridge.requested else {return}
+            if mounted {previewSleepDockIDs.insert(id)}
+            else {previewSleepDockIDs.remove(id)}
+        })
+        #endif
+    }
+
+    private func sleepDockContents(bedroom:Bool)->some View {
         VStack(spacing:8) {
             SleepSessionControls(sound:sound,scene:scene,compact:true,elaborate:elaborate,showsOptions:false)
                 .frame(maxWidth:340)
+                #if DEBUG
+                .modifier(SnowBedroomConditionalEvidence(enabled:bedroom,part:.primary))
+                #endif
             Button {
                 withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {nightDetails.toggle()}
             } label: {

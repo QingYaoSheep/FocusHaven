@@ -16,11 +16,13 @@ struct SleepTimerControl: View {
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     var body: some View {
         let observedRevision=sound.sleepScheduleRevision
+        let displayedStop=sound.playbackControlIntent
+        let presentation=SleepControlPresentation(intent:displayedStop,completed:sound.sleepCompletedAt != nil)
         Menu {
-            if !sound.sleepTimer.isActive {
-                Section("开始新的助眠定时") {
+            if !displayedStop.includesSchedule {
+                Section(displayedStop.action == .start ? "开始新的助眠定时":"为当前声音设置停声截止") {
                     ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180], id: \.self) { minutes in
-                        Button("开始 \(minutes) 分钟助眠") {
+                        Button(displayedStop.action == .start ? "开始 \(minutes) 分钟助眠":"\(minutes) 分钟后停声") {
                             let draft=SleepRelativeStartDraft(revision:observedRevision,minutes:minutes)
                             if draft.resolvedDeadline(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer,now:.now) == nil {
                                 startRejected=true
@@ -48,9 +50,9 @@ struct SleepTimerControl: View {
                     SleepControlActions.cancelOnly(sound,deadline:deadline)
                 }
             }
-            if sound.sleepTimer.isActive || sound.hasPlaybackRequest {
-                Button("立即停止环境音",systemImage:"stop.fill",role:.destructive) {
-                    SleepControlActions.stopNow(sound)
+            if displayedStop.action != .start {
+                Button(presentation.stopTitle,systemImage:"stop.fill",role:.destructive) {
+                    _=SleepControlActions.stopNow(sound,intent:displayedStop)
                 }
             }
         } label: {
@@ -107,7 +109,8 @@ struct SleepTimerControl: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { customPanel = false } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("开始助眠") {
+                        Button(SleepControlPresentation(intent:sound.playbackControlIntent,
+                                                        completed:sound.sleepCompletedAt != nil).timedStartTitle) {
                             guard let customRevision else {customRejected=true;return}
                             let draft=SleepRelativeStartDraft(revision:customRevision,minutes:SleepRoutine.clampedMinutes(customMinutes))
                             guard draft.resolvedDeadline(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer,now:.now) != nil else {
@@ -173,7 +176,8 @@ struct SleepExactCutoffSheet:View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {Button("取消"){dismiss()}}
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("开始助眠") {
+                    Button(SleepControlPresentation(intent:sound.playbackControlIntent,
+                                                    completed:sound.sleepCompletedAt != nil).timedStartTitle) {
                         if sound.startSleepTimer(exact:draft,scene:scene) {dismiss()}
                         else {rejected=true}
                     }.disabled(sound.sleepTimer.isActive)
@@ -252,6 +256,7 @@ private struct AmbientMixSheet:View {
     @State private var didValidateMixer=false
     #endif
     var body:some View {
+        let displayedPlayback = sound.playbackControlIntent
         NavigationStack {
             Form {
                 Section {
@@ -297,8 +302,9 @@ private struct AmbientMixSheet:View {
                 }
                 Section("总音量") {
                     Slider(value:$sound.volume,in:0...1).tint(scene.accent).accessibilityLabel("环境音总音量")
-                    Button {sound.toggle(scene:scene)} label: {
-                        Label(sound.playbackLabel,systemImage:sound.hasPlaybackRequest ? "speaker.slash.fill":"speaker.wave.2.fill")
+                    Button {_ = sound.performPlaybackControl(displayedPlayback,scene:scene)} label: {
+                        Label(displayedPlayback.action.label,
+                              systemImage:displayedPlayback.action == .start ? "speaker.wave.2.fill":"speaker.slash.fill")
                     }
                     Text("助眠定时会同时渐弱并停止两种环境音，不影响 Apple Music 或学习计时。")
                         .font(.caption).foregroundStyle(.secondary)

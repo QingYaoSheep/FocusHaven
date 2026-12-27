@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-sleep-bedroom-landscape.png")) else (600, 800), color)
         if patterned:
             if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
@@ -301,7 +301,12 @@ class ScreenshotGateTests(unittest.TestCase):
         root=self.directory/"FocusHaven-iPhone-sleep-bedroom-still-second.png"
         with Image.open(root) as source:
             image=source.convert("RGB")
-        ImageDraw.Draw(image).rectangle((438,180,490,215),fill=(190,180,160))
+        w,h=image.size
+        width=min(w*.84,h*.33*1.28);height=width/1.28
+        x=(w-width)/2;y=h*.14
+        # Cover an actual unobstructed upper-right window ROI, not a clock.
+        ImageDraw.Draw(image).rectangle((int(x+width*.77),int(y+height*.12),
+                                        int(x+width*.90),int(y+height*.25)),fill=(190,180,160))
         image.save(root)
         with self.assertRaisesRegex(ValueError,"unexpected moving background"):
             self.validate(batch=True,family="iPhone")
@@ -313,6 +318,32 @@ class ScreenshotGateTests(unittest.TestCase):
         ImageDraw.Draw(image).rectangle((180,150,650,480),fill=(180,180,180))
         image.save(root)
         with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_bedroom_landscape_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-sleep-bedroom-landscape.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-bedroom-landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_bedroom_landscape_wrong_direction_rejected(self):
+        self.batch("iPhone")
+        root=self.directory/"FocusHaven-iPhone-sleep-bedroom-landscape.png"
+        self.fixture(root.name.replace("-landscape",""),patterned=True)
+        with Image.open(self.directory/root.name.replace("-landscape","")) as source:
+            source.save(root)
+        with self.assertRaisesRegex(ValueError,"expected actual landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_bedroom_landscape_wrong_material_rejected(self):
+        self.batch("iPhone")
+        root=self.directory/"FocusHaven-iPhone-sleep-bedroom-landscape.png"
+        with Image.open(root) as source:
+            image=source.convert("RGB")
+        w,h=image.size
+        ImageDraw.Draw(image).rectangle((int(w*.955),int(h*.30),int(w*.982),int(h*.38)),fill=(20,40,90))
+        image.save(root)
+        with self.assertRaisesRegex(ValueError,"expected warm room"):
             self.validate(batch=True,family="iPhone")
 
     def test_missing_effective_dim_variant_rejected(self):

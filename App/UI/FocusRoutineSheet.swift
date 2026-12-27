@@ -21,9 +21,25 @@ struct FocusRoutineSheet:View {
     private var departureMinutes: Int { routeDraft?.totalMinutes ?? selectedTicket?.minutes ?? selected.minutes }
     @AppStorage("focus.routineImmersive") private var enterImmersive=true
     @AppStorage("focus.routineSound") private var withSound=false
-    @State private var confirmRestart=false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pendingDeparture:FocusDepartureIntent?
+    @State private var departureRejected=false
     @Namespace private var selection
+    private var departureDraft:FocusDepartureDraft? {
+        let destination:FocusDepartureDraft.Destination
+        if let routeDraft {
+            guard let plan=FocusRoutePlan(goal:intention,studyMinutes:routeDraft.studyMinutes,
+                                          stopMinutes:routeDraft.stopMinutes) else {return nil}
+            destination = .route(plan)
+        } else if ticketID != nil {
+            guard let selectedTicket else {return nil}
+            destination = .ticket(selectedTicket)
+        } else {destination = .program(selected)}
+        return FocusDepartureDraft(destination:destination,intention:intention,
+                                   withSound:withSound,enterImmersive:enterImmersive)
+    }
     var body:some View {
+        let displayedDeparture=departureDraft.map {FocusDepartureIntent(session:store.session,draft:$0)}
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:18) {
@@ -52,23 +68,32 @@ struct FocusRoutineSheet:View {
                         Text("已有专注正在进行。先暂停当前计时才能开始新方案。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    if departureRejected || (ticketID != nil && selectedTicket == nil) {
+                        Text("当前旅途或方案已变化。请确认当前内容后再出发。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Button {
-                        if selected.requiresConfirmation(store.session) {confirmRestart=true}
-                        else {start()}
+                        guard let displayedDeparture else {return}
+                        requestDeparture(displayedDeparture)
                     } label: {
                         Label("出发 · \(departureMinutes) 分钟",systemImage:"tram.fill")
                             .font(.headline).frame(maxWidth:.infinity).padding(.vertical,10)
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
-                        .disabled(store.session.isRunning)
+                        .disabled(store.session.isRunning || displayedDeparture == nil)
                 }.padding(16)
             }.scrollDismissesKeyboard(.interactively)
                 .navigationTitle("规划旅途").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.cancellationAction) {Button("取消") {dismiss()}}}
         }.presentationDetents([.large])
-            .confirmationDialog("替换当前专注旅途？",isPresented:$confirmRestart,titleVisibility:.visible) {
-                Button("重新开始专注",role:.destructive) {start()}
-                Button("保持当前计时",role:.cancel) {}
-            } message: {Text("已记录的专注时长会保留，但当前暂停的计时或尚未走完的路线将重置。")}
+            .confirmationDialog("替换当前专注旅途？",
+                isPresented:Binding(get:{pendingDeparture != nil},set:{if !$0 {pendingDeparture=nil}}),
+                titleVisibility:.visible,presenting:pendingDeparture) { intent in
+                    Button("重新开始专注",role:.destructive) {start(intent,confirmed:true)}
+                    Button("保持当前计时",role:.cancel) {pendingDeparture=nil}
+                } message: { _ in Text("已记录的专注时长会保留，但当前暂停的计时或尚未走完的路线将重置。") }
+            .onChange(of:scenePhase) {_,value in
+                if value == .background {pendingDeparture=nil}
+            }
             .sheet(isPresented: $showRouteEditor) {
                 FocusRouteEditor(plan: routeDraft ?? store.lastRoutePlan,
                                  goal: intention.isEmpty ? (store.lastRoutePlan?.goal ?? "") : intention,
@@ -239,16 +264,28 @@ struct FocusRoutineSheet:View {
             .accessibilityLabel(program.title+"，\(program.minutes)分钟")
             .accessibilityAddTraits(routeDraft == nil && ticketID == nil && selected==program ? .isSelected:[])
     }
-    private func start() {
-        let started: Bool
-        if let routeDraft {
-            guard let plan = FocusRoutePlan(goal: intention, studyMinutes: routeDraft.studyMinutes, stopMinutes: routeDraft.stopMinutes) else { return }
-            started = store.startRoute(plan)
-        } else if let ticketID { started = store.startTicket(ticketID, intention: intention) }
-        else { started = store.startProgram(selected, intention: intention) }
-        guard started else { return }
-        if withSound && !sound.hasPlaybackRequest {sound.toggle(scene:scene)}
-        onStarted(enterImmersive)
+    private func requestDeparture(_ intent:FocusDepartureIntent) {
+        let now=Date.now
+        store.tick(now:now)
+        guard scenePhase == .active,
+              intent.permits(current:store.session,tickets:store.focusTickets,currentDraft:departureDraft,
+                             confirmed:true,at:now) else {
+            departureRejected=true;return
+        }
+        departureRejected=false
+        if intent.requiresConfirmation(at:now) {pendingDeparture=intent}
+        else {start(intent,confirmed:false)}
+    }
+    private func start(_ intent:FocusDepartureIntent,confirmed:Bool) {
+        pendingDeparture=nil
+        guard scenePhase == .active,
+              store.depart(intent,currentDraft:departureDraft,confirmed:confirmed) else {
+            departureRejected=true;return
+        }
+        // Only a successfully validated, explicitly requested new departure
+        // can use its original sound/fullscreen choices.
+        if intent.draft.withSound {sound.startPlaybackIfIdle(scene:scene)}
+        onStarted(intent.draft.enterImmersive)
         dismiss()
     }
 }

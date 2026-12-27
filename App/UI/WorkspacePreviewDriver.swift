@@ -870,8 +870,8 @@ struct WorkspacePreviewFlags {
                       store.session == focusBefore,sceneKey == sceneBefore else {
                     log.error("stale or active relative start changed real timer or audio");return
                 }
-                SleepControlActions.stopNow(sound)
-                guard sound.previewSleepControlStopped(),store.session == focusBefore else {
+                guard SleepControlActions.stopNow(sound,intent:sound.playbackControlIntent),
+                      sound.previewSleepControlStopped(),store.session == focusBefore else {
                     log.error("relative fixture did not return to original silent preparation");return
                 }
                 log.notice("relative start actual cutoff and active stale rejection preserved independent timers and audio")
@@ -1159,10 +1159,78 @@ struct WorkspacePreviewFlags {
                 }
                 log.notice("ticket saved without changing session or audio")
                 if ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run") {
-                    // Debug-only explicit departure; production confirmation remains intact.
-                    if store.session.isRunning { store.resetTimer() }
+                    // Actual stale confirmation checks use the same Store
+                    // action as the UI, with a genuinely paused focus session,
+                    // live independent sleep cutoff and two playing recordings.
+                    guard !playback,sleepDeadline==nil,sound.prepareMixerPreview(scene:scene) else {
+                        log.error("departure original silent fixture unavailable");return
+                    }
+                    sound.startSleepTimer(minutes:30,scene:scene)
+                    guard let actualAudio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive else {
+                        log.error("departure independent real dual audio missing");return
+                    }
+                    let actualSleep=sound.sleepTimer
+                    func audioUnchanged()->Bool {
+                        sound.sleepTimer==actualSleep && sound.previewSleepControlAudio()==actualAudio
+                    }
+                    store.resetTimer()
+                    store.setMode(.countdown)
+                    store.configure(focus:25,rest:5,countdown:25)
+                    store.toggleTimer()
+                    do {try await Task.sleep(for:.milliseconds(1100))}
+                    catch {return}
+                    store.toggleTimer()
+                    let firstPause=store.session
+                    let draft=FocusDepartureDraft(destination:.ticket(ticket),intention:ticket.goal,
+                                                  withSound:false,enterImmersive:true)
+                    let old=FocusDepartureIntent(session:firstPause,draft:draft)
+                    guard firstPause.elapsed>0,!firstPause.isRunning,old.requiresConfirmation(at:.now),audioUnchanged(),
+                          !store.depart(old,currentDraft:draft,confirmed:false),store.session==firstPause,audioUnchanged(),
+                          let edited=FocusTicket(id:ticket.id,title:ticket.title,minutes:41,goal:ticket.goal),
+                          store.saveTicket(edited),!store.depart(old,currentDraft:draft,confirmed:true),
+                          store.session==firstPause,audioUnchanged() else {
+                        log.error("old departure edited ticket or missing approval changed real pause/audio");return
+                    }
+                    store.deleteTicket(ticket.id)
+                    guard !store.depart(old,currentDraft:draft,confirmed:true),store.session==firstPause,audioUnchanged(),
+                          store.saveTicket(ticket) else {
+                        log.error("deleted departure ticket changed actual paused journey or audio");return
+                    }
+                    let changedDraft=FocusDepartureDraft(destination:.ticket(ticket),intention:"另一目标",
+                                                         withSound:true,enterImmersive:false)
+                    guard !store.depart(old,currentDraft:changedDraft,confirmed:true),
+                          store.session==firstPause,audioUnchanged() else {
+                        log.error("old confirmation accepted a changed explicit departure draft");return
+                    }
+                    let newDraft=FocusDepartureDraft(destination:.program(.sprint),intention:"临时专注",
+                                                     withSound:false,enterImmersive:false)
+                    let newIntent=FocusDepartureIntent(session:firstPause,draft:newDraft)
+                    guard store.depart(newIntent,currentDraft:newDraft,confirmed:true),audioUnchanged() else {
+                        log.error("new explicit exact confirmed departure unavailable");return
+                    }
+                    do {try await Task.sleep(for:.milliseconds(1100))}
+                    catch {return}
+                    store.toggleTimer()
+                    let secondPause=store.session
+                    guard !secondPause.isRunning,secondPause.elapsed>0,secondPause != firstPause,
+                          !store.depart(old,currentDraft:draft,confirmed:true),store.session==secondPause,audioUnchanged() else {
+                        log.error("old confirmation replaced a different real paused session");return
+                    }
+                    log.notice("actual stale departure rejected changed or deleted ticket draft and newer pause without changing independent night")
+                    let fresh=FocusDepartureIntent(session:secondPause,draft:draft)
                     let ticketStart = Date.now
-                    guard store.startTicket(ticket.id, intention: ticket.goal) else { log.error("startTicket rejected"); return }
+                    guard store.depart(fresh,currentDraft:draft,confirmed:true,at:ticketStart),audioUnchanged() else {
+                        log.error("fresh exact confirmed ticket departure rejected");return
+                    }
+                    log.notice("actual fresh exact confirmed ticket preserved original dual audio and sleep cutoff")
+                    // Restore the ticket preview's original silent state only
+                    // after the real departure proof, then keep its old image
+                    // and real deadline/goal checks unchanged.
+                    sound.stop()
+                    guard sound.previewSleepControlStopped(),sound.hasPlaybackRequest==playback,
+                          sound.sleepTimer.deadline==sleepDeadline else {
+                        log.error("ticket fixture did not restore original silent audio");return
+                    }
                     let journey = FocusJourney(session: store.session, intention: store.focusIntention, taskTitle: nil, at: .now)
                     if store.session.mode == .countdown && store.session.countdownMinutes == ticket.minutes &&
                        store.session.activeRoute == nil && store.session.isRunning &&
@@ -1438,14 +1506,33 @@ struct WorkspacePreviewFlags {
                     if !store.session.isRunning {store.resetTimer();store.toggleTimer()}
                     guard store.session.isRunning,sound.prepareMixerPreview(scene:scene) else {
                         Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke").error("pure sleep real fixture setup failed")
+                        if let bridge=PureControlsCaptureBridge() {
+                            bridge.fail("actual independent focus or distinct audio setup unavailable",category:"SleepWorkspaceSmoke")
+                        }
                         return
                     }
                 }
                 #endif
                 let previous=store.session
                 sound.startSleepTimer(minutes:30,scene:scene)
+                let log=Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke")
                 if sound.isPlaying && sound.sleepTimer.isActive && store.session==previous {
-                    Logger(subsystem:"com.focushaven.study",category:"SleepWorkspaceSmoke").notice("sleep active focus untouched")
+                    log.notice("sleep active focus untouched")
+                    #if targetEnvironment(simulator)
+                    if let bridge=PureControlsCaptureBridge(),let deadline=sound.sleepTimer.deadline,
+                       previous.isRunning,let started=previous.startedAt {
+                        // File evidence of precisely the already-successful
+                        // actual production start and independent focus.
+                        _=bridge.publish("sleep-active-\(deadline.timeIntervalSinceReferenceDate)-\(started.timeIntervalSinceReferenceDate)")
+                    }
+                    #endif
+                } else {
+                    log.error("actual sleep start or independent focus verification missing")
+                    #if targetEnvironment(simulator)
+                    if let bridge=PureControlsCaptureBridge() {
+                        bridge.fail("actual sleep start did not preserve focus",category:"SleepWorkspaceSmoke")
+                    }
+                    #endif
                 }
             }
         }

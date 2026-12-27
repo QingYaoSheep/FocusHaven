@@ -692,7 +692,10 @@ struct FocusContinuationEditor:View {
     @MainActor private func requestOrientation(landscape:Bool) {
         guard let (scene,window,top)=modalScene() else {return}
         window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        top.presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         top.setNeedsUpdateOfSupportedInterfaceOrientations()
+        Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+            .notice("actual continuation orientation request mask=\(top.supportedInterfaceOrientations.rawValue) fullScreen=\(top.modalPresentationStyle == .fullScreen)")
         scene.requestGeometryUpdate(.iOS(interfaceOrientations:landscape ? .landscape:.portrait)) {error in
             Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                 .error("continuation modal real geometry request denied: \(error.localizedDescription,privacy:.public)")

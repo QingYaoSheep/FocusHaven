@@ -864,6 +864,15 @@ enum TrainJourneyPolicy {
 /// recording. The proportion is deliberately horizontal even in a tall room;
 /// it preserves the original landscape footage instead of filling a tall crop.
 enum SnowBedroomPolicy {
+    enum Composition:Equatable {case original,windowAbove,windowBeside}
+    /// Full-screen normal type only. Wide iPad/AX and expanded utilities
+    /// retain the existing flexible readout rather than forcing small text.
+    static func composition(width:Double,height:Double,accessibility:Bool,enabled:Bool)->Composition {
+        guard enabled,!accessibility,width.isFinite,height.isFinite,width>0,height>0 else {return .original}
+        if width/height<=0.60 {return .windowAbove}
+        if width>height*1.15 && height<510 {return .windowBeside}
+        return .original
+    }
     struct Aperture:Equatable {
         let x:Double
         let y:Double
@@ -874,8 +883,18 @@ enum SnowBedroomPolicy {
     static func enabled(sceneKey:String,sleep:Bool,selected:Bool,quiet:Bool)->Bool {
         sleep && sceneKey=="snow" && selected && !quiet
     }
-    static func aperture(width:Double,height:Double)->Aperture? {
+    static func aperture(width:Double,height:Double,composition:Composition = .original)->Aperture? {
         guard width.isFinite,height.isFinite,width>0,height>0 else {return nil}
+        if composition == .windowAbove {
+            let w=min(width*0.84,height*0.33*1.28)
+            let h=w/1.28
+            return Aperture(x:(width-w)/2,y:height*0.14,width:w,height:h,cornerRadius:min(9,h*0.025))
+        }
+        if composition == .windowBeside {
+            let w=min(width*0.46,height*0.70*1.62)
+            let h=w/1.62
+            return Aperture(x:width*0.25-w/2,y:(height-h)/2,width:w,height:h,cornerRadius:min(9,h*0.025))
+        }
         let portrait=width<=height
         let w=min(width*(portrait ? 0.84:0.80),height*(portrait ? 0.58:0.76)*1.62)
         let h=w/1.62

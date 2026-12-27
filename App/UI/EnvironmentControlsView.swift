@@ -123,6 +123,7 @@ struct EnvironmentControlsView: View {
     }
 
     var body: some View {
+        let displayedPlayback = sound.playbackControlIntent
         VStack(alignment: .leading, spacing: compact ? 11 : 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -139,10 +140,11 @@ struct EnvironmentControlsView: View {
                 Button {onPresets()} label: {
                     Image(systemName:"bookmark").font(.headline).frame(width:42,height:42)
                 }.buttonStyle(.glass).accessibilityLabel("音景收藏")
-                Button { sound.toggle(scene: scene) } label: {
-                    Image(systemName: sound.isAwaitingResume ? "speaker.badge.exclamationmark" : (sound.isPlaying ? "speaker.wave.2.fill" : "speaker.slash.fill"))
+                Button { _ = sound.performPlaybackControl(displayedPlayback, scene: scene) } label: {
+                    Image(systemName: displayedPlayback.action == .cancelResume ? "speaker.badge.exclamationmark" :
+                            (displayedPlayback.action == .stop ? "speaker.wave.2.fill" : "speaker.slash.fill"))
                         .font(.title3).frame(width: 44, height: 44)
-                }.buttonStyle(.glass).accessibilityLabel(sound.playbackLabel)
+                }.buttonStyle(.glass).accessibilityLabel(displayedPlayback.action.label)
             }
             AmbientOutputStatusLine(status:sound.outputPresentation)
             if quietWindow {

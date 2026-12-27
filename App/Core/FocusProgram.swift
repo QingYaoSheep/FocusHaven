@@ -53,6 +53,46 @@ enum FocusProgram:String,CaseIterable,Identifiable,Codable {
     }
 }
 
+/// A rendered departure is a value, not permission to replace whatever
+/// happens to be paused when a delayed confirmation is pressed.
+struct FocusDepartureDraft: Equatable {
+    enum Destination: Equatable {
+        case program(FocusProgram), ticket(FocusTicket), route(FocusRoutePlan)
+    }
+    let destination:Destination
+    let intention:String
+    let withSound:Bool
+    let enterImmersive:Bool
+
+    init(destination:Destination,intention:String,withSound:Bool,enterImmersive:Bool) {
+        self.destination=destination
+        self.intention=FocusProgram.cleanedIntention(intention) ?? ""
+        self.withSound=withSound
+        self.enterImmersive=enterImmersive
+    }
+}
+struct FocusDepartureIntent:Equatable {
+    let session:FocusSession
+    let draft:FocusDepartureDraft
+
+    func requiresConfirmation(at now:Date)->Bool {
+        // The replacement rule is independent of the newly selected plan.
+        FocusProgram.classic.requiresConfirmation(session,at:now)
+    }
+    func permits(current:FocusSession,tickets:[FocusTicket],currentDraft:FocusDepartureDraft?,
+                 confirmed:Bool,at now:Date)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,current==session,!current.isRunning,
+              currentDraft==draft,confirmed || !requiresConfirmation(at:now) else {return false}
+        switch draft.destination {
+        case .program:return true
+        case .ticket(let ticket):
+            return ticket.normalized==ticket && tickets.first(where:{$0.id==ticket.id})==ticket
+        case .route(let route):
+            return route.isValid && route.goal==draft.intention
+        }
+    }
+}
+
 /// A reusable, local departure ticket. Saving a ticket never starts time or sound.
 struct FocusTicket: Codable, Equatable, Identifiable {
     static let maximumCount = 6

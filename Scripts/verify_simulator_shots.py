@@ -15,7 +15,7 @@ def required_batch_shots(family=None):
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
-            "focus-pure-large", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-still", "sleep-bedroom-still-second",
+            "focus-pure-large", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep", "multi-route-shortened",
             "multi-route-editor-landscape",
@@ -45,7 +45,7 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-sleep-bedroom-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
     if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
@@ -167,17 +167,18 @@ def verify_cabin_material(original, night, orientation):
 
 
 def verify_snow_bedroom(original, dynamic, still, second):
-    # The native room opens a horizontal 1.62:1 aperture even in portrait.
-    # The real native-player/geometry receipt proves the active decoder.
+    # The actual tall-phone room uses the revised 1.28:1 upper aperture.
+    # The real native-player/geometry receipt proves the active decoder;
+    # the separate native clock and control proof excludes the exterior.
     # These independent pixel checks establish both exterior-free curtain
     # bands and genuine stillness inside the aperture, not timer digits.
     if not (original.size == dynamic.size == still.size == second.size) or dynamic.width >= dynamic.height:
         raise ValueError("sleep-bedroom: expected the same native portrait viewport in all phases")
     w,h=dynamic.size
-    width=min(w*.84,h*.58*1.62)
-    height=width/1.62
+    width=min(w*.84,h*.33*1.28)
+    height=width/1.28
     x=(w-width)/2
-    y=(h-height)*.29
+    y=h*.14
     def changed(a,b,rect):
         diff=ImageChops.difference(a.crop(rect),b.crop(rect))
         red,green,blue=diff.split()
@@ -202,6 +203,19 @@ def verify_snow_bedroom(original, dynamic, still, second):
             if fraction>.0015:
                 raise ValueError("sleep-bedroom: unexpected moving background in the static snow photograph")
             print(f"sleep-bedroom original snow static aperture {left:.2f}–{right:.2f}/{top:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
+
+
+def verify_snow_bedroom_landscape(image):
+    # The actual landscape handshake independently proves the window and
+    # primary control bounds and continuing original decoded player. Keep
+    # an image-level warm right-side room check away from text/buttons.
+    w,h=image.size
+    if w<=h:
+        raise ValueError("sleep-bedroom-landscape: expected native landscape")
+    wall=image.crop((int(w*.955),int(h*.30),int(w*.982),int(h*.38)))
+    red,green,blue=ImageStat.Stat(wall).mean
+    if red-blue<3 or red<10:
+        raise ValueError("sleep-bedroom-landscape: expected warm room at the right edge")
 
 
 def verify(directory: Path, *, batch=False, family=None):
@@ -244,6 +258,8 @@ def verify(directory: Path, *, batch=False, family=None):
              Image.open(captures[prefix+"sleep-bedroom-still.png"]) as still, \
              Image.open(captures[prefix+"sleep-bedroom-still-second.png"]) as second:
             verify_snow_bedroom(*(image.convert("RGB") for image in (original,dynamic,still,second)))
+        with Image.open(captures[prefix+"sleep-bedroom-landscape.png"]) as landscape:
+            verify_snow_bedroom_landscape(landscape.convert("RGB"))
 
 
 if __name__ == "__main__":

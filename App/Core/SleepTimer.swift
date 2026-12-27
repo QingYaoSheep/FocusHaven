@@ -101,6 +101,77 @@ struct SleepPureStopIntent: Equatable {
     }
 }
 
+/// The displayed environment control is an explicit action, not a toggle
+/// evaluated again after the real deadline is reconciled. A stale action
+/// cannot start a new sound, stop a newer request or erase natural completion.
+struct AmbientPlaybackControlIntent: Equatable {
+    enum Action: Equatable {
+        case start, stop, cancelResume
+
+        var label: String {
+            switch self {
+            case .start: return "播放环境音"
+            case .stop: return "关闭环境音"
+            case .cancelResume: return "取消环境音自动恢复"
+            }
+        }
+    }
+
+    let action: Action
+    private let revision: UInt64
+    private let original: SleepTimerState
+    var includesSchedule:Bool {original.isActive}
+
+    init(revision: UInt64, timer: SleepTimerState, playing: Bool, awaitingResume: Bool) {
+        self.revision = revision
+        original = timer
+        if awaitingResume { action = .cancelResume }
+        else if playing || timer.isActive { action = .stop }
+        else { action = .start }
+    }
+
+    func permits(currentRevision: UInt64, timer: SleepTimerState,
+                 playing: Bool, awaitingResume: Bool, at now: Date) -> Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite, !timer.isExpired(at: now) else { return false }
+        return self == Self(revision: currentRevision, timer: timer, playing: playing, awaitingResume: awaitingResume)
+    }
+}
+
+/// The existing night controls describe whether they attach a cutoff to
+/// current sound, cancel a waiting request, or finish a real schedule.
+/// This is a read-only presentation of the same captured playback command.
+struct SleepControlPresentation:Equatable {
+    let intent:AmbientPlaybackControlIntent
+    let completed:Bool
+
+    var primaryTitle:String {
+        if intent.includesSchedule {return "立即结束助眠"}
+        switch intent.action {
+        case .start:return completed ? "开始下一次":"开始助眠"
+        case .stop:return "为当前声音定时"
+        case .cancelResume:return "为待恢复声音定时"
+        }
+    }
+    var primaryHint:String {
+        if intent.includesSchedule {
+            return "同时停止静屿环境音、取消等待恢复与本次定时，不影响 Apple Music 或专注计时"
+        }
+        switch intent.action {
+        case .start:return "明确开始新的助眠定时"
+        case .stop:return "为正在播放的声音添加截止，不重新开始播放"
+        case .cancelResume:return "仅为原等待恢复意图添加截止，不主动恢复播放"
+        }
+    }
+    var stopTitle:String {
+        if intent.includesSchedule {
+            return intent.action == .cancelResume ? "结束定时与等待恢复":"停止环境音与定时"
+        }
+        return intent.action == .cancelResume ? "取消环境音自动恢复":"立即停止环境音"
+    }
+    var shortStopTitle:String {intent.action == .cancelResume ? "取消恢复":"停声"}
+    var timedStartTitle:String {intent.action == .start ? "开始助眠":"设置停声定时"}
+}
+
 /// A relative start is an explicit action tied to the schedule revision
 /// shown on the original button/menu or editor; it cannot replace a timer.
 struct SleepRelativeStartDraft: Equatable {

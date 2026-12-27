@@ -115,7 +115,7 @@ extension AmbientSourcePresentation {
     private(set) var sleepTimer = SleepTimerState()
     // Ephemeral editor conflict token, not another clock or persisted state.
     // Every real new schedule or explicit/natural clear invalidates old drafts.
-    @ObservationIgnored private(set) var sleepScheduleRevision:UInt64=0
+    private(set) var sleepScheduleRevision:UInt64=0
     private(set) var sleepCompletedAt:Date?
     private(set) var dismissedSleepCurtainAt:Date?
     private var sleepNightWindow = SleepNightWindowState()
@@ -175,9 +175,13 @@ extension AmbientSourcePresentation {
     private(set) var isPlaying = false
     var isAwaitingResume: Bool { interruption.isAwaitingResume }
     var hasPlaybackRequest: Bool { isPlaying || isAwaitingResume }
-    var playbackLabel: String {
-        isAwaitingResume ? "取消环境音自动恢复" : (isPlaying ? "关闭环境音" : "播放环境音")
+    /// Observe the revision alongside real playback/sleep state when rendering
+    /// an action. Schedule changes are infrequent, not a new clock or polling.
+    var playbackControlIntent: AmbientPlaybackControlIntent {
+        AmbientPlaybackControlIntent(revision: sleepScheduleRevision, timer: sleepTimer,
+                                     playing: isPlaying, awaitingResume: isAwaitingResume)
     }
+    var playbackLabel: String { playbackControlIntent.action.label }
     var errorMessage: String?
     static let supportedSleepFades = SleepRoutine.supportedFades
     var sleepFadeSeconds: Int = 30 {
@@ -263,16 +267,26 @@ extension AmbientSourcePresentation {
     func previewWindDown(scene:AmbientScene)->Date? {
         windDownGainTrace=nil
         stop()
+        let oldPlay=playbackControlIntent
+        guard oldPlay.action == .start else {return nil}
         let primary=resolvedSource(visual:scene)
         layerScene=primary == .creek ? .rain:.creek
         startSleepTimer(minutes:1,scene:scene)
         guard let deadline=sleepTimer.deadline,let player,let layerPlayer,
               volume>0,blendFraction>0,blendFraction<1,
               previewWindDownActive(deadline:deadline) else {return nil}
+        let originalTimer=sleepTimer
+        // Invoke the same production action handler with the value that was
+        // actually offered while idle. No fabricated audio-session event.
+        guard !performPlaybackControl(oldPlay,scene:scene),
+              sleepTimer==originalTimer,self.player === player,self.layerPlayer === layerPlayer,
+              previewWindDownActive(deadline:deadline) else {return nil}
         windDownGainTrace=WindDownGainTrace(timer:sleepTimer,primary:ObjectIdentifier(player),
             secondary:ObjectIdentifier(layerPlayer),master:volume,blend:blendFraction,
             fadeSeconds:SleepRoutine.normalizedFade(sleepFadeSeconds))
-        Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke").notice("precise sleep deadline started")
+        let log=Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke")
+        log.notice("old Play rejected without stopping either original player or changing active deadline")
+        log.notice("precise sleep deadline started")
         return deadline
     }
     private func observeWindDownGainRamp(_ ramp:SleepGainRampPlan,at now:Date,primaryTarget:Float,secondaryTarget:Float) {
@@ -388,6 +402,8 @@ extension AmbientSourcePresentation {
               let initialAudio=previewSleepControlAudio() else {
             log.error("safety-stop fixture did not start real timed dual audio");return false
         }
+        let oldTimedStop=playbackControlIntent
+        guard oldTimedStop.includesSchedule,oldTimedStop.action == .stop else {return false}
         let scheduled=AmbientSafetyStopNotice(cause:.outputUnavailable,cancelledSleepSchedule:true)
         probe.begin()
         stopForSafety(.outputUnavailable)
@@ -414,6 +430,13 @@ extension AmbientSourcePresentation {
             log.error("explicit playback failed to clear explanation or preserved settings");return false
         }
         log.notice("explicit playback cleared old safety explanation with same chosen sound and no new timer")
+        // The old pair was actually released; explicit new playback is now
+        // real. The obsolete scheduled Stop must not affect the new pair.
+        guard !performPlaybackControl(oldTimedStop),!sleepTimer.isActive,
+              safetyStopNotice==nil,previewSleepControlAudio()==restarted else {
+            log.error("old scheduled Stop affected a newer actual audio request");return false
+        }
+        log.notice("actual old timed Stop rejected after a new explicit dual audio request")
 
         let untimed=AmbientSafetyStopNotice(cause:.systemResumeNotPermitted,cancelledSleepSchedule:false)
         probe.begin()
@@ -488,16 +511,45 @@ extension AmbientSourcePresentation {
         return playing && stopped && displayMatches && displayCleared && currentSourcesMatch && futureSourcesMatch
     }
     #endif
-    func toggle(scene: AmbientScene) {
-        tickSleep()
-        if hasPlaybackRequest { stop() }
-        else {
-            // A new explicit playback action replaces any old explanation.
+    @discardableResult func performPlaybackControl(_ intent: AmbientPlaybackControlIntent,
+                                                    scene: AmbientScene? = nil, at now: Date = .now) -> Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { return false }
+        // Reconcile a natural cutoff before examining the original displayed
+        // command. An expired stop is never reinterpreted as a fresh start.
+        tickSleep(now: now)
+        guard intent.permits(currentRevision: sleepScheduleRevision, timer: sleepTimer,
+                             playing: isPlaying, awaitingResume: isAwaitingResume, at: now) else { return false }
+        switch intent.action {
+        case .stop, .cancelResume:
+            guard let stopIntent = pureStopIntent else { return false }
+            return performPureStop(stopIntent, at: now)
+        case .start:
+            guard let scene else {return false}
+            // The intent was explicitly Play and still observes an idle state.
+            // Advancing the existing conflict revision also invalidates old
+            // idle actions if playback preparation subsequently fails.
+            sleepScheduleRevision &+= 1
             safetyStopNotice=nil
             if sleepCompletedAt != nil { sleepNightWindow.reset() }
             sleepCompletedAt=nil
             play(resolvedSource(visual:scene))
+            return hasPlaybackRequest
         }
+    }
+
+    /// A caller explicitly choosing sound with a new focus departure may
+    /// start only if idle. Never use a state-dependent toggle for that intent.
+    @discardableResult func startPlaybackIfIdle(scene: AmbientScene) -> Bool {
+        let now = Date.now
+        tickSleep(now: now)
+        let intent = playbackControlIntent
+        guard intent.action == .start else { return false }
+        return performPlaybackControl(intent, scene: scene, at: now)
+    }
+
+    func toggle(scene: AmbientScene) {
+        // Existing direct/preview callers capture the command before tick.
+        _ = performPlaybackControl(playbackControlIntent, scene: scene)
     }
     func changeScene(_ scene: AmbientScene) {
         // A scene change is never a new playback request. If the sleep deadline

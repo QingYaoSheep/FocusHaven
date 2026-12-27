@@ -323,6 +323,21 @@ import OSLog
             }
         }
     }
+    /// The original rendered confirmation belongs only to its actual paused
+    /// session and exact draft/ticket. Natural reconciliation wins first.
+    @discardableResult func depart(_ intent:FocusDepartureIntent,currentDraft:FocusDepartureDraft?,
+                                    confirmed:Bool,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        guard intent.permits(current:session,tickets:focusTickets,currentDraft:currentDraft,
+                             confirmed:confirmed,at:now) else {return false}
+        switch intent.draft.destination {
+        case .program(let program):return startProgram(program,intention:intent.draft.intention,at:now)
+        case .ticket(let ticket):return startTicket(ticket.id,intention:intent.draft.intention,at:now)
+        case .route(let route):return startRoute(route,at:now)
+        }
+    }
+
     /// Start a deliberate focus ritual from the same timer state machine, not
     /// a new timer. The UI confirms replacement of any paused work beforehand.
     @discardableResult func startProgram(_ program:FocusProgram,intention:String,at now:Date = .now)->Bool {
