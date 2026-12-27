@@ -432,6 +432,258 @@ enum RainVideoStorage {
     }
 }
 
+/// A weak actual native owner for the user's one explicit inspection.
+@MainActor private final class LocalMovieInspectionOwner {
+    private weak var view:UIView?
+    private weak var window:UIWindow?
+    private var id:UUID?
+    func observe(id:UUID,view:UIView?) {
+        if let view,let window=view.window {self.id=id;self.view=view;self.window=window}
+        else if self.id==id {self.id=nil;self.view=nil}
+    }
+    var windowID:ObjectIdentifier? {window.map{ObjectIdentifier($0)}}
+    var active:Bool {
+        guard let window,window.isKeyWindow,!window.isHidden else {return false}
+        return UIApplication.shared.applicationState == .active && window.windowScene?.activationState == .foregroundActive
+    }
+    var entryActive:Bool {active && view?.window===window && view != nil}
+}
+
+/// This button takes no action until the user opens the read-only ticket.
+@MainActor struct LocalMovieInspectionEntry:View {
+    let workspace:FocusWorkspaceMode
+    let eligible:Bool
+    let accent:Color
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("rain.localMoviePresentation") private var observedFraming=""
+    @AppStorage("rain.videoFilename") private var observedFilename=""
+    @AppStorage(LocalMoviePairSelection.defaultsKey) private var observedPair=""
+    @AppStorage("workspace.mode") private var observedWorkspace=""
+    @State private var owner=LocalMovieInspectionOwner()
+    @State private var request:LocalMovieInspectionRequest?
+    @State private var requestWindow:ObjectIdentifier?
+
+    private func currentAllowed(_ value:LocalMovieInspectionRequest)->Bool {
+        value.permits(current:.capture(),activeID:request?.id,owner:workspace,
+                      visible:eligible && owner.active && owner.windowID != nil &&
+                          owner.windowID==requestWindow && phase != .background)
+    }
+    @discardableResult private func open()->Bool {
+        guard request==nil,eligible,owner.entryActive,phase != .background,
+              let window=owner.windowID,
+              let choice=LocalMovieInspectionRequest(selection:.capture(),owner:workspace) else {return false}
+        requestWindow=window;request=choice
+        return true
+    }
+    private func close(_ id:UUID) {
+        if request?.id==id {request=nil;requestWindow=nil}
+    }
+    var body:some View {
+        Button {_=open()} label: {
+            Label("原画检票",systemImage:"viewfinder")
+                .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+        }.buttonStyle(.glass).tint(accent)
+            .accessibilityHint("仅查看已选本地影片的实际像素和示意画幅，不切换或加载第二播放器")
+            .background {
+                NativeControlMountProbe {id,view in
+                    owner.observe(id:id,view:view)
+                    #if DEBUG && targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                        LocalMovieInspectionSmoke.shared.entry(id:id,view:view,action:open)
+                    }
+                    #endif
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .sheet(item:$request) {value in
+                LocalMovieInspectionSheet(request:value,allowed:{currentAllowed(value)},
+                    close:{close(value.id)}).id(value.id)
+                    .presentationDetents([.large])
+            }
+            .onDisappear {request=nil;requestWindow=nil}
+            .onChange(of:phase) {_,value in if value != .active {request=nil;requestWindow=nil}}
+            .onChange(of:eligible) {_,value in if !value {request=nil;requestWindow=nil}}
+            .onChange(of:observedFraming) {_,_ in if let value=request,!currentAllowed(value) {close(value.id)}}
+            .onChange(of:observedFilename) {_,_ in if let value=request,!currentAllowed(value) {close(value.id)}}
+            .onChange(of:observedPair) {_,_ in if let value=request,!currentAllowed(value) {close(value.id)}}
+            .onChange(of:observedWorkspace) {_,_ in if let value=request,!currentAllowed(value) {close(value.id)}}
+            .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {note in
+                if let window=note.object as? UIWindow,ObjectIdentifier(window)==requestWindow {
+                    request=nil;requestWindow=nil
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for:UserDefaults.didChangeNotification)) {_ in
+                if let value=request,!currentAllowed(value) {close(value.id)}
+            }
+    }
+}
+
+/// No filename, path, artwork, video track samples or user metadata is rendered.
+@MainActor private struct LocalMovieInspectionSheet:View {
+    let request:LocalMovieInspectionRequest
+    let allowed:@MainActor ()->Bool
+    let close:@MainActor ()->Void
+    @State private var format:LocalMovieOrientedFormat?
+    @State private var unavailable=false
+    @State private var landscape=false
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    private var projected:LocalMovieInspectionGeometry? {
+        guard let format else {return nil}
+        return LocalMovieInspectionGeometry(format:format,width:landscape ? 16:9,height:landscape ? 9:16)
+    }
+    private func loadFormat() async {
+        guard allowed(),let files=try? RainVideoStorage.fileStore(),
+              let bytes=files.existingSize(for:request.selection.filename),bytes>0,bytes<=LocalMovieFileTransaction.maximumBytes,
+              let url=files.existingURL(for:request.selection.filename) else {unavailable=true;return}
+        do {
+            let value=try await RainVideoStorage.orientedFormat(for:url)
+            try Task.checkCancellation()
+            guard allowed(),files.existingSize(for:request.selection.filename)==bytes,
+                  files.existingURL(for:request.selection.filename)==url else {return}
+            format=value
+        } catch {
+            if !Task.isCancelled,allowed() {unavailable=true}
+        }
+    }
+
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    Text("已选本地影片 · 旋转调整后原画").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    if let format,let projected {
+                        Text("\(Int(format.width.rounded())) × \(Int(format.height.rounded())) px")
+                            .font(.system(.title,design:.rounded).weight(.medium)).monospacedDigit()
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                                    NativeControlMountProbe(minimum:1) {id,view in
+                                        LocalMovieInspectionSmoke.shared.detail(id:id,view:view,format:format,
+                                            geometry:projected,landscape:landscape,allowed:allowed,close:close)
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                        Text(format.orientation == .landscape ? "横画幅":"竖画幅").font(.subheadline)
+                        Picker("示意窗口",selection:$landscape) {
+                            Text("竖屏 9:16").tag(false);Text("横屏 16:9").tag(true)
+                        }.pickerStyle(.segmented)
+                        let layout=dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:12)):AnyLayout(HStackLayout(alignment:.top,spacing:14))
+                        layout {
+                            diagram("完整显示",frame:projected.fit,fill:false)
+                            diagram("居中填满",frame:projected.fill,fill:true)
+                        }.frame(maxWidth:.infinity)
+                        Text("居中填满约保留 \(Int((projected.retainedArea*100).rounded()))% 原画面积；完整显示保留全部，可能留边。")
+                            .font(.subheadline)
+                        Text("按明确示意比例计算，不是当前真实窗洞或画质评分。影片与声音未改变。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if unavailable {
+                        Text("未能核对原画尺寸和方向。原选择保持不变。").font(.subheadline)
+                    } else {
+                        ProgressView("读取原画尺寸…")
+                    }
+                }.padding(20)
+            }.navigationTitle("原画检票").navigationBarTitleDisplayMode(.inline)
+                .toolbar {ToolbarItem(placement:.confirmationAction){Button("关闭"){close()}}}
+        }.task {await loadFormat()}
+    }
+
+    private func diagram(_ title:String,frame:LocalMovieFrame,fill:Bool)->some View {
+        let w:Double=landscape ? 16:9, h:Double=landscape ? 9:16
+        return VStack(spacing:8) {
+            Canvas {context,size in
+                let sx=Double(size.width)/w,sy=Double(size.height)/h
+                let viewport=CGRect(origin:.zero,size:size)
+                var clipped=context
+                clipped.clip(to:Path(viewport))
+                clipped.fill(Path(viewport),with:.color(Color(red:0.08,green:0.12,blue:0.15)))
+                let rect=CGRect(x:CGFloat(frame.x*sx),y:CGFloat(frame.y*sy),
+                                width:CGFloat(frame.width*sx),height:CGFloat(frame.height*sy))
+                let pigment=fill ? Color(red:0.79,green:0.52,blue:0.21):Color(red:0.18,green:0.72,blue:0.66)
+                clipped.fill(Path(rect),with:.color(pigment))
+            }.frame(width:landscape ? 132:96,height:landscape ? 74.25:170.6667)
+                .accessibilityHidden(true)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            LocalMovieInspectionSmoke.shared.diagram(id:id,view:view,fill:fill,frame:frame,landscape:landscape)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+            Text(title).font(.caption.weight(.medium))
+        }.frame(maxWidth:.infinity)
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+/// Actual mounted inspection entry, native sheet result and both diagrams.
+@MainActor final class LocalMovieInspectionSmoke {
+    static let shared=LocalMovieInspectionSmoke()
+    private struct Entry {
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    struct Detail {
+        weak var view:UIView?
+        let format:LocalMovieOrientedFormat
+        let geometry:LocalMovieInspectionGeometry
+        let landscape:Bool
+        let allowed:@MainActor ()->Bool
+        let close:@MainActor ()->Void
+    }
+    private struct Diagram {
+        weak var view:UIView?
+        let fill:Bool
+        let frame:LocalMovieFrame
+        let landscape:Bool
+    }
+    private var entries:[UUID:Entry]=[:]
+    private var details:[UUID:Detail]=[:]
+    private var diagrams:[UUID:Diagram]=[:]
+    func entry(id:UUID,view:UIView?,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Entry(view:view,action:action)} else {entries[id]=nil}
+    }
+    func detail(id:UUID,view:UIView?,format:LocalMovieOrientedFormat,geometry:LocalMovieInspectionGeometry,
+                landscape:Bool,allowed:@escaping @MainActor ()->Bool,close:@escaping @MainActor ()->Void) {
+        if let view {details[id]=Detail(view:view,format:format,geometry:geometry,landscape:landscape,allowed:allowed,close:close)}
+        else {details[id]=nil}
+    }
+    func diagram(id:UUID,view:UIView?,fill:Bool,frame:LocalMovieFrame,landscape:Bool) {
+        if let view {diagrams[id]=Diagram(view:view,fill:fill,frame:frame,landscape:landscape)}
+        else {diagrams[id]=nil}
+    }
+    private func live(_ view:UIView?,minimum:CGFloat)->Bool {
+        guard let view,let window=view.window,window.isKeyWindow,window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>=minimum,view.bounds.height>=minimum else {return false}
+        return window.bounds.insetBy(dx:-1,dy:-1).contains(view.convert(view.bounds,to:window))
+    }
+    var entryReady:Bool {entries.values.filter{live($0.view,minimum:44)}.count==1}
+    func open()->Bool {
+        let values=entries.values.filter{live($0.view,minimum:44)}
+        guard values.count==1,let one=values.first else {return false}
+        return one.action()
+    }
+    var actualDetail:Detail? {
+        let values=details.values.filter{live($0.view,minimum:1)}
+        guard values.count==1,let one=values.first,one.allowed(),!one.landscape,
+              diagrams.count==2 else {return nil}
+        let fit=diagrams.values.filter{!$0.fill},fill=diagrams.values.filter{$0.fill}
+        guard fit.count==1,fill.count==1,let a=fit.first,let b=fill.first,
+              live(a.view,minimum:20),live(b.view,minimum:20),!a.landscape,!b.landscape,
+              a.frame==one.geometry.fit,b.frame==one.geometry.fill,
+              let av=a.view,let bv=b.view,abs(av.bounds.width/av.bounds.height-9.0/16.0)<0.035,
+              abs(bv.bounds.width/bv.bounds.height-9.0/16.0)<0.035,
+              av.window===bv.window,
+              av.convert(av.bounds,to:av.window).maxX<=bv.convert(bv.bounds,to:bv.window).minX
+        else {return nil}
+        return one
+    }
+    var absent:Bool {details.isEmpty && diagrams.isEmpty}
+}
+#endif
+
 #if DEBUG
 @MainActor final class LocalMovieStillSmoke {
     static let shared=LocalMovieStillSmoke()
@@ -514,6 +766,16 @@ enum RainVideoStorage {
         guard dynamicReady,let layer=videoLayer,let player=videoPlayer else {return false}
         originalLayer=layer;originalPlayer=player
         return true
+    }
+    func inspectionMatches(_ format:LocalMovieOrientedFormat)->Bool {
+        guard dynamicReady,let layer=videoLayer,let player=videoPlayer,
+              originalLayer===layer,originalPlayer===player,
+              let size=player.currentItem?.presentationSize,
+              abs(Double(size.width)-format.width)<=2.5,abs(Double(size.height)-format.height)<=2.5,
+              let actual=LocalMovieInspectionGeometry(format:format,width:Double(layer.bounds.width),
+                                                      height:Double(layer.bounds.height)) else {return false}
+        return abs(CGFloat(actual.fit.width)-layer.videoRect.width)<=2.5 &&
+            abs(CGFloat(actual.fit.height)-layer.videoRect.height)<=2.5
     }
     private var originalReleased:Bool {
         (originalLayer==nil || originalLayer?.player==nil) &&

@@ -94,6 +94,7 @@ struct WorkspacePreviewFlags {
     let openPlanner:()->Void
     let openAmbience:()->Void
     let openNight:()->Void
+    let closeAmbience:()->Void
     let selectPlanner:()->Void
     let plannerIsOpen:()->Bool
 
@@ -497,8 +498,129 @@ struct WorkspacePreviewFlags {
             log.error("saved nature silent choice started audio or changed the original window or receipt");return false
         }
         log.notice("explicit saved nature mix kept silent future recording only; edited and deleted favorite rejected")
+        // Actual existing saved optional dim fields, not the preset base
+        // grade. Reject stale edits, owner, held and active states separately.
+        var nightFavorite=rainFavorite
+        nightFavorite.sleepMinutes=45;nightFavorite.fadeSeconds=15
+        nightFavorite.sleepAutoDim=false;nightFavorite.sleepFinalDim=0.63;nightFavorite.sleepDimLead=20
+        guard fixtureStore.save(nightFavorite),
+              let obsolete=ScenePresetCoordinator.nightPreparationRequest(nightFavorite,owner:.sleep,visual:.rain,sound:sound) else {return false}
+        var editedNight=nightFavorite;editedNight.sleepMinutes=46
+        guard fixtureStore.save(editedNight),
+              !ScenePresetCoordinator.applyNightPreparation(obsolete,presets:fixtureStore,saved:true,sound:sound) else {return false}
+        fixtureStore.remove(id:nightFavorite.id)
+        guard !ScenePresetCoordinator.applyNightPreparation(obsolete,presets:fixtureStore,saved:true,sound:sound),
+              fixtureStore.save(nightFavorite) else {return false}
+        workspaceKey=FocusWorkspaceMode.focus.rawValue
+        guard !ScenePresetCoordinator.applyNightPreparation(obsolete,presets:fixtureStore,saved:true,sound:sound) else {return false}
+        workspaceKey=FocusWorkspaceMode.sleep.rawValue
+        let oldPreparationRevision=sound.sleepScheduleRevision
+        let oldRelative=SleepRelativeStartDraft(revision:oldPreparationRevision,minutes:25)
+        let beforeNight=sound.arrivalRestAudioSnapshot(visual:.rain)
+        let protectedNightKeys=natureKeys.filter{!["sleep.durationMinutes","sleep.autoDim","sleep.dimFinal","sleep.dimLead"].contains($0)}
+        let beforeNightValues:[NSObject?]=protectedNightKeys.map{defaults.object(forKey:$0) as? NSObject}
+        guard beforeNight != nil,
+              let freshNight=ScenePresetCoordinator.nightPreparationRequest(nightFavorite,owner:.sleep,visual:.rain,sound:sound),
+              ScenePresetCoordinator.applyNightPreparation(freshNight,presets:fixtureStore,saved:true,sound:sound),
+              sound.previewSleepControlStopped(),sound.sleepScheduleRevision==oldPreparationRevision &+ 1,
+              defaults.integer(forKey:"sleep.durationMinutes")==45,sound.sleepFadeSeconds==15,
+              !defaults.bool(forKey:"sleep.autoDim"),defaults.double(forKey:"sleep.dimFinal")==0.63,
+              defaults.integer(forKey:"sleep.dimLead")==20,
+              protectedNightKeys.map({defaults.object(forKey:$0) as? NSObject})==beforeNightValues,
+              sound.overrideScene == .ocean,sound.layerScene == .creek,sound.volume==master,sound.blendFraction==rainFavorite.blend,
+              sound.sleepNightWindowMinutes==lead,store.session==focusBefore,
+              !sound.startSleepTimer(relative:oldRelative,scene:.rain),sound.previewSleepControlStopped(),
+              !ScenePresetCoordinator.applyNightPreparation(freshNight,presets:fixtureStore,saved:true,sound:sound) else {
+            log.error("saved night preparation did not preserve silence window original sound or revoke stale draft");return false
+        }
+        let acceptedRevision=sound.sleepScheduleRevision
+        let startLower=Date.now
+        guard let idleNight=ScenePresetCoordinator.nightPreparationRequest(nightFavorite,owner:.sleep,visual:.rain,sound:sound),
+              sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:acceptedRevision,minutes:45),scene:.rain) else {return false}
+        let startUpper=Date.now,acceptedCutoff=sound.sleepTimer
+        var nightPlayers=sound.previewSleepControlAudio()
+        for _ in 0..<25 {
+            if nightPlayers != nil {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            nightPlayers=sound.previewSleepControlAudio()
+        }
+        guard let nightPlayers,let cutoff=acceptedCutoff.deadline,acceptedCutoff.isActive,
+              cutoff>=startLower.addingTimeInterval(2700),cutoff<=startUpper.addingTimeInterval(2700),
+              !ScenePresetCoordinator.applyNightPreparation(idleNight,presets:fixtureStore,saved:true,sound:sound),
+              ScenePresetCoordinator.nightPreparationRequest(nightFavorite,owner:.sleep,visual:.rain,sound:sound)==nil,
+              sound.sleepTimer==acceptedCutoff,sound.previewSleepControlAudio()==nightPlayers,
+              sound.cancelSleepTimerKeepingSound(expectedDeadline:cutoff,expectedRevision:sound.sleepScheduleRevision),
+              !sound.sleepTimer.isActive,sound.previewSleepControlAudio()==nightPlayers,
+              ScenePresetCoordinator.nightPreparationRequest(nightFavorite,owner:.sleep,visual:.rain,sound:sound)==nil,
+              !ScenePresetCoordinator.applyNightPreparation(idleNight,presets:fixtureStore,saved:true,sound:sound),
+              sound.previewSleepControlAudio()==nightPlayers,
+              sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:45),scene:.rain),
+              sound.previewSleepControlAudio()==nightPlayers else {
+            log.error("saved night preparation accepted active or untimed playback or disturbed the original dual players");return false
+        }
+        let heldCutoff=sound.sleepTimer
+        guard heldCutoff.isActive,sound.previewHoldVisualOnlyRecovery(),sound.previewVisualOnlyAwaitingWithoutPlayers,
+              ScenePresetCoordinator.nightPreparationRequest(nightFavorite,owner:.sleep,visual:.rain,sound:sound)==nil,
+              !ScenePresetCoordinator.applyNightPreparation(idleNight,presets:fixtureStore,saved:true,sound:sound),
+              sound.sleepTimer==heldCutoff,sound.previewVisualOnlyAwaitingWithoutPlayers,store.session==focusBefore else {
+            log.error("saved night preparation accepted live or held request or disturbed the real cutoff");return false
+        }
+        sound.stop()
+        log.notice("actual saved night preparation changed only next settings and revoked stale draft; active and held cutoff rejected with real audio preserved")
         return true
     }
+
+    #if targetEnvironment(simulator)
+    /// Exercise the same mounted selective native menu before the original
+    /// soundscape library screenshot. Curated legacy nil dim options stay
+    /// unchanged. The fixture restores the original presentation afterward.
+    private func verifyMountedNightPreparation(_ preset:ScenePreset,focusBefore:FocusSession) async ->Bool {
+        let defaults=UserDefaults.standard
+        let log=Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+        let keys=["sleep.durationMinutes","sleep.autoDim","sleep.dimFinal","sleep.dimLead"]
+        let original=keys.map{defaults.object(forKey:$0)}
+        let originalFade=sound.sleepFadeSeconds,source=sound.overrideScene,layer=sound.layerScene
+        let master=sound.volume,blend=sound.blendFraction,nightLead=sound.sleepNightWindowMinutes
+        let manual=defaults.object(forKey:"appearance.sleepDim") as? Double
+        let originalTimer=sound.sleepTimer
+        let revision=sound.sleepScheduleRevision
+        defer {
+            sound.sleepFadeSeconds=originalFade
+            for (key,value) in zip(keys,original) {
+                if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)}
+            }
+        }
+        defaults.set(17,forKey:"sleep.durationMinutes")
+        sound.sleepFadeSeconds=15
+        presetLibrary=true
+        let marker=NightPreparationMenuSmoke.shared
+        for _ in 0..<100 {
+            if marker.mounted(preset.id) {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+        }
+        guard marker.mounted(preset.id),marker.choose(preset.id) else {
+            log.error("actual mounted night preparation native menu action unavailable or rejected");return false
+        }
+        for _ in 0..<50 {
+            if !presetLibrary && !marker.stillAttached(preset.id) {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+        }
+        let previousDim=original.dropFirst().map{$0 as? NSObject}
+        let currentDim=keys.dropFirst().map{defaults.object(forKey:$0) as? NSObject}
+        let currentManual=defaults.object(forKey:"appearance.sleepDim") as? Double
+        guard !presetLibrary,!marker.stillAttached(preset.id),sound.previewSleepControlStopped(),sound.sleepTimer==originalTimer,
+              sound.sleepScheduleRevision==revision &+ 1,
+              defaults.integer(forKey:"sleep.durationMinutes")==preset.sleepMinutes,
+              sound.sleepFadeSeconds==preset.fadeSeconds,currentDim==previousDim,
+              sound.overrideScene==source,sound.layerScene==layer,sound.volume==master,sound.blendFraction==blend,
+              sound.sleepNightWindowMinutes==nightLead,currentManual==manual,
+              scene.rawValue==preset.sceneKey,store.session==focusBefore else {
+            log.error("mounted night preparation did not dismiss or preserve exact original silent state");return false
+        }
+        log.notice("actual mounted selective night preparation applied duration and fade while preserving legacy dim and idle state")
+        return true
+    }
+    #endif
 
     /// The original natural-arrival screen and recording must be captured
     /// before the same isolated simulator process can exercise task edits.
@@ -1663,6 +1785,52 @@ struct WorkspacePreviewFlags {
                           !UserDefaults.standard.bool(forKey:"focus.stillScene") else {
                         bridge.fail("actual original native local cabin player missing after original capture",category:"LocalMovieSmoke");return
                     }
+                    let inspection=LocalMovieInspectionSmoke.shared
+                    let inspectedSelection=LocalMovieSelectionSnapshot.capture()
+                    let originalTask=store.selectedTask,originalTasks=store.tasks
+                    let originalGoal=store.focusIntention,originalArrival=store.arrivalSnapshot
+                    let revision=sound.sleepScheduleRevision
+                    @MainActor func inspectionUnchanged()->Bool {
+                        unchanged() && LocalMovieSelectionSnapshot.capture()==inspectedSelection &&
+                            store.selectedTask==originalTask && store.tasks==originalTasks &&
+                            store.focusIntention==originalGoal && store.arrivalSnapshot==originalArrival &&
+                            sound.sleepScheduleRevision==revision && sound.hasPlaybackRequest==requestedBefore &&
+                            sound.isPlaying==playingBefore && FileManager.default.fileExists(atPath:source.path)
+                    }
+                    openAmbience()
+                    guard await bridge.wait(seconds:30,condition:{inspection.entryReady}),
+                          inspection.open(),await bridge.wait(seconds:35,condition:{inspection.actualDetail != nil}),
+                          let detail=inspection.actualDetail,detail.format.orientation == .landscape,
+                          stillProbe.inspectionMatches(detail.format),inspectionUnchanged(),
+                          detail.geometry==LocalMovieInspectionGeometry(format:detail.format,width:9,height:16),
+                          bridge.publish("local-inspection-ready"),
+                          await bridge.wait(seconds:100,condition:{bridge.received("local-inspection-captured")}),
+                          inspection.actualDetail?.format==detail.format,stillProbe.inspectionMatches(detail.format),
+                          inspectionUnchanged(),bridge.publish("local-inspection-accepted") else {
+                        bridge.fail("actual original movie inspection, source geometry, native diagrams or original playback missing",category:"LocalMovieSmoke");return
+                    }
+                    detail.close()
+                    guard await bridge.wait(seconds:25,condition:{inspection.absent && inspection.entryReady}),
+                          !detail.allowed(),inspectionUnchanged(),stillProbe.inspectionMatches(detail.format),
+                          inspection.open(),await bridge.wait(seconds:35,condition:{inspection.actualDetail != nil}),
+                          let staleDetail=inspection.actualDetail,staleDetail.format==detail.format,
+                          !detail.allowed() else {
+                        bridge.fail("actual inspection Close or new exact native ticket failed",category:"LocalMovieSmoke");return
+                    }
+                    // An intervening real framing choice revokes even a
+                    // loaded inspection. Changing back cannot revive it.
+                    localMoviePresentationKey=LocalMoviePresentation.cabinFill.rawValue
+                    guard await bridge.wait(seconds:25,condition:{inspection.absent && !staleDetail.allowed()}) else {
+                        bridge.fail("actual changed framing did not revoke stale inspection",category:"LocalMovieSmoke");return
+                    }
+                    localMoviePresentationKey=inspectedSelection.framing
+                    closeAmbience()
+                    guard await bridge.wait(seconds:35,condition:{
+                        inspection.absent && !inspection.entryReady && stillProbe.inspectionMatches(detail.format)
+                    }),!staleDetail.allowed(),!detail.allowed(),inspectionUnchanged(),
+                          bridge.publish("local-inspection-revoked"),bridge.publish("local-inspection-complete") else {
+                        bridge.fail("actual restored local movie or stale inspection rejection lost independent state",category:"LocalMovieSmoke");return
+                    }
                     let selection=WindowSceneSelection.binding(quiet:$focusQuiet,still:$focusStill)
                     selection.wrappedValue = .still
                     guard await bridge.wait(seconds:35,condition:{stillProbe.stillReady(.cabinComplete)}),
@@ -2698,10 +2866,28 @@ struct WorkspacePreviewFlags {
                             .error("actual saved window fixture or original silent preset restoration failed")
                         return
                     }
+                    #if targetEnvironment(simulator)
+                    guard await verifyMountedNightPreparation(preset,focusBefore:before) else {return}
+                    #endif
                     Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke").notice("preset applied without playback")
                     _=presets.save(preset)
-                }
-                presetLibrary=true
+                    presetLibrary=true
+                    #if targetEnvironment(simulator)
+                    let menu=NightPreparationMenuSmoke.shared
+                    for _ in 0..<100 {
+                        if menu.mounted(preset.id) {break}
+                        do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+                    }
+                    guard menu.mounted(preset.id),presetLibrary,sound.previewSleepControlStopped(),
+                          store.session==before else {
+                        Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+                            .error("original silent soundscape library did not remount after actual night menu action")
+                        return
+                    }
+                    Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+                        .notice("actual original soundscape library remounted with silent preparation after night menu verification")
+                    #endif
+                } else {presetLibrary=true}
             }
         }
         if ProcessInfo.processInfo.arguments.contains("--preview-sleep-running"), !flags.didPrepareSleepWorkspacePreview {

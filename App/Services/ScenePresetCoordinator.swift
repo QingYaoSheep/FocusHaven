@@ -117,6 +117,29 @@ import Foundation
         return sound.applySavedNatureSound(request.audio,preset:request.preset,at:now)
     }
 
+    struct NightPreparationRequest:Equatable {
+        let preset:ScenePreset
+        fileprivate let visual:AmbientScene
+        fileprivate let preferences:[String?]
+        fileprivate let audio:AmbientSound.ArrivalRestAudioSnapshot
+        fileprivate let plan:SavedNightPreparation
+    }
+
+    static func nightPreparationRequest(_ value:ScenePreset,owner:FocusWorkspaceMode,visual:AmbientScene,
+                                        sound:AmbientSound)->NightPreparationRequest? {
+        guard owner == .sleep,let preset=value.normalized(),let plan=SavedNightPreparation(preset),
+              let audio=sound.savedNightPreparationSnapshot(visual:visual) else {return nil}
+        return NightPreparationRequest(preset:preset,visual:visual,preferences:naturePreferences(),
+                                       audio:audio,plan:plan)
+    }
+
+    @discardableResult static func applyNightPreparation(_ request:NightPreparationRequest,presets:ScenePresetStore,
+                                                         saved:Bool,sound:AmbientSound)->Bool {
+        guard let value=(saved ? presets.saved:ScenePresetCatalog.curated).first(where:{$0.id==request.preset.id}),
+              nightPreparationRequest(value,owner:.sleep,visual:request.visual,sound:sound)==request else {return false}
+        return sound.applySavedNightPreparation(request.plan,expected:request.audio,visual:request.visual)
+    }
+
     private static func applyBundledVisual(_ preset:ScenePreset,scene:AmbientScene,
                                            defaults:UserDefaults,replaceExternal:Bool) {
         // Only a complete original combination replaces an external choice.

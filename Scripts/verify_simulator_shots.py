@@ -28,7 +28,7 @@ def required_batch_shots(family=None):
             "rain-landscape", "rain-portrait", "rain-portrait-second",
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
             "train-landscape-night", "train-portrait-night", "train-landscape-seat-left", "train-portrait-seat-left",
-            "local-movie-fit", "local-movie-train", "local-movie-still", "local-movie-still-second",
+            "local-movie-fit", "local-movie-train", "local-movie-still", "local-movie-still-second", "local-movie-inspection",
             "local-movie-pair-portrait", "local-movie-pair-landscape",
         )
     }
@@ -43,6 +43,40 @@ def required_batch_shots(family=None):
     return required
 
 
+def verify_local_movie_inspection_diagrams(im):
+    # The native receipt independently compares real source dimensions,
+    # viewport geometry and both actual diagram bounds. Pixels here prove
+    # the matching left wide source and right tall clipped swatch actually
+    # appeared, not merely the sheet title.
+    w,h=im.size
+    regions=((.08,.50),(.50,.92))
+    boxes=[]
+    for index,(left,right) in enumerate(regions):
+        region=im.crop((int(w*left),int(h*.17),int(w*right),int(h*.85)))
+        r,g,b=region.split()
+        if index==0:
+            masks=(r.point(lambda v:255 if 22<=v<=100 else 0),
+                   g.point(lambda v:255 if 145<=v<=230 else 0),
+                   b.point(lambda v:255 if 125<=v<=220 else 0))
+        else:
+            masks=(r.point(lambda v:255 if 165<=v<=245 else 0),
+                   g.point(lambda v:255 if 95<=v<=170 else 0),
+                   b.point(lambda v:255 if 25<=v<=95 else 0))
+        mask=ImageChops.multiply(ImageChops.multiply(*masks[:2]),masks[2])
+        box=mask.getbbox()
+        if box is None:
+            raise ValueError("local-movie-inspection: missing real fit or fill diagram")
+        x,y,x2,y2=box
+        width,height=x2-x,y2-y
+        if width<w*.10 or height<h*.025 or mask.histogram()[255]/(width*height)<.80:
+            raise ValueError("local-movie-inspection: missing solid diagram geometry")
+        boxes.append((width,height))
+    fw,fh=boxes[0]
+    cw,ch=boxes[1]
+    if not (1.60<=fw/fh<=2.20 and .50<=cw/ch<=.63 and .85<=fw/cw<=1.15 and fh<ch*.50):
+        raise ValueError("local-movie-inspection: fit/fill picture geometry does not preserve the actual landscape source")
+
+
 def verify_capture(path: Path):
     with Image.open(path) as source:
         im = source.convert("RGB")
@@ -51,7 +85,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -96,6 +130,8 @@ def verify_capture(path: Path):
                 right = im.crop((int(w*.87), int(h*top), int(w*.98), int(h*bottom)))
                 if max(ImageStat.Stat(left).mean + ImageStat.Stat(right).mean) >= 16:
                     raise ValueError(f"{path.name}: expected black quiet-mode background (margin {top:.2f}–{bottom:.2f})")
+    if path.stem.endswith("local-movie-inspection"):
+        verify_local_movie_inspection_diagrams(im)
     print(f"{path.name}: {im.size}, screenshot verified")
 
 

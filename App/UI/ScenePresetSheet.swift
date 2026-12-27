@@ -1,6 +1,56 @@
 import SwiftUI
+import UIKit
 #if DEBUG
 import OSLog
+#endif
+
+/// One real sheet owner. A discarded native view cannot invalidate a newer
+/// owner, and a retained closure cannot apply after the sheet disappeared.
+@MainActor private final class NightPreparationSheetOwner {
+    private var id:UUID?
+    private weak var view:UIView?
+    func report(id:UUID,view:UIView?) {
+        if let view {self.id=id;self.view=view}
+        else if self.id==id {self.id=nil;self.view=nil}
+    }
+    func clear() {id=nil;view=nil}
+    var active:Bool {
+        guard let view,let window=view.window,window.isKeyWindow,!window.isHidden else {return false}
+        return UIApplication.shared.applicationState == .active &&
+            window.windowScene?.activationState == .foregroundActive
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+/// Only the actual visible selective menu registers its current production
+/// action. A missing or ambiguous native registration fails the fixture.
+@MainActor final class NightPreparationMenuSmoke {
+    static let shared=NightPreparationMenuSmoke()
+    private struct Entry {
+        let preset:UUID
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private var entries:[UUID:Entry]=[:]
+    func observe(id:UUID,preset:UUID,view:UIView?,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Entry(preset:preset,view:view,action:action)}
+        else {entries[id]=nil}
+    }
+    func mounted(_ preset:UUID)->Bool {entry(preset) != nil}
+    func stillAttached(_ preset:UUID)->Bool {
+        entries.values.contains{$0.preset==preset && $0.view?.window != nil}
+    }
+    private func entry(_ preset:UUID)->Entry? {
+        let matching=entries.values.filter {item in
+            guard item.preset==preset,let view=item.view,let window=view.window else {return false}
+            return window.isKeyWindow && !window.isHidden &&
+                window.windowScene?.activationState == .foregroundActive &&
+                UIApplication.shared.applicationState == .active
+        }
+        return matching.count==1 ? matching.first:nil
+    }
+    func choose(_ preset:UUID)->Bool {entry(preset)?.action() ?? false}
+}
 #endif
 
 /// Browse curated focus/sleep combinations and local favorites. Selecting a
@@ -20,6 +70,8 @@ struct ScenePresetSheet:View {
     @State private var name=""
     @State private var error:String?
     @State private var deleteTarget:ScenePreset?
+    @State private var nightOwner=NightPreparationSheetOwner()
+    @State private var nightLease=UUID()
     private var elaborate:Bool {
         MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,
                                       lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
@@ -36,7 +88,9 @@ struct ScenePresetSheet:View {
                         Text(workspace == .sleep ? "在自然声音里慢慢放松。选择组合不会自动开始助眠。" :
                                 "为不同的专注时刻准备一组声音，不改变正在进行的计时。")
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Text("可只用窗景或自然声，另一项与计时保持原样；独立声音可手动恢复跟随。")
+                        Text(workspace == .sleep
+                             ? "可单独使用窗景、自然声，或在无播放与定时时准备今夜安排。"
+                             : "可只用窗景或自然声，另一项与计时保持原样；独立声音可手动恢复跟随。")
                             .font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     VStack(alignment:.leading,spacing:9) {
@@ -73,6 +127,13 @@ struct ScenePresetSheet:View {
                 .navigationTitle("音景收藏").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {dismiss()}}}
         }
+        .background(alignment:.topLeading) {
+            NativeControlMountProbe(minimum:1) {id,view in
+                nightOwner.report(id:id,view:view)
+            }.frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .onDisappear {nightOwner.clear();nightLease=UUID()}
+        .onChange(of:scenePhase) {_,_ in nightLease=UUID()}
         .presentationDetents([.large])
         .alert("音景收藏",isPresented:Binding(get:{error != nil},set:{if !$0 {error=nil}})) {
             Button("好",role:.cancel) {error=nil}
@@ -93,6 +154,8 @@ struct ScenePresetSheet:View {
         let secondary:AmbientScene?=preset.layerKey.flatMap(AmbientScene.init(rawValue:)).flatMap {$0 == primary ? nil:$0}
         let windowRequest=ScenePresetCoordinator.windowRequest(preset,owner:workspace,visual:scene,sound:sound)
         let natureRequest=ScenePresetCoordinator.natureRequest(preset,owner:workspace,visual:scene,sound:sound)
+        let nightRequest=ScenePresetCoordinator.nightPreparationRequest(preset,owner:workspace,visual:scene,sound:sound)
+        let presentedNightLease=nightLease
         return VStack(alignment:.leading,spacing:11) {
             HStack(spacing:12) {
                 ZStack {
@@ -126,12 +189,29 @@ struct ScenePresetSheet:View {
                         Label("只用自然声",systemImage:"waveform")
                     }.disabled(natureRequest==nil)
                         .accessibilityHint("保留窗景、当前总音量和定时，不自行开始或恢复声音")
+                    if workspace == .sleep {
+                        Button {applyNight(preset,saved:saved,request:nightRequest,lease:presentedNightLease)} label: {
+                            Label("只用今夜安排",systemImage:"moon.stars")
+                        }.disabled(nightRequest==nil)
+                            .accessibilityHint("仅准备下次助眠时长、渐弱和已收藏的自动渐暗，不开始播放")
+                    }
                 } label: {
                     Label("仅使用",systemImage:"chevron.down")
                         .font(.caption.weight(.medium)).frame(maxWidth:.infinity,minHeight:44)
                 }.buttonStyle(.glass)
-                    .disabled(windowRequest==nil && natureRequest==nil)
-                    .accessibilityLabel("仅使用此收藏的窗景或自然声")
+                    .disabled(windowRequest==nil && natureRequest==nil && nightRequest==nil)
+                    .accessibilityLabel(workspace == .sleep ? "仅使用此收藏的窗景、自然声或今夜安排":"仅使用此收藏的窗景或自然声")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--preview-soundscapes"),nightRequest != nil,!saved {
+                            NativeControlMountProbe {id,view in
+                                NightPreparationMenuSmoke.shared.observe(id:id,preset:preset.id,view:view) {
+                                    applyNight(preset,saved:saved,request:nightRequest,lease:presentedNightLease)
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
                     #if DEBUG
                     .onChange(of:windowRequest != nil,initial:true) {_,available in
                         if ProcessInfo.processInfo.arguments.contains("--preview-soundscapes"),available {
@@ -193,6 +273,18 @@ struct ScenePresetSheet:View {
             error="当前声音、窗景或收藏已变化，请重新打开收藏。";return
         }
         dismiss()
+    }
+
+    @discardableResult private func applyNight(_ preset:ScenePreset,saved:Bool,
+            request:ScenePresetCoordinator.NightPreparationRequest?,lease:UUID)->Bool {
+        guard lease==nightLease,scenePhase == .active,nightOwner.active,ownerWorkspaceIsCurrent,let request,
+              request.preset==preset.normalized(),
+              ScenePresetCoordinator.applyNightPreparation(request,presets:presets,saved:saved,sound:sound) else {
+            error="当前准备、声音或收藏已变化，请重新打开收藏。";return false
+        }
+        nightLease=UUID()
+        dismiss()
+        return true
     }
 
     private func apply(_ preset:ScenePreset,startSleep:Bool) {

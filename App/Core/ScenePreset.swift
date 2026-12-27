@@ -145,6 +145,24 @@ struct SavedNatureAudioPlan:Equatable {
     }
 }
 
+/// Existing sleep preferences only. Legacy missing dim fields retain their
+/// current values; neither the scene grade nor the saved base dim is imported.
+struct SavedNightPreparation:Equatable {
+    let minutes:Int
+    let fadeSeconds:Int
+    let autoDim:Bool?
+    let finalDim:Double?
+    let dimLead:Int?
+    init?(_ preset:ScenePreset) {
+        guard let safe=preset.normalized(),safe.workspace == .sleep else {return nil}
+        minutes=safe.sleepMinutes
+        fadeSeconds=safe.fadeSeconds
+        autoDim=safe.sleepAutoDim
+        finalDim=safe.sleepFinalDim
+        dimLead=safe.sleepDimLead
+    }
+}
+
 enum ScenePresetCatalog {
     static let curated:[ScenePreset] = [
         ScenePreset(name:"长时间专注 · 林间细雨",workspace:.focus,sceneKey:"rain",visualMode:.photo,

@@ -635,6 +635,32 @@ extension AmbientSourcePresentation {
             gentle:gentleSleepOnsetEnabled,control:playbackControlIntent)
     }
 
+    /// Only truly silent preparation. A retained request, pending system
+    /// recovery, completed curtain, or any player (including retiring) vetoes it.
+    func savedNightPreparationSnapshot(visual:AmbientScene)->ArrivalRestAudioSnapshot? {
+        guard UserDefaults.standard.string(forKey:"workspace.mode")==FocusWorkspaceMode.sleep.rawValue,
+              !hasPlaybackRequest,requestedScene==nil,playingLayerScene==nil,
+              player==nil,layerPlayer==nil,retiringPlayer==nil,retiringLayer==nil,
+              sleepTimer.deadline==nil,sleepCompletedAt==nil else {return nil}
+        return arrivalRestAudioSnapshot(visual:visual)
+    }
+
+    /// One synchronous MainActor transaction. Invalidate existing relative,
+    /// exact and bare playback actions even when a chosen field is identical.
+    /// No real cutoff, audio request or base brightness is written.
+    @discardableResult func applySavedNightPreparation(_ plan:SavedNightPreparation,
+            expected:ArrivalRestAudioSnapshot,visual:AmbientScene)->Bool {
+        guard savedNightPreparationSnapshot(visual:visual)==expected else {return false}
+        sleepScheduleRevision &+= 1
+        let defaults=UserDefaults.standard
+        defaults.set(plan.minutes,forKey:"sleep.durationMinutes")
+        if sleepFadeSeconds != plan.fadeSeconds {sleepFadeSeconds=plan.fadeSeconds}
+        if let enabled=plan.autoDim {defaults.set(enabled,forKey:"sleep.autoDim")}
+        if let final=plan.finalDim {defaults.set(final,forKey:"sleep.dimFinal")}
+        if let lead=plan.dimLead {defaults.set(lead,forKey:"sleep.dimLead")}
+        return true
+    }
+
     /// A local-only command, capturing source/route/cutoff identities and
     /// the actual terminal receipt, never a new audio request.
     struct SavedNatureSoundRequest:Equatable {

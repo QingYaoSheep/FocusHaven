@@ -100,6 +100,11 @@ class ScreenshotGateTests(unittest.TestCase):
             # Independent stable centre and exterior texture.
             for x,y,r,b in untouched:
                 draw.rectangle((x,y,r-1,b-1),fill=(76,57,43))
+        if patterned and name.endswith("-local-movie-inspection.png"):
+            image=Image.new("RGB",image.size,(16,20,24))
+            draw=ImageDraw.Draw(image)
+            draw.rectangle((90,300,249,383),fill=(46,184,168))
+            draw.rectangle((350,200,509,484),fill=(201,133,54))
         image.save(self.directory / name)
 
     def batch(self, family=None):
@@ -749,6 +754,48 @@ class ScreenshotGateTests(unittest.TestCase):
             image.save(path)
             with self.assertRaisesRegex(ValueError,"missing visible leave-seat"):
                 verify_capture(path)
+
+    def test_missing_local_movie_inspection_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-local-movie-inspection.png").unlink()
+        with self.assertRaisesRegex(ValueError,"local-movie-inspection"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_movie_inspection_wrong_orientation_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-local-movie-inspection.png"
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            changed=source.rotate(90,expand=True)
+        changed.save(path)
+        with self.assertRaisesRegex(ValueError,"expected actual portrait"):
+            verify_capture(path)
+
+    def test_movie_inspection_missing_diagram_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-local-movie-inspection.png"
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            original=source.convert("RGB")
+        for box in ((0,180,299,500),(300,180,599,500)):
+            image=original.copy()
+            ImageDraw.Draw(image).rectangle(box,fill=(16,20,24))
+            image.save(path)
+            with self.assertRaisesRegex(ValueError,"missing real fit or fill"):
+                verify_capture(path)
+
+    def test_movie_inspection_distorted_fit_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-local-movie-inspection.png"
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        draw=ImageDraw.Draw(image)
+        draw.rectangle((90,300,249,383),fill=(16,20,24))
+        draw.rectangle((90,250,249,409),fill=(46,184,168))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"fit/fill picture geometry"):
+            verify_capture(path)
 
     def test_missing_closed_eyes_rejected_for_each_device(self):
         for family in ("iPhone","iPad"):

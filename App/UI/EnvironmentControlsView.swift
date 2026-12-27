@@ -153,6 +153,10 @@ struct EnvironmentControlsView: View {
                 }.buttonStyle(.glass).accessibilityLabel(displayedPlayback.action.label)
             }
             AmbientOutputStatusLine(readout:sound.outputReadout)
+            if scene == .rain && localVideoSelected && !showingBilibili && moviePairRaw.isEmpty &&
+                !quietWindow && !stillBinding.wrappedValue && !immersive && !importingVideo {
+                LocalMovieInspectionEntry(workspace:showsTrainChoice ? .focus:.sleep,eligible:true,accent:scene.accent)
+            }
             if !quietWindow && !immersive {
                 VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:showsTrainChoice ? .focus:.sleep)
             }

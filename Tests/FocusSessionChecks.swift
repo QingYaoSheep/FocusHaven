@@ -585,6 +585,28 @@ import Foundation
         assertEqual(original.scene,"rain","original rainy scene default")
         assertEqual(original.framing,"complete","original complete-frame default")
         assertEqual(original.selectedSpaceQuietOrStill,false,"dynamic default")
+        assertEqual(LocalMovieInspectionRequest(selection:original,owner:.focus),nil,"no selected authorized single movie")
+        defaults.set("rain-"+UUID().uuidString.lowercased()+".mp4",forKey:"rain.videoFilename")
+        defaults.set(true,forKey:"rain.useVideo")
+        let inspectSnapshot=LocalMovieSelectionSnapshot.capture(defaults:defaults)
+        let inspection=LocalMovieInspectionRequest(selection:inspectSnapshot,owner:.focus)!
+        assertEqual(inspection.permits(current:inspectSnapshot,activeID:inspection.id,owner:.focus,visible:true),true,"explicit exact current inspection")
+        assertEqual(inspection.permits(current:inspectSnapshot,activeID:nil,owner:.focus,visible:true),false,"closed inspection cannot publish")
+        assertEqual(inspection.permits(current:inspectSnapshot,activeID:inspection.id,owner:.sleep,visible:true),false,"other window owner refused")
+        defaults.set(true,forKey:"focus.quietWindow")
+        let hiddenInspection=LocalMovieSelectionSnapshot.capture(defaults:defaults)
+        assertEqual(LocalMovieInspectionRequest(selection:hiddenInspection,owner:.focus),nil,"quiet never opens metadata")
+        assertEqual(inspection.permits(current:hiddenInspection,activeID:inspection.id,owner:.focus,visible:true),false,"late result rejected in quiet")
+        defaults.removeObject(forKey:"focus.quietWindow")
+        defaults.set("fill",forKey:"rain.localMoviePresentation")
+        assertEqual(inspection.permits(current:.capture(defaults:defaults),activeID:inspection.id,owner:.focus,visible:true),false,"changed framing rejects old result")
+        defaults.removeObject(forKey:"rain.localMoviePresentation")
+        defaults.set("not-an-owned-pair",forKey:LocalMoviePairSelection.defaultsKey)
+        assertEqual(LocalMovieInspectionRequest(selection:.capture(defaults:defaults),owner:.focus),nil,"initial inspector never opens an unverified pair")
+        defaults.removeObject(forKey:LocalMoviePairSelection.defaultsKey)
+        defaults.removeObject(forKey:"rain.videoFilename")
+        defaults.removeObject(forKey:"rain.useVideo")
+        assertEqual(LocalMovieSelectionSnapshot.capture(defaults:defaults),original,"inspection checks leave original isolated defaults unchanged")
         let changes:[(String,Any)]=[
             ("workspace.mode","sleep"),("scene.v1","snow"),("rain.videoFilename","new"),
             ("rain.bilibiliURL","https://example.invalid"),("rain.useVideo",true),("rain.useBilibili",true),
@@ -678,6 +700,15 @@ import Foundation
         assertEqual(filled.width>400 && abs(filled.midX-200)<0.0001,true,"explicit fill crops equally around center")
         assertEqual(LocalMoviePresentation.complete.frame(width:0,height:800,sourceWidth:1920,sourceHeight:1080),nil,"invalid viewport rejected")
         assertEqual(LocalMoviePresentation.complete.frame(width:400,height:800,sourceWidth:.nan,sourceHeight:1080),nil,"invalid media geometry rejected")
+        let inspectFormat=LocalMovieOrientedFormat(width:1920,height:1080)
+        let inspectPortrait=LocalMovieInspectionGeometry(format:inspectFormat,width:9,height:16)!
+        assertEqual(abs(inspectPortrait.fit.width-9)<0.000001,true,"inspect portrait retains actual width")
+        assertEqual(abs(inspectPortrait.fit.height-5.0625)<0.000001,true,"inspect original 16:9")
+        assertEqual(abs(inspectPortrait.retainedArea-0.31640625)<0.000001,true,"inspect geometric visible source area only")
+        let inspectLandscape=LocalMovieInspectionGeometry(format:inspectFormat,width:16,height:9)!
+        assertEqual(inspectLandscape.retainedArea,1,"matching viewport retains original area")
+        assertEqual(LocalMovieInspectionGeometry(format:inspectFormat,width:.nan,height:9),nil,"inspection rejects invalid geometry")
+        assertEqual(LocalMovieInspectionGeometry(format:LocalMovieOrientedFormat(width:1080,height:1080),width:9,height:16),nil,"ambiguous original direction stays unverified")
         assertEqual(LocalMovieStillBudget.pixelBand(width:400,height:800,scale:3,efficient:false),
                     PhotoDecodePolicy.cacheMaxPixel(width:400,height:800,scale:3,efficient:false),"reuse actual viewport photo budget")
         assertEqual(LocalMovieStillBudget.pixelBand(width:900,height:1500,scale:3,efficient:true),2200,"efficient single-frame cap")
@@ -2453,6 +2484,21 @@ import Foundation
         naturePreset.sceneKey="external"
         assertEqual(SavedNatureAudioPlan.resolve(naturePreset,playing:false,awaiting:false,requestedKey:nil),nil,
                     "no unlicensed URL or arbitrary source can be selected")
+        var savedNightPreset=ScenePreset(name:"夜间准备",workspace:.sleep,sceneKey:"snow",
+            layerKey:"creek",master:0.13,blend:0.84,sleepMinutes:45,fadeSeconds:15,dim:0.61)
+        let legacyNightPlan=SavedNightPreparation(savedNightPreset)!
+        assertEqual(legacyNightPlan.minutes,45,"night-only plan actual saved duration")
+        assertEqual(legacyNightPlan.fadeSeconds,15,"night-only plan actual saved fade")
+        assertEqual(legacyNightPlan.autoDim,nil,"legacy missing auto dim is retained")
+        assertEqual(legacyNightPlan.finalDim,nil,"legacy missing final dim is retained")
+        assertEqual(legacyNightPlan.dimLead,nil,"legacy missing lead is retained")
+        savedNightPreset.sleepAutoDim=false;savedNightPreset.sleepFinalDim=0.63;savedNightPreset.sleepDimLead=20
+        let actualNightPlan=SavedNightPreparation(savedNightPreset)!
+        assertEqual(actualNightPlan.autoDim,false,"explicit disabled automatic dim is a saved choice")
+        assertEqual(actualNightPlan.finalDim,0.63,"valid saved final dim")
+        assertEqual(actualNightPlan.dimLead,20,"valid saved lead")
+        savedNightPreset.workspace = .focus
+        assertEqual(SavedNightPreparation(savedNightPreset),nil,"focus favorite cannot supply a night plan")
         let externalSelected=AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"snow",independentKey:nil,
             requestedKey:"snow",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",localSelected:true,
             onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false)!

@@ -946,7 +946,8 @@ batch_capture() {
     logpath="$OUT/$family-$name.log"
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 100 ||
        ! wait_for_marker "$category" "$pid" "actual favorite only-window action mounted" "$logpath" 40 ||
-       ! wait_for_marker "$category" "$pid" "actual favorite selective menu mounted with only-nature action available" "$logpath" 40; then
+       ! wait_for_marker "$category" "$pid" "actual favorite selective menu mounted with only-nature action available" "$logpath" 40 ||
+       ! wait_for_marker "$category" "$pid" "actual original soundscape library remounted with silent preparation after night menu verification" "$logpath" 40; then
       failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
@@ -1390,6 +1391,7 @@ batch_capture() {
     local movie_container movie_folder cabin_target="$OUT/FocusHaven-$family-local-movie-train.png"
     local still_target="$OUT/FocusHaven-$family-local-movie-still.png"
     local still_second="$OUT/FocusHaven-$family-local-movie-still-second.png"
+    local inspection_target="$OUT/FocusHaven-$family-local-movie-inspection.png"
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
        movie_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
       movie_folder="$movie_container/tmp/local-movie-$local_movie_token"
@@ -1400,6 +1402,11 @@ batch_capture() {
         if bounded_host 45 xcrun simctl io "$device" screenshot "$cabin_target" &&
            python3 Scripts/verify_simulator_shots.py "$cabin_target" --single &&
            wind_send_phase "$movie_folder" "$pid" "$local_movie_token" local-cabin-captured &&
+           wind_wait_phase "$movie_folder" "$pid" "$local_movie_token" local-inspection-ready 90 "Actual local original movie inspection" &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$inspection_target" &&
+           python3 Scripts/verify_simulator_shots.py "$inspection_target" --single &&
+           wind_send_phase "$movie_folder" "$pid" "$local_movie_token" local-inspection-captured &&
+           wind_wait_phase "$movie_folder" "$pid" "$local_movie_token" local-inspection-complete 150 "Actual inspection close and stale result revoked" &&
            wind_wait_phase "$movie_folder" "$pid" "$local_movie_token" local-still-ready 80 "Actual own static cabin" &&
            bounded_host 45 xcrun simctl io "$device" screenshot "$still_target" &&
            sleep 2 &&
@@ -1408,12 +1415,14 @@ batch_capture() {
            wind_send_phase "$movie_folder" "$pid" "$local_movie_token" local-still-captured &&
            wind_wait_phase "$movie_folder" "$pid" "$local_movie_token" local-still-complete 90 "Actual own static cabin" &&
            capture_phase_receipts "$movie_folder" "$pid" "$local_movie_token" "$OUT/$family-local-movie-still.receipts" \
-             captured local-cabin-captured local-still-fit-verified local-still-ready local-still-captured local-still-quiet-verified local-still-complete; then
+             captured local-cabin-captured local-inspection-ready local-inspection-captured local-inspection-accepted
+             local-inspection-revoked local-inspection-complete local-still-fit-verified local-still-ready local-still-captured local-still-quiet-verified local-still-complete; then
           :
         else
           failures=$((failures+1))
           if [[ -s "$still_target" ]]; then mv "$still_target" "${still_target%.png}-unverified.png"; fi
           if [[ -s "$still_second" ]]; then mv "$still_second" "${still_second%.png}-unverified.png"; fi
+          if [[ -s "$inspection_target" ]]; then mv "$inspection_target" "${inspection_target%.png}-unverified.png"; fi
           # A repeated rejected quiet mount needs an honest picture of the
           # actual current app, never a replacement for the canonical pair.
           bounded_host 30 xcrun simctl io "$device" screenshot "$OUT/$family-local-movie-postquiet-unverified.png" || true
@@ -1941,6 +1950,9 @@ batch_capture() {
           "explicit saved nature mix crossfaded actual dual sound on existing request; original master cutoff window focus retained and stale owner schedule rejected" \
           "explicit saved nature mix updated actual held source without starting either player or changing cutoff and window" \
           "explicit saved nature mix kept silent future recording only; edited and deleted favorite rejected" \
+          "actual saved night preparation changed only next settings and revoked stale draft; active and held cutoff rejected with real audio preserved" \
+          "actual mounted selective night preparation applied duration and fade while preserving legacy dim and idle state" \
+          "actual original soundscape library remounted with silent preparation after night menu verification" \
           "preset applied without playback"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done

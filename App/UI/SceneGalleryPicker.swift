@@ -188,6 +188,9 @@ struct SceneGalleryPicker: View {
     @Namespace private var selectionGlass
     @AppStorage("appearance.hdScenes") private var hdScenes=true
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+    @AppStorage("rain.useVideo") private var selectedLocalMovie=false
+    @AppStorage("rain.useBilibili") private var selectedOnlineMovie=false
+    @AppStorage(LocalMoviePairSelection.defaultsKey) private var inspectionPairRaw=""
     private var localMoviePresentation:LocalMoviePresentation {LocalMoviePresentation(stored:localMoviePresentationKey)}
     private var localPresentationChoice:Binding<String> {
         Binding(get:{(showsTrainChoice ? localMoviePresentation:localMoviePresentation.ordinary).rawValue},
@@ -206,6 +209,10 @@ struct SceneGalleryPicker: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     WindowSceneModePicker(quiet:$quiet,still:$still,accent:selected.accent)
+                    if selected == .rain && hasLocal && selectedLocalMovie && !selectedOnlineMovie && inspectionPairRaw.isEmpty &&
+                        !quiet && !still {
+                        LocalMovieInspectionEntry(workspace:showsTrainChoice ? .focus:.sleep,eligible:true,accent:selected.accent)
+                    }
                     if quiet {
                         ForEach(AmbientScene.allCases) { scene in
                             Button {select(scene)} label: {

@@ -200,6 +200,41 @@ struct LocalMovieSelectionSnapshot:Equatable {
     }
 }
 
+/// Inspect only the selected, single, already authorized app-owned movie.
+/// The exact selection remains in memory and is never printed or persisted.
+struct LocalMovieInspectionRequest:Equatable,Identifiable {
+    let id:UUID
+    let selection:LocalMovieSelectionSnapshot
+    init?(selection:LocalMovieSelectionSnapshot,owner:FocusWorkspaceMode,id:UUID=UUID()) {
+        guard selection.workspace==owner.rawValue,selection.scene=="rain",selection.usesLocal,
+              !selection.usesOnline,selection.pairRaw.isEmpty,!selection.selectedSpaceQuietOrStill,
+              LocalMovieFileTransaction.ownsFilename(selection.filename) else {return nil}
+        self.id=id;self.selection=selection
+    }
+    func permits(current:LocalMovieSelectionSnapshot,activeID:UUID?,owner:FocusWorkspaceMode,visible:Bool)->Bool {
+        guard visible,activeID==id,current==selection else {return false}
+        return Self(selection:current,owner:owner,id:id)==self
+    }
+}
+
+/// Compute true centered fit/fill for an explicit viewport. No image decode,
+/// stretch or invented measurement of the current physical window.
+struct LocalMovieInspectionGeometry:Equatable {
+    let fit:LocalMovieFrame
+    let fill:LocalMovieFrame
+    let retainedArea:Double
+    init?(format:LocalMovieOrientedFormat,width:Double,height:Double) {
+        guard format.orientation != nil,width.isFinite,height.isFinite,width>0,height>0,
+              width<=32768,height<=32768,
+              let fit=LocalMoviePresentation.complete.frame(width:width,height:height,sourceWidth:format.width,sourceHeight:format.height),
+              let fill=LocalMoviePresentation.fill.frame(width:width,height:height,sourceWidth:format.width,sourceHeight:format.height)
+        else {return nil}
+        let area=width*height/(fill.width*fill.height)
+        guard area.isFinite,area>0,area<=1.0000001 else {return nil}
+        self.fit=fit;self.fill=fill;self.retainedArea=min(1,area)
+    }
+}
+
 /// Read-only identity for one explicitly selected, already-owned local
 /// movie's manual still view. Never carries the external URL or source path.
 struct LocalMovieStillIdentity:Hashable {

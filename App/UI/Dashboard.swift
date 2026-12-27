@@ -237,6 +237,7 @@ struct Dashboard: View {
                 useRainVideo:$useRainVideo,useBilibili:$useBilibili,rainVideoFilename:$rainVideoFilename,
                 localMoviePresentationKey:$localMoviePresentationKey,
                 openPlanner:{utility = .plan},openAmbience:{selectUtility(.ambience)},openNight:{selectUtility(.night)},
+                closeAmbience:{if utility == .ambience {selectUtility(nil)}},
                 selectPlanner:{selectUtility(.plan)},plannerIsOpen:{utility == .plan})
                 .run()
             #endif
