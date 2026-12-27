@@ -1115,7 +1115,9 @@ import Foundation
         let restored=try StudyBackup.decode(backup.encoded())
         assertEqual(restored.session.activeRoute?.plan,named,"explicit local backup safely retains names")
         assertEqual(restored.session.isRunning,false,"local backup never starts timer")
-        assertEqual(restored.studyCSV(now:base).contains("基础题"),false,"station names excluded from CSV")
+        guard let namedRouteCSV=String(data:restored.studyCSV(now:base),encoding:.utf8) else {fatalError("named route CSV must be valid UTF-8")}
+        assertEqual(namedRouteCSV.contains("基础题"),false,"station names excluded from CSV")
+        assertEqual(namedRouteCSV.contains("错题复盘"),false,"second private station name excluded from CSV")
         var badBackup=try JSONSerialization.jsonObject(with:backup.encoded()) as! [String:Any]
         var badSession=badBackup["session"] as! [String:Any]
         var badRoute=badSession["activeRoute"] as! [String:Any]
