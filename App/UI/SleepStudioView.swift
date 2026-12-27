@@ -1153,7 +1153,20 @@ struct SleepImmersiveView:View {
         let originalFocus=focusSnapshot(),originalSleep=sound.sleepTimer
         let originalScene=sceneKey,originalQuiet=manualQuiet,originalStill=still
         guard bridge.publish("sleep-original-ready"),
-              await bridge.wait(seconds:240,condition:{bridge.received("original-captured")}),
+              await bridge.wait(seconds:240,condition:{
+                  if bridge.received("failure") {return false}
+                  if bridge.received("original-retry-request"),!bridge.received("original-retry-ready") {
+                      guard actualOriginalReady(),(!snowFixture || SnowBedroomSmoke.shared.plainReady),
+                            focusSnapshot()==originalFocus,sound.sleepTimer==originalSleep,
+                            sound.previewSleepControlAudio()==audio,sceneKey==originalScene,
+                            manualQuiet==originalQuiet,still==originalStill else {
+                          bridge.fail("original capture retry was not the same actual mounted night",category:category)
+                          return false
+                      }
+                      guard bridge.publish("original-retry-ready") else {return false}
+                  }
+                  return bridge.received("original-captured")
+              }),
               actualOriginalReady(),focusSnapshot()==originalFocus,sound.sleepTimer==originalSleep,
               sound.previewSleepControlAudio()==audio,sceneKey==originalScene,
               manualQuiet==originalQuiet,still==originalStill,

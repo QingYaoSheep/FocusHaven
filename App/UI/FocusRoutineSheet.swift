@@ -1,8 +1,9 @@
 import SwiftUI
 #if DEBUG && targetEnvironment(simulator)
 import OSLog
+import UIKit
 
-private enum DepartureBoardPart:Hashable {case goal,attribution,summary,action}
+private enum DepartureBoardPart:Hashable {case goal,attribution,summary,custom,action}
 private struct DepartureBoardBounds:PreferenceKey {
     static let defaultValue:[DepartureBoardPart:CGRect]=[:]
     static func reduce(value:inout [DepartureBoardPart:CGRect],nextValue:()->[DepartureBoardPart:CGRect]) {
@@ -13,7 +14,8 @@ private struct DepartureBoardEvidence:ViewModifier {
     let part:DepartureBoardPart
     func body(content:Content)->some View {
         content.background {
-            if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+            if (ProcessInfo.processInfo.arguments.contains("--departure-board-token") ||
+                ProcessInfo.processInfo.arguments.contains("--completion-task-token")) {
                 GeometryReader {geometry in
                     Color.clear.preference(key:DepartureBoardBounds.self,value:[part:geometry.frame(in:.global)])
                 }.allowsHitTesting(false).accessibilityHidden(true)
@@ -22,6 +24,14 @@ private struct DepartureBoardEvidence:ViewModifier {
     }
 }
 #endif
+
+private struct RoutineSingleDurationRequest:Identifiable {
+    let id=UUID()
+    let minutes:Int
+    let originalDraft:FocusDepartureDraft?
+    let session:FocusSession
+    let arrival:FocusArrivalSnapshot?
+}
 
 /// A deliberate, one-tap start ritual using the existing absolute timer.
 struct FocusRoutineSheet:View {
@@ -38,13 +48,15 @@ struct FocusRoutineSheet:View {
     @State private var chosenTask:FocusDepartureTaskSelection?
     @State private var ticketID: UUID?
     @State private var routeDraft: FocusRoutePlan?
+    @State private var singlePlan:FocusSingleDeparture?
+    @State private var singleDurationRequest:RoutineSingleDurationRequest?
     // Only the reference at selection/edit, no ticking or future schedule.
     @State private var routeReference=Date.now
     @State private var showRouteEditor = false
     @State private var editor: FocusTicketEditorRequest?
     @State private var pendingDeletion: FocusTicket?
     private var selectedTicket: FocusTicket? { store.focusTickets.first { $0.id == ticketID } }
-    private var departureMinutes: Int { routeDraft?.totalMinutes ?? selectedTicket?.minutes ?? selected.minutes }
+    private var departureMinutes:Int {routeDraft?.totalMinutes ?? selectedTicket?.minutes ?? singlePlan?.minutes ?? selected.minutes}
     @AppStorage("focus.routineImmersive") private var enterImmersive=true
     @AppStorage("focus.routineSound") private var withSound=false
     @Environment(\.scenePhase) private var scenePhase
@@ -58,6 +70,10 @@ struct FocusRoutineSheet:View {
     @State private var boardFrames:[DepartureBoardPart:CGRect]=[:]
     @State private var boardViewport:CGRect = .zero
     @State private var boardRenderedTask:FocusDepartureTaskSelection?
+    @State private var boardRenderedPlan:FocusDepartureDraft.Destination?
+    @State private var boardRenderedActionMinutes:Int?
+    @State private var customSmokeChoice:RoutineDurationSmokeChoice?
+    @State private var customSmokeVerified:RoutineDurationSmokeChoice?
     #endif
     private var taskSelection:FocusDepartureTaskSelection {
         if let chosenTask {return chosenTask}
@@ -76,7 +92,8 @@ struct FocusRoutineSheet:View {
         } else if ticketID != nil {
             guard let selectedTicket else {return nil}
             destination = .ticket(selectedTicket)
-        } else {destination = .program(selected)}
+        } else if let singlePlan {destination = .single(singlePlan)}
+        else {destination = .program(selected)}
         return FocusDepartureDraft(destination:destination,intention:intention,
                                    withSound:withSound,enterImmersive:enterImmersive,taskSelection:choice)
     }
@@ -135,10 +152,12 @@ struct FocusRoutineSheet:View {
                     }
                 #if DEBUG && targetEnvironment(simulator)
                 .onPreferenceChange(DepartureBoardBounds.self) {value in
-                    if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {boardFrames=value}
+                    if (ProcessInfo.processInfo.arguments.contains("--departure-board-token") ||
+                ProcessInfo.processInfo.arguments.contains("--completion-task-token")) {boardFrames=value}
                 }
                 .onChange(of:viewport.frame(in:.global),initial:true) {_,value in
-                    if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {boardViewport=value}
+                    if (ProcessInfo.processInfo.arguments.contains("--departure-board-token") ||
+                ProcessInfo.processInfo.arguments.contains("--completion-task-token")) {boardViewport=value}
                 }
                 #endif
             }
@@ -147,6 +166,7 @@ struct FocusRoutineSheet:View {
         }.presentationDetents([.large])
             #if DEBUG && targetEnvironment(simulator)
             .task {await verifyDepartureBoard()}
+            .task {await verifyDestinationCancellation()}
             #endif
             .confirmationDialog("替换当前专注旅途？",
                 isPresented:Binding(get:{pendingDeparture != nil},set:{if !$0 {pendingDeparture=nil}}),
@@ -155,7 +175,18 @@ struct FocusRoutineSheet:View {
                     Button("保持当前计时",role:.cancel) {pendingDeparture=nil}
                 } message: { _ in Text("已记录的专注时长会保留，但当前暂停的计时或尚未走完的路线将重置。") }
             .onChange(of:scenePhase) {_,value in
-                if value == .background {pendingDeparture=nil}
+                if value == .background {pendingDeparture=nil;singleDurationRequest=nil}
+            }
+            .sheet(item:$singleDurationRequest) {request in
+                let editor=TimerDurationEditor(minutes:request.minutes,range:1...240,purpose:.departureDraft) {minutes in
+                    applySingleDuration(minutes,request:request)
+                }
+                #if DEBUG && targetEnvironment(simulator)
+                editor.previewDepartureChoice(customSmokeChoice) {actual in customSmokeVerified=actual}
+                    .presentationDetents([.large])
+                #else
+                editor.presentationDetents([.large])
+                #endif
             }
             .sheet(isPresented: $showRouteEditor) {
                 FocusRouteEditor(plan: routeDraft ?? store.lastRoutePlan,
@@ -164,6 +195,7 @@ struct FocusRoutineSheet:View {
                     routeDraft = route
                     routeReference = .now
                     ticketID = nil
+                    singlePlan=nil
                     intention = route.goal
                     store.rememberRoute(route)
                 }
@@ -226,8 +258,35 @@ struct FocusRoutineSheet:View {
         chosenTask=choice
     }
 
+    private var planRemainingSuggestion:FocusTaskPlanRemainingSuggestion? {
+        guard case .linked(let id,_)=taskSelection,
+              let task=store.tasks.first(where:{$0.id==id}),
+              let suggestion=FocusTaskPlanRemainingSuggestion(task:task,session:store.session,at:.now),
+              suggestion.selection==taskSelection else {return nil}
+        return suggestion
+    }
+
+    @discardableResult private func choosePlanRemaining(_ suggestion:FocusTaskPlanRemainingSuggestion,
+                    from shownDraft:FocusDepartureDraft?,arrival shownArrival:FocusArrivalSnapshot?)->Bool {
+        guard routineOwnerIsCurrent(),pendingDeparture==nil,singleDurationRequest==nil,
+              suggestion.selection==taskSelection,shownDraft==departureDraft,shownArrival==store.arrivalSnapshot,
+              case .linked(let id,_)=suggestion.selection,
+              let current=store.tasks.first(where:{$0.id==id}),
+              suggestion.matches(task:current,session:store.session,at:.now),
+              let plan=FocusSingleDeparture(minutes:suggestion.minutes) else {
+            departureRejected=true;return false
+        }
+        withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88):nil) {
+            singlePlan=plan;ticketID=nil;routeDraft=nil
+        }
+        departureRejected=false
+        return true
+    }
+
     private var attributionRow:some View {
-        Group {
+        let displayedDraft=departureDraft,displayedArrival=store.arrivalSnapshot
+        let suggested=planRemainingSuggestion
+        return Group {
             if !availableTasks.isEmpty || !taskSelection.permits(tasks:store.tasks) {
                 Menu {
                     Button {
@@ -241,6 +300,13 @@ struct FocusRoutineSheet:View {
                             Button {chooseTask(choice)} label: {
                                 if taskSelection==choice {Label(task.title,systemImage:"checkmark")}
                                 else {Text(task.title)}
+                            }
+                        }
+                    }
+                    if let suggested {
+                        Section("按已记录的专注时间参考，不表示待办完成") {
+                            Button("按计划剩余 \(suggested.minutes) 分钟准备",systemImage:"timer") {
+                                choosePlanRemaining(suggested,from:displayedDraft,arrival:displayedArrival)
                             }
                         }
                     }
@@ -268,7 +334,8 @@ struct FocusRoutineSheet:View {
         #if DEBUG && targetEnvironment(simulator)
         .modifier(DepartureBoardEvidence(part:.attribution))
         .onChange(of:taskSelection,initial:true) {_,actual in
-            if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {boardRenderedTask=actual}
+            if (ProcessInfo.processInfo.arguments.contains("--departure-board-token") ||
+                ProcessInfo.processInfo.arguments.contains("--completion-task-token")) {boardRenderedTask=actual}
         }
         #endif
     }
@@ -290,6 +357,10 @@ struct FocusRoutineSheet:View {
             title="票卡已不存在"
             subtitle="请选择现有票卡或任一专注方案"
             symbol="exclamationmark.circle"
+        } else if singlePlan != nil {
+            title="自己的这段旅途"
+            subtitle="一次性倒计时 · 不保存为旅票"
+            symbol="timer"
         } else {
             title=selected.title
             subtitle=selected.mode == .pomodoro ? "\(selected.minutes) 分钟专注 · \(selected.shortRest) 分钟休息":selected.subtitle
@@ -312,12 +383,28 @@ struct FocusRoutineSheet:View {
                 Text(title).font(.subheadline.weight(.medium))
                     .multilineTextAlignment(dynamicType.isAccessibilitySize ? .leading:.trailing)
             }
-            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            layout {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                if !dynamicType.isAccessibilitySize {Spacer(minLength:4)}
+                Button {requestSingleDuration()} label: {
+                    Label("自定义单段",systemImage:"slider.horizontal.3")
+                        .font(.caption.weight(.medium)).frame(minHeight:44)
+                        .foregroundStyle(scene.accent)
+                }.buttonStyle(.plain)
+                    .accessibilityHint("只安排本次时长，不保存票卡或开始计时")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .modifier(DepartureBoardEvidence(part:.custom))
+                    #endif
+            }
         }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
             .background(.white.opacity(0.05),in:RoundedRectangle(cornerRadius:18))
-            .accessibilityElement(children:.combine)
+            .accessibilityElement(children:.contain)
             #if DEBUG && targetEnvironment(simulator)
             .modifier(DepartureBoardEvidence(part:.summary))
+            .onChange(of:departureDraft?.destination,initial:true) {_,actual in
+                if (ProcessInfo.processInfo.arguments.contains("--departure-board-token") ||
+                ProcessInfo.processInfo.arguments.contains("--completion-task-token")) {boardRenderedPlan=actual}
+            }
             #endif
     }
 
@@ -341,11 +428,40 @@ struct FocusRoutineSheet:View {
                 .disabled(store.session.isRunning || displayed == nil)
                 #if DEBUG && targetEnvironment(simulator)
                 .modifier(DepartureBoardEvidence(part:.action))
+                .onChange(of:displayed.map {_ in departureMinutes},initial:true) {_,actual in
+                    if (ProcessInfo.processInfo.arguments.contains("--departure-board-token") ||
+                ProcessInfo.processInfo.arguments.contains("--completion-task-token")) {boardRenderedActionMinutes=actual}
+                }
                 #endif
         }
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyDestinationCancellation() async {
+        guard let bridge=PureControlsCaptureBridge(argument:"--completion-task-token",directoryPrefix:"completion-task-"),
+              bridge.received("destination-cover-cleared"),
+              let receipt=store.arrivalSnapshot,
+              let original=FocusDestinationNavigationIntent(receipt:receipt,session:store.session) else {return}
+        guard await bridge.wait(seconds:35,condition:{
+            guard original.matches(current:store.session,arrival:store.arrivalSnapshot),
+                  boardViewport.height>=370,boardViewport.width>0,
+                  let goal=boardFrames[.goal],let summary=boardFrames[.summary],let action=boardFrames[.action],
+                  let attribution=boardFrames[.attribution],let custom=boardFrames[.custom],
+                  let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                    .first(where:{$0.activationState == .foregroundActive}),
+                  let root=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController,
+                  root.presentedViewController?.viewIfLoaded?.window != nil else {return false}
+            let safe=boardViewport.insetBy(dx:-1,dy:-1)
+            return safe.contains(goal) && safe.contains(attribution) && safe.contains(summary) &&
+                safe.contains(custom) && safe.contains(action) && action.height>=44 && custom.height>=44 &&
+                goal.maxY<=action.minY && summary.maxY<=action.minY
+        }),bridge.publish("destination-board-mounted") else {
+            bridge.fail("actual departure board was not mounted with original terminal receipt and controls visible",category:"TaskBoundarySmoke");return
+        }
+        // The original native Cancel action, never the Start callback.
+        dismiss()
+    }
+
     @MainActor private func verifyDepartureBoard() async {
         guard let bridge=PureControlsCaptureBridge(argument:"--departure-board-token",directoryPrefix:"departure-board-") else {return}
         let category="DepartureBoardSmoke"
@@ -356,19 +472,23 @@ struct FocusRoutineSheet:View {
         }
         let originalSession=store.session,originalSleep=sound.sleepTimer,originalAudio=sound.hasPlaybackRequest
         let originalPlayback=sound.playbackControlIntent,originalChoice=chosenTask
+        let originalTickets=store.focusTickets
         @MainActor func unchanged()->Bool {
             originalSession==store.session && originalSleep==sound.sleepTimer &&
-                originalAudio==sound.hasPlaybackRequest && originalPlayback==sound.playbackControlIntent
+                originalAudio==sound.hasPlaybackRequest && originalPlayback==sound.playbackControlIntent &&
+                originalTickets==store.focusTickets
         }
         @MainActor func ready()->Bool {
             guard scenePhase == .active,!dynamicType.isAccessibilitySize,
                   boardViewport.height>=370,boardViewport.width>0,
                   let goal=boardFrames[.goal],let attribution=boardFrames[.attribution],
-                  let summary=boardFrames[.summary],let action=boardFrames[.action],
+                  let summary=boardFrames[.summary],let custom=boardFrames[.custom],let action=boardFrames[.action],
                   unchanged(),originalDraft==departureDraft,boardRenderedTask==originalDraft.taskSelection,
+                  boardRenderedPlan==originalDraft.destination,boardRenderedActionMinutes==25,
                   !journeyOptions,!departureOptions else {return false}
             let safe=boardViewport.insetBy(dx:-1,dy:-1)
             return safe.contains(goal) && safe.contains(attribution) && safe.contains(summary) && safe.contains(action) &&
+                summary.insetBy(dx:-1,dy:-1).contains(custom) && custom.height>=44 &&
                 goal.height>=44 && attribution.height>0 && action.height>=44 && goal.maxY<=attribution.minY &&
                 attribution.maxY<=summary.minY && summary.maxY<=action.minY && !goal.intersects(action)
         }
@@ -381,7 +501,8 @@ struct FocusRoutineSheet:View {
         log.notice("actual departure goal 25 minute selection and action remained together in the first safe viewport without starting time or audio")
         // The captured first viewport must remain the original draft. Only
         // then exercise the same real menu selection method without a start.
-        let fixture=StudyTask(title:"测试本次待办")
+        var fixture=StudyTask(title:"测试本次待办")
+        fixture.estimatedMinutes=37
         store.addTask(fixture)
         defer {
             chosenTask=originalChoice
@@ -398,6 +519,34 @@ struct FocusRoutineSheet:View {
         }) else {
             bridge.fail("actual local task choice did not render or changed original timer/audio",category:category);return
         }
+        // The selected task has an actual user-style estimate. Its existing
+        // recorded total is zero in this isolated fixture; Core tests cover
+        // genuine attributed study records and non-study exclusion.
+        guard let staleSuggestion=planRemainingSuggestion,staleSuggestion.minutes==37,
+              staleSuggestion.recordedSeconds==0,unchanged() else {
+            bridge.fail("actual selected task plan reference missing",category:category);return
+        }
+        let displayed=departureDraft,arrival=store.arrivalSnapshot
+        var edited=fixture;edited.estimatedMinutes=40
+        store.edit(edited)
+        guard !choosePlanRemaining(staleSuggestion,from:displayed,arrival:arrival),
+              departureDraft?.destination == .program(.classic),unchanged(),
+              let fresh=planRemainingSuggestion,fresh.minutes==40,
+              let single=FocusSingleDeparture(minutes:40),
+              choosePlanRemaining(fresh,from:departureDraft,arrival:store.arrivalSnapshot),
+              await bridge.wait(seconds:15,condition:{
+                  boardRenderedPlan == .single(single) && boardRenderedActionMinutes==40 &&
+                      departureDraft?.taskSelection==linked && intention==originalDraft.intention && unchanged()
+              }) else {
+            bridge.fail("actual stale estimate or fresh only-preparation choice changed real timer or goal",category:category);return
+        }
+        selectProgram(.classic)
+        guard await bridge.wait(seconds:15,condition:{
+            boardRenderedPlan == .program(.classic) && boardRenderedActionMinutes==25 && unchanged()
+        }),bridge.publish("departure-remaining-verified") else {
+            bridge.fail("actual original departure options did not return after plan reference",category:category);return
+        }
+        log.notice("actual selected task plan reference rejected stale changed estimate, set only the fresh 40 minute draft and restored original without changing goal timer audio or record")
         chooseTask(.unlinked)
         guard await bridge.wait(seconds:15,condition:{
             boardRenderedTask == FocusDepartureTaskSelection.unlinked &&
@@ -412,6 +561,40 @@ struct FocusRoutineSheet:View {
             bridge.fail("restored original departure attribution viewport or state missing",category:category);return
         }
         log.notice("actual departure attribution menu choice and unlink mounted, left real original goal timer and sound unchanged, then restored")
+
+        // Open the same real native editor and edit its actual value Text.
+        // Neither a local Apply nor a later Cancel can depart or save a ticket.
+        guard let custom=FocusSingleDeparture(minutes:35) else {return}
+        customSmokeChoice = .apply(35)
+        customSmokeVerified=nil
+        requestSingleDuration()
+        guard singleDurationRequest?.minutes==25,
+              await bridge.wait(seconds:20,condition:{
+                  singleDurationRequest==nil && customSmokeVerified == .apply(35) &&
+                      boardRenderedPlan == .single(custom) && boardRenderedActionMinutes==35 &&
+                      departureDraft?.destination == .single(custom) && intention==originalDraft.intention &&
+                      departureDraft?.taskSelection==originalDraft.taskSelection && unchanged()
+              }) else {
+            bridge.fail("actual custom duration editor or 35-minute local board did not update",category:category);return
+        }
+        customSmokeChoice = .cancelAfterEdit(40)
+        customSmokeVerified=nil
+        requestSingleDuration()
+        guard singleDurationRequest?.minutes==35,
+              await bridge.wait(seconds:20,condition:{
+                  singleDurationRequest==nil && customSmokeVerified == .cancelAfterEdit(40) &&
+                      boardRenderedPlan == .single(custom) && boardRenderedActionMinutes==35 &&
+                      departureDraft?.destination == .single(custom) && unchanged()
+              }) else {
+            bridge.fail("actual native custom cancel changed the existing one-off draft",category:category);return
+        }
+        customSmokeChoice=nil
+        customSmokeVerified=nil
+        selectProgram(.classic)
+        guard await bridge.wait(seconds:15,condition:{ready()}) else {
+            bridge.fail("original program did not return after custom draft",category:category);return
+        }
+        log.notice("actual native one-off editor applied 35 minute draft then cancelled edited 40 and restored original board without modifying time audio or tickets")
         _=bridge.publish("departure-complete")
     }
     #endif
@@ -483,6 +666,7 @@ struct FocusRoutineSheet:View {
         withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88) : nil) {
             ticketID = ticket.id
             routeDraft = nil
+            singlePlan=nil
             intention = ticket.goal
         }
     }
@@ -521,11 +705,40 @@ struct FocusRoutineSheet:View {
             .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 20))
             .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(active ? scene.accent : .white.opacity(0.10), lineWidth: active ? 1.5 : 0.75) }
     }
+    private func selectProgram(_ program:FocusProgram) {
+        withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88):nil) {
+            selected=program;ticketID=nil;routeDraft=nil;singlePlan=nil
+        }
+    }
+
+    private func routineOwnerIsCurrent()->Bool {
+        (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .focus &&
+            scenePhase == .active
+    }
+
+    private func requestSingleDuration() {
+        guard routineOwnerIsCurrent(),pendingDeparture==nil,singleDurationRequest==nil else {return}
+        singleDurationRequest=RoutineSingleDurationRequest(minutes:min(240,max(1,departureMinutes)),
+            originalDraft:departureDraft,session:store.session,arrival:store.arrivalSnapshot)
+    }
+
+    private func applySingleDuration(_ minutes:Int,request:RoutineSingleDurationRequest) {
+        guard routineOwnerIsCurrent(),singleDurationRequest?.id==request.id,
+              request.session==store.session,request.arrival==store.arrivalSnapshot,
+              request.originalDraft==departureDraft,
+              request.session.deadline.map({Date.now<$0}) ?? true,
+              let plan=FocusSingleDeparture(minutes:minutes) else {
+            departureRejected=true;return
+        }
+        withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88):nil) {
+            singlePlan=plan;ticketID=nil;routeDraft=nil
+        }
+        departureRejected=false
+    }
+
     private func programTile(_ program:FocusProgram)->some View {
-        let active=routeDraft == nil && ticketID == nil && selected==program
-        return Button {
-            withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88) : nil) {selected=program; ticketID=nil; routeDraft=nil}
-        } label: {
+        let active=routeDraft == nil && ticketID == nil && singlePlan==nil && selected==program
+        return Button {selectProgram(program)} label: {
             HStack(spacing:8) {
                 Image(systemName:program.symbol).font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
                 VStack(alignment:.leading,spacing:3) {

@@ -667,6 +667,12 @@ private struct WindowlineToolbarLayout:Layout {
         }
         return false
     }
+    /// Brief per-stage, non-private diagnostic; not a successful receipt.
+    /// The host archives this only with the exact current PID/token header.
+    func diagnostic(_ phase:String,_ details:String) {
+        try? Data((payload(phase)+details+"\n").utf8)
+            .write(to:directory.appendingPathComponent("diagnostic-"+phase),options:.atomic)
+    }
     func fail(_ message:String,category:String) {
         Logger(subsystem:"com.focushaven.study",category:category)
             .error("native capture handshake failed: \(message,privacy:.public)")

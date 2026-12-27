@@ -88,6 +88,7 @@ struct WindowlineFocusReadout: View {
     let tight: Bool
     let contextVisible: Bool
     let immersiveSurface: Bool
+    var onPrepareDestination:((FocusDestinationNavigationIntent)->Void)?=nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -211,7 +212,7 @@ struct WindowlineFocusReadout: View {
                     if let arrival,arrival.isCurrent(for:session) {
                         arrivalReceipt(arrival)
                         if arrival.permitsHomeward(for:session) {
-                            homewardAction(arrival)
+                            terminalActions(arrival)
                         }
                     } else if let completion {
                         Text(completion).font(.caption.weight(.medium)).foregroundStyle(accent)
@@ -293,6 +294,41 @@ struct WindowlineFocusReadout: View {
                 }
                 #endif
             }
+    }
+
+    /// Only the full-screen terminal surface lacks the existing
+    /// preparation entry. Keep both optional next actions beside one
+    /// another; the original primary "再次出发" remains unchanged.
+    @ViewBuilder private func terminalActions(_ result:FocusArrivalSnapshot)->some View {
+        if immersiveSurface,let onPrepareDestination,
+           let intent=FocusDestinationNavigationIntent(receipt:result,session:session) {
+            let layout=dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing:0)):AnyLayout(HStackLayout(spacing:4))
+            layout {
+                homewardAction(result)
+                Button {onPrepareDestination(intent)} label: {
+                    Label("换目的地",systemImage:"scope")
+                        .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.78))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal,8).frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityHint("只打开新的出发准备，保留本次到站记录与声音")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .onAppear {
+                        guard readoutVisible,contextVisible else {return}
+                        Task { @MainActor in
+                            guard let bridge=PureControlsCaptureBridge(argument:"--completion-task-token",directoryPrefix:"completion-task-"),
+                                  !bridge.received("destination-action-mounted"),
+                                  bridge.publish("destination-action-mounted"),
+                                  await bridge.wait(seconds:220,condition:{bridge.received("destination-proceed")}) else {return}
+                            onPrepareDestination(intent)
+                        }
+                    }
+                    #endif
+            }
+        } else {
+            homewardAction(result)
+        }
     }
 
     /// A quiet secondary action only after a genuine terminal arrival.
@@ -749,7 +785,44 @@ struct FocusContinuationEditor:View {
         if landscape {return orientation.isLandscape && size.width>size.height}
         return orientation.isPortrait && size.height>size.width
     }
-    @MainActor private func requestOrientation(landscape:Bool) {
+    @MainActor private func continuationKeyboardClear()->Bool {
+        guard let top=modalScene()?.2,let view=top.viewIfLoaded,
+              modalInput()==nil,top.transitionCoordinator==nil else {return false}
+        // Resigning first responder precedes the actual keyboard animation.
+        // Wait for the keyboard's real native layout guide at the bottom
+        // before asking UIKit to rotate the same mounted presenter.
+        let keyboard=view.keyboardLayoutGuide.layoutFrame
+        return keyboard.isEmpty || keyboard.minY >= view.bounds.maxY-view.safeAreaInsets.bottom-1
+    }
+    @MainActor private func continuationGeometry(expected:String,originalController:UIViewController?)->String {
+        let anchor=previewEditorMount.view
+        let window=anchor?.window
+        let scene=window?.windowScene
+        var top=window?.rootViewController
+        while let next=top?.presentedViewController {top=next}
+        let topView=top?.viewIfLoaded
+        let sameController=originalController.map {top === $0} ?? false
+        let descendant:Bool
+        if let anchor,let topView {descendant=anchor.isDescendant(of:topView)}
+        else {descendant=false}
+        let orientation=scene?.effectiveGeometry.interfaceOrientation.rawValue ?? -1
+        let size=window?.bounds.size ?? .zero
+        let topSize=topView?.bounds.size ?? .zero
+        let mask=top?.supportedInterfaceOrientations.rawValue ?? 0
+        let full=top?.modalPresentationStyle == .fullScreen
+        let active=scene?.activationState == .foregroundActive
+        let draftMatches=draft==expected
+        let inputMatches=modalText()==expected
+        let hasInput=modalInput() != nil
+        let keyboard=topView?.keyboardLayoutGuide.layoutFrame ?? .zero
+        let transition=top?.transitionCoordinator != nil
+        // Never include the cue, edited text, private task, or screen address.
+        return "orientation=\(orientation) window=\(size.width)x\(size.height) topView=\(topSize.width)x\(topSize.height) mask=\(mask) fullScreen=\(full) active=\(active) sameController=\(sameController) anchorInside=\(descendant) modalValid=\(modalScene() != nil) draftMatches=\(draftMatches) hasInput=\(hasInput) inputMatches=\(inputMatches) keyboardTop=\(keyboard.minY) keyboardHeight=\(keyboard.height) transition=\(transition)"
+    }
+    @MainActor private func requestOrientation(landscape:Bool,bridge:PureControlsCaptureBridge,
+                                               expected:String,originalController:UIViewController) {
+        let stage=landscape ? "landscape":"portrait-return"
+        bridge.diagnostic(stage+"-request",continuationGeometry(expected:expected,originalController:originalController))
         guard let (scene,window,top)=modalScene() else {return}
         window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         top.presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -759,6 +832,9 @@ struct FocusContinuationEditor:View {
         scene.requestGeometryUpdate(.iOS(interfaceOrientations:landscape ? .landscape:.portrait)) {error in
             Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                 .error("continuation modal real geometry request denied: \(error.localizedDescription,privacy:.public)")
+            let failure=error as NSError
+            let details="domain=\(failure.domain) code=\(failure.code)"
+            Task { @MainActor in bridge.diagnostic(stage+"-denied",details) }
         }
     }
     @MainActor private func verifyContinuationResize() async {
@@ -775,12 +851,14 @@ struct FocusContinuationEditor:View {
               let originalController=modalScene()?.2 else {
             bridge.fail("original native portrait editor missing or recreated",category:category);return
         }
+        bridge.diagnostic("portrait-mounted",continuationGeometry(expected:original,originalController:originalController))
         previewFocused=true
         guard await bridge.wait(seconds:25,condition:{self.focusActualCue(expected:original)}),
               let input=modalInput(),nativeText(input)==original,
               let insertion=input.textRange(from:input.endOfDocument,to:input.endOfDocument) else {
             bridge.fail("actual native editor original text or input responder missing",category:category);return
         }
+        bridge.diagnostic("portrait-input",continuationGeometry(expected:original,originalController:originalController))
         log.notice("actual continuation native text input focused in real sheet")
         let suffix="，未保存草稿"
         let edited=original+suffix
@@ -794,21 +872,26 @@ struct FocusContinuationEditor:View {
         guard await bridge.wait(seconds:15,condition:{self.modalText()==edited && draft==edited}) else {
             bridge.fail("real native insertion did not update the original draft binding",category:category);return
         }
+        bridge.diagnostic("portrait-edited",continuationGeometry(expected:edited,originalController:originalController))
         log.notice("actual continuation native text insertion matched draft binding")
         // Dismiss the real software keyboard before asking the scene to
         // rotate; keep the same actual presented editor and draft. Refocus
         // and verify the native field in the new orientation afterwards.
         previewFocused=false
         _=modalScene()?.1.endEditing(true)
-        guard await bridge.wait(seconds:12,condition:{self.modalScene() != nil && self.modalInput()==nil}),
+        guard await bridge.wait(seconds:15,condition:{self.continuationKeyboardClear()}),
               draft==edited else {
             bridge.fail("actual keyboard did not dismiss with original draft intact",category:category);return
         }
-        requestOrientation(landscape:true)
-        guard await bridge.wait(seconds:30,condition:{
-            self.actualOrientation(landscape:true) && self.modalScene()?.2 === originalController
-        }),draft==edited else {
-            bridge.fail("native landscape lost continuation modal or unsaved draft",category:category);return
+        requestOrientation(landscape:true,bridge:bridge,expected:edited,originalController:originalController)
+        let landscapeReady=await bridge.wait(seconds:30,condition:{
+            self.actualOrientation(landscape:true) && self.modalScene()?.2 === originalController &&
+                originalController.transitionCoordinator==nil
+        })
+        let landscapeDetails=continuationGeometry(expected:edited,originalController:originalController)
+        bridge.diagnostic("landscape-result",landscapeDetails)
+        guard landscapeReady,draft==edited else {
+            bridge.fail("native landscape lost continuation modal or unsaved draft: "+landscapeDetails,category:category);return
         }
         // UIKit may move keyboard focus during adaptive presentation. If
         // needed, refocus the same preserved field; no fake keyboard pixels.
@@ -824,24 +907,30 @@ struct FocusContinuationEditor:View {
               modalText()==edited,draft==edited else {
             bridge.fail("landscape native editor capture did not retain unsaved focused draft",category:category);return
         }
+        bridge.diagnostic("landscape-focused",continuationGeometry(expected:edited,originalController:originalController))
         log.notice("actual continuation draft persisted in native landscape sheet")
         previewFocused=false
         _=modalScene()?.1.endEditing(true)
-        guard await bridge.wait(seconds:12,condition:{self.modalScene() != nil && self.modalInput()==nil}),
+        guard await bridge.wait(seconds:15,condition:{self.continuationKeyboardClear()}),
               draft==edited else {
             bridge.fail("actual landscape keyboard did not dismiss with original draft intact",category:category);return
         }
-        requestOrientation(landscape:false)
-        guard await bridge.wait(seconds:30,condition:{
-            self.actualOrientation(landscape:false) && self.modalScene()?.2 === originalController
-        }),draft==edited else {
-            bridge.fail("portrait return lost unsaved continuation draft",category:category);return
+        requestOrientation(landscape:false,bridge:bridge,expected:edited,originalController:originalController)
+        let portraitReady=await bridge.wait(seconds:30,condition:{
+            self.actualOrientation(landscape:false) && self.modalScene()?.2 === originalController &&
+                originalController.transitionCoordinator==nil
+        })
+        let portraitDetails=continuationGeometry(expected:edited,originalController:originalController)
+        bridge.diagnostic("portrait-return-result",portraitDetails)
+        guard portraitReady,draft==edited else {
+            bridge.fail("portrait return lost unsaved continuation draft: "+portraitDetails,category:category);return
         }
         previewFocused=true
         guard await bridge.wait(seconds:25,condition:{self.actualOrientation(landscape:false) && self.focusActualCue(expected:edited)}),
               modalScene()?.2 === originalController,draft==edited else {
             bridge.fail("portrait native field did not retain actual edited text",category:category);return
         }
+        bridge.diagnostic("portrait-return-focused",continuationGeometry(expected:edited,originalController:originalController))
         previewFocused=false
         log.notice("actual continuation unsaved draft survived native portrait return")
         // The exact real Cancel action, never Save, then the parent waits for

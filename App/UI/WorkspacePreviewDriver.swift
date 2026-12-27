@@ -326,6 +326,107 @@ struct WorkspacePreviewFlags {
             log.error("visual-only attempted resumption or changed actual held cutoff");return false
         }
         log.notice("fixture-invoked real audio hold retained pending source and cutoff through visual-only change; no player or resumption created")
+
+        // The same actual collection gateway used by the new small card
+        // action. Deliberately conflicting saved audio/night defaults must
+        // not be applied when the user chooses only its built-in view.
+        var visualRain=ScenePreset(name:"测试仅用窗景",workspace:.sleep,sceneKey:"rain",visualMode:.photo,
+            hd:false,independentKey:"ocean",layerKey:"creek",master:0.13,blend:0.84,
+            sleepMinutes:93,fadeSeconds:15,dim:0.61)
+        visualRain.rainLightKey="night";visualRain.rainIntensity=2
+        visualRain.sleepAutoDim=false;visualRain.sleepFinalDim=0.85;visualRain.sleepDimLead=10
+        guard fixtureStore.save(visualRain),let rainFavorite=fixtureStore.saved.first(where:{$0.id==visualRain.id}) else {return false}
+        let displayKeys=["appearance.sceneDim","appearance.sleepDim","sleep.durationMinutes","sleep.autoDim","sleep.dimFinal","sleep.dimLead"]
+        @MainActor func displayValues()->[NSObject?] {displayKeys.map{defaults.object(forKey:$0) as? NSObject}}
+
+        // Explicit existing follow selection while still genuinely pending;
+        // it may update the intended source but never resumes either player.
+        sound.setSoundSource(nil,visual:.snow)
+        let heldPlayback=sound.playbackControlIntent,heldDisplay=displayValues()
+        let heldVolume=sound.volume,heldBlend=sound.blendFraction,heldFade=sound.sleepFadeSeconds,heldLayer=sound.layerScene
+        guard sound.previewVisualOnlyAwaitingWithoutPlayers,sound.overrideScene==nil,sound.sleepTimer==sleep,
+              let heldRequest=ScenePresetCoordinator.windowRequest(rainFavorite,owner:.sleep,visual:.snow,sound:sound),
+              ScenePresetCoordinator.applyWindow(heldRequest,presets:fixtureStore,saved:true,sound:sound) == .rain,
+              sound.previewVisualOnlyAwaitingWithoutPlayers,sound.playbackControlIntent==heldPlayback,sound.sleepTimer==sleep,
+              sound.overrideScene == .snow,sound.sourcePresentation(visual:.rain).primaryKey=="snow",
+              sound.volume==heldVolume,sound.blendFraction==heldBlend,sound.sleepFadeSeconds==heldFade,sound.layerScene==heldLayer,
+              displayValues()==heldDisplay,isCurrent(.sleep,.rain),protectedUnchanged() else {
+            log.error("saved window changed real pending playback, cutoff or sleep display settings");return false
+        }
+        log.notice("actual saved window kept pending original source and real cutoff without recreating either player or applying audio defaults")
+
+        // Explicitly stop the test request. A silent follow selection then
+        // keeps the previously planned source, not the favorite's recorded
+        // audio, and stale updated/deleted cards must be rejected.
+        sound.stop();sound.setSoundSource(nil,visual:.rain)
+        sound.volume=0.47;sound.blendFraction=0.23;sound.sleepFadeSeconds=120
+        defaults.set(0.38,forKey:"appearance.sleepDim")
+        defaults.set(42,forKey:"sleep.durationMinutes")
+        defaults.set(true,forKey:"sleep.autoDim")
+        let silentPlayback=sound.playbackControlIntent,silentTimer=sound.sleepTimer
+        let silentDisplay=displayValues(),silentLayer=sound.layerScene
+        guard sound.previewSleepControlStopped(),sound.overrideScene==nil,
+              let stale=ScenePresetCoordinator.windowRequest(savedRoom,owner:.sleep,visual:.rain,sound:sound) else {return false}
+        var editedRoom=savedRoom
+        editedRoom.name="测试新版窗景";editedRoom.sleepSnowBedroom=false
+        guard fixtureStore.save(editedRoom),
+              ScenePresetCoordinator.applyWindow(stale,presets:fixtureStore,saved:true,sound:sound)==nil else {return false}
+        fixtureStore.remove(id:savedRoom.id)
+        guard ScenePresetCoordinator.applyWindow(stale,presets:fixtureStore,saved:true,sound:sound)==nil,
+              fixtureStore.save(savedRoom),isCurrent(.sleep,.rain),sound.previewSleepControlStopped(),
+              sound.playbackControlIntent==silentPlayback,sound.sleepTimer==silentTimer,displayValues()==silentDisplay,
+              let fresh=ScenePresetCoordinator.windowRequest(savedRoom,owner:.sleep,visual:.rain,sound:sound) else {return false}
+        workspaceKey=FocusWorkspaceMode.focus.rawValue
+        guard ScenePresetCoordinator.applyWindow(fresh,presets:fixtureStore,saved:true,sound:sound)==nil,
+              sound.previewSleepControlStopped(),sound.playbackControlIntent==silentPlayback else {return false}
+        workspaceKey=FocusWorkspaceMode.sleep.rawValue
+        guard let current=ScenePresetCoordinator.windowRequest(savedRoom,owner:.sleep,visual:.rain,sound:sound),
+              ScenePresetCoordinator.applyWindow(current,presets:fixtureStore,saved:true,sound:sound) == .snow,
+              isCurrent(.sleep,.snow),defaults.bool(forKey:"appearance.sleepSnowBedroom"),
+              sound.overrideScene == .rain,sound.sourcePresentation(visual:.snow).primaryKey=="rain",
+              sound.previewSleepControlStopped(),sound.playbackControlIntent==silentPlayback,sound.sleepTimer==silentTimer,
+              sound.volume==0.47,sound.blendFraction==0.23,sound.sleepFadeSeconds==120,sound.layerScene==silentLayer,
+              displayValues()==silentDisplay,protectedUnchanged() else {
+            log.error("saved window did not retain exact silent prospective source and current preferences");return false
+        }
+        log.notice("actual saved window kept silent prospective source and preferences while restoring bundled room; edited deleted and stale owner rejected")
+
+        // Explicit existing follow and real dual sound plus actual timed
+        // sleep. A stale request cannot consume a replacement real schedule.
+        sound.setSoundSource(nil,visual:.snow);sound.setLayer(.fireplace)
+        sound.startSleepTimer(minutes:30,scene:.snow)
+        var activeAudio=sound.previewSleepControlAudio()
+        for _ in 0..<25 {
+            if activeAudio != nil {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            activeAudio=sound.previewSleepControlAudio()
+        }
+        guard let activeBefore=activeAudio,let firstCutoff=sound.sleepTimer.deadline,
+              let oldTimed=ScenePresetCoordinator.windowRequest(rainFavorite,owner:.sleep,visual:.snow,sound:sound),
+              sound.cancelSleepTimerKeepingSound(expectedDeadline:firstCutoff),
+              !sound.sleepTimer.isActive,sound.previewSleepControlAudio() != nil else {return false}
+        sound.startSleepTimer(minutes:31,scene:.snow)
+        let realSleep=sound.sleepTimer,realPlayback=sound.playbackControlIntent
+        guard realSleep.isActive,realSleep.deadline != firstCutoff,let beforeActive=sound.previewSleepControlAudio(),
+              beforeActive.primary==activeBefore.primary,beforeActive.secondary==activeBefore.secondary,
+              ScenePresetCoordinator.applyWindow(oldTimed,presets:fixtureStore,saved:true,sound:sound)==nil,
+              isCurrent(.sleep,.snow),sound.previewSleepControlAudio()==beforeActive,
+              let activeRequest=ScenePresetCoordinator.windowRequest(rainFavorite,owner:.sleep,visual:.snow,sound:sound) else {return false}
+        let activeDisplay=displayValues()
+        guard ScenePresetCoordinator.applyWindow(activeRequest,presets:fixtureStore,saved:true,sound:sound) == .rain,
+              let afterActive=sound.previewSleepControlAudio(),afterActive.primary==beforeActive.primary,
+              afterActive.secondary==beforeActive.secondary,afterActive.source==beforeActive.source,
+              afterActive.layer==beforeActive.layer,afterActive.configuredLayer==beforeActive.configuredLayer,
+              afterActive.volume==beforeActive.volume,afterActive.blend==beforeActive.blend,
+              afterActive.fade==beforeActive.fade,afterActive.nightLead==beforeActive.nightLead,
+              sound.overrideScene == .snow,sound.playbackControlIntent==realPlayback,sound.sleepTimer==realSleep,
+              displayValues()==activeDisplay,isCurrent(.sleep,.rain),protectedUnchanged(),
+              defaults.string(forKey:"appearance.rainLighting")=="night",defaults.integer(forKey:"rain.intensity")==2,
+              defaults.bool(forKey:"appearance.photoScenes"),!defaults.bool(forKey:"rain.bundledVideo"),
+              !defaults.bool(forKey:"appearance.hdScenes") else {
+            log.error("saved only-window changed either actual player, real cutoff or protected display settings");return false
+        }
+        log.notice("actual saved window pinned original followed dual players and kept replacement real cutoff; stale schedule rejected and bundled rain restored")
         return true
     }
 
@@ -346,6 +447,44 @@ struct WorkspacePreviewFlags {
             do {try await Task.sleep(for:.milliseconds(200))} catch {return false}
         }
         return false
+    }
+
+    @MainActor private func verifyTerminalDestinationNavigation(originalDeadline:Date) async -> Bool {
+        #if targetEnvironment(simulator)
+        guard let bridge=PureControlsCaptureBridge(argument:"--completion-task-token",directoryPrefix:"completion-task-"),
+              bridge.received("captured"),bridge.received("destination-action-mounted"),
+              let receipt=store.arrivalSnapshot,receipt.kind == .countdown,receipt.completedAt==originalDeadline,
+              let original=FocusDestinationNavigationIntent(receipt:receipt,session:store.session),
+              !sound.hasPlaybackRequest,!sound.sleepTimer.isActive else {return false}
+        let source=sound.overrideScene,layer=sound.layerScene,volume=sound.volume,blend=sound.blendFraction
+        let sceneBefore=sceneKey,workspaceBefore=workspaceKey
+        defer {
+            sound.stop()
+            sound.setSoundSource(source,visual:scene)
+            sound.setLayer(layer)
+            sound.volume=volume;sound.blendFraction=blend
+        }
+        guard sound.prepareMixerPreview(scene:scene) else {return false}
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:scene)
+        guard await bridge.wait(seconds:12,condition:{sound.previewSleepControlAudio() != nil}),
+              let audio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive else {return false}
+        let sleep=sound.sleepTimer
+        @MainActor func unchanged()->Bool {
+            original.matches(current:store.session,arrival:store.arrivalSnapshot) &&
+                sound.sleepTimer==sleep && sound.previewSleepControlAudio()==audio &&
+                sceneKey==sceneBefore && workspaceKey==workspaceBefore
+        }
+        guard unchanged(),bridge.publish("destination-proceed"),
+              await bridge.wait(seconds:110,condition:{bridge.received("destination-complete")}),
+              unchanged(),!immersive,!focusRoutine,
+              bridge.publish("destination-audio-verified") else {
+            bridge.fail("actual destination open and cancel changed real terminal, sleep cutoff or dual sound",category:"TaskBoundarySmoke");return false
+        }
+        Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
+            .notice("actual terminal new destination navigation preserved original receipt history and active sleep with both original players")
+        #endif
+        return true
     }
 
     private func verifyTaskMutationsAtRealCutoff(originalDeadline:Date,originalPause:FocusPrimaryControlIntent,
@@ -1351,6 +1490,19 @@ struct WorkspacePreviewFlags {
                 let sceneSnapshot = sceneKey
                 let manualQuiet = sleepQuiet
                 let log = Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
+                #if targetEnvironment(simulator)
+                let bridge=PureControlsCaptureBridge(argument:"--night-window-token",directoryPrefix:"night-window-")
+                if let bridge {
+                    // Establish an actual distinct pair in this isolated
+                    // fixture only, before the original natural black window.
+                    guard sound.prepareMixerPreview(scene:scene) else {
+                        bridge.fail("night window actual dual source setup unavailable",category:"NightWindowSmoke");return
+                    }
+                    sound.volume=0.36;sound.blendFraction=0.35
+                } else if ProcessInfo.processInfo.arguments.contains("--night-window-token") {
+                    log.error("night window capture bridge invalid");return
+                }
+                #endif
                 sound.previewSleepNightWindow(scene:scene)
                 let deadline = sound.sleepTimer.deadline
                 try? await Task.sleep(for:.seconds(7))
@@ -1362,6 +1514,44 @@ struct WorkspacePreviewFlags {
                     return
                 }
                 log.notice("night window kept audio, deadlines and scene unchanged")
+                #if targetEnvironment(simulator)
+                if let bridge {
+                    let originalSleep=sound.sleepTimer
+                    let originalPlayback=sound.playbackControlIntent
+                    guard let audio=sound.previewSleepControlAudio(),originalSleep.isActive else {
+                        bridge.fail("night window original actual two sound players or cutoff missing",category:"NightWindowSmoke");return
+                    }
+                    @MainActor func unchanged()->Bool {
+                        sound.sleepTimer==originalSleep && sound.playbackControlIntent==originalPlayback &&
+                        sound.previewSleepControlAudio()==audio && store.session==focusSnapshot &&
+                        sceneKey==sceneSnapshot && sleepQuiet==manualQuiet && !manualQuiet && immersive &&
+                        deadline.map({Date.now < $0}) == true
+                    }
+                    guard await bridge.wait(seconds:25,condition:{
+                        unchanged() && sound.isSleepNightWindowVisible && bridge.received("night-black-mounted")
+                    }),bridge.publish("night-black-ready"),
+                        await bridge.wait(seconds:120,condition:{bridge.received("night-black-captured")}),
+                        unchanged(),sound.isSleepNightWindowVisible,bridge.publish("night-black-accepted") else {
+                        bridge.fail("night black actual scene removal/state/capture not retained",category:"NightWindowSmoke");return
+                    }
+                    // Invoke exactly the existing user restore action, only
+                    // after the host has acknowledged the real black picture.
+                    sound.restoreSleepNightWindow()
+                    guard await bridge.wait(seconds:25,condition:{
+                        unchanged() && !sound.isSleepNightWindowVisible &&
+                        sound.hasRestoredCurrentSleepWindow && bridge.received("night-live-mounted")
+                    }),bridge.publish("night-restored-ready") else {
+                        bridge.fail("night restored actual scene or original two sounds/cutoff changed",category:"NightWindowSmoke");return
+                    }
+                    log.notice("night window restored this session without changing audio, deadline or manual quiet")
+                    guard await bridge.wait(seconds:100,condition:{bridge.received("night-restored-captured")}),
+                          unchanged(),!sound.isSleepNightWindowVisible,sound.hasRestoredCurrentSleepWindow,
+                          bridge.received("night-live-mounted"),bridge.publish("night-window-complete") else {
+                        bridge.fail("night restored screenshot lost actual original state",category:"NightWindowSmoke");return
+                    }
+                    return
+                }
+                #endif
                 if ProcessInfo.processInfo.arguments.contains("--preview-night-window-restore") {
                     // DEBUG only: hold the real black window for a slow simulator
                     // capture, then invoke exactly the user-visible restore action.
@@ -1568,12 +1758,42 @@ struct WorkspacePreviewFlags {
                     #if targetEnvironment(simulator)
                     guard ticketBridge?.publish("ticket-stale-confirmation-verified") != false else {return}
                     #endif
+                    guard let custom=FocusSingleDeparture(minutes:35) else {return}
+                    let oneOff=FocusDepartureDraft(destination:.single(custom),intention:"测试临时目的地",
+                        withSound:false,enterImmersive:false,taskSelection:linkedChoice)
+                    let oneOffIntent=FocusDepartureIntent(session:secondPause,draft:oneOff)
+                    let previousTickets=store.focusTickets
+                    let oneOffStart=Date.now
+                    guard !store.depart(oneOffIntent,currentDraft:oneOff,confirmed:false,at:oneOffStart),
+                          store.session==secondPause,audioUnchanged(),
+                          store.depart(oneOffIntent,currentDraft:oneOff,confirmed:true,at:oneOffStart),
+                          store.session.isRunning,store.session.mode == .countdown,
+                          store.session.countdownMinutes==35,store.session.activeRoute==nil,
+                          store.session.deadline==oneOffStart.addingTimeInterval(2100),
+                          store.session.selectedTaskID==freshTask.id,store.focusIntention=="测试临时目的地",
+                          store.session.history==secondPause.history,store.focusTickets==previousTickets,
+                          audioUnchanged() else {
+                        log.error("actual one-off departure did not keep exact task history, custom deadline or independent audio");return
+                    }
+                    do {try await Task.sleep(for:.milliseconds(500))} catch {return}
+                    guard store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)),
+                          let oneOffRecord=store.session.history?.last,oneOffRecord.taskID==freshTask.id,
+                          oneOffRecord.start==oneOffStart,oneOffRecord.end>oneOffRecord.start,
+                          Array((store.session.history ?? []).dropLast())==(secondPause.history ?? []),
+                          store.focusTickets==previousTickets,audioUnchanged() else {
+                        log.error("actual one-off did not preserve real task time without adding a ticket");return
+                    }
+                    let thirdPause=store.session
+                    log.notice("actual one-time 35 minute departure preserved original real history and independent audio and created no ticket")
+                    #if targetEnvironment(simulator)
+                    guard ticketBridge?.publish("ticket-one-off-verified") != false else {return}
+                    #endif
                     let nextDraft=FocusDepartureDraft(destination:draft.destination,intention:draft.intention,
                         withSound:draft.withSound,enterImmersive:draft.enterImmersive,taskSelection:.unlinked)
-                    let fresh=FocusDepartureIntent(session:secondPause,draft:nextDraft)
+                    let fresh=FocusDepartureIntent(session:thirdPause,draft:nextDraft)
                     let ticketStart = Date.now
                     guard store.depart(fresh,currentDraft:nextDraft,confirmed:true,at:ticketStart),
-                          store.session.selectedTaskID==nil,store.session.history==secondPause.history,
+                          store.session.selectedTaskID==nil,store.session.history==thirdPause.history,
                           audioUnchanged() else {
                         log.error("fresh exact confirmed ticket departure rejected");return
                     }
@@ -1952,6 +2172,10 @@ struct WorkspacePreviewFlags {
                    ProcessInfo.processInfo.arguments.contains("--completion-task-token"),
                    let originalDeadline=demo.deadline {
                     if await waitForTaskBoundaryCapture() {
+                        guard await verifyTerminalDestinationNavigation(originalDeadline:originalDeadline) else {
+                            Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
+                                .error("actual terminal destination navigation or audio verification failed");return
+                        }
                         await verifyTaskMutationsAtRealCutoff(originalDeadline:originalDeadline,originalPause:originalPause,
                                                                originalSettingsSession:demo)
                     } else {

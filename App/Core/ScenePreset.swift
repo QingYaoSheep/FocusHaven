@@ -102,6 +102,27 @@ struct ScenePreset:Codable,Identifiable,Equatable {
     }
 }
 
+/// Explicit use of only a bundled visual must never silently select a
+/// different recording, even when the current choice is only prospective.
+enum SavedWindowAudioPlan:Equatable {
+    case keepSelection
+    case pinOriginal(String)
+
+    static func resolve(visualKey:String,targetKey:String,independentKey:String?,requestedKey:String?,
+                        playing:Bool,awaitingResume:Bool,localSelected:Bool,onlineSelected:Bool)->Self? {
+        let keys=ScenePreset.sceneKeys
+        guard keys.contains(visualKey),keys.contains(targetKey),!(playing && awaitingResume),
+              !(visualKey=="rain" || targetKey=="rain") || (!localSelected && !onlineSelected) else {return nil}
+        if let independentKey,!keys.contains(independentKey) {return nil}
+        let active=playing || awaitingResume
+        if active {
+            guard let requestedKey,keys.contains(requestedKey) else {return nil}
+        } else if requestedKey != nil {return nil}
+        if targetKey==visualKey || independentKey != nil {return .keepSelection}
+        return .pinOriginal(requestedKey ?? visualKey)
+    }
+}
+
 enum ScenePresetCatalog {
     static let curated:[ScenePreset] = [
         ScenePreset(name:"长时间专注 · 林间细雨",workspace:.focus,sceneKey:"rain",visualMode:.photo,

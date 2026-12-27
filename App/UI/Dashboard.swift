@@ -146,11 +146,15 @@ struct Dashboard: View {
     @State private var continuationRequest:FocusSession?
     // This is only a pending user navigation choice, not an audio or timer state.
     @State private var pendingHomeward:FocusArrivalSnapshot?
+    @State private var pendingDestination:FocusDestinationNavigationIntent?
     // Only a short-lived system-surface navigation choice; no business state.
     @State private var pendingLiveActivityReturn:FocusShortcutRequest?
-    private var hasPendingCoverNavigation:Bool {pendingHomeward != nil || pendingLiveActivityReturn != nil}
+    private var hasPendingCoverNavigation:Bool {pendingHomeward != nil || pendingDestination != nil || pendingLiveActivityReturn != nil}
     #if DEBUG
     @State private var homewardSmokeBaseline:HomewardSmokeSnapshot?
+    #if targetEnvironment(simulator)
+    @State private var destinationPreviewIntent:FocusDestinationNavigationIntent?
+    #endif
     #endif
     @State private var utility:WorkspaceUtility?
     @AppStorage("sleep.durationMinutes") private var sleepMinutes=30
@@ -228,6 +232,7 @@ struct Dashboard: View {
             utility=nil
             if workspace != .focus {continuationRequest=nil;invalidateQuickTimerEditors()}
             if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
+            if workspace != .focus {pendingDestination=nil}
             if workspace != .sleep,pendingLiveActivityReturn != nil {pendingLiveActivityReturn=nil}
         }
         // A shared scene/media choice can change and then return to the same
@@ -249,9 +254,13 @@ struct Dashboard: View {
             reconcileLocalMovieImport()
         }
         .onChange(of:immersive) {_,covered in
-            if covered {continuationRequest=nil;invalidateQuickTimerEditors()}
+            if covered {continuationRequest=nil;invalidateQuickTimerEditors();pendingDestination=nil}
+        }
+        .onChange(of:store.arrivalSnapshot) {_,receipt in
+            if let pending=pendingDestination,!pending.matches(current:store.session,arrival:receipt) {pendingDestination=nil}
         }
         .onChange(of:store.session) {_,current in
+            if let pending=pendingDestination,!pending.matches(current:current,arrival:store.arrivalSnapshot) {pendingDestination=nil}
             if let pending=pendingTimerConfiguration,
                !pending.context.matches(current:current,arrival:store.arrivalSnapshot) {
                 pendingTimerConfiguration=nil;quickTimerRejected=true
@@ -265,6 +274,7 @@ struct Dashboard: View {
             if phase == .background || UIApplication.shared.applicationState == .background {
                 cancelLocalMovieImport()
                 invalidateQuickTimerEditors()
+                pendingDestination=nil
             }
             if phase == .active {
                 store.tick(); sound.refresh(); store.refreshLiveActivity()
@@ -275,6 +285,7 @@ struct Dashboard: View {
                 // leaving the app. Backgrounding always cancels the intent.
                 if phase == .background || UIApplication.shared.applicationState == .background {
                     cancelPendingHomeward(reason:"backgrounded")
+                    pendingDestination=nil
                     pendingLiveActivityReturn=nil
                 }
             }
@@ -305,6 +316,9 @@ struct Dashboard: View {
             }
         }
         .sheet(isPresented:$focusRoutine,onDismiss:{
+            #if DEBUG && targetEnvironment(simulator)
+            verifyDestinationDraftDismissed()
+            #endif
             if enterFocusAfterRoutine {enterFocusAfterRoutine=false;immersive=true}
         }) {
             FocusRoutineSheet(store:store,sound:sound,scene:scene,elaborate:elaborateMotion,
@@ -329,9 +343,9 @@ struct Dashboard: View {
                         if pendingLiveActivityReturn != nil,!immersive {observeWorkspaceCoverDeparture()}
                     }
             } else {
-                ImmersiveView(store:store,sound:sound,presets:presets,onPrepareSleep:requestHomeward)
+                ImmersiveView(store:store,sound:sound,presets:presets,onPrepareSleep:requestHomeward,onPrepareDestination:requestDestination)
                     .onDisappear {
-                        if pendingHomeward != nil,!immersive {
+                        if (pendingHomeward != nil || pendingDestination != nil),!immersive {
                             homewardTrace("focus cover content disappeared")
                             observeWorkspaceCoverDeparture()
                         }
@@ -476,7 +490,7 @@ struct Dashboard: View {
     /// The visible completion action requests navigation only. All time
     /// and sound remain owned by their original stores.
     private func requestHomeward(_ receipt:FocusArrivalSnapshot) {
-        guard !homewardEditorOpen else {return}
+        guard !homewardEditorOpen,pendingDestination==nil else {return}
         let decision=FocusHomewardNavigation.decision(requested:receipt,current:store.arrivalSnapshot,
                        session:store.session,workspace:workspace,coverPresented:immersive,
                        foreground:scenePhase == .active,awaitingDismissal:pendingHomeward != nil)
@@ -541,6 +555,7 @@ struct Dashboard: View {
 
     private func finishPendingCoverNavigation(confirmed:Bool) {
         finishHomewardAfterDismiss(confirmed:confirmed)
+        finishDestinationAfterDismiss(confirmed:confirmed)
         finishLiveActivityReturnAfterDismiss(confirmed:confirmed)
     }
 
@@ -564,6 +579,72 @@ struct Dashboard: View {
         #endif
         showSleepPreparation()
     }
+
+    private var destinationEditorOpen:Bool {
+        homewardEditorOpen || creatingTask || continuationRequest != nil
+    }
+
+    private func requestDestination(_ intent:FocusDestinationNavigationIntent) {
+        guard !hasPendingCoverNavigation,
+              intent.permits(current:store.session,arrival:store.arrivalSnapshot,workspace:workspace,
+                  foreground:scenePhase == .active,coverPresented:immersive,afterDismissal:false,
+                  editorOpen:destinationEditorOpen) else {return}
+        pendingDestination=intent
+        immersive=false
+    }
+
+    private func finishDestinationAfterDismiss(confirmed:Bool) {
+        guard let intent=pendingDestination else {return}
+        guard confirmed,!immersive else {return}
+        guard intent.permits(current:store.session,arrival:store.arrivalSnapshot,workspace:workspace,
+                  foreground:UIApplication.shared.applicationState == .active,coverPresented:immersive,
+                  afterDismissal:true,editorOpen:destinationEditorOpen),
+              let root=homewardPresenter,root.viewIfLoaded?.window != nil else {
+            pendingDestination=nil;return
+        }
+        // Do not start a second presentation while UIKit still owns the
+        // focus cover. Existing transition completion is authoritative.
+        if let presented=root.presentedViewController {
+            if presented.transitionCoordinator != nil || root.transitionCoordinator != nil {
+                observeWorkspaceCoverDeparture()
+            } else {pendingDestination=nil}
+            return
+        }
+        pendingDestination=nil
+        utility=nil
+        #if DEBUG && targetEnvironment(simulator)
+        if let bridge=PureControlsCaptureBridge(argument:"--completion-task-token",directoryPrefix:"completion-task-"),
+           bridge.received("destination-proceed") {
+            destinationPreviewIntent=intent
+            _=bridge.publish("destination-cover-cleared")
+        }
+        #endif
+        // The same existing planner; no session, goal, task, audio or
+        // receipt mutation before the user's own explicit Start.
+        focusRoutine=true
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyDestinationDraftDismissed() {
+        guard let intent=destinationPreviewIntent,
+              let bridge=PureControlsCaptureBridge(argument:"--completion-task-token",directoryPrefix:"completion-task-") else {return}
+        destinationPreviewIntent=nil
+        Task { @MainActor in
+            guard bridge.received("destination-board-mounted"),
+                  await bridge.wait(seconds:25,condition:{
+                      guard let root=homewardPresenter,root.viewIfLoaded?.window != nil else {return false}
+                      return !focusRoutine && !immersive && workspace == .focus &&
+                          root.presentedViewController == nil &&
+                          intent.matches(current:store.session,arrival:store.arrivalSnapshot)
+                  }),intent.matches(current:store.session,arrival:store.arrivalSnapshot),
+                  bridge.publish("destination-complete") else {
+                bridge.fail("actual cancelled destination board lost original terminal receipt or real presenter",category:"TaskBoundarySmoke");return
+            }
+            Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
+                .notice("actual new destination board cancelled after native cover dismissal with original terminal receipt unchanged")
+        }
+    }
+    #endif
 
     private func showSleepPreparation() {
         // No session/audio/scene/MusicKit mutations: this is the same ordinary
@@ -682,6 +763,7 @@ struct Dashboard: View {
             return
         }
         if pendingHomeward != nil {cancelPendingHomeward()}
+        pendingDestination=nil
         pendingLiveActivityReturn=nil
         store.tick()
         guard let decision = request.decision(for: store.session, now: .now) else {

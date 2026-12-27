@@ -35,13 +35,61 @@ import Foundation
         }
         return p.normalized()
     }
-    @discardableResult static func apply(_ value:ScenePreset,sound:AmbientSound,
-                                        defaults:UserDefaults = .standard)->AmbientScene? {
-        guard let preset=value.normalized(),let scene=AmbientScene(rawValue:preset.sceneKey) else {return nil}
-        // Stored combinations always restore built-in backgrounds, not private
-        // files or network content, and never switch the focus/sleep workspace.
-        defaults.set(false,forKey:"rain.useVideo")
-        defaults.set(false,forKey:"rain.useBilibili")
+    struct WindowRequest:Equatable {
+        let preset:ScenePreset
+        fileprivate let owner:FocusWorkspaceMode
+        fileprivate let visual:AmbientScene
+        fileprivate let preferences:[String?]
+        fileprivate let automaticQuiet:Bool
+        fileprivate let audio:AmbientSound.SavedWindowSoundRequest
+    }
+
+    // Only existing visual and sleep-display settings; never paths, URLs
+    // or task names. Capture their actual values so a stale rendered
+    // preset cannot override an intervening window/black-window choice.
+    private static func windowPreferences()->[String?] {
+        let defaults=UserDefaults.standard
+        let keys=["workspace.mode","scene.v1","rain.useVideo","rain.useBilibili",
+                  "appearance.photoScenes","appearance.liveSceneVideos","rain.bundledVideo","appearance.hdScenes",
+                  "appearance.rainLighting","rain.intensity","appearance.trainJourney","appearance.sleepSnowBedroom",
+                  "focus.quietWindow","sleep.quietWindow","focus.stillScene","sleep.stillScene",
+                  "appearance.sceneDim","appearance.sleepDim","sleep.autoDim","sleep.dimFinal","sleep.dimLead","sleep.durationMinutes"]
+        return keys.map {key in defaults.object(forKey:key).map {String(describing:$0)}}
+    }
+
+    static func windowRequest(_ value:ScenePreset,owner:FocusWorkspaceMode,visual:AmbientScene,
+                              sound:AmbientSound)->WindowRequest? {
+        guard let preset=value.normalized(),preset.workspace==owner,
+              let target=AmbientScene(rawValue:preset.sceneKey),
+              let audio=sound.savedWindowSoundRequest(owner:owner,visual:visual,target:target) else {return nil}
+        return WindowRequest(preset:preset,owner:owner,visual:visual,preferences:windowPreferences(),
+                             automaticQuiet:sound.isSleepNightWindowVisible,audio:audio)
+    }
+
+    /// Resolve the actual current collection record, not a retained card.
+    /// The current window and live sound must also still match.
+    /// Synchronously pin the old actual/prospective recording first, then
+    /// restore only legal built-in presentation settings. Never apply the
+    /// preset's volume, layer, night schedule/dimming, or playback state.
+    @discardableResult static func applyWindow(_ request:WindowRequest,presets:ScenePresetStore,saved:Bool,
+                                               sound:AmbientSound,at now:Date = .now)->AmbientScene? {
+        guard let value=(saved ? presets.saved:ScenePresetCatalog.curated).first(where:{$0.id==request.preset.id}),
+              let current=windowRequest(value,owner:request.owner,visual:request.visual,sound:sound),
+              current==request,let target=AmbientScene(rawValue:request.preset.sceneKey),
+              sound.preserveSoundForSavedWindow(request.audio,at:now) else {return nil}
+        applyBundledVisual(request.preset,scene:target,defaults:.standard,replaceExternal:false)
+        return target
+    }
+
+    private static func applyBundledVisual(_ preset:ScenePreset,scene:AmbientScene,
+                                           defaults:UserDefaults,replaceExternal:Bool) {
+        // Only a complete original combination replaces an external choice.
+        // The visual-only action rejects either current/target external rain
+        // and never writes its flags, source paths or URLs.
+        if replaceExternal {
+            defaults.set(false,forKey:"rain.useVideo")
+            defaults.set(false,forKey:"rain.useBilibili")
+        }
         defaults.set(preset.visualMode != .native,forKey:"appearance.photoScenes")
         defaults.set(preset.visualMode == .film,forKey:scene == .rain ? "rain.bundledVideo":"appearance.liveSceneVideos")
         defaults.set(preset.hd,forKey:"appearance.hdScenes")
@@ -53,6 +101,14 @@ import Foundation
         if let train=preset.focusTrainJourney {defaults.set(train,forKey:"appearance.trainJourney")}
         if let room=preset.sleepSnowBedroom {defaults.set(room,forKey:"appearance.sleepSnowBedroom")}
         defaults.set(preset.sceneKey,forKey:"scene.v1")
+    }
+
+    @discardableResult static func apply(_ value:ScenePreset,sound:AmbientSound,
+                                        defaults:UserDefaults = .standard)->AmbientScene? {
+        guard let preset=value.normalized(),let scene=AmbientScene(rawValue:preset.sceneKey) else {return nil}
+        // Complete existing combinations continue restoring all their
+        // original visual and sound settings, exactly as before.
+        applyBundledVisual(preset,scene:scene,defaults:defaults,replaceExternal:true)
         defaults.set(preset.dim,forKey:preset.workspace == .sleep ? "appearance.sleepDim":"appearance.sceneDim")
         defaults.set(preset.sleepMinutes,forKey:"sleep.durationMinutes")
         if preset.workspace == .sleep {

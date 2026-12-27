@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import OSLog
+#endif
 
 /// Browse curated focus/sleep combinations and local favorites. Selecting a
 /// preset changes settings only; playback starts solely through the explicit
@@ -10,6 +13,8 @@ struct ScenePresetSheet:View {
     let workspace:FocusWorkspaceMode
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appearance.cinematicMotion") private var cinematic=true
     @AppStorage("appearance.economyRendering") private var economy=false
     @State private var name=""
@@ -31,6 +36,8 @@ struct ScenePresetSheet:View {
                         Text(workspace == .sleep ? "在自然声音里慢慢放松。选择组合不会自动开始助眠。" :
                                 "为不同的专注时刻准备一组声音，不改变正在进行的计时。")
                             .font(.subheadline).foregroundStyle(.secondary)
+                        Text("只用窗景保留原声音与计时；异景的跟随声音保持独立，直到手动恢复跟随。")
+                            .font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     VStack(alignment:.leading,spacing:9) {
                         Text("精选组合").font(.headline)
@@ -84,6 +91,7 @@ struct ScenePresetSheet:View {
         let visual=AmbientScene(rawValue:preset.sceneKey) ?? .rain
         let primary=AmbientScene(rawValue:preset.independentKey ?? preset.sceneKey) ?? visual
         let secondary:AmbientScene?=preset.layerKey.flatMap(AmbientScene.init(rawValue:)).flatMap {$0 == primary ? nil:$0}
+        let windowRequest=ScenePresetCoordinator.windowRequest(preset,owner:workspace,visual:scene,sound:sound)
         return VStack(alignment:.leading,spacing:11) {
             HStack(spacing:12) {
                 ZStack {
@@ -102,10 +110,26 @@ struct ScenePresetSheet:View {
                         .buttonStyle(.plain).accessibilityLabel("移除\(preset.name)")
                 }
             }
-            HStack(spacing:8) {
+            let arrangement=dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing:8)):AnyLayout(HStackLayout(spacing:8))
+            arrangement {
                 Button {apply(preset,startSleep:false)} label: {
                     Text("使用组合").font(.caption.weight(.semibold)).frame(maxWidth:.infinity,minHeight:34)
                 }.buttonStyle(.glass)
+                Button {applyWindow(preset,saved:saved,request:windowRequest)} label: {
+                    Text("只用窗景").font(.caption.weight(.medium)).frame(maxWidth:.infinity,minHeight:44)
+                }.buttonStyle(.glass)
+                    .disabled(windowRequest==nil)
+                    .accessibilityHint(windowRequest == nil ? "请先恢复内置窗景或重新打开当前收藏":
+                        "保留原声音，包括下次拟播放的声音，不开始播放或改变计时")
+                    #if DEBUG
+                    .onChange(of:windowRequest != nil,initial:true) {_,available in
+                        if ProcessInfo.processInfo.arguments.contains("--preview-soundscapes"),available {
+                            Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+                                .notice("actual favorite only-window action mounted")
+                        }
+                    }
+                    #endif
                 if workspace == .sleep {
                     Button {apply(preset,startSleep:true)} label: {
                         Label("开始 \(preset.sleepMinutes)m",systemImage:"moon.stars.fill")
@@ -137,6 +161,15 @@ struct ScenePresetSheet:View {
               presets.save(preset) else {error="收藏已满或名称无效。";return}
         withAnimation(elaborate ? .snappy(duration:0.28):nil) {name=""}
     }
+    private func applyWindow(_ preset:ScenePreset,saved:Bool,request:ScenePresetCoordinator.WindowRequest?) {
+        guard scenePhase == .active,ownerWorkspaceIsCurrent,let request,
+              request.preset==preset.normalized(),
+              ScenePresetCoordinator.applyWindow(request,presets:presets,saved:saved,sound:sound) != nil else {
+            error="当前窗景、声音或收藏已变化。请先恢复内置窗景并重新打开收藏。";return
+        }
+        dismiss()
+    }
+
     private func apply(_ preset:ScenePreset,startSleep:Bool) {
         guard ownerWorkspaceIsCurrent,preset.workspace==workspace else {
             error="当前空间已变化，请重新打开收藏。";return

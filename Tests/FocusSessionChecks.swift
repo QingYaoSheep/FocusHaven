@@ -1192,6 +1192,28 @@ import Foundation
         assertEqual(navigation(arrived,workspace:.sleep),.unavailable,"never overrides newer workspace choice")
         assertEqual(navigation(arrived,foreground:false),.unavailable,"background cannot trigger navigation")
         assertEqual(timer,navigationBefore,"navigation decisions never mutate real session")
+        guard let newDestination=FocusDestinationNavigationIntent(receipt:arrived,session:timer) else {
+            fatalError("actual terminal new destination intent missing")
+        }
+        func destination(_ current:FocusSession,arrival:FocusArrivalSnapshot?,
+                         workspace:FocusWorkspaceMode = .focus,foreground:Bool=true,
+                         cover:Bool=true,after:Bool=false,editor:Bool=false)->Bool {
+            newDestination.permits(current:current,arrival:arrival,workspace:workspace,
+                foreground:foreground,coverPresented:cover,afterDismissal:after,editorOpen:editor)
+        }
+        assertEqual(destination(timer,arrival:arrived),true,"actual visible terminal admits preparation")
+        assertEqual(destination(timer,arrival:arrived,cover:false),false,"initial choice must come from the actual fullscreen")
+        assertEqual(destination(timer,arrival:arrived,cover:true,after:true),false,"cover binding alone is not dismissal")
+        assertEqual(destination(timer,arrival:arrived,cover:false,after:true),true,"same exact terminal after actual cover permits preparation")
+        assertEqual(destination(timer,arrival:nil,cover:false,after:true),false,"lost receipt rejects stale destination")
+        assertEqual(destination(timer,arrival:arrived,workspace:.sleep),false,"newer workspace rejects stale destination")
+        assertEqual(destination(timer,arrival:arrived,foreground:false),false,"background rejects destination")
+        assertEqual(destination(timer,arrival:arrived,editor:true,cover:false,after:true),false,"newer editor blocks destination")
+        var changed=timer
+        changed.selectTask(UUID(),at:base.addingTimeInterval(101))
+        assertEqual(destination(changed,arrival:arrived,cover:false,after:true),false,"new task selection makes old exact navigation stale")
+        assertEqual(FocusDestinationNavigationIntent(receipt:arrived,session:running),nil,"active original cannot offer new destination")
+        assertEqual(timer,navigationBefore,"destination eligibility never mutates real history or receipt")
         assertEqual(FocusHomewardNavigation.title(sleepActive:true),"回到当前夜旅","active sleep uses return wording")
         assertEqual(FocusHomewardNavigation.title(sleepActive:false),"今晚收工 · 助眠准备","idle sleep uses preparation wording")
         let completed=timer
@@ -1200,6 +1222,7 @@ import Foundation
         timer.start(at:base.addingTimeInterval(121))
         assertEqual(arrived.isCurrent(for:timer),false,"new departure invalidates old receipt")
         assertEqual(navigation(arrived),.unavailable,"new timer protected from stale homeward request")
+        assertEqual(destination(timer,arrival:arrived,cover:false,after:true),false,"new departure rejects previous destination navigation")
         timer.pause(at:base.addingTimeInterval(125))
         assertEqual(navigation(arrived),.unavailable,"paused timer protected from stale homeward request")
 
@@ -1214,6 +1237,9 @@ import Foundation
         assertEqual(pomodoro.isRunning,true,"receipt does not alter auto-advance")
         assertEqual(study?.isCurrent(for:pomodoro),true,"same actual auto-rest checkpoint")
         assertEqual(study?.permitsHomeward(for:pomodoro),false,"nonterminal Pomodoro cannot offer homeward")
+        if let study {
+            assertEqual(FocusDestinationNavigationIntent(receipt:study,session:pomodoro),nil,"Pomodoro phase cannot offer terminal destination")
+        }
         let rest=receipt(&pomodoro,at:base.addingTimeInterval(120),foreground:true)
         assertEqual(rest?.kind,.pomodoroRest,"actual rest transition")
         assertEqual(rest?.durationSeconds,60,"completed rest duration shown")
@@ -1671,6 +1697,24 @@ import Foundation
         assertEqual(AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"rain",independentKey:nil,
             requestedKey:"rain",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",localSelected:false,
             onlineSelected:true,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false),nil,"official video current window excluded from visual-only promise")
+        func savedWindow(_ visual:String,_ target:String,independent:String?=nil,requested:String?=nil,
+                         playing:Bool=false,pending:Bool=false,local:Bool=false,online:Bool=false)->SavedWindowAudioPlan? {
+            SavedWindowAudioPlan.resolve(visualKey:visual,targetKey:target,independentKey:independent,
+                requestedKey:requested,playing:playing,awaitingResume:pending,localSelected:local,onlineSelected:online)
+        }
+        assertEqual(savedWindow("rain","snow"),.pinOriginal("rain"),"silent follow window retains next intended recording")
+        assertEqual(savedWindow("rain","rain"),.keepSelection,"same bundled window never pins follow unnecessarily")
+        assertEqual(savedWindow("snow","window",independent:"rain"),.keepSelection,"explicit independent source retained")
+        assertEqual(savedWindow("snow","window",requested:"snow",playing:true),.pinOriginal("snow"),"actual followed request pinned")
+        assertEqual(savedWindow("snow","window",requested:"fireplace",pending:true),.pinOriginal("fireplace"),"actual pending recording pinned, not inferred visual")
+        assertEqual(savedWindow("snow","window",independent:"rain",requested:"rain",playing:true),.keepSelection,"actual independent selection unchanged")
+        assertEqual(savedWindow("snow","window",playing:true),nil,"actual playing must have a real request")
+        assertEqual(savedWindow("snow","window",requested:"rain"),nil,"silent cannot carry a stale hidden request")
+        assertEqual(savedWindow("snow","window",requested:"rain",playing:true,pending:true),nil,"inconsistent audio status rejected")
+        assertEqual(savedWindow("rain","snow",local:true),nil,"current external rain can't be implicitly replaced")
+        assertEqual(savedWindow("snow","rain",online:true),nil,"target external rain can't be opened implicitly")
+        assertEqual(savedWindow("snow","window",online:true),.pinOriginal("snow"),"unrelated unused rain choice remains untouched")
+        assertEqual(savedWindow("rain","malformed"),nil,"only legal bundled source identifiers")
         let externalSelected=AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"snow",independentKey:nil,
             requestedKey:"snow",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",localSelected:true,
             onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false)!
@@ -2723,7 +2767,64 @@ import Foundation
         assertEqual(FocusDepartureTaskSelection.unlinked.apply(to:&nextLinked,at:departureNow.addingTimeInterval(5)),true,"explicit next departure can be untied")
         assertEqual(nextLinked.selectedTaskID,nil,"unlinked next interval not counted to earlier task")
         assertEqual(nextLinked.history,keptLinkedHistory,"unlinking never reattributes past study")
+        // Existing actual attribution, not wall-clock time or a completion estimate.
+        var budgetTask=StudyTask(title:"测试计划预算")
+        budgetTask.estimatedMinutes=37
+        var budgetSession=FocusSession()
+        budgetSession.changeMode(.stopwatch,at:base)
+        budgetSession.selectTask(budgetTask.id,at:base)
+        budgetSession.start(at:base)
+        budgetSession.pause(at:base.addingTimeInterval(450))
+        guard let suggestion=FocusTaskPlanRemainingSuggestion(task:budgetTask,session:budgetSession,at:base.addingTimeInterval(451)) else {
+            fatalError("actual task budget reference missing")
+        }
+        assertEqual(suggestion.recordedSeconds,450,"only actual attributed focus subtracted")
+        assertEqual(suggestion.minutes,30,"remaining fractional minute rounded upward for preparation")
+        assertEqual(suggestion.matches(task:budgetTask,session:budgetSession,at:base.addingTimeInterval(500)),true,"no active second clock")
+        var changedBudget=budgetTask;changedBudget.estimatedMinutes=40
+        assertEqual(suggestion.matches(task:changedBudget,session:budgetSession,at:base),false,"changed estimate rejects old choice")
+        changedBudget=budgetTask;changedBudget.title="新任务"
+        assertEqual(suggestion.matches(task:changedBudget,session:budgetSession,at:base),false,"renamed task rejects old choice")
+        changedBudget=budgetTask;changedBudget.isDone=true
+        assertEqual(FocusTaskPlanRemainingSuggestion(task:changedBudget,session:budgetSession,at:base),nil,"completed task has no plan suggestion")
+        changedBudget=budgetTask;changedBudget.estimatedMinutes=nil
+        assertEqual(FocusTaskPlanRemainingSuggestion(task:changedBudget,session:budgetSession,at:base),nil,"missing estimate no guess")
+        changedBudget=budgetTask;changedBudget.estimatedMinutes=5
+        assertEqual(FocusTaskPlanRemainingSuggestion(task:changedBudget,session:budgetSession,at:base),nil,"zero remaining does not auto complete")
+        changedBudget=budgetTask;changedBudget.estimatedMinutes=480
+        assertEqual(FocusTaskPlanRemainingSuggestion(task:changedBudget,session:budgetSession,at:base),nil,"remaining beyond legal single duration not silently truncated")
+        var newBudgetSession=budgetSession
+        newBudgetSession.start(at:base.addingTimeInterval(500))
+        assertEqual(FocusTaskPlanRemainingSuggestion(task:budgetTask,session:newBudgetSession,at:base.addingTimeInterval(501)),nil,"active journey never offers a ticking planning projection")
+        assertEqual(suggestion.matches(task:budgetTask,session:newBudgetSession,at:base),false,"new actual session rejects old plan")
         assertEqual(FocusDepartureTaskSelection.preserve.permits(tasks:[]),true,"legacy programmatic no-choice departure remains compatible")
+
+        assertEqual(FocusSingleDeparture(minutes:0),nil,"one-off timer lower boundary")
+        assertEqual(FocusSingleDeparture(minutes:241),nil,"one-off timer upper boundary")
+        assertEqual(FocusSingleDeparture(minutes:1)?.minutes,1,"one-minute one-off allowed")
+        assertEqual(FocusSingleDeparture(minutes:240)?.minutes,240,"four-hour one-off allowed")
+        let actualSingle=FocusSingleDeparture(minutes:35)!
+        let singleDraft=FocusDepartureDraft(destination:.single(actualSingle),intention:"本次自填目标",
+                                           withSound:false,enterImmersive:true,taskSelection:newAttribution)
+        let singleIntent=FocusDepartureIntent(session:taskPaused,draft:singleDraft)
+        assertEqual(singleIntent.permits(current:taskPaused,tickets:[],currentDraft:singleDraft,confirmed:false,at:departureNow,tasks:[oldDepartureTask,newDepartureTask]),false,"new one-off cannot bypass old pause confirmation")
+        assertEqual(singleIntent.permits(current:taskPaused,tickets:[],currentDraft:singleDraft,confirmed:true,at:departureNow,tasks:[oldDepartureTask,newDepartureTask]),true,"fresh one-off needs no saved ticket")
+        let changedSingle=FocusDepartureDraft(destination:.single(FocusSingleDeparture(minutes:36)!),intention:singleDraft.intention,withSound:false,enterImmersive:true,taskSelection:newAttribution)
+        assertEqual(singleIntent.permits(current:taskPaused,tickets:[],currentDraft:changedSingle,confirmed:true,at:departureNow,tasks:[oldDepartureTask,newDepartureTask]),false,"old approval cannot change minutes")
+        assertEqual(singleIntent.permits(current:taskPaused,tickets:[],currentDraft:singleDraft,confirmed:true,at:departureNow,tasks:[oldDepartureTask,completedDepartureTask]),false,"one-off still requires valid unfinished task")
+        var singleSession=taskPaused
+        assertEqual(newAttribution.apply(to:&singleSession,at:departureNow),true,"real selected task applied to local paused copy")
+        assertEqual(actualSingle.start(&singleSession,at:departureNow),true,"one-off starts only through real FocusSession")
+        assertEqual(singleSession.mode,.countdown,"one-off uses ordinary countdown")
+        assertEqual(singleSession.countdownMinutes,35,"one-off exact selected length")
+        assertEqual(singleSession.deadline,departureNow.addingTimeInterval(2100),"same real absolute timer")
+        assertEqual(singleSession.activeRoute,nil,"one-off not an artificial route")
+        assertEqual(singleSession.history,taskPaused.history,"old actual history remains")
+        assertEqual(singleSession.selectedTaskID,newDepartureTask.id,"one-off respects linked actual task")
+        assertEqual(FocusJourney(session:singleSession,intention:singleDraft.intention,taskTitle:newDepartureTask.title,at:departureNow).destination,"本次自填目标","one-off real goal independent of task")
+        let originalRunningSingle=singleSession
+        assertEqual(actualSingle.start(&singleSession,at:departureNow.addingTimeInterval(1)),false,"one-off cannot replace active session")
+        assertEqual(singleSession,originalRunningSingle,"active one-off unchanged by refused new start")
 
         let readySleepControls=SleepControlPresentation(intent:displayedPlay,completed:false)
         assertEqual(readySleepControls.primaryTitle,"开始助眠","idle night offers explicit start")

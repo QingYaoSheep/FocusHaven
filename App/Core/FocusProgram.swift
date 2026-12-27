@@ -89,9 +89,55 @@ enum FocusDepartureTaskSelection: Equatable {
     }
 }
 
+/// A one-time countdown, with no ticket, extra persistence or second
+/// clock. The same original FocusSession receives the selected duration.
+struct FocusSingleDeparture:Equatable {
+    let minutes:Int
+    init?(minutes:Int) {
+        guard (1...240).contains(minutes) else {return nil}
+        self.minutes=minutes
+    }
+    @discardableResult func start(_ session:inout FocusSession,at now:Date)->Bool {
+        guard (1...240).contains(minutes),!session.isRunning,
+              now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        session.changeMode(.countdown,at:now)
+        session.configure(focus:session.focusMinutes,rest:session.breakMinutes,countdown:minutes,at:now)
+        session.start(at:now)
+        return true
+    }
+}
+
+/// A read-only planning reference: the current task's actual estimate
+/// minus time already attributed to it in the existing session history.
+/// Only a legal single departure is suggested, not task completion.
+struct FocusTaskPlanRemainingSuggestion:Equatable {
+    let selection:FocusDepartureTaskSelection
+    let session:FocusSession
+    let estimatedMinutes:Int
+    let recordedSeconds:TimeInterval
+    let minutes:Int
+
+    init?(task:StudyTask,session:FocusSession,at now:Date) {
+        guard !session.isRunning,now.timeIntervalSinceReferenceDate.isFinite,
+              let selection=FocusDepartureTaskSelection(task:task),
+              let estimate=task.validEstimatedMinutes else {return nil}
+        let recorded=session.taskSeconds(for:task.id,asOf:now)
+        guard recorded.isFinite,recorded>=0,
+              let remaining=task.remainingEstimatedSeconds(focusedSeconds:recorded),
+              remaining.isFinite,remaining>0,remaining<=Double(240*60),
+              let plan=FocusSingleDeparture(minutes:Int(ceil(remaining/60))) else {return nil}
+        self.selection=selection;self.session=session;estimatedMinutes=estimate
+        recordedSeconds=recorded;minutes=plan.minutes
+    }
+
+    func matches(task:StudyTask,session:FocusSession,at now:Date)->Bool {
+        Self(task:task,session:session,at:now)==self
+    }
+}
+
 struct FocusDepartureDraft: Equatable {
     enum Destination: Equatable {
-        case program(FocusProgram), ticket(FocusTicket), route(FocusRoutePlan)
+        case program(FocusProgram), single(FocusSingleDeparture), ticket(FocusTicket), route(FocusRoutePlan)
     }
     let destination:Destination
     let intention:String
@@ -123,6 +169,7 @@ struct FocusDepartureIntent:Equatable {
               confirmed || !requiresConfirmation(at:now) else {return false}
         switch draft.destination {
         case .program:return true
+        case .single(let single):return (1...240).contains(single.minutes)
         case .ticket(let ticket):
             return ticket.normalized==ticket && tickets.first(where:{$0.id==ticket.id})==ticket
         case .route(let route):
@@ -174,12 +221,8 @@ struct FocusTicket: Codable, Equatable, Identifiable {
     /// One ticket represents one finite countdown, not an independent clock.
     /// Existing task selection and past records stay on the same FocusSession.
     @discardableResult func start(_ session: inout FocusSession, at now: Date) -> Bool {
-        guard let valid = normalized, !session.isRunning else { return false }
-        session.changeMode(.countdown, at: now)
-        session.configure(focus: session.focusMinutes, rest: session.breakMinutes,
-                          countdown: valid.minutes, at: now)
-        session.start(at: now)
-        return true
+        guard let valid=normalized,let single=FocusSingleDeparture(minutes:valid.minutes) else {return false}
+        return single.start(&session,at:now)
     }
 }
 
@@ -719,6 +762,27 @@ enum FocusHomewardNavigation {
     }
     static func title(sleepActive:Bool)->String {
         sleepActive ? "回到当前夜旅":"今晚收工 · 助眠准备"
+    }
+}
+
+/// A new destination is only navigation from a genuine completed trip.
+/// Retain the exact displayed history/session and receipt until the real
+/// cover dismissal. Opening a draft never starts or clears the timer.
+struct FocusDestinationNavigationIntent:Equatable {
+    let receipt:FocusArrivalSnapshot
+    let session:FocusSession
+
+    init?(receipt:FocusArrivalSnapshot,session:FocusSession) {
+        guard receipt.permitsHomeward(for:session) else {return nil}
+        self.receipt=receipt;self.session=session
+    }
+    func matches(current:FocusSession,arrival:FocusArrivalSnapshot?)->Bool {
+        current==session && arrival==receipt && receipt.permitsHomeward(for:current)
+    }
+    func permits(current:FocusSession,arrival:FocusArrivalSnapshot?,workspace:FocusWorkspaceMode,
+                 foreground:Bool,coverPresented:Bool,afterDismissal:Bool,editorOpen:Bool)->Bool {
+        foreground && workspace == .focus && !editorOpen && matches(current:current,arrival:arrival) &&
+            coverPresented != afterDismissal
     }
 }
 

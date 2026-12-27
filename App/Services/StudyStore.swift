@@ -334,6 +334,10 @@ import OSLog
         let choice=intent.draft.taskSelection
         switch intent.draft.destination {
         case .program(let program):return startProgram(program,intention:intent.draft.intention,at:now,taskSelection:choice)
+        case .single(let single):
+            return startJourney(intention:intent.draft.intention,at:now,taskSelection:choice) {next in
+                single.start(&next,at:now)
+            }
         case .ticket(let ticket):return startTicket(ticket.id,intention:intent.draft.intention,at:now,taskSelection:choice)
         case .route(let route):return startRoute(route,at:now,taskSelection:choice)
         }

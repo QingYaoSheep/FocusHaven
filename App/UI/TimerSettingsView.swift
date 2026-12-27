@@ -178,14 +178,40 @@ struct TimerSettings: View {
     }
 }
 
+enum TimerDurationEditorPurpose:Equatable {
+    case currentConfiguration,departureDraft
+}
+
+#if DEBUG && targetEnvironment(simulator)
+enum RoutineDurationSmokeChoice:Equatable {
+    case apply(Int),cancelAfterEdit(Int)
+    var target:Int {
+        switch self {case .apply(let value),.cancelAfterEdit(let value):return value}
+    }
+}
+#endif
+
 struct TimerDurationEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var minutes: Int
-    let range: ClosedRange<Int>
-    let save: (Int) -> Void
-    init(minutes: Int, range: ClosedRange<Int>, save: @escaping (Int) -> Void) {
-        self.range = range; self.save = save
-        _minutes = State(initialValue: min(range.upperBound,max(range.lowerBound,minutes)))
+    @State private var minutes:Int
+    let range:ClosedRange<Int>
+    let purpose:TimerDurationEditorPurpose
+    let save:(Int)->Void
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var renderedSmokeMinutes:Int?
+    @State private var didVerifySmoke=false
+    @Environment(\.scenePhase) private var smokePhase
+    private var smokeChoice:RoutineDurationSmokeChoice?
+    private var smokeVerified:(@MainActor (RoutineDurationSmokeChoice)->Void)?
+    func previewDepartureChoice(_ choice:RoutineDurationSmokeChoice?,
+                                verified:@escaping @MainActor (RoutineDurationSmokeChoice)->Void)->Self {
+        var copy=self;copy.smokeChoice=choice;copy.smokeVerified=verified;return copy
+    }
+    #endif
+    init(minutes:Int,range:ClosedRange<Int>,purpose:TimerDurationEditorPurpose = .currentConfiguration,
+         save:@escaping (Int)->Void) {
+        self.range=range;self.purpose=purpose;self.save=save
+        _minutes=State(initialValue:min(range.upperBound,max(range.lowerBound,minutes)))
     }
     var body: some View {
         NavigationStack {
@@ -193,6 +219,11 @@ struct TimerDurationEditor: View {
                 Section("计时长度") {
                     HStack(alignment:.firstTextBaseline) {
                         Text("\(minutes)").font(.system(size:42,weight:.light,design:.rounded)).monospacedDigit()
+                            #if DEBUG && targetEnvironment(simulator)
+                            .onChange(of:minutes,initial:true) {_,actual in
+                                if smokeChoice != nil {renderedSmokeMinutes=actual}
+                            }
+                            #endif
                         Text("分钟").foregroundStyle(.secondary)
                     }
                     Slider(value: Binding(get: { Double(minutes) }, set: { minutes = Int($0.rounded()) }),
@@ -200,13 +231,49 @@ struct TimerDurationEditor: View {
                     Stepper("精确调整",value:$minutes,in:range)
                 }
                 Section {
-                    Text("改变暂停计时时长时，已记录的专注时长会保留。").font(.caption).foregroundStyle(.secondary)
+                    Text(purpose == .departureDraft ?
+                        "只准备本次单段时长，应用不会开始计时或播放声音。" :
+                        "改变暂停计时时长时，已记录的专注时长会保留。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-            }.navigationTitle("自定义计时").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle(purpose == .departureDraft ? "本次单段时长":"自定义计时").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button("应用") { save(minutes); dismiss() } }
+                    ToolbarItem(placement:.confirmationAction) {Button("应用") {applyMinutes()}}
                 }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {await verifyDepartureDurationEditor()}
+        #endif
     }
+
+    private func applyMinutes() {save(minutes);dismiss()}
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyDepartureDurationEditor() async {
+        guard purpose == .departureDraft,let choice=smokeChoice,!didVerifySmoke,
+              ProcessInfo.processInfo.arguments.contains("--departure-board-token"),
+              range.contains(choice.target) else {return}
+        didVerifySmoke=true
+        let initial=minutes
+        for _ in 0..<50 {
+            if renderedSmokeMinutes==initial && smokePhase == .active {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+        }
+        guard renderedSmokeMinutes==initial,smokePhase == .active else {return}
+        // The same state bound to the real Slider and Stepper, then wait
+        // for the actual value Text in the presented editor to update.
+        minutes=choice.target
+        for _ in 0..<50 {
+            if renderedSmokeMinutes==choice.target && smokePhase == .active {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+        }
+        guard renderedSmokeMinutes==choice.target,smokePhase == .active else {return}
+        smokeVerified?(choice)
+        switch choice {
+        case .apply:applyMinutes()
+        case .cancelAfterEdit:dismiss()
+        }
+    }
+    #endif
 }

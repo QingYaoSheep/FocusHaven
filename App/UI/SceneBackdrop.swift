@@ -70,6 +70,11 @@ struct SceneBackdrop: View {
                         debugNightWasBlack = true
                         Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
                             .notice("night window scene render tree removed")
+                        #if targetEnvironment(simulator)
+                        if animate,let bridge=PureControlsCaptureBridge(argument:"--night-window-token",directoryPrefix:"night-window-") {
+                            _=bridge.publish("night-black-mounted")
+                        }
+                        #endif
                     }
                     #endif
                 }
@@ -114,6 +119,11 @@ struct SceneBackdrop: View {
                     if debugNightWasBlack && ProcessInfo.processInfo.arguments.contains("--preview-night-window-restore") {
                         Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
                             .notice("night window live scene branch mounted after restore")
+                        #if targetEnvironment(simulator)
+                        if animate,let bridge=PureControlsCaptureBridge(argument:"--night-window-token",directoryPrefix:"night-window-") {
+                            _=bridge.publish("night-live-mounted")
+                        }
+                        #endif
                     }
                     #endif
                 }

@@ -65,9 +65,13 @@ bounded_host() {
 # A real screen recording must stop and finalize within a bounded lifetime.
 # Reject partial/unbounded output before uploading or using it as evidence.
 record_motion() {
-  local seconds="$1" target="$2" report="$2.probe.json"
-  local limit=$((seconds+10))
-  if ! python3 Scripts/run_bounded.py --interrupt-after "$seconds" "$limit" \
+  local seconds="$1" target="$2" report="$2.probe.json" startup_grace="${3:-0}"
+  # The command's launch consumes part of its bounded lifetime. Preserve
+  # the original content-duration/frames/geometry probe below, but allow
+  # a small explicit launch margin for the completion regression only.
+  local interrupt_after=$((seconds+startup_grace))
+  local limit=$((interrupt_after+10))
+  if ! python3 Scripts/run_bounded.py --interrupt-after "$interrupt_after" "$limit" \
        xcrun simctl io "$device" recordVideo --codec=h264 --force "$target"; then
     echo "Actual motion recording failed or exceeded its bounded lifetime" >&2
     rm -f "$target"
@@ -212,6 +216,21 @@ capture_rejected_phase_log() {
     --predicate "subsystem == \"com.focushaven.study\" AND category == \"$category\"" > "$raw" 2>&1 || true
   grep -F "FocusHaven[$pid:" "$raw" > "$output" || true
   cat "$output"
+}
+# Native diagnostic receipts are not success evidence. Preserve actual
+# same-launch geometry details even when a congested log query fails.
+archive_continuation_diagnostics() {
+  local dir="$1" pid="$2" token="$3" output="$4" phase file
+  for phase in portrait-mounted portrait-input portrait-edited landscape-request landscape-denied landscape-result \
+      landscape-focused portrait-return-request portrait-return-denied portrait-return-result portrait-return-focused; do
+    file="$dir/diagnostic-$phase"
+    if [[ -s "$file" ]] && [[ "$(head -n 1 "$file")" == "$pid $token $phase" ]]; then
+      cat "$file" >> "$output" || true
+    fi
+  done
+  if [[ -s "$dir/failure-detail" ]] && [[ "$(head -n 1 "$dir/failure-detail")" == "$pid $token failure" ]]; then
+    cat "$dir/failure-detail" >> "$output" || true
+  fi
 }
 # Archive actual app/host files, never reconstructed log strings.
 # Every required native screenshot and state acknowledgment is checked
@@ -371,7 +390,7 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false sleep_original_complete=false departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false ticket_token="" ticket_folder="" ticket_phase_complete=false
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false ticket_token="" ticket_folder="" ticket_phase_complete=false
   if [[ "$name" == focus-ticket ]]; then
     if ! ticket_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --ticket-token "$ticket_token"
@@ -400,6 +419,10 @@ batch_capture() {
       set -- "$@" --preview-snow-bedroom -scene.v1 snow -appearance.photoScenes YES \
         -appearance.liveSceneVideos YES -appearance.economyRendering NO -appearance.sleepDim 0.24
     fi
+  fi
+  if [[ "$name" == night-window-immersive && "$family" == iPhone ]]; then
+    if ! night_window_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --night-window-token "$night_window_token"
   fi
   if [[ "$name" == multi-route && "$family" == iPhone ]]; then
     if ! stopover_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
@@ -461,6 +484,10 @@ batch_capture() {
           stop_budget=65
         else
           if [[ -s "$editor_target" ]]; then mv "$editor_target" "$OUT/$family-multi-route-editor-unverified.png"; fi
+          archive_continuation_diagnostics "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-$name-continuation-native.txt"
+          # Actual failed state for diagnosis only, never counted as a
+          # canonical required landscape image or accepted draft proof.
+          bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-$name-continuation-rejected.png" || true
           capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-continuation-diagnostic.log"
           failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
         fi
@@ -469,9 +496,25 @@ batch_capture() {
       fi
     fi
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" "$stop_budget"; then
+      if [[ -n "$stopover_token" ]]; then
+        archive_continuation_diagnostics "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-$name-continuation-native.txt"
+      fi
       failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
+    if [[ -n "$stopover_token" ]]; then
+      archive_continuation_diagnostics "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-$name-continuation-native.txt"
+    fi
     sleep 2
+  elif [[ "$category" == NightWindowSmoke && -n "$night_window_token" ]]; then
+    logpath="$OUT/$family-$name.log"
+    local night_window_container
+    if night_window_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      night_window_folder="$night_window_container/tmp/night-window-$night_window_token"
+      if ! wind_wait_phase "$night_window_folder" "$pid" "$night_window_token" night-black-ready 75 "Actual night black window"; then
+        failures=$((failures+1)); capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+        bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
   elif [[ "$category" == NightWindowSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     sleep 4
@@ -513,6 +556,13 @@ batch_capture() {
         bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
       fi
     else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
+  elif [[ "$category" == SoundscapeSmoke ]]; then
+    logpath="$OUT/$family-$name.log"
+    if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 100 ||
+       ! wait_for_marker "$category" "$pid" "actual favorite only-window action mounted" "$logpath" 40; then
+      failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+    fi
+    sleep 2
   elif [[ "$category" == MixerSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 60; then
@@ -659,7 +709,18 @@ batch_capture() {
   if ! bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
     # A failed command cannot leave a partial file eligible for a gate.
     rm -f "$target"
-    if [[ -n "${display:-}" ]] && ! bounded_host 45 xcrun simctl io "$device" screenshot --display="$display" "$target"; then rm -f "$target"; fi
+    if [[ "$category" == SleepWorkspaceSmoke && -n "$pure_controls_token" ]]; then
+      # v1.29 both genuine original readiness receipts existed but the
+      # screenshot host command timed out with no file. Reconfirm the SAME
+      # live phase in the app before one bounded repeat, never a relaunch.
+      if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" original-retry-request &&
+         wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" original-retry-ready 20 "Original sleep capture retry" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
+        sleep_original_retried=true
+      else
+        rm -f "$target"
+      fi
+    elif [[ -n "${display:-}" ]] && ! bounded_host 45 xcrun simctl io "$device" screenshot --display="$display" "$target"; then rm -f "$target"; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
   if [[ -n "$ticket_token" ]]; then
@@ -687,7 +748,9 @@ batch_capture() {
   if [[ -n "$departure_token" ]]; then
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
        wind_send_phase "$departure_folder" "$pid" "$departure_token" departure-captured &&
-       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 90 "Original departure board"; then
+       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 150 "Original departure board" &&
+       capture_phase_receipts "$departure_folder" "$pid" "$departure_token" "$OUT/$family-$name.receipts" \
+         departure-ready departure-captured departure-remaining-verified departure-complete; then
       :
     else
       failures=$((failures+1))
@@ -850,11 +913,37 @@ batch_capture() {
       fi
     else failures=$((failures+1)); fi
   fi
+  if [[ -n "$night_window_token" ]]; then
+    local night_restored_target="$OUT/FocusHaven-iPhone-night-window-restored.png"
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       wind_send_phase "$night_window_folder" "$pid" "$night_window_token" night-black-captured &&
+       wind_wait_phase "$night_window_folder" "$pid" "$night_window_token" night-restored-ready 40 "Actual restored night window" &&
+       bounded_host 45 xcrun simctl io "$device" screenshot "$night_restored_target" &&
+       python3 Scripts/verify_simulator_shots.py "$night_restored_target" --single &&
+       wind_send_phase "$night_window_folder" "$pid" "$night_window_token" night-restored-captured &&
+       wind_wait_phase "$night_window_folder" "$pid" "$night_window_token" night-window-complete 30 "Actual restored night window" &&
+       capture_phase_receipts "$night_window_folder" "$pid" "$night_window_token" "$OUT/$family-$name.receipts" \
+         night-black-mounted night-black-ready night-black-captured night-black-accepted \
+         night-live-mounted night-restored-ready night-restored-captured night-window-complete; then
+      :
+    else
+      failures=$((failures+1))
+      if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+      if [[ -s "$night_restored_target" ]]; then mv "$night_restored_target" "${night_restored_target%.png}-unverified.png"; fi
+      capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+    fi
+    if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
+      echo "Night window unified-log diagnostic unavailable; exact actual native receipts remain required."
+    fi
+    if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return
+  fi
   if [[ -n "$category" ]]; then
     if [[ "$category" == FocusTicketSmoke && -n "$ticket_token" ]]; then
       if [[ "$ticket_phase_complete" != true ]] ||
          ! capture_phase_receipts "$ticket_folder" "$pid" "$ticket_token" "$OUT/$family-$name.receipts" \
-           ticket-entered ticket-saved ticket-stale-confirmation-verified ticket-fresh-confirmation-verified \
+           ticket-entered ticket-saved ticket-stale-confirmation-verified ticket-one-off-verified ticket-fresh-confirmation-verified \
            ticket-task-attribution-verified ticket-started ticket-visible-clock ticket-ready ticket-captured ticket-complete; then
         failures=$((failures+1))
         if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-ticket-unverified.png"; fi
@@ -901,6 +990,9 @@ batch_capture() {
       # pure-ready checks actual hidden dock, stop and calm readout.
       # sleep-stop-accepted follows the real stop and dock restoration.
       local sleep_receipts=(sleep-original-ready original-captured sleep-original-accepted)
+      if [[ "$sleep_original_retried" == true ]]; then
+        sleep_receipts+=(original-retry-request original-retry-ready)
+      fi
       if [[ "$family" == iPhone ]]; then
         sleep_receipts+=(snow-original-ready snow-bedroom-dynamic-ready snow-bedroom-dynamic-captured
           snow-bedroom-portrait-accepted snow-bedroom-landscape-ready snow-bedroom-landscape-captured
@@ -1054,6 +1146,10 @@ batch_capture() {
           "explicit saved room application kept exact actual sleep cutoff both sound players and independent focus" \
           "actual visual-only built-in scene change pinned original followed source; both player identities cutoff and independent focus unchanged; stale owner rejected" \
           "fixture-invoked real audio hold retained pending source and cutoff through visual-only change; no player or resumption created" \
+          "actual saved window kept pending original source and real cutoff without recreating either player or applying audio defaults" \
+          "actual saved window kept silent prospective source and preferences while restoring bundled room; edited deleted and stale owner rejected" \
+          "actual saved window pinned original followed dual players and kept replacement real cutoff; stale schedule rejected and bundled rain restored" \
+          "actual favorite only-window action mounted" \
           "preset applied without playback"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
@@ -1074,7 +1170,8 @@ batch_capture() {
       for marker in "ticket saved without changing session or audio" \
         "actual stale departure rejected changed or deleted ticket draft and newer pause without changing independent night" \
         "actual fresh exact confirmed ticket preserved original dual audio and sleep cutoff" \
-        "actual task rename completion deletion rejected stale departure; new linked interval kept distinct real old and new records and next explicit unlink"; do
+        "actual task rename completion deletion rejected stale departure; new linked interval kept distinct real old and new records and next explicit unlink" \
+        "actual one-time 35 minute departure preserved original real history and independent audio and created no ticket"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
@@ -1425,7 +1522,7 @@ while IFS=$'\t' read -r family device state model; do
         echo "$completion_launch"; completion_pid="${completion_launch##*: }"
         sleep 3
         completion_motion_verified=false
-        if record_motion 11 "$OUT/FocusHaven-iPhone-batch-completion.mp4"; then completion_motion_verified=true; fi
+        if record_motion 11 "$OUT/FocusHaven-iPhone-batch-completion.mp4" 4; then completion_motion_verified=true; fi
         original_completion_verified=false
         if wait_for_marker CompletionSmoke "$completion_pid" "arrival receipt mounted; kind=countdown focusSeconds=60" "$OUT/batch-completion.log" 45; then
           if bounded_host 45 xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-batch-completion-final.png" &&
@@ -1447,6 +1544,10 @@ while IFS=$'\t' read -r family device state model; do
           if mkdir -p "$completion_task_folder" &&
              printf '%s %s captured\n' "$completion_pid" "$completion_task_token" > "$completion_task_folder/.captured.tmp" &&
              mv "$completion_task_folder/.captured.tmp" "$completion_task_folder/captured" &&
+             wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" destination-complete 140 "Actual terminal destination" &&
+             wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" destination-audio-verified 20 "Actual terminal destination" &&
+             capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-destination.receipts" \
+               destination-action-mounted captured destination-proceed destination-cover-cleared destination-board-mounted destination-complete destination-audio-verified &&
              wait_for_marker TaskBoundarySmoke "$completion_pid" "task boundary fixture kept exact independent sleep and both original sound players" "$OUT/batch-completion-task-boundary.log" 60; then
             for marker in "actual previously mounted normal pause rejected after captured natural arrival without clearing receipt or starting time" \
                 "actual captured natural arrival preserved across untouched old settings and stale timing confirmation" \

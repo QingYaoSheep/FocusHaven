@@ -264,6 +264,80 @@ extension AmbientSourcePresentation {
         return true
     }
 
+    /// The saved-window action is a precise, current audio snapshot, not
+    /// a stored favorite's audio fields. It includes real player identities
+    /// and the actual cutoff/intent/configuration before any visual write.
+    struct SavedWindowSoundRequest:Equatable {
+        fileprivate let owner:FocusWorkspaceMode
+        fileprivate let visual:AmbientScene
+        fileprivate let target:AmbientScene
+        let plan:SavedWindowAudioPlan
+        fileprivate let independent:AmbientScene?
+        fileprivate let requested:AmbientScene?
+        fileprivate let layer:AmbientScene?
+        fileprivate let activeLayer:AmbientScene?
+        fileprivate let playback:AmbientPlaybackControlIntent
+        fileprivate let timer:SleepTimerState
+        fileprivate let primary:ObjectIdentifier?
+        fileprivate let secondary:ObjectIdentifier?
+        fileprivate let volume:Double
+        fileprivate let blend:Double
+        fileprivate let fade:Int
+        fileprivate let nightLead:Int
+        fileprivate let local:Bool
+        fileprivate let online:Bool
+        fileprivate let activeFollow:VisualOnlyWindowRequest?
+    }
+
+    func savedWindowSoundRequest(owner:FocusWorkspaceMode,visual:AmbientScene,target:AmbientScene)->SavedWindowSoundRequest? {
+        let defaults=UserDefaults.standard
+        let actualOwner=FocusWorkspaceMode(rawValue:defaults.string(forKey:"workspace.mode") ?? "") ?? .focus
+        let actualVisual=AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? "") ?? .rain
+        let local=defaults.bool(forKey:"rain.useVideo"),online=defaults.bool(forKey:"rain.useBilibili")
+        guard owner==actualOwner,visual==actualVisual,
+              !isPlaying || player?.isPlaying==true,
+              !isAwaitingResume || (player==nil && layerPlayer==nil),
+              hasPlaybackRequest || (player==nil && layerPlayer==nil),
+              let plan=SavedWindowAudioPlan.resolve(visualKey:visual.rawValue,targetKey:target.rawValue,
+                  independentKey:overrideScene?.rawValue,requestedKey:requestedScene?.rawValue,
+                  playing:isPlaying,awaitingResume:isAwaitingResume,localSelected:local,onlineSelected:online) else {return nil}
+        var activeFollow:VisualOnlyWindowRequest?
+        if case .pinOriginal=plan,hasPlaybackRequest {
+            guard let current=visualOnlyWindowRequest(owner:owner,visual:visual),
+                  current.intent.allowsTarget(target.rawValue) else {return nil}
+            activeFollow=current
+        }
+        return SavedWindowSoundRequest(owner:owner,visual:visual,target:target,plan:plan,independent:overrideScene,
+            requested:requestedScene,layer:layerScene,activeLayer:playingLayerScene,playback:playbackControlIntent,
+            timer:sleepTimer,primary:player.map {ObjectIdentifier($0)},secondary:layerPlayer.map {ObjectIdentifier($0)},
+            volume:volume,blend:blendFraction,fade:sleepFadeSeconds,nightLead:sleepNightWindowMinutes,
+            local:local,online:online,activeFollow:activeFollow)
+    }
+
+    @discardableResult func preserveSoundForSavedWindow(_ request:SavedWindowSoundRequest,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tickSleep(now:now)
+        guard let current=savedWindowSoundRequest(owner:request.owner,visual:request.visual,target:request.target),
+              current==request,!sleepTimer.isExpired(at:now) else {return false}
+        switch request.plan {
+        case .keepSelection:
+            return true
+        case .pinOriginal(let key):
+            if let follow=request.activeFollow {
+                // Exactly the existing explicit live/awaiting source pin;
+                // no changeScene, player restart or interruption recovery.
+                return preserveSoundForWindow(follow,owner:request.owner,visual:request.visual,target:request.target,at:now)
+            }
+            // An idle source is the user's next planned recording, not a
+            // playing one. Pin it explicitly without any request or player.
+            guard !hasPlaybackRequest,requestedScene==nil,player==nil,layerPlayer==nil,
+                  let source=AmbientScene(rawValue:key) else {return false}
+            sourceSelection.choose(source.rawValue)
+            UserDefaults.standard.set(source.rawValue,forKey:"ambient.independentSource")
+            return true
+        }
+    }
+
     func setSoundSource(_ source:AmbientScene?,visual scene:AmbientScene) {
         sourceSelection.choose(source?.rawValue)
         UserDefaults.standard.set(source?.rawValue,forKey:"ambient.independentSource")
@@ -376,11 +450,14 @@ extension AmbientSourcePresentation {
     /// Simulator preview: cross the actual 2-minute boundary after five seconds.
     /// Nothing here is persisted, and the sleep loop follows the normal path.
     func previewSleepNightWindow(scene:AmbientScene) {
-        sleepNightWindowMinutes = 2
+        // Only the two-phase iPhone fixture needs time for real host capture
+        // acknowledgments. Both choices remain inside their actual lead.
+        let handshake=ProcessInfo.processInfo.arguments.contains("--night-window-token")
+        sleepNightWindowMinutes = handshake ? 5:2
         startSleepTimer(minutes: 6, scene: scene)
         guard hasPlaybackRequest else { return }
         let now = Date.now
-        sleepTimer.start(minutes: 6, at: now.addingTimeInterval(-235))
+        sleepTimer.start(minutes: 6, at: now.addingTimeInterval(handshake ? -75:-235))
         tickSleep(now: now)
         rescheduleSleepWake()
     }

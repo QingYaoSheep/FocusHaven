@@ -25,6 +25,7 @@ struct ImmersiveView: View {
     @Bindable var sound: AmbientSound
     let presets:ScenePresetStore
     let onPrepareSleep:(FocusArrivalSnapshot)->Void
+    let onPrepareDestination:(FocusDestinationNavigationIntent)->Void
     @State private var presetLibrary=false
     // This previously lived inside the responsive dock. A rotation, plan
     // reflow or keyboard resize must not replace an in-progress draft.
@@ -538,7 +539,10 @@ struct ImmersiveView: View {
             sleepActive:sound.sleepTimer.isActive,onPrepareSleep:onPrepareSleep,pulseID:store.completionPulseID,
             pulseAt:store.completionPulseAt,
             clockSize:max(39,min(146,size.width*(showChrome ? 0.23:0.28),size.height*0.35)),
-            tight:tight,contextVisible:showChrome,immersiveSurface:true)
+            tight:tight,contextVisible:showChrome,immersiveSurface:true,onPrepareDestination:{intent in
+                guard showChrome,!presetLibrary,continuationRequest==nil else {return}
+                onPrepareDestination(intent)
+            })
         .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
     }
 
