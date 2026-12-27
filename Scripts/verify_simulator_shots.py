@@ -16,7 +16,9 @@ def required_batch_shots(family=None):
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
             "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp",
+            "focus-destination-only", "focus-destination-only-landscape", "focus-seat-away",
             "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
+            "sleep-bedroom-curtain", "sleep-bedroom-curtain-landscape-clear", "sleep-bedroom-curtain-landscape",
             "soundscapes", "mixer", "mixer-audition", "mixer-stereo-balance", "focus-routine", "focus-routine-running",
             "batch-completion-final", "homeward", "arrival-rest", "sleep-lights-out", "sleep-untimed", "day-trace", "completed-route", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
             "multi-route-editor-landscape", "immersive-plan-landscape",
@@ -47,11 +49,24 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-sleep-bedroom-landscape","-immersive-plan-landscape","-local-movie-pair-landscape")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
-    if path.stem.endswith("sleep-lights-out"):
+    if path.stem.endswith("focus-seat-away"):
+        # The center contains actual static goal/status only; the real
+        # readout, empty exterior tree and controls have independent native
+        # receipts. Every outside margin must remain black.
+        for left,right in ((.02,.10),(.90,.98)):
+            margin=ImageStat.Stat(im.crop((int(w*left),int(h*.20),int(w*right),int(h*.80))))
+            if max(margin.mean)>=4 or max(margin.stddev)>=6:
+                raise ValueError(f"{path.name}: expected black leave-seat margin")
+        for box in ((.20,.34,.80,.66),(.06,.025,.94,.20),(.06,.80,.94,.965)):
+            l,t,r,b=box
+            content=ImageStat.Stat(im.crop((int(w*l),int(h*t),int(w*r),int(h*b))))
+            if max(content.stddev)<=6:
+                raise ValueError(f"{path.name}: missing visible leave-seat status, controls or music")
+    elif path.stem.endswith("sleep-lights-out"):
         # Actual toolbar and music summary are permitted only at the
         # top/bottom. No scenery, timer, or decorative content in the centre.
         middle=ImageStat.Stat(im.crop((int(w*.03),int(h*.20),int(w*.97),int(h*.80))))
@@ -331,6 +346,51 @@ def verify_snow_bedroom(original, dynamic, still, second):
             print(f"sleep-bedroom original snow static aperture {left:.2f}–{right:.2f}/{top:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
 
 
+def half_curtain_regions(image):
+    # Exactly the established normal phone aperture in each axis; actual
+    # native receipts separately prove the layout and unchanged same photo.
+    w,h=image.size
+    if w>h:
+        width=min(w*.46,h*.70*1.62)
+        height=width/1.62
+        x=w*.25-width/2
+        y=(h-height)/2
+    else:
+        width=min(w*.84,h*.33*1.28)
+        height=width/1.28
+        x=(w-width)/2
+        y=h*.14
+    def box(l,r,t,b):
+        return (int(x+width*l),int(y+height*t),int(x+width*r),int(y+height*b))
+    sides=[box(l,r,t,b) for l,r in ((.055,.135),(.865,.945))
+                         for t,b in ((.14,.28),(.29,.43))]
+    untouched=[box(.31,.60,.15,.43),
+               (int(w*.008),int(h*.31),int(w*.014),int(h*.38)),
+               (int(w*.955),int(h*.30),int(w*.982),int(h*.38))]
+    return sides,untouched
+
+
+def verify_half_curtain_capture(clear,closed):
+    if clear.size!=closed.size or min(clear.size)<100:
+        raise ValueError("half-curtain: expected matching actual native viewport")
+    sides,untouched=half_curtain_regions(clear)
+    red,green,blue=ImageChops.difference(clear,closed).split()
+    peak=ImageChops.lighter(ImageChops.lighter(red,green),blue)
+    def changed(box,threshold):
+        roi=peak.crop(box)
+        return sum(roi.histogram()[threshold:])/(roi.width*roi.height)
+    for box in sides:
+        before=ImageStat.Stat(clear.crop(box))
+        after=ImageStat.Stat(closed.crop(box))
+        if max(before.mean)<=5 or max(before.stddev)<=1:
+            raise ValueError("half-curtain: original side lacks real scene texture")
+        if changed(box,6)<.30 or after.mean[0]-after.mean[2]<5:
+            raise ValueError("half-curtain: expected warm cloth covering both real side bands")
+    for box in untouched:
+        if changed(box,4)>.0015:
+            raise ValueError("half-curtain: clear centre or untouched room changed")
+
+
 def verify_snow_bedroom_landscape(image):
     # The actual landscape handshake independently proves the window and
     # primary control bounds and continuing original decoded player. Keep
@@ -397,6 +457,11 @@ def verify(directory: Path, *, batch=False, family=None):
             verify_snow_bedroom(*(image.convert("RGB") for image in (original,dynamic,still,second)))
         with Image.open(captures[prefix+"sleep-bedroom-landscape.png"]) as landscape:
             verify_snow_bedroom_landscape(landscape.convert("RGB"))
+        for clear_name,closed_name in (
+                ("sleep-bedroom-still-second","sleep-bedroom-curtain"),
+                ("sleep-bedroom-curtain-landscape-clear","sleep-bedroom-curtain-landscape")):
+            with Image.open(captures[prefix+clear_name+".png"]) as clear, Image.open(captures[prefix+closed_name+".png"]) as closed:
+                verify_half_curtain_capture(clear.convert("RGB"),closed.convert("RGB"))
 
 
 if __name__ == "__main__":
@@ -409,6 +474,7 @@ if __name__ == "__main__":
     parser.add_argument("--local-movie-still-pair",type=Path,help="Verify the real local filled static native viewport pair before acknowledgment")
     parser.add_argument("--reading-lamp-capture",type=Path,help="Verify actual local cabin light against the same native unlit glance before acknowledgment")
     parser.add_argument("--rain-glass-capture",type=Path,help="Verify sparse actual near-glass marks against the same original static portrait before acknowledgment")
+    parser.add_argument("--half-curtain-capture",type=Path,help="Verify actual same-native static half curtain pair")
     parser.add_argument("--snow-bedroom-captures",nargs=3,type=Path,metavar=("DYNAMIC","STILL","SECOND"),
                         help="Strictly check the actual same-process bedroom phase captures before acknowledgment")
     args = parser.parse_args()
@@ -422,6 +488,11 @@ if __name__ == "__main__":
                 with Image.open(path) as source:
                     images.append(source.convert("RGB"))
             verify_snow_bedroom(*images)
+        elif args.half_curtain_capture is not None:
+            verify_capture(args.directory)
+            verify_capture(args.half_curtain_capture)
+            with Image.open(args.directory) as clear, Image.open(args.half_curtain_capture) as closed:
+                verify_half_curtain_capture(clear.convert("RGB"),closed.convert("RGB"))
         elif args.rain_glass_capture is not None:
             verify_capture(args.directory)
             verify_capture(args.rain_glass_capture)

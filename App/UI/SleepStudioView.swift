@@ -1063,6 +1063,33 @@ private struct SnowBedroomConditionalEvidence:ViewModifier {
 /// Debug-only mounting evidence of the actual full-screen clock branch,
 /// its TimelineView, original backdrop and stable music presenter. A hidden
 /// preference by itself cannot satisfy the native test.
+/// Observes the actual mounted scene Menu label. The action is the same
+/// production closure passed to its half-curtain menu item.
+@MainActor private final class SnowHalfCurtainMenuSmoke {
+    static let shared=SnowHalfCurtainMenuSmoke()
+    private struct Entry {
+        weak var view:UIView?
+        let displayed:Bool
+        let action:@MainActor ()->Bool
+    }
+    private var entries:[UUID:Entry]=[:]
+    func observe(id:UUID,view:UIView?,displayed:Bool,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Entry(view:view,displayed:displayed,action:action)}
+        else {entries[id]=nil}
+    }
+    func ready(displayed:Bool)->Bool {
+        guard entries.count==1,let entry=entries.values.first,entry.displayed==displayed,
+              let view=entry.view,let window=view.window,
+              window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>=44,view.bounds.height>=44 else {return false}
+        return window.bounds.insetBy(dx:-1,dy:-1).contains(view.convert(view.bounds,to:window))
+    }
+    func choose(displayed:Bool)->Bool {
+        guard ready(displayed:displayed),let action=entries.values.first?.action else {return false}
+        return action()
+    }
+    var absent:Bool {entries.isEmpty}
+}
 @MainActor private final class ClosedEyesVisualSmoke {
     enum Part:Hashable {case clock,periodic,scene,musicOwner,restore,stop,lightsOut,exit,untimedEntry,untimedRestore,untimedExit}
     static let shared=ClosedEyesVisualSmoke()
@@ -1342,6 +1369,25 @@ struct SleepImmersiveView:View {
     // The original quiet/still/chrome settings and both clocks are untouched.
     @State private var closedEyes=false
     @State private var lightsOut=false
+    @State private var halfCurtainRequested=false
+    private var halfCurtainAvailable:Bool {
+        SnowHalfCurtainPolicy.eligible(sceneKey:sceneKey,bedroom:snowBedroom,quiet:quiet,
+            normal:chrome && !dynamicType.isAccessibilitySize && !nightDetails && !closedEyes && !lightsOut && !untimedRestRequested &&
+                !curtainVisible && sound.sleepCompletedAt==nil && !presetLibrary && !mixerLibrary && masterVolumeRequest==nil,
+            owner:coverIsPresented && untimedRestWorkspace==FocusWorkspaceMode.sleep.rawValue &&
+                lightsOutOwnerActive && untimedRestPhase != .background)
+    }
+    private var halfCurtainActive:Bool {halfCurtainRequested && halfCurtainAvailable}
+    private var halfCurtainMenuAction:(@MainActor ()->Bool)? {
+        guard halfCurtainAvailable else {return nil}
+        let displayed=halfCurtainRequested,displayedScene=scene
+        return {changeHalfCurtain(displayed:displayed,scene:displayedScene)}
+    }
+    @discardableResult private func changeHalfCurtain(displayed:Bool,scene displayedScene:AmbientScene)->Bool {
+        guard halfCurtainAvailable,scene==displayedScene,halfCurtainRequested==displayed else {return false}
+        halfCurtainRequested.toggle()
+        return true
+    }
     // This is a temporary presentation, not a schedule or a saved mode.
     @State private var untimedRestRequested=false
     @Environment(\.scenePhase) private var untimedRestPhase
@@ -1468,7 +1514,8 @@ struct SleepImmersiveView:View {
             }
             ZStack {
                 if SleepLightsOutPolicy.showsScene(lightsOut:lightsOut,curtainVisible:curtainVisible) {
-                    SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still,composition:room)
+                    SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still,
+                                         composition:room,halfCurtain:halfCurtainActive)
                         .transition(.identity)
                         #if DEBUG && targetEnvironment(simulator)
                         .modifier(ClosedEyesVisualMount(part:.scene))
@@ -1549,11 +1596,34 @@ struct SleepImmersiveView:View {
             .animation(nil,value:closedEyes)
             .animation(nil,value:lightsOut)
             .animation(nil,value:untimedRestActive)
+            .animation(nil,value:halfCurtainRequested)
+            .onChange(of:halfCurtainAvailable) {_,available in
+                if !available {halfCurtainRequested=false}
+            }
+            .onChange(of:untimedRestPhase) {_,phase in
+                if phase != .active {halfCurtainRequested=false}
+            }
+            .onChange(of:untimedRestWorkspace) {_,workspace in
+                if workspace != FocusWorkspaceMode.sleep.rawValue {halfCurtainRequested=false}
+            }
+            .onDisappear {halfCurtainRequested=false}
+            .onReceive(NotificationCenter.default.publisher(for:UIWindow.didBecomeHiddenNotification)) {note in
+                if halfCurtainRequested,let window=note.object as? UIWindow,
+                   window.rootViewController?.presentedViewController?.viewIfLoaded?.window===window {
+                    halfCurtainRequested=false
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {note in
+                if halfCurtainRequested,let window=note.object as? UIWindow,
+                   window.rootViewController?.presentedViewController?.viewIfLoaded?.window===window {
+                    halfCurtainRequested=false
+                }
+            }
             .onChange(of:untimedRestAvailable) {_,available in
                 if !available {untimedRestRequested=false}
             }
             .onChange(of:coverIsPresented) {_,presented in
-                if !presented {untimedRestRequested=false}
+                if !presented {untimedRestRequested=false;halfCurtainRequested=false}
             }
             #if DEBUG && targetEnvironment(simulator)
             .task {await runWindDownCapture()}
@@ -1956,8 +2026,37 @@ struct SleepImmersiveView:View {
                 sound.previewSleepControlAudio()==audio && chrome && !curtainVisible &&
                 currentSettings==sourceSettings
         }
-        guard !snowBedroom,!still,!quiet,unchanged(),probe.rememberOriginal() else {return false}
-        defer {snowBedroom=false;still=false;manualQuiet=false}
+        guard !snowBedroom,!still,!quiet,!halfCurtainRequested,unchanged(),probe.rememberOriginal(),
+              let originalMusic=ClosedEyesVisualSmoke.shared.single(.musicOwner) else {return false}
+        let originalRevision=sound.sleepScheduleRevision,menu=SnowHalfCurtainMenuSmoke.shared
+        defer {snowBedroom=false;still=false;manualQuiet=false;halfCurtainRequested=false}
+        @MainActor func curtainStateSame()->Bool {
+            unchanged() && sound.sleepScheduleRevision==originalRevision &&
+                ClosedEyesVisualSmoke.shared.single(.musicOwner)==originalMusic &&
+                !closedEyes && !lightsOut && !untimedRestRequested && coverIsPresented
+        }
+        @MainActor func chooseCurtain(displayed:Bool) async->Bool {
+            guard halfCurtainRequested==displayed,halfCurtainAvailable,curtainStateSame(),
+                  await bridge.wait(seconds:15,condition:{menu.ready(displayed:displayed)}),
+                  menu.choose(displayed:displayed),
+                  await bridge.wait(seconds:15,condition:{
+                      halfCurtainRequested == !displayed && halfCurtainActive == !displayed &&
+                          probe.framedCurtain == !displayed
+                  }) else {return false}
+            return curtainStateSame()
+        }
+        @MainActor func verifyDynamicCurtain(_ landscape:Bool) async->Bool {
+            guard probe.framedReady,probe.layoutReady(landscape:landscape),let opening=probe.mountedOpening,
+                  await chooseCurtain(displayed:false),probe.framedReady,probe.mountedOpening==opening,
+                  let position=probe.position,
+                  await bridge.wait(seconds:8,condition:{
+                      if let current=probe.position {return abs(current-position)>0.06}
+                      return false
+                  }),probe.framedCurtain,curtainStateSame(),
+                  await chooseCurtain(displayed:true),!probe.framedCurtain,probe.framedReady,
+                  probe.mountedOpening==opening,probe.layoutReady(landscape:landscape),curtainStateSame() else {return false}
+            return bridge.publish(landscape ? "half-curtain-landscape-dynamic":"half-curtain-portrait-dynamic")
+        }
 
         // The identical real action used by the visible snow-only menu.
         toggleSnowBedroom()
@@ -1972,6 +2071,9 @@ struct SleepImmersiveView:View {
         log.notice("bedroom snow actual original silent player and native window aperture progressed without replacing player")
         log.notice("bedroom portrait actual clock and primary control separated below native window")
         guard bridge.publish("snow-bedroom-portrait-accepted") else {return false}
+        guard await verifyDynamicCurtain(false) else {
+            bridge.fail("half curtain portrait did not retain real original exterior and menu",category:category);return false
+        }
 
         // Rotate the actual UIWindowScene, never an edited screenshot.
         // The original native exterior/player stays the same on both axes.
@@ -2017,6 +2119,9 @@ struct SleepImmersiveView:View {
         }
         log.notice("bedroom landscape actual native window and separate clock and primary control kept original progressing player")
         guard bridge.publish("snow-bedroom-landscape-accepted") else {return false}
+        guard await verifyDynamicCurtain(true) else {
+            bridge.fail("half curtain landscape did not retain real original exterior and menu",category:category);return false
+        }
         requestOrientation(false)
         guard await bridge.wait(seconds:35,condition:{
             windowScene.effectiveGeometry.interfaceOrientation.isPortrait &&
@@ -2035,16 +2140,85 @@ struct SleepImmersiveView:View {
         log.notice("bedroom snow native still photograph mounted without video or weather timeline")
         guard bridge.publish("snow-bedroom-still-accepted") else {return false}
 
-        // A real black-window branch removes both interior and exterior.
+        @MainActor func captureCurtainStill(landscape:Bool) async->Bool {
+            let stage=landscape ? "half-curtain-landscape":"half-curtain-portrait"
+            guard probe.framedStillReady,probe.layoutReady(landscape:landscape),
+                  let identity=probe.stillMountIdentity,let opening=probe.mountedOpening else {return false}
+            @MainActor func samePhoto(on:Bool)->Bool {
+                probe.framedStillReady && probe.layoutReady(landscape:landscape) &&
+                    probe.stillMountIdentity==identity && probe.mountedOpening==opening &&
+                    probe.framedCurtain==on && halfCurtainActive==on && curtainStateSame() &&
+                    (landscape ? windowScene.effectiveGeometry.interfaceOrientation.isLandscape:
+                        windowScene.effectiveGeometry.interfaceOrientation.isPortrait)
+            }
+            if landscape {
+                // The original still portrait already supplies the OFF
+                // paired image. Horizontal needs its own actual OFF capture.
+                guard samePhoto(on:false),bridge.publish(stage+"-off-ready"),
+                      await bridge.wait(seconds:100,condition:{bridge.received(stage+"-off-captured")}),
+                      samePhoto(on:false),bridge.publish(stage+"-off-accepted") else {return false}
+            }
+            guard await chooseCurtain(displayed:false),samePhoto(on:true),bridge.publish(stage+"-on-ready"),
+                  await bridge.wait(seconds:100,condition:{bridge.received(stage+"-on-captured")}),
+                  samePhoto(on:true),bridge.publish(stage+"-on-accepted"),
+                  await chooseCurtain(displayed:true),samePhoto(on:false),
+                  bridge.publish(stage+"-restored") else {return false}
+            return true
+        }
+        guard await captureCurtainStill(landscape:false) else {
+            bridge.fail("half curtain portrait static paired native proof failed",category:category);return false
+        }
+        requestOrientation(true)
+        guard await bridge.wait(seconds:35,condition:{
+            windowScene.effectiveGeometry.interfaceOrientation.isLandscape &&
+                probe.framedStillReady && probe.layoutReady(landscape:true)
+        }),await captureCurtainStill(landscape:true) else {
+            bridge.fail("half curtain landscape static paired native proof failed",category:category);return false
+        }
+        requestOrientation(false)
+        guard await bridge.wait(seconds:35,condition:{
+            windowScene.effectiveGeometry.interfaceOrientation.isPortrait &&
+                probe.framedStillReady && probe.layoutReady(landscape:false)
+        }),await chooseCurtain(displayed:false),probe.framedCurtain else {
+            bridge.fail("half curtain actual portrait return before quiet failed",category:category);return false
+        }
+        // The ordinary explicit blackout must also remove the selected
+        // curtain, not retain a photo or Canvas beneath its black surface.
+        let visual=ClosedEyesVisualSmoke.shared
+        guard let blackIntent=lightsOutIntent,requestLightsOut(blackIntent),
+              await bridge.wait(seconds:25,condition:{
+                  lightsOut && !halfCurtainRequested && !halfCurtainActive &&
+                      probe.lightsOutUnloaded && !probe.framedCurtain && menu.absent &&
+                      visual.single(.lightsOut) != nil && visual.absent(.scene)
+              }),unchanged(),sound.sleepScheduleRevision==originalRevision,
+              visual.single(.musicOwner)==originalMusic,
+              !changeHalfCurtain(displayed:false,scene:.snow),
+              bridge.publish("half-curtain-lights-out-released") else {
+            bridge.fail("actual blackout did not remove the selected curtain and media",category:category);return false
+        }
+        restoreLightsOut()
+        guard await bridge.wait(seconds:30,condition:{
+            !lightsOut && !halfCurtainRequested && !halfCurtainActive && probe.framedStillReady &&
+                !probe.framedCurtain && probe.layoutReady(landscape:false) && visual.absent(.lightsOut)
+        }),curtainStateSame(),bridge.publish("half-curtain-lights-out-restored"),
+              await chooseCurtain(displayed:false),probe.framedCurtain else {
+            bridge.fail("actual blackout restoration replayed curtain or lost original state",category:category);return false
+        }
+        // A real quiet-window branch removes both interior and exterior,
+        // not only hides the two newly drawn folds.
         manualQuiet=true
-        guard await bridge.wait(seconds:25,condition:{probe.blackReady}),unchanged(),quiet else {return false}
+        guard await bridge.wait(seconds:25,condition:{
+            probe.blackReady && menu.absent && !halfCurtainRequested && !halfCurtainActive && !probe.framedCurtain
+        }),unchanged(),quiet,!changeHalfCurtain(displayed:false,scene:.snow),
+              bridge.publish("half-curtain-quiet-released") else {return false}
         log.notice("bedroom snow quiet window removed the actual room and both media branches")
         guard bridge.publish("snow-bedroom-quiet-accepted") else {return false}
         // Explicitly return to original snow while keeping both clocks and
         // original dual natural players (no scene or audio change command).
         toggleSnowBedroom();still=false;manualQuiet=false
         guard await bridge.wait(seconds:30,condition:{probe.plainReady}),
-              unchanged(),!snowBedroom,!still,!quiet else {return false}
+              unchanged(),!snowBedroom,!still,!quiet,!halfCurtainRequested,!halfCurtainActive,
+              !probe.framedCurtain,curtainStateSame() else {return false}
         log.notice("bedroom snow returned to original native full scene with exact focus sleep audio and original visual settings")
         return bridge.publish("snow-bedroom-complete")
     }
@@ -2746,6 +2920,11 @@ struct SleepImmersiveView:View {
                     toggleSnowBedroom()
                 }
                 .accessibilityHint("只更改画面，不影响原有声音或计时")
+                if let action=halfCurtainMenuAction {
+                    Button(halfCurtainRequested ? "拉开窗帘":"半掩窗帘",systemImage:"curtains.closed") {
+                        _=action()
+                    }.accessibilityHint("仅改变卧室窗边布帘，中央雪景、声音和停声时刻不变")
+                }
             }
             if !quiet {
                 VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.sleep)
@@ -2761,6 +2940,13 @@ struct SleepImmersiveView:View {
         }.accessibilityLabel("助眠场景与画面模式")
             .accessibilityHint(untimedRestEntry != nil ? "可选择窗边散坐，不定时":"")
             #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),let action=halfCurtainMenuAction {
+                    NativeControlMountProbe {id,view in
+                        SnowHalfCurtainMenuSmoke.shared.observe(id:id,view:view,displayed:halfCurtainRequested,action:action)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .background {
                 if untimedRestEntry != nil {
                     Color.clear.modifier(ClosedEyesVisualMount(part:.untimedEntry))

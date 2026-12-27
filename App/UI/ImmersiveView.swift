@@ -22,11 +22,19 @@ struct PreviewVisibleDockMount: ViewModifier {
     static let shared=WindowGlanceNativeSmoke()
     private var timelines:[UUID:Bool]=[:]
     private var musicOwners=Set<UUID>()
+    private var musicPrivacyMounts:[UUID:Bool]=[:]
+    func musicPrivacy(id:UUID,privateSummary:Bool,visible:Bool) {
+        musicPrivacyMounts[id]=visible ? privateSummary:nil
+    }
+    func musicPrivacyOnly(_ hidden:Bool)->Bool {
+        musicPrivacyMounts.count==1 && musicPrivacyMounts.values.first==hidden
+    }
     func appearTimeline(id:UUID,glance:Bool) {timelines[id]=glance}
     func updateTimeline(id:UUID,glance:Bool) {if timelines[id] != nil {timelines[id]=glance}}
     func disappearTimeline(id:UUID) {timelines[id]=nil}
     func singleTimeline(glance:Bool)->Bool {timelines.count==1 && timelines.values.first==glance}
     var normalTimelineOwner:UUID? {singleTimeline(glance:false) ? timelines.keys.first:nil}
+    var noTimeline:Bool {timelines.isEmpty}
     func music(id:UUID,visible:Bool) {if visible {musicOwners.insert(id)} else {musicOwners.remove(id)}}
     var musicOwner:UUID? {musicOwners.count==1 ? musicOwners.first:nil}
 }
@@ -46,6 +54,20 @@ struct WindowGlanceTimelineMount:ViewModifier {
                 WindowGlanceNativeSmoke.shared.updateTimeline(id:id,glance:value)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.disappearTimeline(id:id)}
+    }
+}
+struct MusicBarPrivacyEvidenceMount:ViewModifier {
+    let enabled:Bool
+    let privateSummary:Bool
+    @State private var id=UUID()
+    func body(content:Content)->some View {
+        content.onAppear {
+            if enabled,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                WindowGlanceNativeSmoke.shared.musicPrivacy(id:id,privateSummary:privateSummary,visible:true)
+            }
+        }.onDisappear {
+            WindowGlanceNativeSmoke.shared.musicPrivacy(id:id,privateSummary:privateSummary,visible:false)
+        }
     }
 }
 struct WindowGlanceMusicOwnerMount:ViewModifier {
@@ -105,7 +127,55 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
         return entry.action(on)
     }
 }
-enum WindowGlanceFrameArea:Equatable {case ticket,clock,goal,station,restore,safeControl,exit}
+@MainActor final class DestinationOnlyNativeSmoke {
+    static let shared=DestinationOnlyNativeSmoke()
+    private struct Entry {
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private var actions:[UUID:Entry]=[:]
+    func observe(id:UUID,view:UIView?,action:@escaping @MainActor ()->Bool) {
+        if let view {actions[id]=Entry(view:view,action:action)} else {actions[id]=nil}
+    }
+    var ready:Bool {
+        guard actions.count==1,let view=actions.values.first?.view,let window=view.window,
+              window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>=44,view.bounds.height>=44 else {return false}
+        return window.bounds.insetBy(dx:-1,dy:-1).contains(view.convert(view.bounds,to:window))
+    }
+    var absent:Bool {actions.isEmpty}
+    func choose()->Bool {guard ready,let action=actions.values.first?.action else {return false};return action()}
+}
+/// Actual native controls in the normal paused dock and the away toolbar.
+@MainActor final class SeatAwayNativeSmoke {
+    static let shared=SeatAwayNativeSmoke()
+    enum Kind:Equatable {case enter,restore}
+    private struct Entry {
+        weak var view:UIView?
+        let kind:Kind
+        let action:@MainActor ()->Bool
+    }
+    private var entries:[UUID:Entry]=[:]
+    func observe(id:UUID,view:UIView?,kind:Kind = .enter,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Entry(view:view,kind:kind,action:action)}
+        else {entries[id]=nil}
+    }
+    private func live(_ kind:Kind)->[Entry] {
+        entries.values.filter {entry in
+            guard entry.kind==kind,let view=entry.view,let window=view.window,
+                  window.windowScene?.activationState == .foregroundActive,
+                  view.bounds.width>=44,view.bounds.height>=44 else {return false}
+            return window.bounds.insetBy(dx:-1,dy:-1).contains(view.convert(view.bounds,to:window))
+        }
+    }
+    func ready(_ kind:Kind)->Bool {live(kind).count==1}
+    func choose(_ kind:Kind)->Bool {
+        let matches=live(kind)
+        guard matches.count==1,let action=matches.first?.action else {return false}
+        return action()
+    }
+}
+enum WindowGlanceFrameArea:Equatable {case ticket,clock,goal,station,restore,safeControl,exit,seatStatus}
 struct WindowGlanceFrame:Equatable {
     let area:WindowGlanceFrameArea
     let rect:CGRect
@@ -251,7 +321,16 @@ struct ImmersiveView: View {
     @State private var showChrome = true
     // Only this live cover owns the user's deliberate alternate layout.
     // Original pure/plan/filter/scene preferences are never written.
-    @State private var windowGlanceRequested=false
+    @State private var cabinReadout:FocusCabinReadoutChoice?
+    private var windowGlanceRequested:Bool {cabinReadout == .clock}
+    private var destinationOnlyRequested:Bool {
+        if case .destination? = cabinReadout {return true}
+        return false
+    }
+    private var seatAwayRequested:Bool {
+        if case .away? = cabinReadout {return true}
+        return false
+    }
     @State private var readingLampRequested=false
     @State private var rainGlassRequested=false
     private var rainGlassAvailable:Bool {
@@ -273,7 +352,32 @@ struct ImmersiveView: View {
             sceneKey:sceneKey,localVideo:useRainVideo,onlineVideo:useBilibili,accessibility:dynamicType.isAccessibilitySize)
     }
     private var windowGlanceActive:Bool {windowGlanceRequested && windowGlanceAvailable}
-    private var visibleChrome:Bool {showChrome && !windowGlanceActive}
+    private var destinationOnlyAvailable:Bool {
+        FocusDestinationOnlyPolicy.eligible(session:store.session,at:.now,
+            glanceEligible:windowGlanceAvailable,
+            owner:coverIsPresented && showChrome && actionWindow.foreground && scenePhase != .background &&
+                actionWindow.window?.isKeyWindow==true && actionWindow.window?.isHidden==false &&
+                quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue && !presetLibrary &&
+                continuationRequest==nil && quickTaskDraft==nil && remainingRouteRequest==nil)
+    }
+    private var destinationOnlyActive:Bool {
+        guard case .destination(let displayed)?=cabinReadout else {return false}
+        return destinationOnlyAvailable && store.session==displayed && !showSceneGallery
+    }
+    private var seatAwayAvailable:Bool {
+        FocusSeatAwayPolicy.eligible(session:store.session,at:.now,glanceEligible:windowGlanceAvailable,
+            owner:coverIsPresented && actionWindow.foreground && actionWindow.window?.isKeyWindow==true &&
+                actionWindow.window?.isHidden==false && scenePhase != .background &&
+                quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+                !presetLibrary && !showSceneGallery && continuationRequest==nil && quickTaskDraft==nil &&
+                remainingRouteRequest==nil)
+    }
+    private var seatAwayActive:Bool {
+        guard case .away(let displayed)?=cabinReadout else {return false}
+        return seatAwayAvailable && store.session==displayed
+    }
+    private var cabinTicketActive:Bool {windowGlanceActive || destinationOnlyActive || seatAwayActive}
+    private var visibleChrome:Bool {showChrome && !cabinTicketActive}
     #if DEBUG && targetEnvironment(simulator)
     @State private var pureFocusMounted:FocusPureControlIntent.Action?
     // ViewThatFits measures/replaces more than one real dock candidate.
@@ -320,9 +424,16 @@ struct ImmersiveView: View {
             let short=size.height<510
             let planVisible=planPresentation.visible(chrome:visibleChrome,wide:wide,widePreference:widePlanVisible)
             ZStack {
-                FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still,
-                                     readingLamp:readingLampActive,rainGlass:rainGlassActive)
-                if !quiet { WindowlineSceneScrim(sleeping:false) }
+                if seatAwayActive {
+                    // Actual pause presentation removes the entire window
+                    // media subtree, not a black veil over the decoder.
+                    Color.black.ignoresSafeArea().transition(.identity).accessibilityHidden(true)
+                } else {
+                    FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still,
+                                         readingLamp:readingLampActive,rainGlass:rainGlassActive)
+                        .transition(.identity)
+                    if !quiet { WindowlineSceneScrim(sleeping:false) }
+                }
                 VStack(spacing:short ? 5:10) {
                     header(wide:wide)
                         .modifier(PanelReveal(visible:revealed,order:0,elaborate:elaborateMotion))
@@ -341,7 +452,8 @@ struct ImmersiveView: View {
                     } else {
                         immersiveContent
                     }
-                    NowPlayingBar(immersive:true,quiet:quiet,summaryOnly:!visibleChrome)
+                    NowPlayingBar(immersive:true,quiet:quiet || seatAwayActive,summaryOnly:!visibleChrome,
+                                  privateSummary:seatAwayActive)
                         .frame(maxWidth:500)
                         #if DEBUG && targetEnvironment(simulator)
                         .modifier(PlanCaptureProbe(area:.music))
@@ -380,9 +492,24 @@ struct ImmersiveView: View {
         // A changed real stage, scene, accessibility size or quiet mode
         // reveals the previous composition; it never silently re-enters.
         .onChange(of:windowGlanceAvailable) {_,available in
-            if !available {windowGlanceRequested=false}
+            if !available {cabinReadout=nil}
         }
-        .animation(nil,value:windowGlanceRequested)
+        .onChange(of:destinationOnlyActive) {_,active in
+            if !active,destinationOnlyRequested {cabinReadout=nil}
+        }
+        .onChange(of:seatAwayActive) {_,active in
+            if !active,seatAwayRequested {cabinReadout=nil}
+        }
+        .animation(nil,value:cabinReadout)
+        .onDisappear {if destinationOnlyRequested || seatAwayRequested {cabinReadout=nil}}
+        .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {note in
+            if destinationOnlyRequested || seatAwayRequested,
+               let window=note.object as? UIWindow,window===actionWindow.window {cabinReadout=nil}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIWindow.didBecomeHiddenNotification)) {note in
+            if destinationOnlyRequested || seatAwayRequested,
+               let window=note.object as? UIWindow,window===actionWindow.window {cabinReadout=nil}
+        }
         .onChange(of:readingLampAvailable) {_,available in
             if !available {readingLampRequested=false}
         }
@@ -414,13 +541,14 @@ struct ImmersiveView: View {
             }
         }
         .onChange(of:quickTaskWorkspaceKey) {_,value in
-            if value != FocusWorkspaceMode.focus.rawValue {quickTaskDraft=nil;windowGlanceRequested=false;remainingRouteRequest=nil}
+            if value != FocusWorkspaceMode.focus.rawValue {quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil}
         }
         .onChange(of:scenePhase) {_,value in
+            if value != .active,(destinationOnlyRequested || seatAwayRequested) {cabinReadout=nil}
             if value == .background {quickTaskDraft=nil;remainingRouteRequest=nil}
         }
         .onChange(of:coverIsPresented) {_,value in
-            if !value {quickTaskDraft=nil;windowGlanceRequested=false;remainingRouteRequest=nil}
+            if !value {quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil}
         }
         .onChange(of:quiet) {_,enabled in if enabled {remainingRouteRequest=nil}}
         .sheet(item:$remainingRouteRequest) {request in
@@ -531,17 +659,28 @@ struct ImmersiveView: View {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出沉浸模式")
             #if DEBUG && targetEnvironment(simulator)
-            .modifier(WindowGlanceFrameProbe(area:.exit,enabled:windowGlanceActive))
+            .modifier(WindowGlanceFrameProbe(area:.exit,enabled:cabinTicketActive))
             #endif
         } center: {
-            if windowGlanceActive {
+            if cabinTicketActive {
                 Button {restoreWindowGlance()} label: {
-                    Label("恢复原界面",systemImage:"eye").font(.caption.weight(.medium))
+                    Label(seatAwayActive ? "回到座位":(destinationOnlyActive ? "显示计时":"恢复原界面"),
+                          systemImage:"eye").font(.caption.weight(.medium))
                         .multilineTextAlignment(.center).frame(minHeight:44)
                 }.buttonStyle(.glass).tint(scene.accent)
-                    .accessibilityHint("恢复之前的计时和计划布局，不改变声音")
+                    .accessibilityHint(seatAwayActive ? "恢复原界面，仍保持暂停，不改变声音":"恢复之前的计时和计划布局，不改变声音")
                     #if DEBUG && targetEnvironment(simulator)
                     .modifier(WindowGlanceFrameProbe(area:.restore))
+                    .background {
+                        if seatAwayActive,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                            NativeControlMountProbe {id,view in
+                                SeatAwayNativeSmoke.shared.observe(id:id,view:view,kind:.restore) {
+                                    guard seatAwayActive else {return false}
+                                    restoreWindowGlance();return true
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     #endif
             } else if showChrome {scenePicker} else {sceneTitle}
         } trailing: {
@@ -556,10 +695,10 @@ struct ImmersiveView: View {
                 if !visibleChrome,let intent=FocusPureControlIntent(session:store.session) {
                     pureFocusAction(intent)
                         #if DEBUG && targetEnvironment(simulator)
-                        .modifier(WindowGlanceFrameProbe(area:.safeControl,enabled:windowGlanceActive))
+                        .modifier(WindowGlanceFrameProbe(area:.safeControl,enabled:cabinTicketActive))
                         #endif
                 }
-                if !windowGlanceActive {
+                if !cabinTicketActive {
                     if showChrome || quiet {QuietWindowButton(enabled:$quiet,accent:scene.accent)}
                     let displayed=store.session
                     Button {
@@ -569,11 +708,21 @@ struct ImmersiveView: View {
                             .contentTransition(elaborateMotion ? .symbolEffect(.replace):.identity)
                     }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
                         .accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
-                        .accessibilityHint(windowGlanceAvailable ? "长按可进入望窗时刻":"")
+                        .accessibilityHint(seatAwayAvailable ? "长按可暂离座位，保留实际暂停":(windowGlanceAvailable ? "长按可进入望窗时刻":""))
                         .contextMenu {
                             if windowGlanceAvailable {
                                 Button("望窗时刻 · 小钟",systemImage:"window.horizontal") {
                                     _=requestWindowGlance(displayed:displayed)
+                                }
+                            }
+                            if destinationOnlyAvailable {
+                                Button("只看目的地",systemImage:"scope") {
+                                    _=requestDestinationOnly(displayed:displayed)
+                                }
+                            }
+                            if seatAwayAvailable {
+                                Button("暂离座位",systemImage:"figure.walk.departure") {
+                                    _=requestSeatAway(displayed:displayed)
                                 }
                             }
                         }
@@ -914,6 +1063,95 @@ struct ImmersiveView: View {
                 bridge.fail("could not preserve actual focus AX5 evidence",category:category);return
             }
         }
+        if UIDevice.current.userInterfaceIdiom == .phone,
+           ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+            let native=WindowGlanceNativeSmoke.shared,cabin=CabinToneSmoke.shared,entry=SeatAwayNativeSmoke.shared
+            let originalGoal=store.focusIntention,originalTask=store.selectedTask,originalTasks=store.tasks
+            let originalArrival=store.arrivalSnapshot,revision=sound.sleepScheduleRevision
+            let originalPlan=planPresentation,originalWide=widePlanVisible,originalDetails=soundDetails
+            guard let musicOwner=native.musicOwner,paused.activeRoute==nil else {
+                bridge.fail("actual single paused stage or original MusicKit owner unavailable for leave seat",category:category);return
+            }
+            @MainActor func samePaused()->Bool {
+                store.session==paused && store.session.activeRoute==nil && !store.session.isRunning &&
+                    store.focusIntention==originalGoal && store.selectedTask==originalTask && store.tasks==originalTasks &&
+                    store.arrivalSnapshot==originalArrival && unaffected() && sound.sleepScheduleRevision==revision &&
+                    planPresentation==originalPlan && widePlanVisible==originalWide && soundDetails==originalDetails &&
+                    native.musicOwner==musicOwner && coverIsPresented && actionWindow.foreground
+            }
+            @MainActor func orientation(_ landscape:Bool)->Bool {
+                guard let scene=actionWindow.window?.windowScene,let window=actionWindow.window else {return false}
+                return landscape ? scene.effectiveGeometry.interfaceOrientation.isLandscape && window.bounds.width>window.bounds.height :
+                    scene.effectiveGeometry.interfaceOrientation.isPortrait && window.bounds.height>window.bounds.width
+            }
+            @MainActor func rotate(_ landscape:Bool)->Bool {
+                guard let window=actionWindow.window,let scene=window.windowScene,let root=window.rootViewController,
+                      let cover=root.presentedViewController,cover.viewIfLoaded?.window===window else {return false}
+                root.setNeedsUpdateOfSupportedInterfaceOrientations();cover.setNeedsUpdateOfSupportedInterfaceOrientations()
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations:landscape ? .landscape:.portrait)) {error in
+                    Logger(subsystem:"com.focushaven.study",category:category).error("actual leave-seat rotation denied: \(error.localizedDescription,privacy:.public)")
+                }
+                return true
+            }
+            @MainActor func normalReady(_ landscape:Bool)->Bool {
+                guard orientation(landscape),samePaused(),cabinReadout==nil,showChrome,
+                      native.singleTimeline(glance:false),native.musicPrivacyOnly(false),
+                      previewFocusDockMounted,entry.ready(.enter),
+                      let exterior=cabin.mounted else {return false}
+                return cabin.captureBaseline(tone:exterior.tone,landscape:landscape,perspective:exterior.perspective)
+            }
+            @MainActor func one(_ area:WindowGlanceFrameArea)->WindowGlanceFrame? {
+                let actual=previewGlanceFrames.filter{$0.area==area}
+                return actual.count==1 ? actual.first:nil
+            }
+            @MainActor func awayReady(_ landscape:Bool)->Bool {
+                guard orientation(landscape),samePaused(),seatAwayActive,seatAwayRequested,
+                      native.noTimeline,native.musicPrivacyOnly(true),!previewFocusDockMounted,pureFocusMounted == .resume,
+                      !previewGlanceFrames.contains(where:{$0.area == .clock || $0.area == .goal || $0.area == .station}),
+                      cabin.measuredExteriorReleased,entry.ready(.restore),
+                      let ticket=one(.ticket),let status=one(.seatStatus),let restore=one(.restore),
+                      let resume=one(.safeControl),let exit=one(.exit),
+                      let music=previewPlanFrames.first(where:{$0.area == .music}),
+                      previewPlanFrames.filter({$0.area == .music}).count==1,
+                      !previewPlanFrames.contains(where:{$0.area == .panel}) else {return false}
+                let safe=previewPlanViewport.insetBy(dx:-2,dy:-2)
+                let controls=[restore.rect,resume.rect,exit.rect]
+                return ticket.rect.width>0 && ticket.rect.height>0 && safe.contains(ticket.rect) &&
+                    safe.contains(music.rect) && ticket.rect.insetBy(dx:-1,dy:-1).contains(status.rect) &&
+                    status.value=="已暂停" && ticket.rect.maxY<=music.rect.minY+2 &&
+                    controls.allSatisfy{safe.contains($0) && $0.width>=43.5 && $0.height>=43.5 && $0.maxY<=ticket.rect.minY+2} &&
+                    restore.rect.intersection(resume.rect).isEmpty && restore.rect.intersection(exit.rect).isEmpty &&
+                    exit.rect.intersection(resume.rect).isEmpty
+            }
+            showChrome=true
+            guard await bridge.wait(seconds:35,condition:{normalReady(false)}),
+                  !requestSeatAway(displayed:original),entry.choose(.enter),
+                  await bridge.wait(seconds:35,condition:{awayReady(false)}),
+                  bridge.publish("seat-away-portrait-ready"),
+                  await bridge.wait(seconds:100,condition:{bridge.received("seat-away-portrait-captured")}),
+                  awayReady(false),bridge.publish("seat-away-portrait-accepted"),
+                  entry.choose(.restore),await bridge.wait(seconds:45,condition:{normalReady(false)}),
+                  bridge.publish("seat-away-portrait-restored") else {
+                bridge.fail("actual single paused seat portrait release, owner, capture or restore failed",category:category);return
+            }
+            guard rotate(true),await bridge.wait(seconds:55,condition:{normalReady(true)}),
+                  entry.choose(.enter),await bridge.wait(seconds:40,condition:{awayReady(true)}),
+                  bridge.publish("seat-away-landscape-released"),entry.choose(.restore),
+                  await bridge.wait(seconds:45,condition:{normalReady(true)}),
+                  bridge.publish("seat-away-landscape-restored"),
+                  rotate(false),await bridge.wait(seconds:50,condition:{normalReady(false)}),
+                  bridge.publish("seat-away-portrait-returned") else {
+                bridge.fail("actual single paused seat landscape AV release/geometry or restored portrait failed",category:category);return
+            }
+            // Continue the original pure-mode test with the original exact
+            // paused session, never treating display restoration as resume.
+            showChrome=false
+            guard await bridge.wait(seconds:25,condition:{
+                pureFocusMounted == .resume && !previewFocusDockMounted && native.singleTimeline(glance:false)
+            }),samePaused() else {
+                bridge.fail("leave-seat fixture did not restore original pure pause",category:category);return
+            }
+        }
         guard let resume=FocusPureControlIntent(session:store.session),resume.action == .resume else {
             bridge.fail("actual pure focus resume intent absent",category:category);return
         }
@@ -932,6 +1170,13 @@ struct ImmersiveView: View {
         guard await bridge.wait(seconds:25,condition:{previewFocusDockMounted && pureFocusMounted==nil}),
               store.session==resumed,unaffected() else {
             bridge.fail("restoring original focus controls changed state",category:category);return
+        }
+        if UIDevice.current.userInterfaceIdiom == .phone,
+           ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+            guard cabinReadout==nil,!seatAwayAvailable,!requestSeatAway(displayed:paused),
+                  bridge.publish("seat-away-real-resume-rejected") else {
+                bridge.fail("running focus accepted old leave-seat action",category:category);return
+            }
         }
         log.notice("pure focus actual pause and resume kept independent sleep audio scene and restored normal dock")
         guard bridge.publish("focus-resume-accepted") else {
@@ -1260,6 +1505,123 @@ struct ImmersiveView: View {
               bridge.publish("departure-still-once-after-glance") else {
             bridge.fail("actual departure feedback replayed across glance or rotation",category:category);return false
         }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let probe=DestinationOnlyNativeSmoke.shared
+            @MainActor func nativeGalleryCleared()->Bool {
+                guard let window=actionWindow.window,let cover=window.rootViewController?.presentedViewController,
+                      cover.viewIfLoaded?.window===window else {return false}
+                return cover.presentedViewController==nil && cover.transitionCoordinator==nil &&
+                    !cover.isBeingDismissed && !cover.isBeingPresented
+            }
+            @MainActor func chooseDestination(_ snapshot:FocusSession) async->Bool {
+                guard visibleChrome,!showSceneGallery,cabinReadout==nil,destinationOnlyAvailable,
+                      store.session==snapshot else {return false}
+                showSceneGallery=true
+                guard await bridge.wait(seconds:25,condition:{probe.ready}),
+                      probe.choose(),
+                      await bridge.wait(seconds:25,condition:{
+                          destinationOnlyActive && destinationOnlyRequested && probe.absent &&
+                              nativeGalleryCleared() && native.noTimeline && !previewFocusDockMounted &&
+                              pureFocusMounted == .pause
+                      }) else {return false}
+                return store.session==snapshot
+            }
+            @MainActor func zeroClockLayout(_ landscape:Bool)->Bool {
+                guard orientation(landscape),native.noTimeline,
+                      !previewGlanceFrames.contains(where:{$0.area == .clock}),
+                      let ticket=oneFrame(.ticket),let goal=oneFrame(.goal),let station=oneFrame(.station),
+                      let restore=oneFrame(.restore),let control=oneFrame(.safeControl),let exit=oneFrame(.exit),
+                      previewPlanFrames.filter({$0.area == .music}).count==1,
+                      let music=previewPlanFrames.first(where:{$0.area == .music}),
+                      !previewPlanFrames.contains(where:{$0.area == .panel}) else {return false}
+                let journey=FocusJourney(session:store.session,intention:store.focusIntention,
+                    taskTitle:store.selectedTask?.title,at:.now)
+                let safe=previewPlanViewport.insetBy(dx:-2,dy:-2)
+                let card=ticket.rect.insetBy(dx:-1,dy:-1)
+                let controls=[restore.rect,control.rect,exit.rect]
+                return ticket.rect.width>0 && ticket.rect.width<=246 && ticket.rect.height>0 &&
+                    ticket.rect.height<=125 && ticket.rect.width<previewPlanViewport.width*0.72 &&
+                    ticket.rect.midY>=previewPlanViewport.midY && ticket.rect.maxY<=music.rect.minY+2 &&
+                    safe.contains(ticket.rect) && safe.contains(music.rect) &&
+                    card.contains(goal.rect) && card.contains(station.rect) &&
+                    goal.value==journey.destination && station.value==journey.routePresentation.glance?.compactCurrentTitle &&
+                    controls.allSatisfy{safe.contains($0) && $0.width>=43.5 && $0.height>=43.5 && $0.maxY<=ticket.rect.minY+2} &&
+                    restore.rect.intersection(control.rect).isEmpty && restore.rect.intersection(exit.rect).isEmpty &&
+                    exit.rect.intersection(control.rect).isEmpty
+            }
+            @MainActor func captureDestination(_ landscape:Bool) async->Bool {
+                let stage=landscape ? "destination-only-landscape":"destination-only-portrait"
+                guard await bridge.wait(seconds:55,condition:{phase(landscape)}),
+                      let exterior=cabin.mounted,await chooseDestination(originalFocus) else {return false}
+                @MainActor func ready()->Bool {
+                    destinationOnlyActive && unchanged() && native.musicOwner==musicOwner &&
+                        native.noTimeline && !previewFocusDockMounted && pureFocusMounted == .pause &&
+                        zeroClockLayout(landscape) &&
+                        cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,perspective:exterior.perspective)
+                }
+                guard await bridge.wait(seconds:25,condition:{ready()}),bridge.publish(stage+"-ready"),
+                      await bridge.wait(seconds:100,condition:{bridge.received(stage+"-captured")}),
+                      ready(),bridge.publish(stage+"-accepted") else {return false}
+                restoreWindowGlance()
+                return await bridge.wait(seconds:30,condition:{ordinaryReady(landscape) && native.musicOwner==musicOwner &&
+                    cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,perspective:exterior.perspective)}) &&
+                    bridge.publish(stage+"-restored")
+            }
+            guard await captureDestination(false),requestOrientation(true),await captureDestination(true),
+                  requestOrientation(false),await bridge.wait(seconds:45,condition:{phase(false)}),
+                  await chooseDestination(originalFocus),let pause=FocusPureControlIntent(session:store.session),
+                  pause.action == .pause else {
+                bridge.fail("actual destination-only gallery/zero timeline/two orientations/original restore missing",category:category);return false
+            }
+            let pausedAt=Date.now
+            var expectedPaused=originalFocus
+            expectedPaused.pause(at:pausedAt)
+            @MainActor func otherStateSame()->Bool {
+                store.tasks==originalTasks && store.selectedTask==originalTask && store.focusIntention==originalGoal &&
+                    sound.sleepTimer==originalSleep && sound.sleepScheduleRevision==originalRevision &&
+                    sound.previewSleepControlAudio()==originalAudio && sceneKey==originalScene &&
+                    quiet==originalQuiet && still==originalStill && native.musicOwner==musicOwner &&
+                    planPresentation==originalPlan && widePlanVisible==originalWide &&
+                    coverIsPresented && actionWindow.foreground
+            }
+            guard store.performPureControl(pause,at:pausedAt),
+                  await bridge.wait(seconds:25,condition:{
+                      cabinReadout==nil && !destinationOnlyActive && !destinationOnlyAvailable &&
+                          native.singleTimeline(glance:false) && previewFocusDockMounted && store.session==expectedPaused
+                  }),otherStateSame(),!requestDestinationOnly(displayed:originalFocus),
+                  bridge.publish("destination-only-pause-restored") else {
+                bridge.fail("actual pause did not restore ordinary clock or stale destination was accepted",category:category);return false
+            }
+            // A separately and explicitly started REAL one-minute first leg.
+            // Keep its natural deadline and history; no shortened clock or
+            // injected tick. The old named-stage test is already accepted.
+            store.resetTimer()
+            guard let shortRoute=FocusRoutePlan(goal:originalGoal ?? "完成两组数学练习",studyMinutes:[1,1],
+                        stopMinutes:0,stationNames:["基础题","错题复盘"]),
+                  store.startRoute(shortRoute),let deadline=store.session.deadline else {
+                bridge.fail("actual one-minute first leg missing",category:category);return false
+            }
+            let actualShort=store.session
+            let oldHistory=actualShort.history ?? []
+            guard await chooseDestination(actualShort),otherStateSame(),store.session.deadline==deadline,
+                  bridge.publish("destination-only-natural-ready"),
+                  await bridge.wait(seconds:85,condition:{
+                      store.session.finishedCountdown && !store.session.isRunning &&
+                          store.session.activeRoute?.segmentIndex==0 && Date.now>=deadline &&
+                          cabinReadout==nil && !destinationOnlyActive && native.singleTimeline(glance:false) &&
+                          previewFocusDockMounted
+                  }),otherStateSame(),!requestDestinationOnly(displayed:actualShort),
+                  let actualArrival=store.arrivalSnapshot,actualArrival.kind == .routeStudy,
+                  actualArrival.completedAt==deadline,actualArrival.focusSeconds==60,
+                  actualArrival.isCurrent(for:store.session),
+                  let actualHistory=store.session.history,actualHistory.count==oldHistory.count+1,
+                  Array(actualHistory.dropLast())==oldHistory,let recorded=actualHistory.last,
+                  abs(recorded.end.timeIntervalSince(recorded.start)-60)<0.01,
+                  abs(recorded.end.timeIntervalSince(deadline))<0.01,
+                  bridge.publish("destination-only-natural-restored") else {
+                bridge.fail("actual natural first-station receipt or ordinary clock restoration missing",category:category);return false
+            }
+        }
         Logger(subsystem:"com.focushaven.study",category:category)
             .notice("actual window glance retained original native exterior in each direction, one readout, real controls and independent states")
         return true
@@ -1331,18 +1693,32 @@ struct ImmersiveView: View {
     }
 
     @discardableResult private func requestWindowGlance(displayed:FocusSession,fromGallery:Bool=false)->Bool {
-        guard !windowGlanceRequested,windowGlanceAvailable,store.session==displayed,
+        guard cabinReadout==nil,windowGlanceAvailable,store.session==displayed,
               coverIsPresented,actionWindow.foreground,quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,
               !presetLibrary,continuationRequest==nil,quickTaskDraft==nil,showSceneGallery==fromGallery else {return false}
         if fromGallery {showSceneGallery=false}
-        windowGlanceRequested=true
+        cabinReadout = .clock
         return true
     }
 
-    private func restoreWindowGlance() {windowGlanceRequested=false}
+    @discardableResult private func requestDestinationOnly(displayed:FocusSession,fromGallery:Bool=false)->Bool {
+        guard cabinReadout==nil,destinationOnlyAvailable,store.session==displayed,
+              showSceneGallery==fromGallery else {return false}
+        if fromGallery {showSceneGallery=false}
+        cabinReadout = .destination(displayed)
+        return true
+    }
+
+    @discardableResult private func requestSeatAway(displayed:FocusSession)->Bool {
+        guard cabinReadout==nil,seatAwayAvailable,store.session==displayed else {return false}
+        cabinReadout = .away(displayed)
+        return true
+    }
+
+    private func restoreWindowGlance() {cabinReadout=nil}
 
     private func toggleChrome() {
-        guard !windowGlanceActive else {return}
+        guard !cabinTicketActive else {return}
         if showChrome {quickTaskDraft=nil}
         withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0):nil) {showChrome.toggle()}
     }
@@ -1403,6 +1779,9 @@ struct ImmersiveView: View {
         let glanceAction:(()->Void)?=windowGlanceAvailable ? {
             _=requestWindowGlance(displayed:displayed,fromGallery:true)
         }:nil
+        let destinationAction:(()->Bool)?=destinationOnlyAvailable ? {
+            requestDestinationOnly(displayed:displayed,fromGallery:true)
+        }:nil
         return Button {
             showSceneGallery=true
         } label: {
@@ -1423,7 +1802,7 @@ struct ImmersiveView: View {
                     localRain:{useBilibili=false;useRainVideo=true;selectScene(.rain)},
                     bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)},showsTrainChoice:true,
                     visualOnlyMenu:VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.focus),
-                    onWindowGlance:glanceAction,
+                    onWindowGlance:glanceAction,onDestinationOnly:destinationAction,
                     readingLampOn:readingLampAvailable ? readingLampActive:nil,
                     onReadingLamp:{displayed in _=changeReadingLamp(displayed:displayed)},
                     rainGlassOn:rainGlassAvailable ? rainGlassActive:nil,
@@ -1443,7 +1822,17 @@ struct ImmersiveView: View {
     }
 
     @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool,tight:Bool)->some View {
-        if windowGlanceActive {
+        if seatAwayActive {
+            seatAwayTicket.frame(maxWidth:min(320,size.width*0.76))
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+        } else if destinationOnlyActive {
+            // No TimelineView or periodic progress is in this branch.
+            let width=min(244,max(1,size.width*0.66))
+            let right=TrainSeatPerspective(stored:seatPerspectiveKey) == .leftSeat
+            destinationTicket
+                .frame(width:width)
+                .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:right ? .bottomTrailing:.bottomLeading)
+        } else if windowGlanceActive {
             // Only the existing real readout changes its composition. The
             // window aperture remains full-size under this small cabin ticket.
             let width=min(244,max(1,size.width*0.66))
@@ -1506,6 +1895,54 @@ struct ImmersiveView: View {
                 }.frame(maxWidth:.infinity)
             }.scrollIndicators(.hidden)
         }
+    }
+
+    private var seatAwayTicket:some View {
+        // This is an unattended-screen placard, not the goal card. Keep
+        // private task, goal and continuation cue in the real session only.
+        VStack(spacing:8) {
+            Label("座位暂留 · 已暂停",systemImage:"pause.circle")
+                .font(.system(.title3,design:.rounded).weight(.medium))
+                .foregroundStyle(scene.accent)
+                #if DEBUG && targetEnvironment(simulator)
+                .modifier(WindowGlanceFrameProbe(area:.seatStatus,value:"已暂停"))
+                #endif
+            Text("本程为你保留").font(.system(.headline,design:.rounded))
+            Text("计时已暂停 · 声音保持原样")
+                .font(.caption).foregroundStyle(.white.opacity(0.68))
+        }.multilineTextAlignment(.center).foregroundStyle(.white)
+            .padding(12)
+            #if DEBUG && targetEnvironment(simulator)
+            .modifier(WindowGlanceFrameProbe(area:.ticket))
+            #endif
+    }
+
+    private var destinationTicket:some View {
+        let journey=FocusJourney(session:store.session,intention:store.focusIntention,
+                                 taskTitle:store.selectedTask?.title,at:.now)
+        return VStack(alignment:.leading,spacing:6) {
+            Label("只看目的地",systemImage:"scope")
+                .font(.caption.weight(.medium)).foregroundStyle(scene.accent)
+            Text(journey.destination)
+                .font(.system(.headline,design:.rounded)).lineLimit(2)
+                .accessibilityLabel("目的地："+journey.destination)
+                #if DEBUG && targetEnvironment(simulator)
+                .modifier(WindowGlanceFrameProbe(area:.goal,value:journey.destination))
+                #endif
+            if let station=journey.routePresentation.glance?.compactCurrentTitle {
+                Text(station).font(.caption2.weight(.medium)).lineLimit(2)
+                    .foregroundStyle(.white.opacity(0.78)).accessibilityLabel(station)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .modifier(WindowGlanceFrameProbe(area:.station,value:station))
+                    #endif
+            }
+        }.foregroundStyle(.white).padding(11)
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:20))
+            .glassEffect(.regular,in:RoundedRectangle(cornerRadius:20))
+            #if DEBUG && targetEnvironment(simulator)
+            .modifier(WindowGlanceFrameProbe(area:.ticket))
+            #endif
     }
 
     private func readout(size:CGSize,tight:Bool,windowGlance:Bool=false)->some View {
@@ -1586,6 +2023,23 @@ struct ImmersiveView: View {
                     #endif
                     #endif
                 },previewUpcomingStudyMount:true)
+            if seatAwayAvailable {
+                let displayed=store.session
+                Button { _=requestSeatAway(displayed:displayed) } label: {
+                    Label("暂离座位",systemImage:"figure.walk.departure")
+                        .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                }.buttonStyle(.glass)
+                    .accessibilityHint("保留原真实暂停、目标和声音，暂时关闭窗景与数字；回来可以恢复或明确继续")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                            NativeControlMountProbe {id,view in
+                                SeatAwayNativeSmoke.shared.observe(id:id,view:view) {requestSeatAway(displayed:displayed)}
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+            }
             HStack(spacing:8) {
                 Button {_ = sound.performPlaybackControl(displayedPlayback,scene:scene)} label: {
                     Image(systemName:displayedPlayback.action == .cancelResume ? "speaker.badge.exclamationmark" :

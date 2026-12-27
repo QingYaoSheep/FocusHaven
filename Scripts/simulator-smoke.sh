@@ -421,14 +421,19 @@ capture_snow_bedroom() {
   local landscape="$OUT/FocusHaven-iPhone-sleep-bedroom-landscape.png"
   local still="$OUT/FocusHaven-iPhone-sleep-bedroom-still.png"
   local second="$OUT/FocusHaven-iPhone-sleep-bedroom-still-second.png"
+  local curtain="$OUT/FocusHaven-iPhone-sleep-bedroom-curtain.png"
+  local curtain_landscape_clear="$OUT/FocusHaven-iPhone-sleep-bedroom-curtain-landscape-clear.png"
+  local curtain_landscape="$OUT/FocusHaven-iPhone-sleep-bedroom-curtain-landscape.png"
   if wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-dynamic-ready 60 "Snow bedroom" &&
      bounded_host 45 xcrun simctl io "$device" screenshot "$dynamic" &&
      python3 Scripts/verify_simulator_shots.py "$dynamic" --single &&
      wind_send_phase "$folder" "$pid" "$token" snow-bedroom-dynamic-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-portrait-dynamic 85 "Same original portrait AV with temporary curtain" &&
      wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-landscape-ready 55 "Snow bedroom landscape" &&
      bounded_host 45 xcrun simctl io "$device" screenshot "$landscape" &&
      python3 Scripts/verify_simulator_shots.py "$landscape" --single &&
      wind_send_phase "$folder" "$pid" "$token" snow-bedroom-landscape-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-landscape-dynamic 85 "Same original landscape AV with temporary curtain" &&
      wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-still-ready 75 "Snow bedroom" &&
      bounded_host 45 xcrun simctl io "$device" screenshot "$still" &&
      python3 Scripts/verify_simulator_shots.py "$still" --single &&
@@ -437,6 +442,23 @@ capture_snow_bedroom() {
      python3 Scripts/verify_simulator_shots.py "$second" --single &&
      python3 Scripts/verify_simulator_shots.py "$original" --snow-bedroom-captures "$dynamic" "$still" "$second" &&
      wind_send_phase "$folder" "$pid" "$token" snow-bedroom-still-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-portrait-on-ready 55 "Actual half curtain with original static portrait" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$curtain" &&
+     python3 Scripts/verify_simulator_shots.py "$second" --half-curtain-capture "$curtain" &&
+     wind_send_phase "$folder" "$pid" "$token" half-curtain-portrait-on-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-portrait-restored 45 "Actual portrait curtain reopened" &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-landscape-off-ready 55 "Actual landscape static clear window" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$curtain_landscape_clear" &&
+     python3 Scripts/verify_simulator_shots.py "$curtain_landscape_clear" --single &&
+     wind_send_phase "$folder" "$pid" "$token" half-curtain-landscape-off-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-landscape-on-ready 55 "Actual half curtain with original static landscape" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$curtain_landscape" &&
+     python3 Scripts/verify_simulator_shots.py "$curtain_landscape_clear" --half-curtain-capture "$curtain_landscape" &&
+     wind_send_phase "$folder" "$pid" "$token" half-curtain-landscape-on-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-landscape-restored 45 "Actual landscape curtain reopened" &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-lights-out-released 100 "Actual blackout tears down selected curtain" &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-lights-out-restored 55 "Actual blackout restoration stays open" &&
+     wind_wait_phase "$folder" "$pid" "$token" half-curtain-quiet-released 75 "Actual quiet tears down room and curtain" &&
      wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-complete 80 "Snow bedroom"; then
     return 0
   fi
@@ -450,7 +472,7 @@ capture_snow_bedroom() {
     wind_send_phase "$folder" "$pid" "$token" snow-bedroom-diagnostic-captured || true
   fi
   local failed
-  for failed in "$dynamic" "$landscape" "$still" "$second"; do
+  for failed in "$dynamic" "$landscape" "$still" "$second" "$curtain" "$curtain_landscape_clear" "$curtain_landscape"; do
     if [[ -s "$failed" ]]; then mv "$failed" "${failed%.png}-unverified.png"; fi
   done
   return 1
@@ -1195,6 +1217,9 @@ batch_capture() {
     local glass_clear="$OUT/FocusHaven-$family-focus-window-glance-glass-clear.png"
     local glass_portrait="$OUT/FocusHaven-$family-focus-window-glance-glass.png"
     local glass_landscape="$OUT/FocusHaven-$family-focus-window-glance-landscape-glass.png"
+    local destination_portrait="$OUT/FocusHaven-$family-focus-destination-only.png"
+    local destination_landscape="$OUT/FocusHaven-$family-focus-destination-only-landscape.png"
+    local seat_away="$OUT/FocusHaven-$family-focus-seat-away.png"
     if [[ "$name" == immersive-clean ]]; then pure_name=focus-pure; else pure_name=sleep-pure; fi
     pure_target="$OUT/FocusHaven-$family-$pure_name.png"
     stress_target="$OUT/FocusHaven-$family-$pure_name-large.png"
@@ -1238,6 +1263,15 @@ batch_capture() {
          python3 Scripts/verify_simulator_shots.py "$pure_target" --single &&
          wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" pure-captured &&
          capture_pure_toolbar_stress "$pure_folder" "$pid" "$pure_controls_token" "$stress_target" &&
+         { [[ "$name" != immersive-clean || "$family" != iPhone ]] ||
+           { wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" seat-away-portrait-ready 85 "Actual paused seat with window tree removed" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$seat_away" &&
+             python3 Scripts/verify_simulator_shots.py "$seat_away" --single &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" seat-away-portrait-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" seat-away-portrait-restored 60 "Actual still-paused seat restored" &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" seat-away-landscape-released 110 "Actual landscape AV released" &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" seat-away-landscape-restored 60 "Actual landscape AV rebuilt, still paused" &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" seat-away-portrait-returned 65 "Actual original portrait returned"; }; } &&
          { [[ "$name" != immersive-clean ]] ||
            { capture_window_glance_phase "$pure_folder" "$pid" "$pure_controls_token" portrait "$glance_portrait" &&
              { [[ "$family" != iPhone ]] ||
@@ -1246,7 +1280,20 @@ batch_capture() {
                  capture_window_glance_phase "$pure_folder" "$pid" "$pure_controls_token" landscape "$glance_landscape" &&
                  capture_reading_lamp_phase "$pure_folder" "$pid" "$pure_controls_token" landscape "$glance_landscape" "$lamp_landscape" &&
                  capture_rain_glass_phase "$pure_folder" "$pid" "$pure_controls_token" landscape "$glass_clear" "$glass_landscape" &&
-                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" glance-portrait-returned 55 "Actual original portrait return"; }; }; }; } &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" glance-portrait-returned 55 "Actual original portrait return" &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-portrait-ready 100 "Actual destination only without timeline" &&
+                 bounded_host 45 xcrun simctl io "$device" screenshot "$destination_portrait" &&
+                 python3 Scripts/verify_simulator_shots.py "$destination_portrait" --single &&
+                 wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-portrait-captured &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-portrait-restored 45 "Actual restored portrait clock" &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-landscape-ready 100 "Actual horizontal destination only" &&
+                 bounded_host 45 xcrun simctl io "$device" screenshot "$destination_landscape" &&
+                 python3 Scripts/verify_simulator_shots.py "$destination_landscape" --single &&
+                 wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-landscape-captured &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-landscape-restored 45 "Actual restored horizontal clock" &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-pause-restored 125 "Actual pause returns normal clock" &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-natural-ready 60 "Actual next one-minute leg" &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" destination-only-natural-restored 100 "Actual natural station arrival and history"; }; }; }; } &&
          { [[ "$name" != sleep-sanctuary || "$family" != iPhone ]] ||
            { wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-playing 240 "Actual untimed sitting with two natural players" &&
              bounded_host 45 xcrun simctl io "$device" screenshot "$untimed_target" &&
@@ -1270,7 +1317,7 @@ batch_capture() {
           if [[ -s "$lamp_portrait" ]]; then mv "$lamp_portrait" "${lamp_portrait%.png}-unverified.png"; fi
           if [[ -s "$lamp_landscape" ]]; then mv "$lamp_landscape" "${lamp_landscape%.png}-unverified.png"; fi
           local glass_rejected
-          for glass_rejected in "$glass_clear" "$glass_portrait" "$glass_landscape"; do
+          for glass_rejected in "$glass_clear" "$glass_portrait" "$glass_landscape" "$destination_portrait" "$destination_landscape" "$seat_away"; do
             if [[ -s "$glass_rejected" ]]; then mv "$glass_rejected" "${glass_rejected%.png}-unverified.png"; fi
           done
         fi
@@ -1646,7 +1693,9 @@ batch_capture() {
       local focus_receipts=(focus-clean-stage focus-clean-cabin focus-visible-clock focus-covered-clock
         focus-original-ready original-captured focus-original-accepted focus-paused-readout pure-ready pure-captured)
       if [[ "$family" == iPhone ]]; then
-        focus_receipts+=(toolbar-stress-layout stress-ready stress-captured focus-stress-accepted)
+        focus_receipts+=(toolbar-stress-layout stress-ready stress-captured focus-stress-accepted
+          seat-away-portrait-ready seat-away-portrait-captured seat-away-portrait-accepted seat-away-portrait-restored
+          seat-away-landscape-released seat-away-landscape-restored seat-away-portrait-returned seat-away-real-resume-rejected)
       fi
       focus_receipts+=(focus-calm-readout focus-resume-accepted departure-hidden-not-replayed departure-native-once
         glance-portrait-ready glance-portrait-captured glance-portrait-accepted glance-portrait-restored)
@@ -1660,7 +1709,10 @@ batch_capture() {
           glance-landscape-ready glance-landscape-captured glance-landscape-accepted glance-landscape-restored
           lamp-landscape-on lamp-landscape-ready lamp-landscape-captured lamp-landscape-accepted lamp-landscape-restored
           glass-landscape-selected glass-landscape-on-ready glass-landscape-on-captured glass-landscape-on-accepted
-          glass-landscape-quiet-released glass-landscape-restored glance-portrait-returned)
+          glass-landscape-quiet-released glass-landscape-restored glance-portrait-returned
+          destination-only-portrait-ready destination-only-portrait-captured destination-only-portrait-accepted destination-only-portrait-restored
+          destination-only-landscape-ready destination-only-landscape-captured destination-only-landscape-accepted destination-only-landscape-restored
+          destination-only-pause-restored destination-only-natural-ready destination-only-natural-restored)
         if [[ "$glance_landscape_retried" == true ]]; then
           focus_receipts+=(glance-landscape-retry-request glance-landscape-retry-ready)
         fi
@@ -1673,7 +1725,7 @@ batch_capture() {
         for rejected in "$target" "$OUT/FocusHaven-$family-focus-pure.png" "$OUT/FocusHaven-$family-focus-pure-large.png" \
           "$OUT/FocusHaven-$family-focus-window-glance.png" "$OUT/FocusHaven-$family-focus-window-glance-landscape.png" \
           "$OUT/FocusHaven-$family-focus-window-glance-lamp.png" "$OUT/FocusHaven-$family-focus-window-glance-landscape-lamp.png" \
-          "$glass_clear" "$glass_portrait" "$glass_landscape"; do
+          "$glass_clear" "$glass_portrait" "$glass_landscape" "$destination_portrait" "$destination_landscape" "$seat_away"; do
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
         done
       fi
@@ -1694,9 +1746,14 @@ batch_capture() {
         sleep_receipts+=(snow-original-ready breathing-both-real-phases breathing-ready breathing-captured breathing-accepted
           breathing-economy-static breathing-pure-hidden breathing-closed-hidden breathing-restored
           snow-bedroom-dynamic-ready snow-bedroom-dynamic-captured
-          snow-bedroom-portrait-accepted snow-bedroom-landscape-ready snow-bedroom-landscape-captured
-          snow-bedroom-landscape-accepted snow-bedroom-still-ready snow-bedroom-still-captured
-          snow-bedroom-still-accepted snow-bedroom-quiet-accepted snow-bedroom-complete)
+          snow-bedroom-portrait-accepted half-curtain-portrait-dynamic snow-bedroom-landscape-ready snow-bedroom-landscape-captured
+          snow-bedroom-landscape-accepted half-curtain-landscape-dynamic snow-bedroom-still-ready snow-bedroom-still-captured
+          snow-bedroom-still-accepted half-curtain-portrait-on-ready half-curtain-portrait-on-captured
+          half-curtain-portrait-on-accepted half-curtain-portrait-restored
+          half-curtain-landscape-off-ready half-curtain-landscape-off-captured half-curtain-landscape-off-accepted
+          half-curtain-landscape-on-ready half-curtain-landscape-on-captured half-curtain-landscape-on-accepted half-curtain-landscape-restored
+          half-curtain-lights-out-released half-curtain-lights-out-restored
+          half-curtain-quiet-released snow-bedroom-quiet-accepted snow-bedroom-complete)
       fi
       sleep_receipts+=(bedside-volume-active-requested bedside-volume-active-editor-task bedside-volume-active-mounted bedside-volume-active-zero bedside-volume-active-restored bedside-volume-active-accepted)
       sleep_receipts+=(closed-eyes-ready closed-eyes-captured closed-eyes-accepted closed-eyes-restored)
@@ -1727,7 +1784,9 @@ batch_capture() {
         local rejected
         for rejected in "$target" "$OUT/FocusHaven-$family-sleep-pure.png" "$OUT/FocusHaven-$family-sleep-pure-large.png" \
           "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-lights-out.png" "$OUT/FocusHaven-$family-sleep-untimed.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
-          "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png" "$breathing_target"; do
+          "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png" \
+          "$OUT/FocusHaven-$family-sleep-bedroom-curtain.png" "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape-clear.png" \
+          "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape.png" "$breathing_target"; do
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
         done
       fi

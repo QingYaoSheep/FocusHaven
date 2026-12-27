@@ -1198,6 +1198,33 @@ enum FocusWindowGlancePolicy {
     }
 }
 
+/// A number-free presentation of an existing finite, running study leg.
+enum FocusDestinationOnlyPolicy {
+    static func eligible(session:FocusSession,at now:Date,glanceEligible:Bool,owner:Bool)->Bool {
+        guard glanceEligible,owner,session.isRunning,session.isStudyPhase,session.mode != .stopwatch,
+              let deadline=session.deadline,deadline>now else {return false}
+        return now.timeIntervalSinceReferenceDate.isFinite
+    }
+}
+/// A seat can be left only when one real single-stage study is already
+/// paused. It does not create a break, pause, or resume the timer.
+enum FocusSeatAwayPolicy {
+    static func eligible(session:FocusSession,at now:Date,glanceEligible:Bool,owner:Bool)->Bool {
+        guard glanceEligible,owner,session.activeRoute==nil,session.mode != .stopwatch,
+              !session.isRunning,!session.finishedCountdown,session.isStudyPhase,
+              session.elapsed.isFinite,session.elapsed>0,session.elapsed<session.duration,
+              let safe=FocusPureControlIntent(session:session),safe.action == .resume else {return false}
+        return safe.permits(current:session,at:now)
+    }
+}
+
+/// Only one compact cabin presentation can belong to the cover.
+enum FocusCabinReadoutChoice:Equatable {
+    case clock
+    case destination(FocusSession)
+    case away(FocusSession)
+}
+
 /// An explicit temporary reading light on the built-in cabin surface only.
 /// The ordinary rain mood, actual media aperture and audio policy are unchanged.
 enum TrainReadingLampPolicy {
@@ -1320,6 +1347,14 @@ enum SnowBedroomPolicy {
         guard w>0,h>0 else {return nil}
         return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.29:0.39),
                         width:w,height:h,cornerRadius:min(9,h*0.025))
+    }
+}
+
+/// A bounded, temporary material inside the actual bedroom aperture.
+enum SnowHalfCurtainPolicy {
+    static let sideFraction:Double=0.18
+    static func eligible(sceneKey:String,bedroom:Bool,quiet:Bool,normal:Bool,owner:Bool)->Bool {
+        SnowBedroomPolicy.enabled(sceneKey:sceneKey,sleep:true,selected:bedroom,quiet:quiet) && normal && owner
     }
 }
 

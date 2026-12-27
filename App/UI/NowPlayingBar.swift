@@ -42,6 +42,9 @@ struct NowPlayingBar: View {
     var immersive = false
     var quiet = false
     var summaryOnly = false
+    // Only the user's temporary unattended seat hides private song metadata.
+    // The existing SystemMusicPlayer owner and authorization are retained.
+    var privateSummary = false
     // Preserve the native panel and authorization owner when the sleep
     // completion curtain removes the ordinary bar's rendering subtree.
     var showsBar=true
@@ -179,10 +182,31 @@ struct NowPlayingBar: View {
     var body: some View {
         ZStack {
             if showsBar {
-                barContents
-                    #if DEBUG && targetEnvironment(simulator)
-                    .modifier(WindDownVisualMount(part:.music))
-                    #endif
+                Group {
+                    if privateSummary {
+                        HStack(spacing:8) {
+                            Image(systemName:"music.note").accessibilityHidden(true)
+                            Text(authorization == .authorized && entry != nil && state.playbackStatus == .playing ?
+                                 "Apple Music · 播放中 · 曲目信息隐藏":"Apple Music · 曲目信息隐藏")
+                                .lineLimit(2)
+                        }.font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.79))
+                            .padding(.horizontal,12).padding(.vertical,5)
+                            .background(.black.opacity(0.42),in:Capsule())
+                            .accessibilityElement(children:.combine)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .modifier(MusicBarPrivacyEvidenceMount(enabled:immersive,privateSummary:true))
+                            #endif
+                    } else {
+                        barContents
+                            #if DEBUG && targetEnvironment(simulator)
+                            .modifier(MusicBarPrivacyEvidenceMount(enabled:immersive,privateSummary:false))
+                            #endif
+                    }
+                }
+                #if DEBUG && targetEnvironment(simulator)
+                .modifier(WindDownVisualMount(part:.music))
+                #endif
             } else {
                 Color.clear.frame(width:0,height:0)
                     .accessibilityHidden(true).allowsHitTesting(false)
@@ -190,6 +214,9 @@ struct NowPlayingBar: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { authorization = MusicAuthorization.currentStatus }
+        }
+        .onChange(of:privateSummary) {_,hidden in
+            if hidden {expanded=false}
         }
         .sheet(isPresented: $expanded) { MusicPlaybackPanel().presentationDetents([.large]) }
         .alert("Apple Music", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {

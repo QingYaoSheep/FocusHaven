@@ -52,7 +52,7 @@ jobs:
     runs-on: xcode-27
     # Actual iPhone matrix grew beyond the old 32-minute step on a slow
     # runner. Keep a finite independent budget; the iPad budget is unchanged.
-    timeout-minutes: ${{ matrix.family == 'iPhone' && 62 || 40 }}
+    timeout-minutes: ${{ matrix.family == 'iPhone' && 68 || 40 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -70,7 +70,7 @@ jobs:
           python Scripts/generate_assets.py
       - name: iOS 27 simulator smoke and real screenshots
         id: simulator
-        timeout-minutes: ${{ matrix.family == 'iPhone' && 52 || 32 }}
+        timeout-minutes: ${{ matrix.family == 'iPhone' && 58 || 32 }}
         env:
           FOCUSHAVEN_DEVICE_FAMILY: ${{ matrix.family }}
           FOCUSHAVEN_BATCH_SMOKE: ${{ contains(github.event.head_commit.message, '[batch-smoke]') }}

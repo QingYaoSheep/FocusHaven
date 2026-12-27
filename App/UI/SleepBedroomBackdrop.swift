@@ -23,6 +23,7 @@ extension EnvironmentValues {
         let composition:SnowBedroomPolicy.Composition
         let opening:SnowBedroomPolicy.Aperture?
         let quiet:Bool
+        let halfCurtain:Bool
     }
     struct Photo:Equatable {
         let name:String
@@ -148,6 +149,12 @@ extension EnvironmentValues {
         (originalLayer==nil || originalLayer?.player==nil) &&
         (originalPlayer==nil || originalPlayer?.rate==0)
     }
+    var framedCurtain:Bool {
+        surface?.opening != nil && surface?.quiet==false && surface?.halfCurtain==true &&
+            surfaceID != nil && foregroundID==surfaceID
+    }
+    var stillMountIdentity:UUID? {framedStillReady ? photoID:nil}
+    var mountedOpening:SnowBedroomPolicy.Aperture? {surface?.opening}
     var framedStillReady:Bool {
         guard let opening=surface?.opening,let surfaceID,foregroundID==surfaceID,
               let photo,photo.name=="photo-snow-landscape",
@@ -197,6 +204,7 @@ struct SleepBedroomBackdrop:View {
     var quiet=false
     var still=false
     var composition:SnowBedroomPolicy.Composition = .original
+    var halfCurtain=false
     @AppStorage("appearance.sleepSnowBedroom") private var selected=false
 
     var body:some View {
@@ -206,7 +214,8 @@ struct SleepBedroomBackdrop:View {
         // In quiet there is only this inert geometry and the true black
         // branch; no room foreground, photo, video or weather survives.
         BedroomWindowSurface(scene:scene,animate:animate,quiet:quiet,still:still,composition:composition,
-            enabled:SnowBedroomPolicy.enabled(sceneKey:scene.rawValue,sleep:true,selected:selected,quiet:quiet))
+            enabled:SnowBedroomPolicy.enabled(sceneKey:scene.rawValue,sleep:true,selected:selected,quiet:quiet),
+            halfCurtain:halfCurtain)
     }
 }
 
@@ -217,6 +226,7 @@ private struct BedroomWindowSurface:View {
     let still:Bool
     let composition:SnowBedroomPolicy.Composition
     let enabled:Bool
+    let halfCurtain:Bool
     #if DEBUG
     @State private var debugID=UUID()
     #endif
@@ -258,6 +268,7 @@ private struct BedroomWindowSurface:View {
                 if opening != nil {
                     Canvas {context,canvas in
                         interior(context,size:canvas,window:window,radius:radius)
+                        if halfCurtain {drawHalfCurtain(context,window:window,radius:radius)}
                     }
                     #if DEBUG
                     .onAppear {
@@ -275,7 +286,8 @@ private struct BedroomWindowSurface:View {
             }.frame(width:size.width,height:size.height).clipped()
             #if DEBUG
             .onChange(of:SnowBedroomSmoke.Mount(viewport:size,viewportFrame:geometry.frame(in:.global),
-                                                composition:composition,opening:opening,quiet:quiet),initial:true) {_,value in
+                                                composition:composition,opening:opening,quiet:quiet,
+                                                halfCurtain:opening != nil && halfCurtain),initial:true) {_,value in
                 if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
                     SnowBedroomSmoke.shared.observeSurface(id:debugID,value:value)
                 }
@@ -289,6 +301,48 @@ private struct BedroomWindowSurface:View {
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
     private func tone(_ r:Double,_ g:Double,_ b:Double)->Color {Color(red:r,green:g,blue:b)}
+
+    /// No animation, filter or additional decoded texture. Two static cloth
+    /// folds mask only the side portions of the original rounded aperture.
+    private func drawHalfCurtain(_ context:GraphicsContext,window:CGRect,radius:CGFloat) {
+        let width=window.width*CGFloat(SnowHalfCurtainPolicy.sideFraction)
+        guard width>2,window.height>2 else {return}
+        var clipped=context
+        clipped.clip(to:Path(roundedRect:window,cornerRadius:radius))
+        for left in [true,false] {
+            let edge=left ? window.minX:window.maxX
+            let direction:CGFloat=left ? 1:-1
+            func x(_ fraction:CGFloat)->CGFloat {edge+direction*width*fraction}
+            var cloth=Path()
+            cloth.move(to:CGPoint(x:edge,y:window.minY))
+            cloth.addLine(to:CGPoint(x:x(0.95),y:window.minY))
+            cloth.addCurve(to:CGPoint(x:x(1),y:window.maxY),
+                           control1:CGPoint(x:x(0.87),y:window.minY+window.height*0.32),
+                           control2:CGPoint(x:x(1.03),y:window.minY+window.height*0.71))
+            cloth.addLine(to:CGPoint(x:edge,y:window.maxY));cloth.closeSubpath()
+            clipped.fill(cloth,with:.linearGradient(Gradient(colors:[
+                tone(0.14,0.105,0.085),tone(0.28,0.211,0.163),tone(0.17,0.125,0.101),
+                tone(0.30,0.23,0.18),tone(0.19,0.145,0.115)]),
+                startPoint:CGPoint(x:edge,y:0),endPoint:CGPoint(x:x(1),y:0)))
+            var folds=clipped
+            folds.clip(to:cloth)
+            for index in 1...4 {
+                let fraction=CGFloat(index)/5
+                var fold=Path()
+                fold.move(to:CGPoint(x:x(fraction),y:window.minY))
+                fold.addQuadCurve(to:CGPoint(x:x(fraction+0.025),y:window.maxY),
+                                  control:CGPoint(x:x(fraction-0.045),y:window.midY))
+                folds.stroke(fold,with:.color(.black.opacity(0.25)),lineWidth:max(0.7,width*0.035))
+            }
+            // Inner seam lies within the chosen side band; center remains untouched.
+            var seam=Path()
+            seam.move(to:CGPoint(x:x(0.94),y:window.minY))
+            seam.addCurve(to:CGPoint(x:x(0.99),y:window.maxY),
+                          control1:CGPoint(x:x(0.86),y:window.minY+window.height*0.32),
+                          control2:CGPoint(x:x(1.02),y:window.minY+window.height*0.71))
+            folds.stroke(seam,with:.color(tone(0.48,0.36,0.26).opacity(0.32)),lineWidth:max(0.7,width*0.022))
+        }
+    }
     private func interior(_ context:GraphicsContext,size:CGSize,window: CGRect,radius:CGFloat) {
         let w=size.width,h=size.height
         let depth=min(14,max(5,window.width*0.023))

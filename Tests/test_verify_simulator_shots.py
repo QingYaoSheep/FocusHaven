@@ -8,7 +8,7 @@ import unittest
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Scripts"))
-from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair, train_window_regions, verify_local_movie_still_pair, rain_glass_regions, verify_rain_glass_capture
+from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair, train_window_regions, verify_local_movie_still_pair, rain_glass_regions, verify_rain_glass_capture, half_curtain_regions, verify_half_curtain_capture
 
 
 class ScreenshotGateTests(unittest.TestCase):
@@ -18,9 +18,14 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-focus-window-glance-landscape-glass.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-focus-window-glance-landscape-glass.png","-focus-destination-only-landscape.png","-sleep-bedroom-landscape.png","-sleep-bedroom-curtain-landscape.png","-sleep-bedroom-curtain-landscape-clear.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png")) else (600, 800), color)
         if patterned:
-            if "sleep-lights-out" in name:
+            if "focus-seat-away" in name:
+                draw=ImageDraw.Draw(image)
+                draw.rectangle((110,45,490,105),fill=(150,150,150))
+                draw.rectangle((190,340,410,365),fill=(150,150,150))
+                draw.rectangle((110,665,490,745),fill=(150,150,150))
+            elif "sleep-lights-out" in name:
                 draw=ImageDraw.Draw(image)
                 draw.rectangle((110,45,490,105),fill=(150,150,150))
                 draw.rectangle((110,665,490,745),fill=(150,150,150))
@@ -81,6 +86,20 @@ class ScreenshotGateTests(unittest.TestCase):
             draw=ImageDraw.Draw(image)
             for left,right in ((.018,.045),(.955,.982)):
                 draw.rectangle((int(w*left),int(h*.30),int(w*right),int(h*.38)),fill=(76,57,43))
+        if patterned and name.endswith(("-sleep-bedroom-still.png","-sleep-bedroom-still-second.png",
+                                      "-sleep-bedroom-curtain.png","-sleep-bedroom-curtain-landscape-clear.png",
+                                      "-sleep-bedroom-curtain-landscape.png")):
+            draw=ImageDraw.Draw(image)
+            sides,untouched=half_curtain_regions(image)
+            closed=name.endswith(("-sleep-bedroom-curtain.png","-sleep-bedroom-curtain-landscape.png"))
+            for x,y,r,b in sides:
+                for row in range(y,b):
+                    value=65+(row%9)*5
+                    color=(62,43,32) if closed else (value,value+5,value+11)
+                    draw.line((x,row,r-1,row),fill=color)
+            # Independent stable centre and exterior texture.
+            for x,y,r,b in untouched:
+                draw.rectangle((x,y,r-1,b-1),fill=(76,57,43))
         image.save(self.directory / name)
 
     def batch(self, family=None):
@@ -617,6 +636,119 @@ class ScreenshotGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,message):
                 self.validate(batch=True,family="iPhone")
             self.fixture(path.name,patterned=True)
+
+    def test_missing_destination_only_portrait_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-focus-destination-only.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-destination-only"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_destination_only_landscape_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-focus-destination-only-landscape.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-destination-only-landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_destination_only_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        for suffix,message in (("focus-destination-only","expected actual portrait"),
+                               ("focus-destination-only-landscape","expected actual landscape")):
+            path=self.directory/f"FocusHaven-iPhone-{suffix}.png"
+            with Image.open(path) as source:
+                rotated=source.rotate(90,expand=True)
+            rotated.save(path)
+            with self.assertRaisesRegex(ValueError,message):
+                self.validate(batch=True,family="iPhone")
+            self.fixture(path.name,patterned=True)
+
+    def test_missing_half_curtain_each_required(self):
+        self.batch("iPhone")
+        for suffix in ("sleep-bedroom-curtain","sleep-bedroom-curtain-landscape-clear","sleep-bedroom-curtain-landscape"):
+            path=self.directory/f"FocusHaven-iPhone-{suffix}.png"
+            path.unlink()
+            with self.assertRaisesRegex(ValueError,suffix):
+                self.validate(batch=True,family="iPhone")
+            self.fixture(path.name,patterned=True)
+
+    def test_half_curtain_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        for suffix,message in (("sleep-bedroom-curtain","expected actual portrait"),
+                               ("sleep-bedroom-curtain-landscape","expected actual landscape")):
+            path=self.directory/f"FocusHaven-iPhone-{suffix}.png"
+            with Image.open(path) as original:
+                rotated=original.rotate(90,expand=True)
+            rotated.save(path)
+            with self.assertRaisesRegex(ValueError,message):
+                self.validate(batch=True,family="iPhone")
+            self.fixture(path.name,patterned=True)
+
+    def test_half_curtain_missing_either_side_rejected(self):
+        self.fixture("FocusHaven-iPhone-sleep-bedroom-still-second.png",patterned=True)
+        self.fixture("FocusHaven-iPhone-sleep-bedroom-curtain.png",patterned=True)
+        with Image.open(self.directory/"FocusHaven-iPhone-sleep-bedroom-still-second.png") as a:
+            clear=a.convert("RGB")
+        with Image.open(self.directory/"FocusHaven-iPhone-sleep-bedroom-curtain.png") as b:
+            closed=b.convert("RGB")
+        sides,_=half_curtain_regions(clear)
+        for box in sides:
+            altered=closed.copy()
+            altered.paste(clear.crop(box),box)
+            with self.assertRaisesRegex(ValueError,"warm cloth"):
+                verify_half_curtain_capture(clear,altered)
+
+    def test_half_curtain_centre_or_wall_changed_rejected(self):
+        self.fixture("FocusHaven-iPhone-sleep-bedroom-curtain-landscape-clear.png",patterned=True)
+        self.fixture("FocusHaven-iPhone-sleep-bedroom-curtain-landscape.png",patterned=True)
+        with Image.open(self.directory/"FocusHaven-iPhone-sleep-bedroom-curtain-landscape-clear.png") as a:
+            clear=a.convert("RGB")
+        with Image.open(self.directory/"FocusHaven-iPhone-sleep-bedroom-curtain-landscape.png") as b:
+            closed=b.convert("RGB")
+        _,untouched=half_curtain_regions(clear)
+        for box in untouched:
+            altered=closed.copy()
+            ImageDraw.Draw(altered).rectangle(box,fill=(0,0,0))
+            with self.assertRaisesRegex(ValueError,"clear centre or untouched room"):
+                verify_half_curtain_capture(clear,altered)
+
+    def test_missing_seat_away_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-focus-seat-away.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-seat-away"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_seat_away_wrong_orientation_rejected(self):
+        path=self.directory/"FocusHaven-iPhone-focus-seat-away.png"
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            image=source.rotate(90,expand=True)
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"expected actual portrait"):
+            from verify_simulator_shots import verify_capture
+            verify_capture(path)
+
+    def test_seat_away_moving_background_or_bright_margin_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-focus-seat-away.png"
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((13,175,58,630),fill=(90,90,90))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"black leave-seat margin"):
+            verify_capture(path)
+
+    def test_seat_away_missing_center_or_safe_controls_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-focus-seat-away.png"
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            original=source.convert("RGB")
+        for box in ((0,270,599,530),(0,0,599,159),(0,640,599,799)):
+            image=original.copy()
+            ImageDraw.Draw(image).rectangle(box,fill=(0,0,0))
+            image.save(path)
+            with self.assertRaisesRegex(ValueError,"missing visible leave-seat"):
+                verify_capture(path)
 
     def test_missing_closed_eyes_rejected_for_each_device(self):
         for family in ("iPhone","iPad"):

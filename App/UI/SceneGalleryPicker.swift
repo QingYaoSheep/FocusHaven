@@ -178,6 +178,7 @@ struct SceneGalleryPicker: View {
     var showsTrainChoice=false
     var visualOnlyMenu:VisualOnlyWindowMenu?=nil
     var onWindowGlance:(()->Void)?=nil
+    var onDestinationOnly:(()->Bool)?=nil
     var readingLampOn:Bool?=nil
     var onReadingLamp:((Bool)->Void)?=nil
     var rainGlassOn:Bool?=nil
@@ -267,6 +268,22 @@ struct SceneGalleryPicker: View {
                                     .font(.caption.weight(.medium)).frame(minHeight:44)
                             }.buttonStyle(.glass)
                              .accessibilityHint("保留真实时钟和目标，暂时收起原控制区，恢复后原布局不变")
+                        }
+                        if let onDestinationOnly {
+                            Button { _=onDestinationOnly() } label: {
+                                Label("只看目的地",systemImage:"scope")
+                                    .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                            }.buttonStyle(.glass)
+                             .accessibilityHint("不显示数字和实时进度，原计时继续，暂停或到站恢复")
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                                    NativeControlMountProbe {id,view in
+                                        DestinationOnlyNativeSmoke.shared.observe(id:id,view:view,action:onDestinationOnly)
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
                         }
                     }
                     HStack {
