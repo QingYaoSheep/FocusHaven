@@ -12,27 +12,32 @@ import OSLog
     static let shared=SleepSceneTransitionSmoke()
     private var expectedFrom:AmbientScene?
     private var expectedTo:AmbientScene?
-    private var mountedID:UUID?
+    private var rootIDs=Set<UUID>()
+    private var photoIDs=Set<UUID>()
+    private var sawRoot=false
     private var sawPhoto=false
-    private var didRemove=false
     private var invalidScale=false
+    private var eligibility="not-observed"
     func expect(from:AmbientScene,to:AmbientScene) {
-        expectedFrom=from;expectedTo=to;mountedID=nil;sawPhoto=false;didRemove=false;invalidScale=false
+        expectedFrom=from;expectedTo=to;rootIDs.removeAll();photoIDs.removeAll()
+        sawRoot=false;sawPhoto=false;invalidScale=false;eligibility="not-observed"
     }
-    func photo(from:AmbientScene,to:AmbientScene) {
-        if from==expectedFrom,to==expectedTo {sawPhoto=true}
+    func policy(from:AmbientScene,to:AmbientScene,details:String) {
+        if from==expectedFrom,to==expectedTo {eligibility=details}
     }
-    func mounted(id:UUID,from:AmbientScene,to:AmbientScene,scale:Double) {
+    func native(id:UUID,from:AmbientScene,to:AmbientScene,photo:Bool,mounted:Bool,scale:Double) {
         guard from==expectedFrom,to==expectedTo else {return}
-        mountedID=id;invalidScale = invalidScale || scale != 1
+        if mounted {invalidScale = invalidScale || scale != 1}
+        if photo {
+            if mounted {sawPhoto=true;photoIDs.insert(id)} else {photoIDs.remove(id)}
+        } else {
+            if mounted {sawRoot=true;rootIDs.insert(id)} else {rootIDs.remove(id)}
+        }
     }
-    func update(id:UUID,scale:Double) {
-        if mountedID==id {invalidScale = invalidScale || scale != 1}
+    var complete:Bool {sawRoot && sawPhoto && rootIDs.isEmpty && photoIDs.isEmpty && !invalidScale}
+    var diagnostics:String {
+        "sawRoot=\(sawRoot) sawPhoto=\(sawPhoto) rootCount=\(rootIDs.count) photoCount=\(photoIDs.count) invalidScale=\(invalidScale) policy=\(eligibility)"
     }
-    func removed(id:UUID) {
-        if mountedID==id {didRemove=true}
-    }
-    var complete:Bool {mountedID != nil && sawPhoto && didRemove && !invalidScale}
 }
 #endif
 
@@ -64,9 +69,6 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     #if DEBUG
     @State private var debugNightWasBlack = false
-    #if targetEnvironment(simulator)
-    @State private var debugSleepTransitionID=UUID()
-    #endif
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
     #endif
     @State private var previousScene: AmbientScene?
@@ -258,6 +260,7 @@ struct SceneBackdrop: View {
             if !orientation.isEmpty,ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
                 Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                     .notice("train \(orientation,privacy:.public) exterior receives actual aperture size")
+                if orientation=="landscape" {RainLandscapeReceipt.publish("landscape-train-exterior")}
             }
         }
         #endif
@@ -291,9 +294,11 @@ struct SceneBackdrop: View {
                                                startPoint:.top,endPoint:.bottom)
                             }
                             #if DEBUG && targetEnvironment(simulator)
-                            .onAppear {
+                            .background {
                                 if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
-                                    SleepSceneTransitionSmoke.shared.photo(from:old,to:scene)
+                                    LocalMovieRenderMount {id,mounted in
+                                        SleepSceneTransitionSmoke.shared.native(id:id,from:old,to:scene,photo:true,mounted:mounted,scale:transitionScale)
+                                    }
                                 }
                             }
                             #endif
@@ -307,19 +312,11 @@ struct SceneBackdrop: View {
                     .opacity(transitionOpacity)
             }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
             #if DEBUG && targetEnvironment(simulator)
-            .onAppear {
+            .background {
                 if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
-                    SleepSceneTransitionSmoke.shared.mounted(id:debugSleepTransitionID,from:old,to:scene,scale:transitionScale)
-                }
-            }
-            .onChange(of:transitionScale) {_,value in
-                if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
-                    SleepSceneTransitionSmoke.shared.update(id:debugSleepTransitionID,scale:value)
-                }
-            }
-            .onDisappear {
-                if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
-                    SleepSceneTransitionSmoke.shared.removed(id:debugSleepTransitionID)
+                    LocalMovieRenderMount {id,mounted in
+                        SleepSceneTransitionSmoke.shared.native(id:id,from:old,to:scene,photo:false,mounted:mounted,scale:transitionScale)
+                    }
                 }
             }
             #endif
@@ -327,6 +324,12 @@ struct SceneBackdrop: View {
     }
     private func beginTransition(from old: AmbientScene) {
         transitionTask?.cancel()
+        #if DEBUG && targetEnvironment(simulator)
+        if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+            let details="quiet=\(quiet) still=\(still) animate=\(animate) active=\(scenePhase == .active) thermal=\(thermalPressure) lowPower=\(lowPower) economy=\(economy) cinematic=\(cinematicMotion) reduceMotion=\(reduceMotion) photoScenes=\(photoScenes) prior=\(previousScene != nil)"
+            SleepSceneTransitionSmoke.shared.policy(from:old,to:scene,details:details)
+        }
+        #endif
         guard !quiet,!still,animate, scenePhase == .active,!thermalPressure,
               MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower) else {
             clearTransition(); return
@@ -578,6 +581,7 @@ private struct CinematicVideoSurface<Poster:View>:View {
                            ProcessInfo.processInfo.arguments.contains("--preview-rain-landscape") {
                             Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                                 .notice("rain landscape covered poster render tree removed")
+                            RainLandscapeReceipt.publish("landscape-poster-removed")
                         }
                         #endif
                     }

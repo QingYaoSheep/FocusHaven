@@ -38,6 +38,7 @@ struct SleepTimerControl: View {
                 Text(endpoint.label(relativeTo:.now))
                 Text("仅取消定时后可重新设置")
             }
+            Toggle("柔和起声 · 8 秒（下次新助眠）",isOn:$sound.gentleSleepOnsetEnabled)
             Picker("结束渐弱", selection: $sound.sleepFadeSeconds) {
                 ForEach(AmbientSound.supportedSleepFades, id: \.self) { seconds in
                     Text(seconds == 0 ? "到时立即停止" : "\(seconds) 秒").tag(seconds)

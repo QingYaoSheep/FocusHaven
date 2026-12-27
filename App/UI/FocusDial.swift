@@ -276,7 +276,7 @@ struct JourneyRoute: View {
                     // stages; wide windows keep their whole itinerary.
                     Group {
                         if compact || horizontalSizeClass == .compact || dynamicType.isAccessibilitySize ||
-                            journey.signal.prefersStationGlance {
+                            journey.signal.prefersStationGlance || presentation.hasNamedStations {
                             itineraryGlance(glance)
                         } else {
                             ViewThatFits(in:.horizontal) {
@@ -397,6 +397,7 @@ struct JourneyRoute: View {
         return layout {
             VStack(alignment:.leading,spacing:2) {
                 Text(glance.compactCurrentTitle).font(.footnote.weight(.semibold)).foregroundStyle(momentTint)
+                    .lineLimit(dynamicType.isAccessibilitySize ? nil:2)
                 Text(glance.compactCurrentDetail).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.90))
             }.frame(maxWidth:.infinity,alignment:.leading)
             if let nextTitle=glance.compactNextTitle {
@@ -405,6 +406,7 @@ struct JourneyRoute: View {
                 }
                 VStack(alignment:.leading,spacing:2) {
                     Text(nextTitle).font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.96))
+                        .lineLimit(dynamicType.isAccessibilitySize ? nil:2)
                     if let detail=glance.compactNextDetail {
                         Text(detail).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.88))
                     }
@@ -415,16 +417,34 @@ struct JourneyRoute: View {
         .fixedSize(horizontal:false,vertical:true)
         #if DEBUG
         .onChange(of:glance,initial:true) { _, value in
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--preview-multi-route"),
+               let bridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-") {
+                if value.current.kind == .study,value.current.station==1,value.current.state == .completed,
+                   value.compactCurrentTitle=="第1/2站完成 · 基础题",value.compactNextTitle=="下一步 · 停靠" {
+                    _=bridge.publish("route-named-waiting")
+                }
+                if value.current.kind == .study,value.current.station==2,value.current.state == .current,
+                   value.current.plannedMinutes==2,value.compactCurrentTitle=="第2/2站 · 错题复盘",
+                   value.compactNextTitle=="本段完成即抵达" {
+                    _=bridge.publish("route-named-next")
+                }
+            }
+            #endif
             if ProcessInfo.processInfo.arguments.contains("--preview-multi-route"),
                value.current.kind == .stop,value.current.state == .current,
                value.current.station == 1,value.current.plannedMinutes == 1,
                value.next?.kind == .study,value.next?.station == 2,value.next?.plannedMinutes == 2,
-               value.compactCurrentTitle == "第1站停靠",value.compactCurrentDetail == "计划1分",
-               value.compactNextTitle == "下一站 · 第2站",value.compactNextDetail == "计划2分" {
+               value.current.stationName == "基础题",value.next?.stationName == "错题复盘",
+               value.compactCurrentTitle == "第1站停靠 · 基础题",value.compactCurrentDetail == "计划1分",
+               value.compactNextTitle == "下一站 · 第2站 · 错题复盘",value.compactNextDetail == "计划2分" {
                 Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                     .notice("compact journey glance mounted for actual stop and next study station")
                     #if targetEnvironment(simulator)
-                    _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-glance")
+                    if let bridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-") {
+                        _=bridge.publish("route-named-glance")
+                        _=bridge.publish("route-glance")
+                    }
                     #endif
             }
             if ProcessInfo.processInfo.arguments.contains("--preview-train-window"),
@@ -435,6 +455,7 @@ struct JourneyRoute: View {
                value.compactCurrentDetail == "计划25分",value.compactNextDetail == "计划5分" {
                 Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                     .notice("train concise actual station count and next planned stop summary mounted")
+                RainLandscapeReceipt.publish("landscape-train-summary")
             }
         }
         #endif
@@ -516,6 +537,7 @@ struct VerticalJourneyRail:View {
                         if measured,ProcessInfo.processInfo.arguments.contains("--preview-train-window") {
                             Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                                 .notice("train vertical rail mounted from actual focus journey")
+                            RainLandscapeReceipt.publish("landscape-train-rail")
                         }
                     }
                     #endif

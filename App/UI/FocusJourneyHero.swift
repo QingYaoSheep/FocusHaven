@@ -89,6 +89,8 @@ struct WindowlineFocusReadout: View {
     let contextVisible: Bool
     let immersiveSurface: Bool
     var onPrepareDestination:((FocusDestinationNavigationIntent)->Void)?=nil
+    var onwardChoices:[FocusOnwardDepartureIntent]=[]
+    var onShortDeparture:((FocusOnwardDepartureIntent)->Void)?=nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -186,7 +188,7 @@ struct WindowlineFocusReadout: View {
                     // station summaries. Keep only the actual goal above the
                     // time, avoiding a second copy of the station index.
                     let compactRoute=tight || clockSize<94 || horizontalSizeClass == .compact ||
-                        dynamicType.isAccessibilitySize || journey.signal.prefersStationGlance
+                        dynamicType.isAccessibilitySize || journey.signal.prefersStationGlance || journey.routePresentation.hasNamedStations
                     if !tight,!(effectiveStyle == .journey && compactRoute),let route=session.activeRoute {
                         Text(route.stationLabel).font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.82))
@@ -331,10 +333,44 @@ struct WindowlineFocusReadout: View {
                         }
                     }
                     #endif
+                if let onShortDeparture,!onwardChoices.isEmpty {
+                    shortDepartureMenu(onShortDeparture)
+                }
             }
         } else {
             homewardAction(result)
         }
+    }
+
+    /// Menu choices are the explicit Start action. Opening it does not
+    /// dismiss the terminal receipt, start audio or create a new timer.
+    private func shortDepartureMenu(_ action:@escaping (FocusOnwardDepartureIntent)->Void)->some View {
+        Menu {
+            ForEach(onwardChoices,id:\.minutes) {request in
+                Button("开始 \(request.minutes) 分钟") {action(request)}
+            }
+        } label: {
+            Label("再专注",systemImage:"plus.circle")
+                .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.78))
+                .multilineTextAlignment(.center).padding(.horizontal,5)
+                .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("再专注一小段")
+            .accessibilityHint("同一实际目标，选择5、10或15分钟才会开始，不改变声音")
+            #if DEBUG && targetEnvironment(simulator)
+            .onAppear {
+                guard immersiveSurface,readoutVisible,contextVisible,
+                      onwardChoices.map(\.minutes)==FocusOnwardDepartureIntent.choices,
+                      let request=onwardChoices.first(where:{$0.minutes==5}),
+                      let bridge=PureControlsCaptureBridge(argument:"--completion-task-token",directoryPrefix:"completion-task-"),
+                      bridge.received("onward-fixture-prepared"),!bridge.received("onward-menu-mounted"),
+                      bridge.publish("onward-menu-mounted") else {return}
+                Task { @MainActor in
+                    guard await bridge.wait(seconds:45,condition:{bridge.received("onward-proceed")}) else {return}
+                    action(request)
+                }
+            }
+            #endif
     }
 
     /// A quiet secondary action only after a genuine terminal arrival.

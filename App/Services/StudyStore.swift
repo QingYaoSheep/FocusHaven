@@ -348,6 +348,22 @@ import OSLog
         }
     }
 
+    var onwardDepartureOptions:[FocusOnwardDepartureIntent] {
+        guard let arrivalSnapshot else {return []}
+        return FocusOnwardDepartureIntent.choices.compactMap {
+            FocusOnwardDepartureIntent(receipt:arrivalSnapshot,session:session,minutes:$0,tasks:tasks)
+        }
+    }
+    /// Only the exact previously displayed terminal action, following the
+    /// original reconciliation and explicit departure path. Never bring
+    /// along a changed task, another receipt or an old route leg.
+    @discardableResult func departAfterArrival(_ request:FocusOnwardDepartureIntent,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        guard request.permits(current:session,arrival:arrivalSnapshot,tasks:tasks,at:now) else {return false}
+        return depart(request.departure,currentDraft:request.departure.draft,confirmed:false,at:now)
+    }
+
     /// Start a deliberate focus ritual from the same timer state machine, not
     /// a new timer. The UI confirms replacement of any paused work beforehand.
     @discardableResult func startProgram(_ program:FocusProgram,intention:String,at now:Date = .now,

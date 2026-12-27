@@ -91,7 +91,23 @@ extension AmbientSourcePresentation {
     }
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
+    // Captured only by a genuinely new idle timed start. The phase comes
+    // from the existing timer's departure, never a second start Date.
+    @ObservationIgnored private var gentleOnsetActive=false
+    var gentleSleepOnsetEnabled=false {
+        didSet {UserDefaults.standard.set(gentleSleepOnsetEnabled,forKey:"ambient.gentleSleepOnset")}
+    }
     #if DEBUG
+    private struct GentleOnsetTrace {
+        let timer:SleepTimerState
+        var primary:ObjectIdentifier?
+        var secondary:ObjectIdentifier?
+        var steps=0
+        var positiveSubunit=false
+        var invalid=false
+        var completed=false
+    }
+    @ObservationIgnored private var gentleOnsetTrace:GentleOnsetTrace?
     /// Test-only, no player retention or persisted state. Observe the exact
     /// production commands sent to the actual original wind-down players.
     private struct WindDownGainTrace {
@@ -199,6 +215,7 @@ extension AmbientSourcePresentation {
         }
     }
     init() {
+        gentleSleepOnsetEnabled=UserDefaults.standard.bool(forKey:"ambient.gentleSleepOnset")
         sleepNightWindowMinutes = SleepNightWindowState.normalizedLead(UserDefaults.standard.integer(forKey: "sleep.nightWindowLead"))
         if let saved = UserDefaults.standard.object(forKey: "ambient.volume") as? Double { volume = min(max(saved, 0), 1) }
         if let saved = UserDefaults.standard.object(forKey: "ambient.sleepFadeSeconds") as? Int,
@@ -1201,9 +1218,14 @@ extension AmbientSourcePresentation {
         }
     }
     private func gainRamp(fade:TimeInterval,at now:Date = .now,scheduledTick:Bool=false)->SleepGainRampPlan {
-        SleepGainRampPlan.resolve(timer:sleepTimer,now:now,
+        // Once the original beginning ends or becomes invalid, later clock
+        // changes, source changes or resumption cannot resurrect it.
+        if gentleOnsetActive,SleepGentleOnsetPolicy.remaining(timer:sleepTimer,now:now)==nil {
+            gentleOnsetActive=false
+        }
+        return SleepGainRampPlan.resolve(timer:sleepTimer,now:now,
             fadeSeconds:Double(SleepRoutine.normalizedFade(sleepFadeSeconds)),
-            requestedDuration:fade,scheduledTick:scheduledTick)
+            requestedDuration:fade,scheduledTick:scheduledTick,gentleOnset:gentleOnsetActive)
     }
     private func applyGain(fade: TimeInterval = 0.12,scheduledTick:Bool=false) {
         // Sample the real dispatch instant exactly once. A preceding caller's
@@ -1217,11 +1239,51 @@ extension AmbientSourcePresentation {
         player?.setVolume(primaryTarget,fadeDuration:ramp.duration)
         layerPlayer?.setVolume(secondaryTarget,fadeDuration:ramp.duration)
         #if DEBUG
+        if scheduledTick,gentleOnsetTrace != nil {
+            observeGentleOnset(ramp,now:now,fade:fade,primaryTarget:primaryTarget,secondaryTarget:secondaryTarget)
+        }
         if scheduledTick && ProcessInfo.processInfo.arguments.contains("--preview-wind-down") {
             observeWindDownGainRamp(ramp,at:now,primaryTarget:primaryTarget,secondaryTarget:secondaryTarget)
         }
         #endif
     }
+    #if DEBUG
+    private func observeGentleOnset(_ ramp:SleepGainRampPlan,now:Date,fade:TimeInterval,
+                                     primaryTarget:Float,secondaryTarget:Float) {
+        guard var trace=gentleOnsetTrace,let primary=player,let secondary=layerPlayer,
+              primary.isPlaying,secondary.isPlaying else {return}
+        let first=ObjectIdentifier(primary),second=ObjectIdentifier(secondary)
+        if trace.primary==nil {trace.primary=first;trace.secondary=second}
+        let inEntry=SleepGentleOnsetPolicy.remaining(timer:sleepTimer,now:now) != nil
+        let expected=SleepGainRampPlan.resolve(timer:sleepTimer,now:now,
+            fadeSeconds:Double(SleepRoutine.normalizedFade(sleepFadeSeconds)),requestedDuration:fade,
+            scheduledTick:true,gentleOnset:inEntry)
+        let expectedGains=AmbientMixGains.make(master:volume,blend:blendFraction,
+                                                sleepGain:expected.targetGain,hasDistinctSecondary:true)
+        trace.invalid=trace.invalid || trace.timer != sleepTimer || trace.primary != first || trace.secondary != second ||
+            expected != ramp || abs(primaryTarget-Float(expectedGains.primary))>0.0001 ||
+            abs(secondaryTarget-Float(expectedGains.secondary))>0.0001
+        if inEntry {
+            trace.steps+=1
+            trace.positiveSubunit = trace.positiveSubunit || (ramp.targetGain>0 && ramp.targetGain<1)
+        } else if trace.steps>=2 && trace.positiveSubunit && ramp.targetGain==1 {
+            trace.completed=true
+        }
+        gentleOnsetTrace=trace
+    }
+    var previewGentleOnsetInProgress:Bool {gentleOnsetActive}
+    var previewGentleOnsetDiagnostics:String {
+        guard let trace=gentleOnsetTrace else {return "trace-missing"}
+        return "active=\(gentleOnsetActive) steps=\(trace.steps) subunit=\(trace.positiveSubunit) invalid=\(trace.invalid) complete=\(trace.completed) timerSame=\(trace.timer==sleepTimer)"
+    }
+    var previewGentleOnsetVerified:Bool {
+        guard let trace=gentleOnsetTrace,trace.completed,!trace.invalid,
+              trace.timer==sleepTimer,let primary=player,let secondary=layerPlayer else {return false}
+        return trace.primary==ObjectIdentifier(primary) && trace.secondary==ObjectIdentifier(secondary) &&
+            primary.isPlaying && secondary.isPlaying && !gentleOnsetActive
+    }
+    #endif
+
     func startSleepTimer(minutes: Int, scene: AmbientScene) {
         // Legacy direct entry/DEBUG scenarios still use the same protected start.
         if sleepTimer.isExpired() {tickSleep()}
@@ -1250,8 +1312,14 @@ extension AmbientSourcePresentation {
         safetyStopNotice=nil
         sleepCompletedAt=nil
         sleepNightWindow.reset()
+        gentleOnsetActive=gentleSleepOnsetEnabled && !hasPlaybackRequest &&
+            player==nil && layerPlayer==nil && retiringPlayer==nil && retiringLayer==nil
         sleepTimer=next
         sleepScheduleRevision &+= 1
+        #if DEBUG
+        gentleOnsetTrace=gentleOnsetActive && ProcessInfo.processInfo.arguments.contains("--preview-sleep-running")
+            ? GentleOnsetTrace(timer:next):nil
+        #endif
         // Only this explicit user action can create an environment playback
         // request. Existing interrupted playback stays waiting as before.
         if !hasPlaybackRequest {play(resolvedSource(visual:scene),respectingSleepDeadline:true)}
@@ -1297,6 +1365,7 @@ extension AmbientSourcePresentation {
         let defaults=UserDefaults.standard
         guard defaults.string(forKey:"workspace.mode")==FocusWorkspaceMode.sleep.rawValue,
               sleepCompletedAt==nil,isPlaying,!isAwaitingResume,let requestedScene,
+              !gentleOnsetActive || SleepGentleOnsetPolicy.remaining(timer:sleepTimer,now:now)==nil,
               let player,player.isPlaying,retiringPlayer==nil,retiringLayer==nil,
               let draft=SleepCutoffAdjustmentDraft(timer:sleepTimer,revision:sleepScheduleRevision,
                     settings:adjustmentSettings(),delta:delta,at:now) else {return nil}
@@ -1332,7 +1401,15 @@ extension AmbientSourcePresentation {
         guard let audioDelay = DeadlineWakePolicy.sleepDelay(deadline:sleepTimer.deadline,now:now,fadeSeconds:sleepFadeSeconds) else { return nil }
         let visualDelay = sleepNightWindow.nextBoundaryDelay(deadline: sleepTimer.deadline,
                                                             leadMinutes: sleepNightWindowMinutes, now: now)
-        return min(audioDelay, visualDelay ?? audioDelay)
+        let ordinary=min(audioDelay,visualDelay ?? audioDelay)
+        if gentleOnsetActive {
+            if let early=SleepGentleOnsetPolicy.wakeDelay(timer:sleepTimer,now:now) {return min(ordinary,early)}
+            // If the scheduler itself crossed the entry boundary, give
+            // the original worker one final actual tick. That tick clears
+            // the flag in gainRamp; no extra worker or repeated fast wake.
+            return 0.01
+        }
+        return ordinary
     }
     private func rescheduleSleepWake() {
         sleepTask?.cancel()
@@ -1382,6 +1459,10 @@ extension AmbientSourcePresentation {
         sleepTask?.cancel(); sleepTask = nil
         sleepTimer.cancel()
         sleepScheduleRevision &+= 1
+        gentleOnsetActive=false
+        #if DEBUG
+        gentleOnsetTrace=nil
+        #endif
         sleepNightWindow.reset()
         applyGain(fade: 0.3)
     }

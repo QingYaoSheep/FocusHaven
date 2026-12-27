@@ -53,6 +53,31 @@ struct SleepTimerState: Equatable {
 }
 
 
+/// Read-only beginning of the original timed night, never a second Date
+/// authority or a separate schedule. Invalid/backward time has no entry.
+enum SleepGentleOnsetPolicy {
+    static let seconds:TimeInterval=8
+    private static func departure(_ timer:SleepTimerState)->Date? {
+        guard let deadline=timer.deadline,deadline.timeIntervalSinceReferenceDate.isFinite,
+              timer.duration.isFinite,(60...10800).contains(timer.duration) else {return nil}
+        return deadline.addingTimeInterval(-timer.duration)
+    }
+    static func remaining(timer:SleepTimerState,now:Date)->TimeInterval? {
+        guard now.timeIntervalSinceReferenceDate.isFinite,let start=departure(timer),
+              now>=start,!timer.isExpired(at:now) else {return nil}
+        let remaining=seconds-now.timeIntervalSince(start)
+        return remaining>0 ? remaining:nil
+    }
+    static func gain(timer:SleepTimerState,at now:Date)->Double {
+        guard let start=departure(timer),now.timeIntervalSinceReferenceDate.isFinite else {return 1}
+        let x=min(1,max(0,now.timeIntervalSince(start)/seconds))
+        return x*x*(3-2*x)
+    }
+    static func wakeDelay(timer:SleepTimerState,now:Date)->TimeInterval? {
+        remaining(timer:timer,now:now).map {max(0.01,min(1,$0))}
+    }
+}
+
 /// AVAudioPlayer ramps *towards* a target over a duration. During the
 /// existing final fade, use the absolute envelope at the end of that actual
 /// ramp, not the envelope's previously sampled value. This describes only
@@ -62,7 +87,7 @@ struct SleepGainRampPlan:Equatable {
     let duration:TimeInterval
 
     static func resolve(timer:SleepTimerState,now:Date,fadeSeconds:TimeInterval,
-                        requestedDuration:TimeInterval,scheduledTick:Bool=false)->Self {
+                        requestedDuration:TimeInterval,scheduledTick:Bool=false,gentleOnset:Bool=false)->Self {
         let requested=requestedDuration.isFinite ? max(0,requestedDuration):0
         guard let deadline=timer.deadline else {return Self(targetGain:1,duration:requested)}
         guard now.timeIntervalSinceReferenceDate.isFinite,deadline.timeIntervalSinceReferenceDate.isFinite else {
@@ -70,6 +95,12 @@ struct SleepGainRampPlan:Equatable {
         }
         let remaining=deadline.timeIntervalSince(now)
         guard remaining.isFinite,remaining>0 else {return Self(targetGain:0,duration:0)}
+        if gentleOnset,let entry=SleepGentleOnsetPolicy.remaining(timer:timer,now:now) {
+            let ramp=min(remaining,min(entry,scheduledTick ? 1:requested))
+            let end=ramp>=remaining ? deadline:now.addingTimeInterval(ramp)
+            return Self(targetGain:min(SleepGentleOnsetPolicy.gain(timer:timer,at:end),
+                                       timer.gain(at:end,fadeSeconds:fadeSeconds)),duration:ramp)
+        }
         // No early fade and no fade-to-zero for the explicit zero-second
         // option. The original worker still stops precisely at the cutoff.
         guard fadeSeconds.isFinite,fadeSeconds>0,remaining<=max(1,fadeSeconds) else {

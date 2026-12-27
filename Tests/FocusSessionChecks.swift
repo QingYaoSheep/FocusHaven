@@ -169,6 +169,46 @@ import Foundation
         assertEqual(repeatedDraft.resolvedDeadline(currentRevision:9,timer:idle,now:first,calendar:calendar),repeated,"explicit repeated-hour absolute choice preserved")
     }
 
+    static func checkGentleSleepOnset(at base:Date) {
+        var timer=SleepTimerState();timer.start(minutes:30,at:base)
+        let cutoff=timer.deadline!
+        let midpoint=base.addingTimeInterval(4),end=base.addingTimeInterval(8)
+        assertEqual(SleepGentleOnsetPolicy.remaining(timer:timer,now:base),8,"real phase starts at original departure")
+        assertEqual(SleepGentleOnsetPolicy.gain(timer:timer,at:base),0,"silent initial envelope")
+        assertEqual(SleepGentleOnsetPolicy.gain(timer:timer,at:midpoint),0.5,"smooth real midpoint")
+        assertEqual(SleepGentleOnsetPolicy.gain(timer:timer,at:end),1,"real entry end returns master scale")
+        assertEqual(SleepGentleOnsetPolicy.remaining(timer:timer,now:end),nil,"no continuing entry phase")
+        assertEqual(SleepGentleOnsetPolicy.wakeDelay(timer:timer,now:base),1,"existing worker early contribution")
+        assertEqual(SleepGentleOnsetPolicy.wakeDelay(timer:timer,now:end.addingTimeInterval(-0.25)),0.25,"entry final wake at real phase boundary")
+        assertEqual(SleepGentleOnsetPolicy.wakeDelay(timer:timer,now:end),nil,"original wake schedule resumes")
+        assertEqual(SleepGentleOnsetPolicy.remaining(timer:timer,now:base.addingTimeInterval(-1)),nil,"backward clock invalidates entry")
+        let disabled=SleepGainRampPlan.resolve(timer:timer,now:base,fadeSeconds:30,requestedDuration:0.8)
+        assertEqual(disabled,SleepGainRampPlan(targetGain:1,duration:0.8),"default off preserves original actual gain")
+        let first=SleepGainRampPlan.resolve(timer:timer,now:base,fadeSeconds:30,requestedDuration:0.8,scheduledTick:true,gentleOnset:true)
+        assertEqual(first.duration,1,"same existing early scheduler ramp")
+        assertEqual(first.targetGain,SleepGentleOnsetPolicy.gain(timer:timer,at:base.addingTimeInterval(1)),"actual ramp targets real future envelope")
+        let final=SleepGainRampPlan.resolve(timer:timer,now:end.addingTimeInterval(-0.25),fadeSeconds:30,
+                                            requestedDuration:0.8,scheduledTick:true,gentleOnset:true)
+        assertEqual(final,SleepGainRampPlan(targetGain:1,duration:0.25),"entry ramp cannot overshoot actual boundary")
+        let late=SleepGainRampPlan.resolve(timer:timer,now:end.addingTimeInterval(1),fadeSeconds:30,requestedDuration:0.8,gentleOnset:true)
+        assertEqual(late,disabled,"late preparation follows original standard ramp")
+        let zero=SleepGainRampPlan.resolve(timer:timer,now:cutoff,fadeSeconds:0,requestedDuration:1,gentleOnset:true)
+        assertEqual(zero,SleepGainRampPlan(targetGain:0,duration:0),"original hard cutoff never shifts")
+        var short=SleepTimerState();short.start(minutes:1,at:base)
+        let overlap=SleepGainRampPlan.resolve(timer:short,now:midpoint,fadeSeconds:120,
+                                              requestedDuration:1,scheduledTick:true,gentleOnset:true)
+        let rampEnd=midpoint.addingTimeInterval(overlap.duration)
+        assertEqual(overlap.targetGain,min(SleepGentleOnsetPolicy.gain(timer:short,at:rampEnd),
+                                          short.gain(at:rampEnd,fadeSeconds:120)),"overlapping entry never overdrives original exit")
+        let muted=AmbientMixGains.make(master:0,blend:0.4,sleepGain:first.targetGain,hasDistinctSecondary:true)
+        assertEqual(muted.primary,0,"zero master remains zero during entry")
+        assertEqual(muted.secondary,0,"zero second layer remains zero")
+        var shifted=SleepTimerState()
+        assertEqual(shifted.start(until:cutoff.addingTimeInterval(300),at:base),true,"existing adjustment preserves genuine original start")
+        assertEqual(SleepGentleOnsetPolicy.gain(timer:shifted,at:midpoint),0.5,"same departure never restarts entry")
+        assertEqual(SleepGentleOnsetPolicy.wakeDelay(timer:SleepTimerState(),now:base),nil,"no schedule means no wake")
+    }
+
     static func checkSleepCutoffAdjustment(at base:Date) {
         func settings(fade:Int=30,dim:Bool=true,lead:Int=10,quiet:Int=5,
                       manual:Bool=false,automatic:Bool=false,restored:Bool=false)->SleepCutoffAdjustmentSettings {
@@ -974,6 +1014,135 @@ import Foundation
         assertEqual(transport.events().last, "remove", "failure still permits conservative cleanup")
     }
 
+    static func checkShortOnwardDeparture(at base:Date) throws {
+        let task=StudyTask(title:"复习题"),other=StudyTask(title:"另一任务")
+        var session=FocusSession()
+        session.changeMode(.countdown,at:base)
+        session.configure(focus:25,rest:5,countdown:1,at:base)
+        session.selectTask(task.id,at:base)
+        session.start(at:base)
+        let running=session,end=base.addingTimeInterval(60)
+        assertEqual(session.reconcile(at:end),true,"actual first countdown completes")
+        let receipt=FocusArrivalSnapshot(before:running,after:session,at:end,intention:"复习第一章",taskTitle:task.title)!
+        let terminal=session,history=terminal.history
+        let request=FocusOnwardDepartureIntent(receipt:receipt,session:terminal,minutes:5,tasks:[task,other])!
+        assertEqual(request.departure.draft.taskSelection,FocusDepartureTaskSelection(task:task),"same actual unfinished arrival task")
+        assertEqual(request.departure.draft.intention,"复习第一章","actual explicit old intention")
+        assertEqual(request.departure.draft.withSound,false,"never initiates audio")
+        for minutes in [5,10,15] {
+            assertEqual(FocusOnwardDepartureIntent(receipt:receipt,session:terminal,minutes:minutes,tasks:[task]) != nil,true,"explicit offered onward duration")
+        }
+        assertEqual(FocusOnwardDepartureIntent(receipt:receipt,session:terminal,minutes:4,tasks:[task]),nil,"no other short durations are implicit")
+        assertEqual(request.permits(current:terminal,arrival:receipt,tasks:[task],at:end),true,"fresh terminal request")
+        assertEqual(request.permits(current:terminal,arrival:nil,tasks:[task],at:end),false,"no genuine current receipt")
+        assertEqual(request.permits(current:terminal,arrival:receipt,tasks:[],at:end),false,"deleted task cannot silently unlink")
+        var renamed=task;renamed.title="变更后"
+        assertEqual(request.permits(current:terminal,arrival:receipt,tasks:[renamed],at:end),false,"stale title cannot be reused")
+        assertEqual(FocusOnwardDepartureIntent(receipt:receipt,session:terminal,minutes:5,tasks:[renamed]),nil,"new presentation cannot invent renamed arrival task")
+        var completed=task;completed.toggleCompletion(at:end)
+        assertEqual(FocusOnwardDepartureIntent(receipt:receipt,session:terminal,minutes:5,tasks:[completed]),nil,"completed task needs new destination")
+        var changed=terminal;changed.selectTask(other.id,at:end)
+        assertEqual(request.permits(current:changed,arrival:receipt,tasks:[task,other],at:end),false,"another current association refuses old action")
+        var next=terminal
+        assertEqual(request.departure.draft.taskSelection.apply(to:&next,at:end),true,"original actual task remains")
+        guard case .single(let single)=request.departure.draft.destination else {fatalError("expected single onward departure")}
+        assertEqual(single.start(&next,at:end),true,"explicit same-clock new departure")
+        assertEqual(next.deadline,end.addingTimeInterval(300),"actual next five-minute absolute deadline")
+        assertEqual(next.history,history,"the captured old actual history is unchanged")
+        assertEqual(next.selectedTaskID,task.id,"actual attribution retained")
+        assertEqual(next.completedFocusSessions,terminal.completedFocusSessions,"no fake completion")
+        assertEqual(request.permits(current:next,arrival:receipt,tasks:[task],at:end),false,"old action cannot restart new running interval")
+        let backup=StudyBackup(session:terminal,tasks:[task],dailyGoalMinutes:120,at:end)
+        let restored=try StudyBackup.decode(backup.encoded())
+        assertEqual(request.permits(current:restored.session,arrival:nil,tasks:restored.tasks,at:end),false,
+                    "restoring a finished session does not restore an ephemeral action receipt")
+
+        var route=FocusSession()
+        let plan=FocusRoutePlan(goal:"物理两组练习",studyMinutes:[1,1],stopMinutes:0,stationNames:["先读题","核算"])!
+        assertEqual(route.startRoute(plan,at:base),true,"actual named route")
+        let first=route
+        assertEqual(route.reconcile(at:end),true,"first actual intermediate station end")
+        let waiting=FocusArrivalSnapshot(before:first,after:route,at:end,intention:nil,taskTitle:nil)!
+        assertEqual(FocusOnwardDepartureIntent(receipt:waiting,session:route,minutes:5,tasks:[]),nil,"intermediate station cannot replace route")
+        route.start(at:end.addingTimeInterval(1))
+        let last=route,lastEnd=end.addingTimeInterval(61)
+        assertEqual(route.reconcile(at:lastEnd),true,"actual final station end")
+        let arrived=FocusArrivalSnapshot(before:last,after:route,at:lastEnd,intention:nil,taskTitle:nil)!
+        let onward=FocusOnwardDepartureIntent(receipt:arrived,session:route,minutes:15,tasks:[])!
+        assertEqual(onward.departure.draft.intention,plan.goal,"original named route goal, not last station name")
+        assertEqual(onward.departure.draft.taskSelection,.unlinked,"actual original unlinked continuation")
+        let oldRouteHistory=route.history
+        guard case .single(let singleFromRoute)=onward.departure.draft.destination else {fatalError("expected new single")}
+        assertEqual(singleFromRoute.start(&route,at:lastEnd),true,"terminal route may explicitly start a single interval")
+        assertEqual(route.activeRoute,nil,"does not restart obsolete multi-station route")
+        assertEqual(route.deadline,lastEnd.addingTimeInterval(900),"new 15-minute actual cutoff")
+        assertEqual(route.history,oldRouteHistory,"old route study records unchanged")
+    }
+
+    static func checkNamedRouteStages(at base:Date) throws {
+        let legacy=try JSONDecoder().decode(FocusRoutePlan.self,from:Data(#"{"goal":"数学","studyMinutes":[1,2],"stopMinutes":1}"#.utf8))
+        assertEqual(legacy.isValid,true,"old route without names stays valid")
+        assertEqual(legacy.stationNames,nil,"missing optional field decodes as nil")
+        assertEqual(FocusRoutePlan(goal:"数学",studyMinutes:[1,2],stopMinutes:1,stationNames:[" ",""]),legacy,
+                    "all empty names canonicalize to no names")
+        let named=FocusRoutePlan(goal:"数学",studyMinutes:[1,2],stopMinutes:1,stationNames:[" 基础题 ","错题复盘"])!
+        assertEqual(named.stationNames,["基础题","错题复盘"],"optional names normalize whitespace")
+        assertEqual(named.stationName(at:0),nil,"no zero study station")
+        assertEqual(named.stationName(at:3),nil,"no invented next station")
+        assertEqual(named.segments,legacy.segments,"names never create or change real segments")
+        assertEqual(named.checkpointPositions,legacy.checkpointPositions,"same planned route geometry")
+        assertEqual(named.totalMinutes,legacy.totalMinutes,"same planned total")
+        assertEqual(FocusRoutePlan(goal:"",studyMinutes:[1,2],stopMinutes:1,stationNames:["仅一站"]),nil,"invalid station name count")
+        assertEqual(FocusRoutePlan(goal:"",studyMinutes:[1,2],stopMinutes:1,stationNames:[String(repeating:"字",count:25),""]),nil,"overlong name rejected")
+        assertEqual(FocusRoutePlan(goal:"",studyMinutes:[1,2],stopMinutes:1,stationNames:["两\n行",""]),nil,"multiline rejected")
+        assertEqual(FocusRoutePlan(goal:"",studyMinutes:[1,2],stopMinutes:1,stationNames:["a\u{0000}b",""]),nil,"control rejected")
+        let combining="a"+String(repeating:"\u{0301}",count:150)
+        assertEqual(FocusRoutePlan(goal:"",studyMinutes:[1,2],stopMinutes:1,stationNames:[combining,""]),nil,"single huge grapheme rejected")
+        let malformed=try JSONDecoder().decode(FocusRoutePlan.self,from:Data(#"{"goal":"数学","studyMinutes":[1,2],"stopMinutes":1,"stationNames":["一站"]}"#.utf8))
+        assertEqual(malformed.isValid,false,"invalid decoded optional metadata fails validation")
+        assertEqual(try JSONDecoder().decode(FocusRoutePlan.self,from:JSONEncoder().encode(named)),named,"named local round trip")
+        var session=FocusSession(),ordinary=FocusSession()
+        assertEqual(session.startRoute(named,at:base),true,"explicit named departure")
+        assertEqual(ordinary.startRoute(legacy,at:base),true,"equivalent original unnamed departure")
+        assertEqual(session.deadline,ordinary.deadline,"same actual first deadline")
+        assertEqual(FocusActivitySnapshot(session:session,arrival:nil,now:base),
+                    FocusActivitySnapshot(session:ordinary,arrival:nil,now:base),"no name in lock screen projection")
+        let first=FocusRoutePresentation(session:session)
+        assertEqual(first.glance?.compactCurrentTitle,"第1/2站 · 基础题","actual current name with original number")
+        assertEqual(first.glance?.compactNextTitle,"下一步 · 停靠","next actual stop remains next")
+        assertEqual(first.hasNamedStations,true,"named route chooses concise glance")
+        let backup=StudyBackup(session:session,tasks:[],dailyGoalMinutes:120,at:base.addingTimeInterval(10))
+        let restored=try StudyBackup.decode(backup.encoded())
+        assertEqual(restored.session.activeRoute?.plan,named,"explicit local backup safely retains names")
+        assertEqual(restored.session.isRunning,false,"local backup never starts timer")
+        assertEqual(restored.studyCSV(now:base).contains("基础题"),false,"station names excluded from CSV")
+        var badBackup=try JSONSerialization.jsonObject(with:backup.encoded()) as! [String:Any]
+        var badSession=badBackup["session"] as! [String:Any]
+        var badRoute=badSession["activeRoute"] as! [String:Any]
+        let badPlan=try JSONSerialization.jsonObject(with:JSONEncoder().encode(malformed))
+        badRoute["plan"]=badPlan;badSession["activeRoute"]=badRoute;badBackup["session"]=badSession
+        let invalidData=try JSONSerialization.data(withJSONObject:badBackup)
+        assertEqual((try? StudyBackup.decode(invalidData)),nil,"malformed station metadata rejects entire backup before mutation")
+        let firstEnd=base.addingTimeInterval(60)
+        assertEqual(session.reconcile(at:firstEnd),true,"real first end only")
+        let waiting=FocusRoutePresentation(session:session)
+        assertEqual(waiting.glance?.compactCurrentTitle,"第1/2站完成 · 基础题","waiting stays on actual completed named station")
+        session.start(at:firstEnd.addingTimeInterval(1))
+        let stop=FocusRoutePresentation(session:session)
+        assertEqual(stop.glance?.compactCurrentTitle,"第1站停靠 · 基础题","actual stop follows same named station")
+        assertEqual(stop.glance?.compactNextTitle,"下一站 · 第2站 · 错题复盘","actual next name distinct from stop")
+        let stopEnd=firstEnd.addingTimeInterval(61)
+        assertEqual(session.reconcile(at:stopEnd),true,"actual stop ends")
+        session.start(at:stopEnd.addingTimeInterval(1))
+        let lastEnd=stopEnd.addingTimeInterval(121)
+        assertEqual(session.deadline,lastEnd,"actual final station unchanged")
+        assertEqual(session.reconcile(at:lastEnd),true,"natural final end")
+        let arrived=FocusRoutePresentation(session:session)
+        assertEqual(arrived.glance?.compactCurrentTitle,"第2/2站 · 已抵达 · 错题复盘","terminal preserves actual last station name")
+        assertEqual(arrived.glance?.compactNextTitle,nil,"no invented destination after arrival")
+        assertEqual(session.history?.reduce(0){$0+$1.end.timeIntervalSince($1.start)},180,"only original genuine study duration")
+    }
+
     static func checkShortenedStopover(at base:Date) throws {
         guard let plan=FocusRoutePlan(goal:"实际学习",studyMinutes:[1,2,1],stopMinutes:1) else {fatalError("route plan")}
         var session=FocusSession()
@@ -1410,6 +1579,8 @@ import Foundation
         checkRealArrivalReceipts(at: base)
         checkJourneyRoutePresentation(at: base)
         try checkShortenedStopover(at:base)
+        try checkNamedRouteStages(at:base)
+        try checkShortOnwardDeparture(at:base)
         checkSleepTimeline(at:base)
         checkActualEndpoints(at:base)
         checkResetProtection(at:base)
@@ -1421,6 +1592,7 @@ import Foundation
         checkRoutePlanningPreview()
         checkSleepCancellation(at:base)
         checkSleepCutoffAdjustment(at:base)
+        checkGentleSleepOnset(at:base)
         checkExactSleepCutoff()
         checkRelativeSleepPreparationAndStart()
         checkWorkspaceActivitySignal(at:base)

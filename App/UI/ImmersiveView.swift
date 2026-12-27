@@ -45,6 +45,39 @@ private struct PlanCaptureProbe:ViewModifier {
 }
 #endif
 
+/// The real owning window changes independently of a captured SwiftUI
+/// environment value during rotation. Weak references never retain a cover.
+@MainActor private final class ImmersiveActionWindow {
+    private weak var owner:UIView?
+    private(set) weak var window:UIWindow?
+    var foreground:Bool {
+        guard let owner,let window,owner.window===window else {return false}
+        return UIApplication.shared.applicationState == .active &&
+            window.windowScene?.activationState == .foregroundActive
+    }
+    func observe(_ view:UIView) {owner=view;window=view.window}
+    func remove(_ view:UIView) {if owner===view {owner=nil;window=nil}}
+}
+@MainActor private struct ImmersiveActionWindowProbe:UIViewRepresentable {
+    let owner:ImmersiveActionWindow
+    final class Probe:UIView {
+        weak var owner:ImmersiveActionWindow?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {owner?.observe(self)} else {owner?.remove(self)}
+        }
+    }
+    func makeUIView(context:Context)->Probe {
+        let view=Probe();view.owner=owner;view.isUserInteractionEnabled=false;view.backgroundColor = .clear
+        return view
+    }
+    func updateUIView(_ uiView:Probe,context:Context) {
+        uiView.owner=owner
+        if uiView.window != nil {owner.observe(uiView)}
+    }
+    static func dismantleUIView(_ uiView:Probe,coordinator:()) {uiView.owner?.remove(uiView)}
+}
+
 /// A responsive, distraction-free timer. Online video remains an interactive official player;
 /// controls never cover its playback chrome. Native and local backgrounds stay edge-to-edge.
 struct ImmersiveView: View {
@@ -59,6 +92,7 @@ struct ImmersiveView: View {
     // Stable owner for the new task draft, independent of the plan's
     // responsive row/panel and the current focus or audio session.
     @State private var quickTaskDraft:ImmersiveQuickTaskDraft?
+    @State private var actionWindow=ImmersiveActionWindow()
     @AppStorage("workspace.mode") private var quickTaskWorkspaceKey=FocusWorkspaceMode.focus.rawValue
     // This previously lived inside the responsive dock. A rotation, plan
     // reflow or keyboard resize must not replace an in-progress draft.
@@ -185,6 +219,8 @@ struct ImmersiveView: View {
                 }
             }
         }
+        .background {ImmersiveActionWindowProbe(owner:actionWindow).frame(width:0,height:0)
+            .allowsHitTesting(false).accessibilityHidden(true)}
         .statusBarHidden(true)
         #if DEBUG && targetEnvironment(simulator)
         .task {await runPureFocusCapture()}
@@ -507,10 +543,11 @@ struct ImmersiveView: View {
         let log=Logger(subsystem:"com.focushaven.study",category:category)
         guard await bridge.wait(seconds:15,condition:{
             ownsVisibleQuickTask && quickTaskDraft==nil &&
-                originalCover.viewIfLoaded?.window != nil && originalCover.presentedViewController==nil &&
+                originalCover.viewIfLoaded?.window != nil &&
+                originalCover.viewIfLoaded?.window===actionWindow.window && originalCover.presentedViewController==nil &&
                 originalCover.transitionCoordinator==nil
         }) else {
-            let details="cover=\(coverIsPresented) active=\(scenePhase == .active) workspace=\(quickTaskWorkspaceKey) chrome=\(showChrome) plan=\(planPresentation.requested == true) preset=\(presetLibrary) continuation=\(continuationRequest != nil) gallery=\(showSceneGallery) draft=\(quickTaskDraft != nil) window=\(originalCover.viewIfLoaded?.window != nil) presented=\(originalCover.presentedViewController != nil)"
+            let details="cover=\(coverIsPresented) environmentActive=\(scenePhase == .active) actualOwnerActive=\(actionWindow.foreground) sameOwnerWindow=\(actionWindow.window===originalCover.viewIfLoaded?.window) workspace=\(quickTaskWorkspaceKey) chrome=\(showChrome) plan=\(planPresentation.requested == true) preset=\(presetLibrary) continuation=\(continuationRequest != nil) gallery=\(showSceneGallery) draft=\(quickTaskDraft != nil) window=\(originalCover.viewIfLoaded?.window != nil) presented=\(originalCover.presentedViewController != nil)"
             bridge.fail("actual quick add owner missing: "+details,category:category);return false
         }
         guard sound.prepareMixerPreview(scene:scene) else {
@@ -733,7 +770,7 @@ struct ImmersiveView: View {
     }
 
     private var ownsVisibleQuickTask:Bool {
-        coverIsPresented && scenePhase == .active && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+        coverIsPresented && actionWindow.foreground && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
         showChrome && planPresentation.requested==true && !presetLibrary && continuationRequest==nil && !showSceneGallery
     }
 
@@ -897,6 +934,11 @@ struct ImmersiveView: View {
             tight:tight,contextVisible:showChrome,immersiveSurface:true,onPrepareDestination:{intent in
                 guard showChrome,!presetLibrary,continuationRequest==nil else {return}
                 onPrepareDestination(intent)
+            },onwardChoices:store.onwardDepartureOptions,onShortDeparture:{request in
+                guard coverIsPresented,actionWindow.foreground,
+                      quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,
+                      showChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil else {return}
+                _=store.departAfterArrival(request)
             })
         .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion))
     }

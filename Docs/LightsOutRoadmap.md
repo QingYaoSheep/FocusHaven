@@ -9,7 +9,7 @@
 
 ## 质量收口
 
-v1.49候选针对v1.44真终局质量收口：原四项实质切片外，仅用真实Dashboard cover Binding作为全屏计划操作owner并细分快速添加前置拒绝、保真实native输入/取消/保存及两钟双声；所有孤立夜窗DEBUG先真实启动长独立focus、原严格状态不减；独立雨林真mounted同PID/token有限一次实际截图宿主失败复验与重拍、210秒有限窗口、原2图和双侧ROI全保；本地静图/黑窗改DEBUG原生UIKit child window与实际非零几何的独立生命周期证据，不改变产品静听渲染或把旧失败猜作已确认问题，仍实际要求真黑挂载、静图及AV移除和合法原文件恢复。原48 App Swift源、2 Widget源、45合法资源和已有持久键不变；保76+13及iPhone62/iPad10全部规范原图、原严格真实到站录屏和同PID/token/ROI门槛。v1.49.0 build73目前为源码候选，新增Xcode及完整原生均待实际运行；不得以旧IPA、真旧图替代新验收。
+v1.49候选针对v1.44真终局质量收口：原四项实质切片外，仅用真实Dashboard cover Binding作为全屏计划操作owner并细分快速添加前置拒绝、保真实native输入/取消/保存及两钟双声；所有孤立夜窗DEBUG先真实启动长独立focus、原严格状态不减；独立雨林真mounted同PID/token有限一次实际截图宿主失败复验与重拍、210秒有限窗口、原2图和双侧ROI全保；本地静图/黑窗改DEBUG原生UIKit child window与实际非零几何的独立生命周期证据，不改变产品静听渲染或把旧失败猜作已确认问题，仍实际要求真黑挂载、静图及AV移除和合法原文件恢复。原48 App Swift源、2 Widget源、45合法资源和已有持久键不变；保76+13及iPhone62/iPad10全部规范原图、原严格真实到站录屏和同PID/token/ROI门槛。v1.49.0 build73 真实 Xcode27.1 Release/Core 和76+13成功（run52072675900，build161010859699），已交付官方核验未签名IPA124968810字节，SHA256 dc7788578b11f881aa3e9ee161e5113307bd292a67fead67c511c3e8bb88152f，官方ZIP17961227423，原资源122239713字节不变。实际Debug双端均运行但未完整通过：iPhone161012380235真实48/62规范图、10 capture/setup失败，iPad161012380194真实8/10规范图、3失败。iPhone实际快速添加前置owner的旧环境active=false、其他具体owner字段真；原两张几何图未成为规范图。真实bedroom、pure、床边音量先验后助眠旧照片fade复合证据拒绝，具体字段未知。真local两静帧及AV释放后黑0/静图1，未拍到实际切黑画面，不能推断真实用户黑窗内容。独立rain及train landscape实际原first-frame/poster/safe geometry/rail marker存在，前者宿主截图失败无文件，后者宿主窄log query超时，均未获真规范图。iPad真实原独立sleep和截止/双声及主图接受，后active bedside复合拒绝，具体字段未知。真实iPad独立夜窗规范图与focus/audio/cutoff保持、iPhone三阶段winddown真实自然截止及普通树卸载/恢复、真实v147调整停声并复原及旧等截止revision取消拒、真零master保持原双音与截止、独立雨林portrait双图和13.02秒186帧真静音到站录屏（1320×2868）均取得。官方双ZIP及原图校验；不冒称完整双端、真实签名设备、物理听感或电耗实测。
 
 ## 上一正式版本真实终态
 

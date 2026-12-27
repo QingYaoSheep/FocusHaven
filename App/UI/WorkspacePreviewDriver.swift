@@ -873,6 +873,61 @@ struct WorkspacePreviewFlags {
         }
         log.notice("actual due task checkoff and edits preserved original arrival goal and attribution")
         log.notice("task boundary fixture kept exact independent sleep and both original sound players")
+        #if targetEnvironment(simulator)
+        guard let bridge=PureControlsCaptureBridge(argument:"--completion-task-token",directoryPrefix:"completion-task-"),
+              store.onwardDepartureOptions.isEmpty else {return}
+        // A fresh real due interval with the original two audio players still
+        // active. An edited prior task must invalidate its captured action.
+        let priorTask=makeTask("测试继续的旧任务")
+        guard let priorDeadline=begin(task:priorTask,alreadyDue:true) else {return}
+        store.tick()
+        guard arrivalMatches(task:priorTask,deadline:priorDeadline),
+              let stale=store.onwardDepartureOptions.first else {
+            bridge.fail("actual prior onset for onward stale task missing",category:"TaskBoundarySmoke");return
+        }
+        let priorSession=store.session,priorReceipt=store.arrivalSnapshot
+        store.rename(priorTask.id,to:"测试修改后的继续任务")
+        guard store.onwardDepartureOptions.isEmpty,!store.departAfterArrival(stale),
+              store.session==priorSession,store.arrivalSnapshot==priorReceipt,soundUnchanged() else {
+            bridge.fail("actual renamed arrival task authorized stale continuation",category:"TaskBoundarySmoke");return
+        }
+        let onwardTask=makeTask("测试继续专注任务")
+        guard let onwardDeadline=begin(task:onwardTask,alreadyDue:true) else {return}
+        store.tick()
+        guard arrivalMatches(task:onwardTask,deadline:onwardDeadline),
+              let request=store.onwardDepartureOptions.first(where:{$0.minutes==5}),
+              store.onwardDepartureOptions.map(\.minutes)==FocusOnwardDepartureIntent.choices,
+              let receipt=store.arrivalSnapshot else {
+            bridge.fail("actual fresh terminal onward options missing",category:"TaskBoundarySmoke");return
+        }
+        let originalHistory=store.session.history,originalTotal=store.session.completedFocusSessions
+        let goalBefore=store.focusIntention,beforeScene=sceneKey,actualPlayback=sound.playbackControlIntent
+        guard bridge.publish("onward-fixture-prepared") else {return}
+        immersive=true
+        guard await bridge.wait(seconds:40,condition:{bridge.received("onward-menu-mounted")}),
+              store.session==request.session,store.arrivalSnapshot==receipt,soundUnchanged(),
+              store.focusIntention==goalBefore else {
+            bridge.fail("actual onward menu or original terminal receipt missing",category:"TaskBoundarySmoke");return
+        }
+        let selectedAt=Date.now
+        guard bridge.publish("onward-proceed"),
+              await bridge.wait(seconds:25,condition:{store.session.isRunning}),
+              store.session.activeRoute==nil,store.session.mode == .countdown,
+              store.session.countdownMinutes==5,let actualStart=store.session.startedAt,
+              actualStart>=selectedAt,store.session.deadline==actualStart.addingTimeInterval(300),
+              store.session.history==originalHistory,store.session.completedFocusSessions==originalTotal,
+              store.session.selectedTaskID==onwardTask.id,store.focusIntention==goalBefore,
+              store.arrivalSnapshot==nil,store.completionMessage==nil,
+              sceneKey==beforeScene,sound.playbackControlIntent==actualPlayback,soundUnchanged() else {
+            bridge.fail("actual explicit short onward departure changed original records or independent night",category:"TaskBoundarySmoke");return
+        }
+        let fresh=store.session
+        guard !store.departAfterArrival(request),store.session==fresh,soundUnchanged(),
+              bridge.publish("onward-complete") else {
+            bridge.fail("actual old onward action replaced its new running countdown",category:"TaskBoundarySmoke");return
+        }
+        log.notice("actual mounted terminal onward choice started one new short cutoff with original attribution, records and dual sound; old choice refused")
+        #endif
     }
 
     private func waitForStillCapture(_ stage:String) async -> Bool {
@@ -929,6 +984,54 @@ struct WorkspacePreviewFlags {
     }
 
     #if targetEnvironment(simulator)
+    @MainActor private func verifyActualRainLandscape() async ->Bool {
+        let category="RainOrientationSmoke"
+        guard let bridge=PureControlsCaptureBridge(argument:"--rain-landscape-token",directoryPrefix:"rain-landscape-"),
+              let url=Bundle.main.url(forResource:"rain-landscape-live-loop",withExtension:"mp4") ??
+                      Bundle.main.url(forResource:"rain-live-loop",withExtension:"mp4") else {return false}
+        let probe=StandardVideoCaptureSmoke.shared,filename=url.lastPathComponent
+        let train=ProcessInfo.processInfo.arguments.contains("--preview-train-window")
+        if train {
+            guard await bridge.wait(seconds:15,condition:{sound.previewSleepControlAudio() != nil}) else {
+                bridge.fail("actual landscape train original dual players not ready",category:category);return false
+            }
+        }
+        let focus=store.session,sleep=sound.sleepTimer,playback=sound.playbackControlIntent
+        let audio=sound.previewSleepControlAudio()
+        let phases=["landscape-first-frame","landscape-poster-removed","landscape-safe-stage"]+
+            (train ? ["landscape-train-exterior","landscape-train-aperture","landscape-train-safe-rail",
+                      "landscape-train-summary","landscape-train-rail","landscape-train-route"]:[])
+        @MainActor func stateValid()->Bool {
+            workspaceKey==FocusWorkspaceMode.focus.rawValue && !immersive &&
+                sceneKey==AmbientScene.rain.rawValue && !focusQuiet && !focusStill && !useRainVideo && !useBilibili &&
+                (!train || (store.session==focus && focus.isRunning && sound.sleepTimer==sleep &&
+                    sound.playbackControlIntent==playback && sound.previewSleepControlAudio()==audio && audio != nil))
+        }
+        guard await bridge.wait(seconds:90,condition:{
+            stateValid() && phases.allSatisfy{bridge.received($0)} &&
+                probe.landscapeReady(filename:filename) != nil
+        }),let original=probe.landscapeReady(filename:filename),bridge.publish("landscape-ready") else {
+            let missing=phases.filter{!bridge.received($0)}.joined(separator:",")
+            bridge.fail("actual landscape renderer/geometry missing: "+missing+" state=\(stateValid()) native=\(probe.landscapeReady(filename:filename) != nil)",category:category);return false
+        }
+        @MainActor func unchanged()->Bool {
+            stateValid() && probe.landscapeReady(filename:filename)==original
+        }
+        guard await bridge.wait(seconds:180,condition:{
+            bridge.received("landscape-captured") || bridge.received("landscape-retry-request")
+        }) else {bridge.fail("actual landscape capture not acknowledged",category:category);return false}
+        if bridge.received("landscape-retry-request") {
+            guard unchanged(),bridge.publish("landscape-retry-ready"),
+                  await bridge.wait(seconds:75,condition:{bridge.received("landscape-captured")}) else {
+                bridge.fail("actual landscape retry lost original native layer or owner",category:category);return false
+            }
+        }
+        guard unchanged(),bridge.publish("landscape-complete") else {
+            bridge.fail("actual landscape capture changed original native layer or state",category:category);return false
+        }
+        return true
+    }
+
     private func verifyCabinLightingAfterCapture(landscape:Bool) async {
         guard let bridge=PureControlsCaptureBridge(argument:"--cabin-tone-token",directoryPrefix:"cabin-tone-") else {return}
         let category="RainOrientationSmoke"
@@ -971,6 +1074,7 @@ struct WorkspacePreviewFlags {
         }
         if landscape {
             log.notice("cabin night actual landscape material and original native muted player layer unchanged")
+            guard bridge.publish("lighting-night-verified") else {return}
         } else {
             log.notice("cabin night actual portrait material and native photo weather aperture unchanged")
         }
@@ -982,6 +1086,7 @@ struct WorkspacePreviewFlags {
             bridge.fail("existing dim did not reach actual cabin material",category:category);return
         }
         log.notice("cabin original scene dim changes actual material without changing exterior identity or independent states")
+        if landscape {guard bridge.publish("lighting-dim-verified") else {return}}
         defaults.set("overcast",forKey:"appearance.rainLighting")
         defaults.set(0.05,forKey:"appearance.sceneDim")
         guard await bridge.wait(seconds:30,condition:{probe.matches(tone:originalTone,aperture:aperture,landscape:landscape)}),
@@ -989,6 +1094,7 @@ struct WorkspacePreviewFlags {
             bridge.fail("original cabin light and material not restored",category:category);return
         }
         log.notice("cabin original lighting restored with same aperture and real focus sleep dual audio")
+        if landscape {guard bridge.publish("lighting-restored") else {return}}
         _=bridge.publish("complete")
     }
     #endif
@@ -1542,7 +1648,8 @@ struct WorkspacePreviewFlags {
             flags.didRequestRainOrientation=true
             Task { @MainActor in
                 let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
-                if ProcessInfo.processInfo.arguments.contains("--standalone-rain-portrait-token") {
+                if ProcessInfo.processInfo.arguments.contains("--standalone-rain-portrait-token") ||
+                    ProcessInfo.processInfo.arguments.contains("--rain-landscape-token") {
                     // This existing ordinary fixture must never inherit
                     // a previous test's static/quiet choice or cover.
                     workspaceKey=FocusWorkspaceMode.focus.rawValue;immersive=false
@@ -1581,6 +1688,7 @@ struct WorkspacePreviewFlags {
                         log.error("train fixture real route or independent audio invalid");return
                     }
                     log.notice("train fixture real running multi-station route; independent audio and sleep unchanged")
+                    RainLandscapeReceipt.publish("landscape-train-route")
                 }
                 for _ in 0..<40 {
                     guard !Task.isCancelled else {return}
@@ -1594,6 +1702,9 @@ struct WorkspacePreviewFlags {
                             await verifyStillSceneAfterDynamicCapture()
                         }
                         #if targetEnvironment(simulator)
+                        if ProcessInfo.processInfo.arguments.contains("--rain-landscape-token") {
+                            guard await verifyActualRainLandscape() else {return}
+                        }
                         if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
                             await verifyCabinLightingAfterCapture(landscape:rainLandscape)
                         }
@@ -2077,7 +2188,8 @@ struct WorkspacePreviewFlags {
                 do {try await Task.sleep(for:.seconds(2))}
                 catch {log.error("multi-route launch wait cancelled");return}
                 log.notice("multi-route launch wait completed")
-                guard let plan = FocusRoutePlan(goal:"完成两组数学练习",studyMinutes:[1,2],stopMinutes:1) else {
+                guard let plan = FocusRoutePlan(goal:"完成两组数学练习",studyMinutes:[1,2],stopMinutes:1,
+                                                stationNames:["基础题","错题复盘"]) else {
                     log.error("multi-route test plan could not validate")
                     return
                 }

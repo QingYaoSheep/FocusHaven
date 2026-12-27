@@ -118,7 +118,11 @@ struct FocusJourneyBackdrop:View {
 
     var body:some View {
         let localMovie=LocalMoviePresentation(stored:localMoviePresentationKey)
-        let localAvailable=useLocal && !quiet && !useOnline && scene == .rain && RainVideoStorage.url(for:localFilename) != nil
+        // Retain only the existing structural local host while black;
+        // short-circuit BEFORE resolving its authorized file at all.
+        // The cabin is disabled and SceneBackdrop's first branch is black.
+        let localAvailable=useLocal && !useOnline && scene == .rain &&
+            (quiet || RainVideoStorage.url(for:localFilename) != nil)
         let localCabin=TrainJourneyPolicy.framesLocalRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                 localVideo:useLocal,localFileExists:localAvailable,onlineVideo:useOnline,presentation:localMovie)
         let tone=TrainCabinTone(rainLightKey:rainLightKey,sceneDim:sceneDim,imported:localAvailable)
@@ -196,7 +200,10 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 if args.contains("--preview-train-window") {
                     let log=Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                     if value.portrait {log.notice("train portrait aperture mounted with native window geometry")}
-                    else {log.notice("train landscape aperture mounted with native window geometry")}
+                    else {
+                        log.notice("train landscape aperture mounted with native window geometry")
+                        RainLandscapeReceipt.publish("landscape-train-aperture")
+                    }
                 }
                 if immersiveSurface,args.contains("--preview-clean-stage") {
                     Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")

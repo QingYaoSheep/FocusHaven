@@ -77,6 +77,7 @@ struct FocusRoutineSheet:View {
     @State private var customSmokeChoice:RoutineDurationSmokeChoice?
     @State private var customSmokeVerified:RoutineDurationSmokeChoice?
     @State private var customSmokeDismissed=false
+    @State private var routeNameSmokeAction:RouteNameSmokeAction?
     #endif
     private var taskSelection:FocusDepartureTaskSelection {
         if let chosenTask {return chosenTask}
@@ -90,7 +91,7 @@ struct FocusRoutineSheet:View {
         let destination:FocusDepartureDraft.Destination
         if let routeDraft {
             guard let plan=FocusRoutePlan(goal:intention,studyMinutes:routeDraft.studyMinutes,
-                                          stopMinutes:routeDraft.stopMinutes) else {return nil}
+                                          stopMinutes:routeDraft.stopMinutes,stationNames:routeDraft.stationNames) else {return nil}
             destination = .route(plan)
         } else if ticketID != nil {
             guard let selectedTicket else {return nil}
@@ -201,7 +202,7 @@ struct FocusRoutineSheet:View {
                 #endif
             }
             .sheet(isPresented: $showRouteEditor) {
-                FocusRouteEditor(plan: routeDraft ?? store.lastRoutePlan,
+                let routeEditor=FocusRouteEditor(plan: routeDraft ?? store.lastRoutePlan,
                                  goal: intention.isEmpty ? (store.lastRoutePlan?.goal ?? "") : intention,
                                  accent: scene.accent) { route in
                     routeDraft = route
@@ -211,6 +212,11 @@ struct FocusRoutineSheet:View {
                     intention = route.goal
                     store.rememberRoute(route)
                 }
+                #if DEBUG && targetEnvironment(simulator)
+                routeEditor.previewNames(routeNameSmokeAction)
+                #else
+                routeEditor
+                #endif
             }
             .sheet(item: $editor) { request in
                 FocusTicketEditor(ticket: request.ticket, accent: scene.accent) { ticket in
@@ -636,6 +642,33 @@ struct FocusRoutineSheet:View {
             bridge.fail("original program did not return after custom draft",category:category);return
         }
         log.notice("actual native one-off editor applied 35 minute draft then cancelled edited 40 and restored original board without modifying time audio or tickets")
+        let oldRoute=store.lastRoutePlan,oldTasks=store.tasks,oldArrival=store.arrivalSnapshot
+        let actualGoal=store.focusIntention
+        routeNameSmokeAction = .cancel
+        showRouteEditor=true
+        guard await bridge.wait(seconds:35,condition:{
+            bridge.received("route-name-cancelled") && !showRouteEditor && routeDraft==nil && unchanged()
+        }),store.lastRoutePlan==oldRoute,store.tasks==oldTasks,store.arrivalSnapshot==oldArrival,
+              store.focusIntention==actualGoal else {
+            bridge.fail("actual named route cancel changed original preparation or state",category:category);return
+        }
+        routeNameSmokeAction = .save
+        showRouteEditor=true
+        guard await bridge.wait(seconds:35,condition:{
+            guard let route=routeDraft else {return false}
+            return bridge.received("route-name-saved") && !showRouteEditor && route.stationName(at:1)==RouteNameSmokeAction.example &&
+                departureDraft?.destination == .route(route) && boardRenderedPlan == .route(route) && unchanged()
+        }),let route=routeDraft,store.lastRoutePlan==route,store.tasks==oldTasks,store.arrivalSnapshot==oldArrival,
+              store.focusIntention==actualGoal,departureDraft?.taskSelection==originalDraft.taskSelection,
+              bridge.publish("departure-named-route-verified") else {
+            bridge.fail("actual named route save or protected departure state missing",category:category);return
+        }
+        routeNameSmokeAction=nil
+        intention=originalDraft.intention
+        selectProgram(.classic)
+        guard await bridge.wait(seconds:15,condition:{ready()}) else {
+            bridge.fail("original departure board did not restore after named route",category:category);return
+        }
         _=bridge.publish("departure-complete")
     }
     #endif
@@ -917,6 +950,18 @@ private struct FocusTicketEditor: View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+private enum RouteNameSmokeAction {case cancel,save
+    static let example="复习基础题"
+    func changedName(from original:String)->String {
+        switch self {
+        case .cancel:return original=="仅取消的草稿" ? "另一份取消草稿":"仅取消的草稿"
+        case .save:return Self.example
+        }
+    }
+}
+#endif
+
 /// Route editing is a draft only. Every segment still belongs to one
 /// FocusSession and requires an explicit departure.
 private struct FocusRouteEditor: View {
@@ -925,24 +970,41 @@ private struct FocusRouteEditor: View {
     let onSave: (FocusRoutePlan) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var stationMinutes: [Int]
+    @State private var stationNames:[String]
+    @State private var namesExpanded:Bool
+    @FocusState private var focusedStation:Int?
     @State private var stopMinutes: Int
     @State private var estimateReference=Date.now
+    #if DEBUG && targetEnvironment(simulator)
+    private var nameSmokeAction:RouteNameSmokeAction?
+    @State private var namesSmokeStarted=false
+    func previewNames(_ action:RouteNameSmokeAction?)->Self {
+        var view=self;view.nameSmokeAction=action;return view
+    }
+    #endif
 
     init(plan: FocusRoutePlan?, goal: String, accent: Color, onSave: @escaping (FocusRoutePlan) -> Void) {
         self.goal = goal
         self.accent = accent
         self.onSave = onSave
-        _stationMinutes = State(initialValue: plan?.studyMinutes ?? [25,25])
-        _stopMinutes = State(initialValue: plan?.stopMinutes ?? 5)
+        let original=plan.flatMap {$0.isValid ? $0:nil}
+        let minutes=original?.studyMinutes ?? [25,25]
+        _stationMinutes = State(initialValue:minutes)
+        _stationNames=State(initialValue:original?.stationNames ?? Array(repeating:"",count:minutes.count))
+        _namesExpanded=State(initialValue:original?.stationNames != nil)
+        _stopMinutes = State(initialValue:original?.stopMinutes ?? 5)
     }
 
     private var stationCount: Binding<Int> {
         Binding(get: { stationMinutes.count }, set: { count in
             let bounded = min(4, max(2, count))
             if bounded > stationMinutes.count {
+                stationNames.append(contentsOf:Array(repeating:"",count:bounded-stationMinutes.count))
                 stationMinutes.append(contentsOf: Array(repeating: 25, count: bounded - stationMinutes.count))
             } else if bounded < stationMinutes.count {
                 stationMinutes = Array(stationMinutes.prefix(bounded))
+                stationNames=Array(stationNames.prefix(bounded))
+                if let focusedStation,focusedStation>=bounded {self.focusedStation=nil}
             }
         })
     }
@@ -952,7 +1014,15 @@ private struct FocusRouteEditor: View {
                 set: { value in if stationMinutes.indices.contains(index) { stationMinutes[index] = value } })
     }
 
-    private var plan: FocusRoutePlan? { FocusRoutePlan(goal: goal, studyMinutes: stationMinutes, stopMinutes: stopMinutes) }
+    private func nameBinding(_ index:Int)->Binding<String> {
+        Binding(get:{stationNames.indices.contains(index) ? stationNames[index]:""},
+                set:{value in if stationNames.indices.contains(index) {stationNames[index]=value}})
+    }
+    private var plan: FocusRoutePlan? {
+        FocusRoutePlan(goal:goal,studyMinutes:stationMinutes,stopMinutes:stopMinutes,stationNames:stationNames)
+    }
+    private func cancelEditing() {dismiss()}
+    private func saveEditing() {if let plan {onSave(plan);dismiss()}}
 
     var body: some View {
         NavigationStack {
@@ -972,6 +1042,22 @@ private struct FocusRouteEditor: View {
                                     Button("\(value) 分钟") { minutesBinding(index).wrappedValue = value }
                                 }
                             } label: { Image(systemName: "ellipsis.circle").foregroundStyle(accent) }
+                        }
+                    }
+                }
+                Section {
+                    DisclosureGroup("给站点命名（可选）",isExpanded:$namesExpanded) {
+                        ForEach(stationMinutes.indices,id:\.self) {index in
+                            TextField("第 \(index+1) 站名称",text:nameBinding(index))
+                                .focused($focusedStation,equals:index)
+                                .accessibilityLabel("第 \(index+1) 站名称，可选")
+                                .submitLabel(.done)
+                        }
+                        Text("最多24个字符，留空仍显示站序。名称只保存在本地旅途，不会改变计时、任务或学习记录。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if plan == nil {
+                            Text("请缩短站名，避免换行或控制字符。")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -1003,12 +1089,71 @@ private struct FocusRouteEditor: View {
             .navigationTitle("多站旅途")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("取消",action:cancelEditing) }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("使用路线") { if let plan { onSave(plan); dismiss() } }
-                            .disabled(plan == nil)
+                        Button("使用路线",action:saveEditing).disabled(plan == nil)
                     }
                 }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {await verifyNativeStationName()}
+        #endif
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func nativeInput()->(any UITextInput)? {
+        func find(_ view:UIView)->(any UITextInput)? {
+            if view.isFirstResponder,let input=view as? any UITextInput {return input}
+            for child in view.subviews {if let input=find(child) {return input}}
+            return nil
+        }
+        guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+            .first(where:{$0.activationState == .foregroundActive}),
+              let window=scene.windows.first(where:{$0.isKeyWindow}),
+              var top=window.rootViewController else {return nil}
+        while let next=top.presentedViewController {top=next}
+        guard let view=top.viewIfLoaded,view.window != nil else {return nil}
+        return find(view)
+    }
+    @MainActor private func nativeText(_ input:any UITextInput)->String? {
+        guard let range=input.textRange(from:input.beginningOfDocument,to:input.endOfDocument) else {return nil}
+        return input.text(in:range)
+    }
+    @MainActor private func verifyNativeStationName() async {
+        guard let action=nameSmokeAction,!namesSmokeStarted,
+              let bridge=PureControlsCaptureBridge(argument:"--departure-board-token",directoryPrefix:"departure-board-") else {return}
+        namesSmokeStarted=true
+        let category="DepartureBoardSmoke",original=stationNames,originalMinutes=stationMinutes,originalStop=stopMinutes
+        let typed=action.changedName(from:original.first ?? "")
+        guard original.first != typed else {
+            bridge.fail("native station name fixture must edit a genuinely distinct value",category:category);return
+        }
+        namesExpanded=true
+        try? await Task.sleep(for:.milliseconds(300))
+        focusedStation=0
+        guard await bridge.wait(seconds:12,condition:{
+            focusedStation==0 && self.nativeInput().flatMap{self.nativeText($0)}==original.first
+        }),let input=nativeInput(),let range=input.textRange(from:input.beginningOfDocument,to:input.endOfDocument) else {
+            bridge.fail("actual native station name input was not mounted",category:category);return
+        }
+        input.selectedTextRange=range
+        input.insertText(typed)
+        guard await bridge.wait(seconds:12,condition:{
+            self.nativeInput().flatMap{self.nativeText($0)}==typed && stationNames.first==typed
+        }),stationMinutes==originalMinutes,stopMinutes==originalStop,
+              Array(stationNames.dropFirst())==Array(original.dropFirst()),
+              plan?.stationName(at:1)==typed else {
+            bridge.fail("actual station name input altered route timing or failed to update local draft",category:category);return
+        }
+        focusedStation=nil
+        switch action {
+        case .cancel:
+            guard bridge.publish("route-name-cancelled") else {return}
+            cancelEditing()
+        case .save:
+            guard bridge.publish("route-name-saved") else {return}
+            saveEditing()
+        }
+    }
+    #endif
 }

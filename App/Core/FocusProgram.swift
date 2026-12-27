@@ -305,18 +305,46 @@ struct FocusRoutePlan: Codable, Equatable {
     let goal: String
     let studyMinutes: [Int]
     let stopMinutes: Int
+    // Optional for old local Codable plans. Names are private preparation
+    // context, not new segments, task attribution, or time records.
+    let stationNames:[String]?
+    static let stationNameLimit=24
 
-    init?(goal: String, studyMinutes: [Int], stopMinutes: Int) {
+    private static func normalizedStationNames(_ names:[String]?,count:Int)->[String]? {
+        guard let names,names.count==count else {return nil}
+        var result:[String]=[]
+        for raw in names {
+            // Reject internal line breaks and control characters, including
+            // oversized combining sequences, rather than truncating content.
+            guard !raw.unicodeScalars.contains(where:{CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0)}) else {return nil}
+            let name=raw.trimmingCharacters(in:.whitespaces)
+            guard name.count<=stationNameLimit,name.utf8.count<=192 else {return nil}
+            result.append(name)
+        }
+        return result
+    }
+
+    init?(goal: String, studyMinutes: [Int], stopMinutes: Int,stationNames:[String]?=nil) {
         guard (2...4).contains(studyMinutes.count),
               studyMinutes.allSatisfy({ (1...180).contains($0) }),
               (0...30).contains(stopMinutes) else { return nil }
         self.goal = FocusProgram.cleanedIntention(goal) ?? ""
         self.studyMinutes = studyMinutes
         self.stopMinutes = stopMinutes
+        if let stationNames {
+            guard let names=Self.normalizedStationNames(stationNames,count:studyMinutes.count) else {return nil}
+            self.stationNames=names.allSatisfy(\.isEmpty) ? nil:names
+        } else {self.stationNames=nil}
+    }
+
+    func stationName(at number:Int)->String? {
+        guard number>0,number<=studyMinutes.count,let stationNames,stationNames.count==studyMinutes.count else {return nil}
+        let name=stationNames[number-1]
+        return name.isEmpty ? nil:name
     }
 
     var isValid: Bool {
-        guard let checked = FocusRoutePlan(goal: goal, studyMinutes: studyMinutes, stopMinutes: stopMinutes) else { return false }
+        guard let checked = FocusRoutePlan(goal: goal, studyMinutes: studyMinutes, stopMinutes: stopMinutes,stationNames:stationNames) else { return false }
         return checked == self
     }
 
@@ -420,8 +448,9 @@ struct FocusRouteState: Codable, Equatable {
     var isLast: Bool { current != nil && next == nil }
     var stationLabel: String {
         guard let current else { return "" }
-        return current.isStop ? "第 \(current.station) 站 · 中途停靠" :
+        let position=current.isStop ? "第 \(current.station) 站 · 中途停靠" :
             "第 \(current.station) / \(plan.studyMinutes.count) 站"
+        return position+(plan.stationName(at:current.station).map {" · "+$0} ?? "")
     }
     var nextLabel: String {
         guard let next else { return "再次出发" }
@@ -476,6 +505,7 @@ struct FocusRoutePresentation:Equatable {
         let end:Double
         let plannedMinutes:Int?
         var shortenedSeconds:TimeInterval?=nil
+        var stationName:String?=nil
         var title:String {
             if state == .shortened {return "短停"}
             return kind == .stop ? "停靠":station.map {"\($0)站"} ?? "专注"
@@ -490,7 +520,8 @@ struct FocusRoutePresentation:Equatable {
         }
         var fullTitle:String {
             guard let station else {return title}
-            return kind == .stop ? "第\(station)站停靠":"第\(station)站"
+            let position=kind == .stop ? "第\(station)站停靠":"第\(station)站"
+            return position+(stationName.map {" · "+$0} ?? "")
         }
         var plannedLabel:String {plannedMinutes.map {"计划 \($0) 分钟"} ?? ""}
     }
@@ -519,9 +550,10 @@ struct FocusRoutePresentation:Equatable {
         /// Full accessible wording and planned durations remain unchanged.
         var compactCurrentTitle:String {
             guard let station=current.station else {return currentTitle}
-            if terminalArrived {return "第\(station)/\(stationCount)站 · 已抵达"}
+            let name=current.stationName.map {" · "+$0} ?? ""
+            if terminalArrived {return "第\(station)/\(stationCount)站 · 已抵达"+name}
             let position=current.kind == .stop ? "第\(station)站停靠":"第\(station)/\(stationCount)站"
-            return current.state == .completed ? position+"完成":position
+            return (current.state == .completed ? position+"完成":position)+name
         }
         var compactCurrentDetail:String {
             if terminalArrived {return "全程\(stationCount)站完成"}
@@ -530,7 +562,7 @@ struct FocusRoutePresentation:Equatable {
         var compactNextTitle:String? {
             guard let next else {return terminalArrived ? nil:"本段完成即抵达"}
             if next.kind == .stop {return "下一步 · 停靠"}
-            if let station=next.station {return "下一站 · 第\(station)站"}
+            if let station=next.station {return "下一站 · 第\(station)站"+(next.stationName.map {" · "+$0} ?? "")}
             return nextTitle
         }
         var compactNextDetail:String? {next?.plannedMinutes.map {"计划\($0)分"}}
@@ -546,6 +578,7 @@ struct FocusRoutePresentation:Equatable {
     let isPaused:Bool
     let stationIndex:Int?
     var hasShortenedStop:Bool {legs.contains{$0.state == .shortened}}
+    var hasNamedStations:Bool {legs.contains{$0.stationName != nil}}
     private let actualLegIndex:Int?
     var glance:Glance? {
         guard hasStations,let index=actualLegIndex,legs.indices.contains(index) else {return nil}
@@ -574,7 +607,8 @@ struct FocusRoutePresentation:Equatable {
                     (index<route.segmentIndex || (index==route.segmentIndex && session.finishedCountdown)
                      ? .completed:(index==route.segmentIndex ? .current:.future))
                 return Leg(id:index,station:segment.station,kind:segment.isStop ? .stop:.study,
-                           state:state,start:start,end:min(1,elapsed/total),plannedMinutes:segment.minutes,shortenedSeconds:shortened)
+                           state:state,start:start,end:min(1,elapsed/total),plannedMinutes:segment.minutes,
+                           shortenedSeconds:shortened,stationName:route.plan.stationName(at:segment.station))
             }
         } else {
             hasStations=false;stationIndex=nil;actualLegIndex=nil
@@ -617,7 +651,8 @@ struct FocusRoutePresentation:Equatable {
     var accessibilityStops:String {
         guard hasStations else {return ""}
         return legs.map { leg in
-            let label=leg.kind == .stop ? "第\(leg.station ?? 0)站后停靠":leg.title
+            let position=leg.kind == .stop ? "第\(leg.station ?? 0)站后停靠":leg.title
+            let label=position+(leg.stationName.map {" · "+$0} ?? "")
             if leg.state == .shortened,let seconds=leg.shortenedSeconds,let planned=leg.plannedMinutes {
                 return label+"提前结束（实际停靠 "+TimerAccessibilityText.duration(seconds:Int(seconds.rounded(.down)))+"，计划 \(planned) 分钟）"
             }
@@ -733,6 +768,10 @@ struct FocusArrivalSnapshot: Equatable {
     let completedAt: Date
     let durationSeconds: Int
     let destination: String
+    // Ephemeral only: continuation must use the actual task and explicit
+    // goal from arrival, not a newly selected/renamed/completed task.
+    fileprivate let onwardTask:FocusDepartureTaskSelection?
+    fileprivate let onwardGoal:String
     var focusSeconds: Int {kind.isStudy ? durationSeconds:0}
     /// The receipt carries one naturally completed phase, not a historical
     /// journey aggregate. Keep that scope explicit even on the final station.
@@ -803,6 +842,13 @@ struct FocusArrivalSnapshot: Equatable {
         destination=resolved.isStudy
             ? FocusJourney(session:before,intention:intention,taskTitle:taskTitle,at:deadline).destination
             : (resolved == .routeStop ? "中途停靠":"番茄休息")
+        if let id=before.selectedTaskID {
+            if let title=taskTitle,!title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                onwardTask = .linked(id:id,title:title)
+            } else {onwardTask=nil}
+        } else {onwardTask = .unlinked}
+        onwardGoal=before.activeRoute.flatMap {FocusProgram.cleanedIntention($0.plan.goal)} ??
+            intention.flatMap(FocusProgram.cleanedIntention) ?? ""
         mode=after.mode;phase=after.phase;route=after.activeRoute
         elapsed=after.elapsed;startedAt=after.startedAt;finished=after.finishedCountdown
         resultingDuration=after.duration
@@ -867,6 +913,38 @@ struct FocusDestinationNavigationIntent:Equatable {
                  foreground:Bool,coverPresented:Bool,afterDismissal:Bool,editorOpen:Bool)->Bool {
         foreground && workspace == .focus && !editorOpen && matches(current:current,arrival:arrival) &&
             coverPresented != afterDismissal
+    }
+}
+
+/// Explicit short continuation after, never instead of, a real terminal
+/// arrival. This is a view/action snapshot, not persisted itinerary or clock.
+struct FocusOnwardDepartureIntent:Equatable {
+    static let choices=[5,10,15]
+    let session:FocusSession
+    let receipt:FocusArrivalSnapshot
+    let minutes:Int
+    let departure:FocusDepartureIntent
+
+    init?(receipt:FocusArrivalSnapshot,session:FocusSession,minutes:Int,tasks:[StudyTask]) {
+        guard Self.choices.contains(minutes),receipt.permitsHomeward(for:session),
+              let task=receipt.onwardTask,task.permits(tasks:tasks),
+              let single=FocusSingleDeparture(minutes:minutes) else {return nil}
+        switch task {
+        case .preserve:return nil
+        case .unlinked:guard session.selectedTaskID==nil else {return nil}
+        case .linked(let id,_):guard session.selectedTaskID==id else {return nil}
+        }
+        self.session=session;self.receipt=receipt;self.minutes=minutes
+        let draft=FocusDepartureDraft(destination:.single(single),intention:receipt.onwardGoal,
+            withSound:false,enterImmersive:true,taskSelection:task)
+        departure=FocusDepartureIntent(session:session,draft:draft)
+    }
+    func permits(current:FocusSession,arrival:FocusArrivalSnapshot?,tasks:[StudyTask],at now:Date)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,now>=receipt.completedAt,
+              arrival==receipt,current==session,
+              Self(receipt:receipt,session:current,minutes:minutes,tasks:tasks)==self else {return false}
+        return departure.permits(current:current,tickets:[],currentDraft:departure.draft,
+                                 confirmed:false,at:now,tasks:tasks)
     }
 }
 

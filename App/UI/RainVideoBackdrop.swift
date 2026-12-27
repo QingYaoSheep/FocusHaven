@@ -250,6 +250,21 @@ enum RainVideoStorage {
               asset.url.lastPathComponent==expected else {return nil}
         return Identity(view:ObjectIdentifier(view),layer:ObjectIdentifier(layer),player:ObjectIdentifier(player))
     }
+    func landscapeReady(filename expected:String)->Identity? {
+        guard let view,let layer,view.window?.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape==true,
+              layer.bounds.width>layer.bounds.height else {return nil}
+        return ready(filename:expected)
+    }
+}
+
+// Same-PID files are emitted at the original true renderer/geometry
+// marker origins, not manufactured from a host log or timer snapshot.
+@MainActor enum RainLandscapeReceipt {
+    static func publish(_ phase:String) {
+        #if targetEnvironment(simulator)
+        _=PureControlsCaptureBridge(argument:"--rain-landscape-token",directoryPrefix:"rain-landscape-")?.publish(phase)
+        #endif
+    }
 }
 
 /// Native evidence for the real imported static image and actual prior /
@@ -666,6 +681,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
                        ["rain-live-loop.mp4","rain-landscape-live-loop.mp4"].contains(url.lastPathComponent) {
                         Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                             .notice("rain landscape video first frame ready")
+                        RainLandscapeReceipt.publish("landscape-first-frame")
                     }
                     if layer.isReadyForDisplay, url.lastPathComponent.hasSuffix("-hd-loop.mp4") {
                         Logger(subsystem:"com.focushaven.study",category:"HDSceneSmoke").notice("HD ready: \(url.lastPathComponent,privacy:.public)")
@@ -715,8 +731,11 @@ struct RainVideoBackdrop: UIViewRepresentable {
            let player=context.coordinator.player {
             CabinToneSmoke.shared.observeVideo(view:view,layer:view.playerLayer,player:player)
         }
-        if ProcessInfo.processInfo.arguments.contains("--standard-video-token"),
-           ["window-live-loop.mp4","snow-live-loop.mp4","ocean-live-loop.mp4","fireplace-live-loop.mp4"].contains(url.lastPathComponent),
+        let previewArgs=ProcessInfo.processInfo.arguments
+        if ((previewArgs.contains("--standard-video-token") &&
+               ["window-live-loop.mp4","snow-live-loop.mp4","ocean-live-loop.mp4","fireplace-live-loop.mp4"].contains(url.lastPathComponent)) ||
+            (previewArgs.contains("--rain-landscape-token") &&
+               ["rain-landscape-live-loop.mp4","rain-live-loop.mp4"].contains(url.lastPathComponent))),
            let player=context.coordinator.player {
             StandardVideoCaptureSmoke.shared.observe(filename:url.lastPathComponent,view:view,layer:view.playerLayer,player:player)
         }
@@ -766,7 +785,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
             LocalMovieStillSmoke.shared.removeVideo(layer:uiView.playerLayer)
         }
-        if ProcessInfo.processInfo.arguments.contains("--standard-video-token") {
+        if ProcessInfo.processInfo.arguments.contains("--standard-video-token") || ProcessInfo.processInfo.arguments.contains("--rain-landscape-token") {
             StandardVideoCaptureSmoke.shared.remove(layer:uiView.playerLayer)
         }
         #endif

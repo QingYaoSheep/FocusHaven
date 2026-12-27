@@ -743,6 +743,7 @@ struct SleepSessionControls:View {
                 ? AnyLayout(VStackLayout(spacing:8)):AnyLayout(HStackLayout(spacing:3))
             arrangement {
                 Menu {
+                    Toggle("柔和起声 · 8 秒（下次新助眠）",isOn:$sound.gentleSleepOnsetEnabled)
                     Picker("结束渐弱",selection:$sound.sleepFadeSeconds) {
                         ForEach(AmbientSound.supportedSleepFades,id:\.self) {v in
                             Text(v==0 ? "立即停止":"\(v) 秒").tag(v)
@@ -893,11 +894,21 @@ struct WindDownVisualMount:ViewModifier {
 enum SleepMasterVolumeSmokeMode:String {case active,idle}
 #endif
 
+/// One immutable native presentation item. The optional simulator action
+/// belongs to the request itself, never a separate mutable sheet flag.
+private struct SleepMasterVolumeRequest:Identifiable {
+    let id=UUID()
+    #if DEBUG && targetEnvironment(simulator)
+    var previewMode:SleepMasterVolumeSmokeMode?
+    #endif
+}
+
 /// One direct master-level control. The setting belongs to AmbientSound,
 /// not system output volume, Apple Music, a timer or a second player.
 private struct SleepMasterVolumeSheet:View {
     @Bindable var sound:AmbientSound
     let accent:Color
+    let request:SleepMasterVolumeRequest
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicType
     #if DEBUG && targetEnvironment(simulator)
@@ -905,12 +916,10 @@ private struct SleepMasterVolumeSheet:View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var renderedLevel:AmbientMasterLevel?
     @State private var didVerify=false
-    private var previewMode:SleepMasterVolumeSmokeMode?
-    func previewVolume(_ mode:SleepMasterVolumeSmokeMode?)->Self {
-        var view=self;view.previewMode=mode;return view
-    }
     #endif
-    init(sound:AmbientSound,accent:Color) {self.sound=sound;self.accent=accent}
+    init(sound:AmbientSound,accent:Color,request:SleepMasterVolumeRequest) {
+        self.sound=sound;self.accent=accent;self.request=request
+    }
     private var sliderValue:Binding<Double> {
         Binding(get:{sound.masterLevel.value ?? 0},set:{sound.volume=AmbientMixGains.unit($0)})
     }
@@ -939,20 +948,44 @@ private struct SleepMasterVolumeSheet:View {
                 .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {dismiss()}}}
         }.presentationDetents(dynamicType.isAccessibilitySize ? [.large]:[.height(260),.large])
             #if DEBUG && targetEnvironment(simulator)
-            .task {await verifyActualLevel()}
+            .task(id:request.id) {await verifyActualLevel()}
             #endif
     }
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func actualNativeSheet()->Bool {
+        guard UIApplication.shared.applicationState == .active,
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                  .first(where:{$0.activationState == .foregroundActive}),
+              let window=scene.windows.first(where:{$0.isKeyWindow}),
+              var top=window.rootViewController else {return false}
+        var depth=0
+        while let next=top.presentedViewController {top=next;depth+=1}
+        // A real sheet above the native fullscreen sleep cover, not the
+        // cover itself nor a logical presentation flag.
+        return depth>=2 && top.viewIfLoaded?.window===window &&
+            top.presentingViewController != nil && top.presentationController != nil && !top.isBeingDismissed
+    }
     @MainActor private func verifyActualLevel() async {
-        guard let mode=previewMode,let bridge=PureControlsCaptureBridge(),!didVerify else {return}
+        guard let bridge=PureControlsCaptureBridge(),!didVerify else {return}
+        let category="SleepWorkspaceSmoke"
+        guard let mode=request.previewMode else {
+            if (bridge.received("bedside-volume-active-requested") && !bridge.received("bedside-volume-active-accepted")) ||
+                (bridge.received("bedside-volume-idle-requested") && !bridge.received("bedside-volume-idle-accepted")) {
+                bridge.fail("native bedside editor request lost its exact fixture mode",category:category)
+            }
+            return
+        }
         didVerify=true
-        let category="SleepWorkspaceSmoke",prefix="bedside-volume-"+mode.rawValue
+        let prefix="bedside-volume-"+mode.rawValue
+        guard bridge.received(prefix+"-requested"),bridge.publish(prefix+"-editor-task") else {
+            bridge.fail("actual bedside request and native editor task did not match",category:category);return
+        }
         let originalMaster=sound.volume,originalTimer=sound.sleepTimer,originalIntent=sound.playbackControlIntent
         let originalSource=sound.overrideScene,originalLayer=sound.layerScene,originalBlend=sound.blendFraction
         let originalFade=sound.sleepFadeSeconds,originalLead=sound.sleepNightWindowMinutes
         let originalAudio=sound.previewSleepControlAudio()
         @MainActor func unchanged()->Bool {
-            isPresented && scenePhase == .active && sound.sleepTimer==originalTimer &&
+            actualNativeSheet() && scenePhase == .active && sound.sleepTimer==originalTimer &&
                 sound.playbackControlIntent==originalIntent && sound.overrideScene==originalSource &&
                 sound.layerScene==originalLayer && sound.blendFraction==originalBlend &&
                 sound.sleepFadeSeconds==originalFade && sound.sleepNightWindowMinutes==originalLead
@@ -962,7 +995,8 @@ private struct SleepMasterVolumeSheet:View {
               await bridge.wait(seconds:12,condition:{
                   unchanged() && renderedLevel==AmbientMasterLevel(originalMaster)
               }),bridge.publish(prefix+"-mounted") else {
-            bridge.fail("actual bedside volume sheet or original level missing",category:category);return
+            let details="nativeSheet=\(actualNativeSheet()) environmentPresented=\(isPresented) active=\(scenePhase == .active) level=\(renderedLevel==AmbientMasterLevel(originalMaster)) positive=\(originalMaster>0) timerSame=\(sound.sleepTimer==originalTimer) controlSame=\(sound.playbackControlIntent==originalIntent) dual=\(originalAudio != nil) stopped=\(sound.previewSleepControlStopped()) unchanged=\(unchanged())"
+            bridge.fail("actual bedside volume sheet or original level missing: "+details,category:category);return
         }
         defer {if sound.volume != originalMaster {sliderValue.wrappedValue=originalMaster}}
         // The identical binding owned by the native Slider. Wait for its
@@ -973,7 +1007,8 @@ private struct SleepMasterVolumeSheet:View {
             if let originalAudio {return sound.previewSleepControlZeroGain(retaining:originalAudio)}
             return mode == .idle && sound.previewSleepControlStopped()
         }),bridge.publish(prefix+"-zero") else {
-            bridge.fail("actual bedside volume zero changed timer or player state",category:category);return
+            let details="native=\(actualNativeSheet()) level=\(renderedLevel==AmbientMasterLevel(0)) zero=\(sound.masterLevel.isZero) unchanged=\(unchanged()) dualZero=\(originalAudio.map{sound.previewSleepControlZeroGain(retaining:$0)} ?? false)"
+            bridge.fail("actual bedside volume zero changed timer or player state: "+details,category:category);return
         }
         sliderValue.wrappedValue=originalMaster
         guard await bridge.wait(seconds:12,condition:{
@@ -981,7 +1016,8 @@ private struct SleepMasterVolumeSheet:View {
             if let originalAudio {return sound.previewSleepControlAudio()==originalAudio}
             return mode == .idle && sound.previewSleepControlStopped()
         }),bridge.publish(prefix+"-restored") else {
-            bridge.fail("actual bedside volume restore changed timer or player state",category:category);return
+            let details="native=\(actualNativeSheet()) level=\(renderedLevel==AmbientMasterLevel(originalMaster)) unchanged=\(unchanged()) dualRestored=\(originalAudio != nil && sound.previewSleepControlAudio()==originalAudio) stopped=\(sound.previewSleepControlStopped())"
+            bridge.fail("actual bedside volume restore changed timer or player state: "+details,category:category);return
         }
         dismiss()
     }
@@ -998,7 +1034,7 @@ struct SleepImmersiveView:View {
     // These native presenters belong to the full-screen owner, not the
     // ordinary dock that the natural completion curtain removes.
     @State private var mixerLibrary=false
-    @State private var masterVolumePresented=false
+    @State private var masterVolumeRequest:SleepMasterVolumeRequest?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -1021,7 +1057,6 @@ struct SleepImmersiveView:View {
     @State private var chrome=true
     @State private var nightDetails=false
     #if DEBUG && targetEnvironment(simulator)
-    @State private var previewMasterVolumeMode:SleepMasterVolumeSmokeMode?
     @State private var previewMasterVolumeDismissed=false
     @State private var previewMasterButtons=Set<UUID>()
     @State private var windDownCurtainMounted=false
@@ -1121,17 +1156,12 @@ struct SleepImmersiveView:View {
                 ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.sleep)
             }
             .sheet(isPresented:$mixerLibrary) {AmbientMixSheet(sound:sound,scene:scene)}
-            .sheet(isPresented:$masterVolumePresented,onDismiss:{
+            .sheet(item:$masterVolumeRequest,onDismiss:{
                 #if DEBUG && targetEnvironment(simulator)
                 previewMasterVolumeDismissed=true
                 #endif
-            }) {
-                let editor=SleepMasterVolumeSheet(sound:sound,accent:scene.accent)
-                #if DEBUG && targetEnvironment(simulator)
-                editor.previewVolume(previewMasterVolumeMode)
-                #else
-                editor
-                #endif
+            }) {request in
+                SleepMasterVolumeSheet(sound:sound,accent:scene.accent,request:request).id(request.id)
             }
             .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) {_ in
                 lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -1421,16 +1451,66 @@ struct SleepImmersiveView:View {
         selectSleepScene(.ocean)
         guard await bridge.wait(seconds:12,condition:{probe.complete && scene == .ocean && unchanged()}),
               bridge.publish("sleep-calm-scene-out") else {
-            bridge.fail("actual sleep outgoing cached photo did not fade at fixed scale or release",category:category);return false
+            bridge.fail("actual sleep outgoing cached photo did not fade at fixed scale or release: "+probe.diagnostics+" unchanged=\(unchanged()) sceneChanged=\(scene == .ocean)",category:category);return false
         }
         probe.expect(from:.ocean,to:original)
         selectSleepScene(original)
         guard await bridge.wait(seconds:12,condition:{probe.complete && scene==original && unchanged()}),
               bridge.publish("sleep-calm-scene-restored") else {
-            bridge.fail("actual sleep return cached photo did not fade at fixed scale or release",category:category);return false
+            bridge.fail("actual sleep return cached photo did not fade at fixed scale or release: "+probe.diagnostics+" unchanged=\(unchanged()) sceneRestored=\(scene==original)",category:category);return false
         }
         Logger(subsystem:"com.focushaven.study",category:category)
             .notice("actual sleep scene photographs faded in place and both outgoing layers were removed without restarting sound")
+        return true
+    }
+
+    @MainActor private func verifyGentleOnset(bridge:PureControlsCaptureBridge,originalFocus:FocusSession) async ->Bool {
+        let category="SleepWorkspaceSmoke",originalSetting=sound.gentleSleepOnsetEnabled
+        let originalScene=sceneKey,source=sound.overrideScene,layer=sound.layerScene
+        let originalVolume=sound.volume,blend=sound.blendFraction
+        @MainActor func unchanged()->Bool {
+            focusSnapshot()==originalFocus && sceneKey==originalScene && sound.overrideScene==source &&
+                sound.layerScene==layer && sound.volume==originalVolume && sound.blendFraction==blend
+        }
+        guard sound.previewSleepControlStopped(),unchanged() else {return false}
+        defer {sound.stop();sound.gentleSleepOnsetEnabled=originalSetting}
+        // Existing setting only; actual production relative-start handler.
+        sound.gentleSleepOnsetEnabled=true
+        guard sound.previewSleepControlStopped(),
+              sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:30),scene:scene) else {
+            bridge.fail("actual fresh gentle sleep did not start",category:category);return false
+        }
+        let timer=sound.sleepTimer
+        guard sound.previewGentleOnsetInProgress,timer.isActive,
+              await bridge.wait(seconds:22,condition:{
+                  sound.previewGentleOnsetVerified && sound.sleepTimer==timer && unchanged()
+              }),let originalAudio=sound.previewSleepControlAudio(),let deadline=timer.deadline,
+              bridge.publish("sleep-gentle-onset-verified") else {
+            bridge.fail("actual dual original gentle gain commands or original cutoff missing: "+sound.previewGentleOnsetDiagnostics+" unchanged=\(unchanged())",category:category);return false
+        }
+        // Attaching a cutoff to the original already-playing pair never
+        // re-enters the initial envelope or replaces its players.
+        guard SleepControlActions.cancelOnly(sound,deadline:deadline,revision:sound.sleepScheduleRevision),
+              sound.previewSleepControlAudio()==originalAudio,
+              sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:30),scene:scene),
+              sound.sleepTimer.isActive,!sound.previewGentleOnsetInProgress,
+              sound.previewSleepControlAudio()==originalAudio,unchanged(),
+              bridge.publish("sleep-gentle-onset-attach-verified"),
+              SleepControlActions.stopNow(sound,intent:sound.playbackControlIntent),
+              sound.previewSleepControlStopped() else {
+            bridge.fail("actual cutoff attachment restarted gentle onset or original sound",category:category);return false
+        }
+        // A second explicit fresh start can be interrupted by the real
+        // immediate Stop during onset, not a natural completion.
+        guard sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:30),scene:scene),
+              sound.previewGentleOnsetInProgress,
+              SleepControlActions.stopNow(sound,intent:sound.playbackControlIntent),
+              sound.previewSleepControlStopped(),!sound.previewGentleOnsetInProgress,unchanged(),
+              bridge.publish("sleep-gentle-onset-stop-verified") else {
+            bridge.fail("actual immediate stop during beginning left playback or false arrival",category:category);return false
+        }
+        Logger(subsystem:"com.focushaven.study",category:category)
+            .notice("actual original dual gentle gain commands and cutoff verified; existing audio attach did not re-enter and explicit stop released both")
         return true
     }
 
@@ -1449,18 +1529,32 @@ struct SleepImmersiveView:View {
                 sound.layerScene==priorLayer && sound.sleepFadeSeconds==priorFade && sound.sleepNightWindowMinutes==priorLead &&
                 !curtainVisible && chrome
         }
-        guard await bridge.wait(seconds:12,condition:{previewMasterButtons.count==1 && !masterVolumePresented}),
-              unchanged() else {return false}
-        previewMasterVolumeMode=mode;previewMasterVolumeDismissed=false
-        defer {previewMasterVolumeMode=nil}
-        // Identical explicit action as the actual mounted 44pt control.
-        openMasterVolume()
-        guard masterVolumePresented,await bridge.wait(seconds:50,condition:{
-            if bridge.received("failure") {return false}
-            return !masterVolumePresented && previewMasterVolumeDismissed && bridge.received(prefix+"-restored")
-        }),unchanged(),previewMasterButtons.count==1,
-              bridge.received(prefix+"-mounted"),bridge.received(prefix+"-zero"),
-              (mode == .active ? sound.previewSleepControlAudio()==originalAudio:sound.previewSleepControlStopped()) else {return false}
+        let category="SleepWorkspaceSmoke"
+        guard await bridge.wait(seconds:12,condition:{previewMasterButtons.count==1 && masterVolumeRequest==nil}),
+              unchanged() else {
+            bridge.fail("actual original bedside button or independent state missing before presentation",category:category);return false
+        }
+        var request=SleepMasterVolumeRequest()
+        request.previewMode=mode;previewMasterVolumeDismissed=false
+        guard bridge.publish(prefix+"-requested") else {return false}
+        // The identical actual presentation path as the mounted 44pt control.
+        openMasterVolume(request)
+        guard masterVolumeRequest?.id==request.id else {
+            bridge.fail("actual bedside presentation owner refused request",category:category);return false
+        }
+        let resolved=await bridge.wait(seconds:50,condition:{
+            bridge.received("failure") ||
+                (masterVolumeRequest==nil && previewMasterVolumeDismissed && bridge.received(prefix+"-restored"))
+        })
+        // A precise inner failure remains the authoritative diagnostic,
+        // not a second outer failure replacing it 50 seconds later.
+        if bridge.received("failure") {return false}
+        guard resolved,unchanged(),previewMasterButtons.count==1,
+              bridge.received(prefix+"-editor-task"),bridge.received(prefix+"-mounted"),bridge.received(prefix+"-zero"),
+              (mode == .active ? sound.previewSleepControlAudio()==originalAudio:sound.previewSleepControlStopped()) else {
+            let details="resolved=\(resolved) itemCleared=\(masterVolumeRequest==nil) dismissed=\(previewMasterVolumeDismissed) editorTask=\(bridge.received(prefix+"-editor-task")) mounted=\(bridge.received(prefix+"-mounted")) zero=\(bridge.received(prefix+"-zero")) restored=\(bridge.received(prefix+"-restored")) unchanged=\(unchanged()) buttonCount=\(previewMasterButtons.count) audioSame=\(mode == .active ? sound.previewSleepControlAudio()==originalAudio:sound.previewSleepControlStopped())"
+            bridge.fail("actual bedside request or dismissal failed: "+details,category:category);return false
+        }
         return bridge.publish(prefix+"-accepted")
     }
 
@@ -1537,7 +1631,8 @@ struct SleepImmersiveView:View {
         }
         guard await verifyBedsideVolume(.active,bridge:bridge,originalFocus:originalFocus,originalSleep:originalSleep,originalAudio:audio),
               unchangedPreferences(),sound.previewSleepControlAudio()==audio else {
-            bridge.fail("actual active bedside volume did not preserve original cutoff and dual audio",category:category);return
+            if !bridge.received("failure") {bridge.fail("actual active bedside volume did not preserve original cutoff and dual audio",category:category)}
+            return
         }
         chrome=false
         guard await bridge.wait(seconds:25,condition:{
@@ -1588,14 +1683,17 @@ struct SleepImmersiveView:View {
         }
         guard await verifyBedsideVolume(.idle,bridge:bridge,originalFocus:originalFocus,originalSleep:sound.sleepTimer,originalAudio:nil),
               sound.previewSleepControlStopped(),unchangedPreferences() else {
-            bridge.fail("actual idle bedside volume started sound or changed independent focus",category:category);return
+            if !bridge.received("failure") {bridge.fail("actual idle bedside volume started sound or changed independent focus",category:category)}
+            return
         }
         if snowFixture {
             guard await verifyCalmSleepTransitions(bridge:bridge,originalFocus:originalFocus),
                   sound.previewSleepControlStopped(),unchangedPreferences() else {return}
         }
         log.notice("pure sleep actual stop released both players without false completion and retained focus restored normal dock")
-        guard bridge.publish("sleep-stop-accepted"),bridge.publish("complete") else {
+        guard bridge.publish("sleep-stop-accepted"),
+              await verifyGentleOnset(bridge:bridge,originalFocus:originalFocus),
+              sound.previewSleepControlStopped(),unchangedPreferences(),bridge.publish("complete") else {
             bridge.fail("could not preserve actual completed pure sleep evidence",category:category);return
         }
     }
@@ -1733,9 +1831,9 @@ struct SleepImmersiveView:View {
         #endif
     }
 
-    private func openMasterVolume() {
-        guard chrome,!curtainVisible,!presetLibrary,!mixerLibrary,!masterVolumePresented else {return}
-        masterVolumePresented=true
+    private func openMasterVolume(_ request:SleepMasterVolumeRequest=SleepMasterVolumeRequest()) {
+        guard chrome,!curtainVisible,!presetLibrary,!mixerLibrary,masterVolumeRequest==nil else {return}
+        masterVolumeRequest=request
     }
 
     private func sleepDockContents(bedroom:Bool)->some View {

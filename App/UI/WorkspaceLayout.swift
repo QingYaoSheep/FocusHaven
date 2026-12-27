@@ -271,10 +271,12 @@ struct WindowlineWorkspaceShell<Backdrop:View,Toolbar:View,Content:View,Dock:Vie
                           rail.midX<clock.midX else {return}
                     Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                         .notice("train landscape side rail clock and main action separated within viewport")
+                    RainLandscapeReceipt.publish("landscape-train-safe-rail")
                 }
                 landscapeVerified=true
                 Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                     .notice("rain landscape stage clock and primary action are within safe viewport: stageHeight=\(Int(stage.height)) clockHeight=\(Int(clock.height)) primaryHeight=\(Int(primary.height))")
+                RainLandscapeReceipt.publish("landscape-safe-stage")
             }
         }
         #endif

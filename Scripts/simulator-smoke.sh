@@ -394,6 +394,11 @@ batch_capture() {
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
   local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false portrait_retried=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false ticket_token="" ticket_folder="" ticket_phase_complete=false
+  local rain_landscape_token="" landscape_folder="" landscape_retried=false landscape_phase_complete=false landscape_lighting_complete=false
+  if [[ "$name" == rain-landscape || "$name" == train-landscape ]]; then
+    if ! rain_landscape_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --rain-landscape-token "$rain_landscape_token" -focus.stillScene NO
+  fi
   local quiet_sleep_token="" quiet_sleep_folder="" quiet_sleep_retried=false
   local standard_video_token="" standard_video_folder="" standard_video_retried=false
   if [[ "$category" == StandardVideoSmoke ]]; then
@@ -637,20 +642,33 @@ batch_capture() {
         bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
         return
       fi
+    elif [[ -n "$rain_landscape_token" ]]; then
+      local landscape_container
+      if landscape_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+        landscape_folder="$landscape_container/tmp/rain-landscape-$rain_landscape_token"
+      fi
+      if [[ -z "$landscape_folder" ]] ||
+         ! wind_wait_phase "$landscape_folder" "$pid" "$rain_landscape_token" landscape-ready 110 "Native landscape layer"; then
+        failures=$((failures+1))
+        bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-$name-unverified.png" || true
+        capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+        bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+        return
+      fi
     else
       # All other direction/video/photo cases retain their actual log gates.
       if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 120; then
         failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
       fi
     fi
-    if [[ "$name" == rain-landscape || "$name" == train-landscape ]]; then
+    if [[ -z "$rain_landscape_token" && ( "$name" == rain-landscape || "$name" == train-landscape ) ]]; then
       for marker in "rain landscape stage clock and primary action are within safe viewport" "rain landscape covered poster render tree removed"; do
         if ! wait_for_marker "$category" "$pid" "$marker" "$logpath" 25; then
           failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
         fi
       done
     fi
-    if [[ "$name" == train-portrait || "$name" == train-landscape ]]; then
+    if [[ -z "$rain_landscape_token" && ( "$name" == train-portrait || "$name" == train-landscape ) ]]; then
       local orientation="${name#train-}"
       for marker in "train ${orientation} aperture mounted with native window geometry" "train ${orientation} exterior receives actual aperture size" \
           "train vertical rail mounted from actual focus journey" "train concise actual station count and next planned stop summary mounted" \
@@ -764,6 +782,12 @@ batch_capture() {
       else
         rm -f "$target"
       fi
+    elif [[ -n "$rain_landscape_token" ]]; then
+      if wind_send_phase "$landscape_folder" "$pid" "$rain_landscape_token" landscape-retry-request &&
+         wind_wait_phase "$landscape_folder" "$pid" "$rain_landscape_token" landscape-retry-ready 20 "Actual landscape retry" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
+        landscape_retried=true
+      else rm -f "$target"; fi
     elif [[ -n "$rain_portrait_token" ]]; then
       if wind_send_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-retry-request &&
          wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-retry-ready 20 "Actual original portrait retry" &&
@@ -810,9 +834,10 @@ batch_capture() {
   if [[ -n "$departure_token" ]]; then
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
        wind_send_phase "$departure_folder" "$pid" "$departure_token" departure-captured &&
-       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 180 "Original departure board" &&
+       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 240 "Original departure board" &&
        capture_phase_receipts "$departure_folder" "$pid" "$departure_token" "$OUT/$family-$name.receipts" \
-         departure-ready departure-captured departure-remaining-verified departure-local-time-verified departure-complete; then
+         departure-ready departure-captured departure-remaining-verified departure-local-time-verified \
+         route-name-cancelled route-name-saved departure-named-route-verified departure-complete; then
       :
     else
       failures=$((failures+1))
@@ -842,7 +867,7 @@ batch_capture() {
          python3 Scripts/verify_simulator_shots.py "$pure_target" --single &&
          wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" pure-captured &&
          capture_pure_toolbar_stress "$pure_folder" "$pid" "$pure_controls_token" "$stress_target" &&
-         wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" complete 90 "Pure controls"; then
+         wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" complete 125 "Pure controls"; then
         if [[ "$name" == sleep-sanctuary ]]; then sleep_pure_phase_complete=true; fi
         if [[ "$name" == immersive-clean ]]; then focus_pure_phase_complete=true; fi
       else
@@ -862,15 +887,16 @@ batch_capture() {
        wind_send_phase "$editor_folder" "$pid" "$stopover_token" captured &&
        wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-early-started 85 "Actual shortened stop" &&
        wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-shortened-rail 25 "Actual shortened rail" &&
+       wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-named-next 10 "Actual named next study station" &&
        bounded_host 45 xcrun simctl io "$device" screenshot "$early_target" &&
        python3 Scripts/verify_simulator_shots.py "$early_target" --single &&
        wind_send_phase "$editor_folder" "$pid" "$stopover_token" route-early-captured &&
        wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-complete 25 "Actual route complete" &&
        capture_phase_receipts "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-$name.receipts" \
-         route-entered route-ticker route-departed route-waiting route-cue-saved route-cue-mounted route-wait-mounted \
+         route-entered route-ticker route-departed route-waiting route-named-waiting route-cue-saved route-cue-mounted route-wait-mounted \
          route-editor-focused route-editor-inserted route-editor-landscape continuation-ready continuation-captured route-editor-portrait route-editor-cancelled \
-         route-cue-cleared route-stop-started route-stop-clock route-glance route-cutoff-mounted captured route-stop-captured \
-         route-early-action route-early-confirmation route-early-started route-shortened-rail route-early-captured route-complete; then
+         route-cue-cleared route-stop-started route-stop-clock route-named-glance route-glance route-cutoff-mounted captured route-stop-captured \
+         route-early-action route-early-confirmation route-early-started route-shortened-rail route-named-next route-early-captured route-complete; then
       :
     else
       failures=$((failures+1))
@@ -933,6 +959,9 @@ batch_capture() {
           failures=$((failures+1))
           if [[ -s "$still_target" ]]; then mv "$still_target" "${still_target%.png}-unverified.png"; fi
           if [[ -s "$still_second" ]]; then mv "$still_second" "${still_second%.png}-unverified.png"; fi
+          # A repeated rejected quiet mount needs an honest picture of the
+          # actual current app, never a replacement for the canonical pair.
+          bounded_host 30 xcrun simctl io "$device" screenshot "$OUT/$family-local-movie-postquiet-unverified.png" || true
           capture_rejected_phase_log "$category" "$pid" "$OUT/$family-local-movie-still-diagnostic.log"
         fi
       else failures=$((failures+1)); fi
@@ -1022,6 +1051,26 @@ batch_capture() {
       fi
     fi
   fi
+  if [[ -n "$rain_landscape_token" ]]; then
+    local landscape_receipts=(landscape-first-frame landscape-poster-removed landscape-safe-stage)
+    if [[ "$name" == train-landscape ]]; then
+      landscape_receipts+=(landscape-train-exterior landscape-train-aperture landscape-train-safe-rail
+        landscape-train-summary landscape-train-rail landscape-train-route)
+    fi
+    landscape_receipts+=(landscape-ready)
+    if [[ "$landscape_retried" == true ]]; then landscape_receipts+=(landscape-retry-request landscape-retry-ready); fi
+    landscape_receipts+=(landscape-captured landscape-complete)
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       wind_send_phase "$landscape_folder" "$pid" "$rain_landscape_token" landscape-captured &&
+       wind_wait_phase "$landscape_folder" "$pid" "$rain_landscape_token" landscape-complete 35 "Native landscape capture" &&
+       capture_phase_receipts "$landscape_folder" "$pid" "$rain_landscape_token" "$OUT/$family-$name.receipts" "${landscape_receipts[@]}"; then
+      landscape_phase_complete=true
+    else
+      failures=$((failures+1))
+      if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+      capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-native-diagnostic.log"
+    fi
+  fi
   if [[ -n "$cabin_tone_token" ]]; then
     local cabin_container cabin_folder night_target="$OUT/FocusHaven-$family-$name-night.png"
     # Only after the original landscape photo (or portrait dynamic and still
@@ -1036,7 +1085,12 @@ batch_capture() {
          python3 Scripts/verify_simulator_shots.py "$night_target" --single &&
          wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" night-captured &&
          wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" complete 90 "Cabin lighting"; then
-        :
+        if [[ -n "$rain_landscape_token" ]]; then
+          if capture_phase_receipts "$cabin_folder" "$pid" "$cabin_tone_token" "$OUT/$family-$name-lighting.receipts" \
+            base-captured night-ready night-captured lighting-night-verified lighting-dim-verified lighting-restored complete; then
+            landscape_lighting_complete=true
+          else failures=$((failures+1)); fi
+        fi
       else
         failures=$((failures+1))
         if [[ -s "$night_target" ]]; then mv "$night_target" "$OUT/$family-$name-night-unverified.png"; fi
@@ -1164,14 +1218,15 @@ batch_capture() {
           snow-bedroom-landscape-accepted snow-bedroom-still-ready snow-bedroom-still-captured
           snow-bedroom-still-accepted snow-bedroom-quiet-accepted snow-bedroom-complete)
       fi
-      sleep_receipts+=(bedside-volume-active-mounted bedside-volume-active-zero bedside-volume-active-restored bedside-volume-active-accepted)
+      sleep_receipts+=(bedside-volume-active-requested bedside-volume-active-editor-task bedside-volume-active-mounted bedside-volume-active-zero bedside-volume-active-restored bedside-volume-active-accepted)
       sleep_receipts+=(calm-sleep-readout pure-ready pure-captured)
       if [[ "$family" == iPhone ]]; then
         sleep_receipts+=(toolbar-stress-layout stress-ready stress-captured sleep-stress-accepted)
       fi
-      sleep_receipts+=(bedside-volume-idle-mounted bedside-volume-idle-zero bedside-volume-idle-restored bedside-volume-idle-accepted)
+      sleep_receipts+=(bedside-volume-idle-requested bedside-volume-idle-editor-task bedside-volume-idle-mounted bedside-volume-idle-zero bedside-volume-idle-restored bedside-volume-idle-accepted)
       if [[ "$family" == iPhone ]]; then sleep_receipts+=(sleep-calm-scene-out sleep-calm-scene-restored); fi
-      sleep_receipts+=(sleep-stop-accepted complete)
+      sleep_receipts+=(sleep-stop-accepted sleep-gentle-onset-verified sleep-gentle-onset-attach-verified
+        sleep-gentle-onset-stop-verified complete)
       if [[ "$sleep_original_complete" != true || "$sleep_pure_phase_complete" != true ]] ||
          ! capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-$name.receipts" "${sleep_receipts[@]}"; then
         failures=$((failures+1))
@@ -1184,6 +1239,17 @@ batch_capture() {
       fi
       if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
         echo "Sleep sanctuary unified-log diagnostic unavailable; exact native receipts remain required."
+      fi
+      if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
+    elif [[ -n "$rain_landscape_token" ]]; then
+      if [[ "$landscape_phase_complete" != true || ( "$name" == train-landscape && "$landscape_lighting_complete" != true ) ]]; then
+        failures=$((failures+1))
+        for rejected in "$target" "$OUT/FocusHaven-$family-$name-night.png"; do
+          if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
+        done
+      fi
+      if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
+        echo "Landscape unified-log diagnostic unavailable; actual native same-player and original geometry receipts remain required."
       fi
       if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
     elif [[ -n "$rain_portrait_token" ]]; then
@@ -1226,7 +1292,7 @@ batch_capture() {
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
-    if [[ -n "$cabin_tone_token" ]]; then
+    if [[ -n "$cabin_tone_token" && -z "$rain_landscape_token" ]]; then
       local tone_marker
       if [[ "$name" == train-landscape ]]; then
         tone_marker="cabin night actual landscape material and original native muted player layer unchanged"
@@ -1239,12 +1305,12 @@ batch_capture() {
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
-    if [[ "$category" == RainOrientationSmoke && ( "$name" == rain-landscape || "$name" == train-landscape ) ]]; then
+    if [[ "$category" == RainOrientationSmoke && -z "$rain_landscape_token" && ( "$name" == rain-landscape || "$name" == train-landscape ) ]]; then
       for marker in "rain landscape stage clock and primary action are within safe viewport" "rain landscape covered poster render tree removed"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
-    if [[ "$category" == RainOrientationSmoke && ( "$name" == train-portrait || "$name" == train-landscape ) ]]; then
+    if [[ "$category" == RainOrientationSmoke && -z "$rain_landscape_token" && ( "$name" == train-portrait || "$name" == train-landscape ) ]]; then
       local orientation="${name#train-}"
       for marker in "train ${orientation} aperture mounted with native window geometry" "train ${orientation} exterior receives actual aperture size" \
           "train vertical rail mounted from actual focus journey" "train concise actual station count and next planned stop summary mounted" \
@@ -1769,7 +1835,10 @@ while IFS=$'\t' read -r family device state model; do
              wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" destination-audio-verified 20 "Actual terminal destination" &&
              capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-destination.receipts" \
                destination-action-mounted captured destination-proceed destination-cover-cleared destination-board-mounted destination-complete destination-audio-verified &&
-             wait_for_marker TaskBoundarySmoke "$completion_pid" "task boundary fixture kept exact independent sleep and both original sound players" "$OUT/batch-completion-task-boundary.log" 60; then
+             wait_for_marker TaskBoundarySmoke "$completion_pid" "task boundary fixture kept exact independent sleep and both original sound players" "$OUT/batch-completion-task-boundary.log" 60 &&
+             wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" onward-complete 100 "Actual onward focus" &&
+             capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-onward.receipts" \
+               onward-fixture-prepared onward-menu-mounted onward-proceed onward-complete; then
             for marker in "actual previously mounted normal pause rejected after captured natural arrival without clearing receipt or starting time" \
                 "actual captured natural arrival preserved across untouched old settings and stale timing confirmation" \
                 "actual unchanged old settings and field-edited rule kept real cutoff; confirmed current timing reset retained real task record and both sounds" \
