@@ -36,23 +36,26 @@ private struct CustomTimerDurationRequest {
 }
 
 private enum PendingLocalMovieAction {
-    case replace(UUID), remove(String)
+    case replace(UUID), remove(String), removeCompanion(LocalMovieSelectionSnapshot)
     var title: String {
         switch self {
         case .replace: "替换应用内的视频副本？"
         case .remove: "移除应用内的视频副本？"
+        case .removeCompanion: "解除双画幅搭配？"
         }
     }
     var actionTitle: String {
         switch self {
         case .replace: "选择新视频并替换旧副本"
         case .remove: "移除应用副本"
+        case .removeCompanion: "移除补充副本"
         }
     }
     var message: String {
         switch self {
         case .replace: "新影片完整导入并选中后，才会移除旧的静屿应用副本。若取消或导入失败，仍保留旧副本。不会修改原视频文件。"
         case .remove: "仅移除静屿保存的已导入副本，不修改原视频文件；若当前使用本地视频，将回到之前的离线背景设置。环境音和计时保持不变。"
+        case .removeCompanion: "只解除搭配并移除明确保存的补充应用副本；主片保留，横竖屏继续使用主片。关联无效时只解除，不删除不明文件。原文件不受影响。"
         }
     }
 }
@@ -85,6 +88,7 @@ struct Dashboard: View {
     let presets:ScenePresetStore
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
+    @AppStorage(LocalMoviePairSelection.defaultsKey) private var moviePairRaw=""
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
     @AppStorage("rain.useBilibili") private var useBilibili = false
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
@@ -151,6 +155,8 @@ struct Dashboard: View {
     @State private var dayTraceRequest:FocusDayTraceRequest?
     #if DEBUG && targetEnvironment(simulator)
     @State private var dayTraceSmokeStarted=false
+    @State private var completedRouteSmokeStarted=false
+    @State private var moviePairSmokeStarted=false
     #endif
     // This is only a pending user navigation choice, not an audio or timer state.
     @State private var pendingHomeward:FocusArrivalSnapshot?
@@ -205,7 +211,7 @@ struct Dashboard: View {
                     NowPlayingBar(quiet:quietWindow)
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
-                            if DayTraceNativeSmoke.requested {
+                            if DayTraceNativeSmoke.requested || ProcessInfo.processInfo.arguments.contains("--mixer-audition-token") {
                                 LocalMovieRenderMount {id,mounted in DayTraceNativeSmoke.shared.musicOwner(id:id,mounted:mounted)}
                             }
                         }
@@ -243,6 +249,8 @@ struct Dashboard: View {
         }
         #if DEBUG && targetEnvironment(simulator)
         .task {await verifyActualDayTrace()}
+        .task {await verifyActualCompletedRoute()}
+        .task {await verifyActualLocalMoviePair()}
         #endif
         .onDisappear {
             // A disappearing owner must not finish a prepared import in a
@@ -253,6 +261,7 @@ struct Dashboard: View {
             arrivalRestPreparation=nil
         }
         .onChange(of: workspaceKey) { _, _ in
+            sound.invalidateMixerAudition(relinquish:true)
             utility=nil
             if workspace != .focus {continuationRequest=nil;remainingRouteRequest=nil;dayTraceRequest=nil;invalidateQuickTimerEditors()}
             if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
@@ -268,6 +277,7 @@ struct Dashboard: View {
             reconcileLocalMovieImport()
         }
         .onChange(of:localMoviePresentationKey) {_,_ in reconcileLocalMovieImport()}
+        .onChange(of:moviePairRaw) {_,_ in reconcileLocalMovieImport()}
         .onChange(of:dynamicRainPicker) {_,visible in
             if showBilibiliPicker,!visible {bilibiliPickerIntent?.invalidate()}
         }
@@ -1204,6 +1214,312 @@ struct Dashboard: View {
         }
     }
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyActualLocalMoviePair() async {
+        guard !moviePairSmokeStarted,
+              let bridge=PureControlsCaptureBridge(argument:"--movie-pair-token",directoryPrefix:"movie-pair-") else {return}
+        moviePairSmokeStarted=true
+        // One launch-only task, never a replacement for the user Files picker.
+        let category="MoviePairSmoke",probe=LocalMoviePairSmoke.shared,stillProof=LocalMovieStillSmoke.shared
+        var failed=false
+        var ownedPrimary:String?
+        var ownedRaw:String?
+        @MainActor func fail(_ reason:String) {
+            failed=true
+            bridge.fail(reason,category:category)
+            if ownedPrimary==nil {_=bridge.publish("pair-failure-cleaned")}
+        }
+        let args=ProcessInfo.processInfo.arguments
+        guard let tokenIndex=args.firstIndex(of:"--movie-pair-token"),args.indices.contains(tokenIndex+1),
+              await bridge.wait(seconds:100,condition:{bridge.received("pair-source-ready")}),
+              await bridge.wait(seconds:25,condition:{
+                  workspace == .focus && scene == .rain && !immersive && !quietWindow && !stillScene &&
+                  rainVideoFilename.isEmpty && moviePairRaw.isEmpty && !useRainVideo && !useBilibili &&
+                  arrivalRestPresenter?.presentedViewController==nil && localMovieOwnerEligible
+              }) else {fail("fresh actual local movie owner or explicit generated test sources missing");return}
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent("movie-pair-"+args[tokenIndex+1],isDirectory:true)
+        let portrait=folder.appendingPathComponent("vertical.mp4"),landscape=folder.appendingPathComponent("horizontal.mp4")
+        let originalFraming=localMoviePresentationKey
+        defer {
+            if failed,let primary=ownedPrimary {
+                let raw=ownedRaw
+                // Keep the actual failed screen until the host has captured
+                // its noncanonical diagnostic. Afterwards retire only our
+                // explicitly generated test selection, never a new owner.
+                Task { @MainActor in
+                    guard await bridge.wait(seconds:90,condition:{bridge.received("pair-failure-diagnostic-finished")}),
+                          rainVideoFilename==primary,moviePairRaw.isEmpty || moviePairRaw==raw else {return}
+                    focusStill=false;focusQuiet=false;useRainVideo=false;immersive=false
+                    guard await bridge.wait(seconds:18,condition:{probe.noLocalPlayers}),
+                          rainVideoFilename==primary,moviePairRaw.isEmpty || moviePairRaw==raw else {return}
+                    do {
+                        if let raw,!raw.isEmpty,moviePairRaw==raw {
+                            _=try movieFiles.removeCompanion(expected:primary,expectedRaw:raw) {moviePairRaw=""}
+                        }
+                        guard moviePairRaw.isEmpty,rainVideoFilename==primary else {return}
+                        try movieFiles.remove(expected:primary) {rainVideoFilename=""}
+                        localMoviePresentationKey=originalFraming
+                        _=bridge.publish("pair-failure-cleaned")
+                    } catch {}
+                }
+            }
+        }
+        do {
+            // These are short original silent patterns generated by the
+            // host for this fixture, not fetched user or protected media.
+            let portraitBytes=try Data(contentsOf:portrait),landscapeBytes=try Data(contentsOf:landscape)
+            guard !portraitBytes.isEmpty,!landscapeBytes.isEmpty else {fail("generated original test films empty");return}
+            let originalSelection=LocalMovieSelectionSnapshot.capture()
+            _=try await movieFiles.replace(from:portrait,expected:"",removeConfirmed:false,
+                authorized:{_ in LocalMovieSelectionSnapshot.capture()==originalSelection && localMovieOwnerEligible}) {name in
+                    ownedPrimary=name
+                    rainVideoFilename=name
+                }
+            let primary=rainVideoFilename
+            guard let primaryURL=RainVideoStorage.url(for:primary),try Data(contentsOf:primaryURL)==portraitBytes,
+                  moviePairRaw.isEmpty,!useRainVideo,!useBilibili else {fail("actual unmodified primary copy missing");return}
+            let copiedSelection=LocalMovieSelectionSnapshot.capture()
+            let files=try RainVideoStorage.fileStore()
+            let originalNames=Set(try FileManager.default.contentsOfDirectory(atPath:files.directory.path))
+            var unexpectedCommit=false
+            // Real invalid same-orientation copy is rejected and cleaned.
+            do {
+                try await movieFiles.attachCompanion(from:portrait,expected:primary,
+                    authorized:{_ in LocalMovieSelectionSnapshot.capture()==copiedSelection && localMovieOwnerEligible}) {_ in unexpectedCommit=true}
+                fail("same native direction unexpectedly attached");return
+            } catch LocalMovieFileTransaction.Failure.incompatibleOrientation {}
+            guard !unexpectedCommit,LocalMovieSelectionSnapshot.capture()==copiedSelection,
+                  Set(try FileManager.default.contentsOfDirectory(atPath:files.directory.path))==originalNames else {
+                fail("same direction rejection changed original files or pointer");return
+            }
+            // Candidate is genuinely copied and validated, then its prior
+            // authorization is revoked before selecting it.
+            do {
+                try await movieFiles.attachCompanion(from:landscape,expected:primary,
+                    authorized:{candidate in candidate==nil && LocalMovieSelectionSnapshot.capture()==copiedSelection && localMovieOwnerEligible}) {_ in unexpectedCommit=true}
+                fail("revoked companion unexpectedly committed");return
+            } catch LocalMovieFileTransaction.Failure.changedSelection {}
+              catch is CancellationError {}
+            guard !unexpectedCommit,LocalMovieSelectionSnapshot.capture()==copiedSelection,
+                  Set(try FileManager.default.contentsOfDirectory(atPath:files.directory.path))==originalNames,
+                  bridge.publish("pair-invalid-stale-rejected") else {fail("late rejection removed the original or left an app copy");return}
+            try await movieFiles.attachCompanion(from:landscape,expected:primary,
+                authorized:{_ in LocalMovieSelectionSnapshot.capture()==copiedSelection && localMovieOwnerEligible}) {raw in
+                    ownedRaw=raw
+                    moviePairRaw=raw
+                }
+            let raw=moviePairRaw
+            guard let pair=LocalMoviePairSelection.decode(raw,primary:primary),
+                  pair.primaryFormat.orientation == .portrait,pair.companionFormat.orientation == .landscape,
+                  let companionURL=RainVideoStorage.url(for:pair.companion),
+                  try Data(contentsOf:companionURL)==landscapeBytes,try Data(contentsOf:primaryURL)==portraitBytes,
+                  rainVideoFilename==primary,!useRainVideo,!useBilibili,bridge.publish("pair-copied") else {
+                fail("actual track orientations or two complete authorized copies missing");return
+            }
+            do {
+                try movieFiles.remove(expected:primary) {unexpectedCommit=true}
+                fail("paired primary removal unexpectedly accepted");return
+            } catch LocalMovieFileTransaction.Failure.companionPresent {}
+            guard !unexpectedCommit,moviePairRaw==raw,rainVideoFilename==primary,
+                  RainVideoStorage.url(for:primary) != nil,RainVideoStorage.url(for:pair.companion) != nil,
+                  bridge.publish("pair-primary-protected") else {fail("original paired primary no longer protected");return}
+            store.resetTimer()
+            guard store.startProgram(.classic,intention:"窗外双画幅",taskSelection:.unlinked),store.session.isRunning,
+                  sound.prepareMixerPreview(scene:scene) else {fail("real independent focus and local audio setup failed");return}
+            sound.volume=0.36;sound.blendFraction=0.35
+            sound.startSleepTimer(minutes:30,scene:scene)
+            guard await bridge.wait(seconds:18,condition:{sound.previewSleepControlAudio() != nil && sound.sleepTimer.isActive}),
+                  let originalAudio=sound.previewSleepControlAudio(),let originalFocusDeadline=store.session.deadline,
+                  let originalSleepDeadline=sound.sleepTimer.deadline else {fail("actual two clocks and dual AV audio missing");return}
+            let originalFocus=store.session,originalSleep=sound.sleepTimer,revision=sound.sleepScheduleRevision
+            let originalTasks=store.tasks,originalGoal=store.focusIntention,originalArrival=store.arrivalSnapshot
+            localMoviePresentationKey=LocalMoviePresentation.cabinComplete.rawValue
+            immersive=true
+            guard await bridge.wait(seconds:30,condition:{
+                guard let root=arrivalRestPresenter,let cover=root.presentedViewController else {return false}
+                return cover.viewIfLoaded?.window != nil && cover.transitionCoordinator==nil && cover.presentedViewController==nil
+            }),let root=arrivalRestPresenter,let cover=root.presentedViewController,
+                  let window=cover.viewIfLoaded?.window,let nativeScene=window.windowScene else {
+                fail("actual native immersive owner missing");return
+            }
+            @MainActor func independentSame()->Bool {
+                store.session==originalFocus && store.session.deadline==originalFocusDeadline &&
+                    store.tasks==originalTasks && store.focusIntention==originalGoal && store.arrivalSnapshot==originalArrival &&
+                    sound.sleepTimer==originalSleep && sound.sleepTimer.deadline==originalSleepDeadline &&
+                    sound.sleepScheduleRevision==revision && sound.previewSleepControlAudio()==originalAudio &&
+                    workspace == .focus && scene == .rain && !useBilibili &&
+                    rainVideoFilename==primary && moviePairRaw==raw &&
+                    localMoviePresentationKey==LocalMoviePresentation.cabinComplete.rawValue
+            }
+            @MainActor func nativeCover()->Bool {
+                immersive && root.presentedViewController===cover && cover.viewIfLoaded?.window===window &&
+                    cover.presentedViewController==nil && window.windowScene===nativeScene &&
+                    nativeScene.activationState == .foregroundActive
+            }
+            @MainActor func requestDirection(_ direction:UIInterfaceOrientationMask) {
+                nativeScene.requestGeometryUpdate(.iOS(interfaceOrientations:direction)) { _ in }
+            }
+            stillProof.begin(filename:pair.companion)
+            useRainVideo=true
+            requestDirection(.portrait)
+            guard await bridge.wait(seconds:45,condition:{
+                nativeCover() && nativeScene.effectiveGeometry.interfaceOrientation.isPortrait &&
+                    independentSame() && probe.ready(filename:primary,format:pair.primaryFormat) != nil
+            }),let originalVideo=probe.ready(filename:primary,format:pair.primaryFormat),
+                  bridge.publish("pair-portrait-ready"),
+                  await bridge.wait(seconds:80,condition:{bridge.received("pair-portrait-captured")}),
+                  nativeCover(),nativeScene.effectiveGeometry.interfaceOrientation.isPortrait,independentSame(),
+                  probe.ready(filename:primary,format:pair.primaryFormat)==originalVideo,
+                  bridge.publish("pair-portrait-accepted") else {fail("actual portrait native asset/frame/owner capture failed");return}
+            requestDirection(.landscapeRight)
+            guard await bridge.wait(seconds:55,condition:{
+                guard let video=probe.ready(filename:pair.companion,format:pair.companionFormat) else {return false}
+                return nativeCover() && nativeScene.effectiveGeometry.interfaceOrientation.isLandscape &&
+                    video.view==originalVideo.view && video.layer==originalVideo.layer &&
+                    video.player != originalVideo.player && probe.released(originalVideo) && independentSame()
+            }),let wideVideo=probe.ready(filename:pair.companion,format:pair.companionFormat),
+                  stillProof.rememberDynamic(),bridge.publish("pair-landscape-ready"),
+                  await bridge.wait(seconds:80,condition:{bridge.received("pair-landscape-captured")}),
+                  nativeCover(),nativeScene.effectiveGeometry.interfaceOrientation.isLandscape,independentSame(),
+                  probe.ready(filename:pair.companion,format:pair.companionFormat)==wideVideo,probe.released(originalVideo),
+                  bridge.publish("pair-landscape-accepted") else {fail("actual landscape companion or strict released original AV identity/capture failed");return}
+            focusStill=true
+            guard await bridge.wait(seconds:30,condition:{
+                nativeCover() && independentSame() && stillProof.stillReady(.cabinComplete) &&
+                    probe.noLivePlayers && probe.released(wideVideo)
+            }),bridge.publish("pair-still") else {fail("actual landscape companion static frame or old decoder teardown missing");return}
+            focusQuiet=true
+            guard await bridge.wait(seconds:25,condition:{stillProof.blackReady && probe.noLivePlayers && nativeCover() && independentSame()}),
+                  bridge.publish("pair-black") else {fail("actual quiet pair retained a player or static image");return}
+            focusStill=false;focusQuiet=false
+            guard await bridge.wait(seconds:40,condition:{
+                nativeCover() && independentSame() && stillProof.restoredDynamicReady &&
+                    probe.ready(filename:pair.companion,format:pair.companionFormat) != nil
+            }),let restoredWide=probe.ready(filename:pair.companion,format:pair.companionFormat) else {
+                fail("actual landscape companion did not remount after quiet");return
+            }
+            requestDirection(.portrait)
+            guard await bridge.wait(seconds:45,condition:{
+                guard let video=probe.ready(filename:primary,format:pair.primaryFormat) else {return false}
+                return nativeCover() && nativeScene.effectiveGeometry.interfaceOrientation.isPortrait &&
+                    video.view==restoredWide.view && video.layer==restoredWide.layer &&
+                    video.player != restoredWide.player && probe.released(restoredWide) && independentSame()
+            }),bridge.publish("pair-returned") else {fail("actual portrait return did not retire the landscape decoder");return}
+            // Explicit fixture-owned unlink/removal, after actual local
+            // presentation is released. Never delete a previously existing
+            // selection or either generated original in this test.
+            useRainVideo=false;immersive=false
+            guard await bridge.wait(seconds:25,condition:{root.presentedViewController==nil && probe.noLivePlayers && independentSame()}),
+                  try movieFiles.removeCompanion(expected:primary,expectedRaw:raw,commit:{moviePairRaw=""})==nil,
+                  moviePairRaw.isEmpty,rainVideoFilename==primary,RainVideoStorage.url(for:pair.companion)==nil,
+                  try Data(contentsOf:primaryURL)==portraitBytes,try Data(contentsOf:portrait)==portraitBytes,
+                  try Data(contentsOf:landscape)==landscapeBytes,
+                  store.session==originalFocus,sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==originalAudio,
+                  bridge.publish("pair-unlinked") else {fail("explicit companion removal changed primary, originals or independent state");return}
+            try movieFiles.remove(expected:primary) {rainVideoFilename=""}
+            localMoviePresentationKey=originalFraming
+            guard rainVideoFilename.isEmpty,moviePairRaw.isEmpty,RainVideoStorage.url(for:primary)==nil,
+                  try Data(contentsOf:portrait)==portraitBytes,try Data(contentsOf:landscape)==landscapeBytes,
+                  store.session==originalFocus,sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==originalAudio,
+                  bridge.publish("pair-complete") else {fail("fixture-owned cleanup or original state failed");return}
+        } catch {
+            fail("actual local orientation transaction failed")
+        }
+    }
+
+    @MainActor private func verifyActualCompletedRoute() async {
+        guard !completedRouteSmokeStarted,
+              let bridge=PureControlsCaptureBridge(argument:"--completed-route-token",directoryPrefix:"completed-route-") else {return}
+        completedRouteSmokeStarted=true
+        let category="CompletedRouteSmoke",probe=RouteRemainingNativeSmoke.shared
+        let cabin=CabinToneSmoke.shared,musicProbe=WindowGlanceNativeSmoke.shared
+        @MainActor func fail(_ reason:String) {bridge.fail(reason,category:category)}
+        guard await bridge.wait(seconds:30,condition:{
+            guard let root=arrivalRestPresenter else {return false}
+            return workspace == .focus && !immersive && !quietWindow && root.presentedViewController==nil
+        }),sound.prepareMixerPreview(scene:scene) else {fail("original actual root or audio setup missing");return}
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:scene)
+        guard await bridge.wait(seconds:18,condition:{sound.previewSleepControlAudio() != nil && sound.sleepTimer.isActive}),
+              let audio=sound.previewSleepControlAudio(),
+              let plan=FocusRoutePlan(goal:"晚自习 · 两站复习",studyMinutes:[1,1],stopMinutes:1,
+                                      stationNames:["基础练习","错题复盘"]) else {fail("real dual audio or named route absent");return}
+        let sleep=sound.sleepTimer,revision=sound.sleepScheduleRevision,originalScene=sceneKey,originalQuiet=focusQuiet,originalStill=focusStill
+        store.resetTimer()
+        // Real wall-clock starts. Both one-minute study legs must actually
+        // elapse on the production foreground reconciler; no backdating or
+        // direct model mutation creates the records or arrival.
+        guard store.startRoute(plan,taskSelection:.unlinked),let firstStart=store.session.startedAt,
+              let firstCutoff=store.session.deadline,firstCutoff==firstStart.addingTimeInterval(60),
+              bridge.publish("journey-departed") else {fail("actual real first departure missing");return}
+        let originalTasks=store.tasks
+        immersive=true
+        @MainActor func independentSame()->Bool {
+            sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision &&
+                sound.previewSleepControlAudio()==audio && sceneKey==originalScene &&
+                focusQuiet==originalQuiet && focusStill==originalStill && store.tasks==originalTasks &&
+                workspace == .focus && immersive
+        }
+        guard await bridge.wait(seconds:35,condition:{
+            guard let root=arrivalRestPresenter,let cover=root.presentedViewController else {return false}
+            return cover.viewIfLoaded?.window != nil && cover.presentedViewController==nil &&
+                cabin.mounted?.aperture.portrait==true && musicProbe.musicOwner != nil && independentSame()
+        }),let root=arrivalRestPresenter,let cover=root.presentedViewController,
+              let music=musicProbe.musicOwner,let exterior=cabin.mounted,
+              cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective) else {
+            fail("actual original cabin cover/media/music missing");return
+        }
+        @MainActor func originalCover()->Bool {
+            root.presentedViewController===cover && cover.viewIfLoaded?.window != nil &&
+                independentSame() && musicProbe.musicOwner==music &&
+                cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
+        }
+        guard await bridge.wait(seconds:80,condition:{
+            store.session.finishedCountdown && store.session.activeRoute?.segmentIndex==0
+        }),let firstRecord=store.session.history?.last,firstRecord.start==firstStart,firstRecord.end==firstCutoff,
+              store.arrivalSnapshot?.kind == .routeStudy,store.currentCompletedRouteReceipt==nil,
+              originalCover(),bridge.publish("journey-first-natural"),
+              store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)),
+              let stopStart=store.session.startedAt,store.session.activeRoute?.current?.isStop==true else {
+            fail("actual first recorded natural arrival or explicit stop missing");return
+        }
+        let firstHistory=store.session.history
+        guard await bridge.wait(seconds:10,condition:{Date.now.timeIntervalSince(stopStart)>=3}),
+              let advance=FocusStopoverAdvanceIntent(session:store.session),
+              store.endStopoverEarly(ifUnchanged:advance,confirmed:true),
+              let finalStart=store.session.startedAt,let finalCutoff=store.session.deadline,
+              let shortened=store.session.activeRoute?.actualShortenedStop(at:1),shortened>=3,shortened<60,
+              finalCutoff==finalStart.addingTimeInterval(60),store.session.history==firstHistory,
+              store.currentCompletedRouteReceipt==nil,originalCover(),bridge.publish("journey-real-shortened"),
+              await bridge.wait(seconds:80,condition:{
+                  store.session.finishedCountdown && store.session.activeRoute?.isLast==true
+              }),let finalRecord=store.session.history?.last,finalRecord.start==finalStart,finalRecord.end==finalCutoff,
+              let terminal=store.arrivalSnapshot,terminal.kind == .routeFinal,
+              let receipt=store.currentCompletedRouteReceipt,receipt.arrival==terminal,
+              receipt.legs.map({$0.kind})==[.study,.shortenedStop,.study],
+              receipt.studySeconds==120,abs(receipt.stopSeconds-shortened)<0.025,
+              receipt.legs.map({$0.completedAt})==[firstCutoff,finalStart,finalCutoff],
+              receipt.stations==2,terminal.durationSeconds==60,originalCover(),
+              bridge.publish("journey-terminal-natural") else {fail("actual early stop, final recorded arrival or complete proof mismatch");return}
+        let baseline=store.session,history=baseline.history,goal=store.focusIntention
+        @MainActor func unchanged()->Bool {
+            store.session==baseline && store.session.history==history && store.arrivalSnapshot==terminal &&
+                store.currentCompletedRouteReceipt==receipt && store.focusIntention==goal && originalCover()
+        }
+        guard await bridge.wait(seconds:25,condition:{unchanged() && probe.canOpen(baseline) && cover.presentedViewController==nil}),
+              bridge.publish("journey-entry"),probe.open(baseline) else {fail("actual terminal 44pt ticket missing");return}
+        @MainActor func ready()->Bool {
+            guard let request=probe.mountedSnapshot,request.completed==receipt,request.snapshot.phase == .arrived,
+                  let sheet=cover.presentedViewController else {return false}
+            return sheet.viewIfLoaded?.window != nil && sheet.transitionCoordinator==nil &&
+                !sheet.isBeingDismissed && !sheet.isBeingPresented && unchanged()
+        }
+        guard await bridge.wait(seconds:35,condition:{ready()}),let request=probe.mountedSnapshot,
+              bridge.publish("journey-ready"),await bridge.wait(seconds:120,condition:{bridge.received("journey-captured")}),
+              ready(),probe.mountedSnapshot?.id==request.id,bridge.publish("journey-accepted"),probe.close(request),
+              await bridge.wait(seconds:35,condition:{cover.presentedViewController==nil && probe.absent && probe.canOpen(baseline) && unchanged()}),
+              bridge.publish("journey-complete") else {fail("actual complete journey ticket contents/capture/closure changed original state");return}
+    }
+
     @MainActor private func verifyActualDayTrace() async {
         guard !dayTraceSmokeStarted,
               let bridge=PureControlsCaptureBridge(argument:"--day-trace-token",directoryPrefix:"day-trace-") else {return}
@@ -1274,20 +1590,47 @@ struct Dashboard: View {
             let active=trace.segments.contains{$0.kind == .current && $0.start==activeStart && $0.end==trace.reference}
             return saved && active && trace.segments.allSatisfy{$0.start>=trace.day.start && $0.end<=trace.reference}
         }
-        @MainActor func ready()->Bool {
-            guard let request=probe.mountedRequest,let displayed=dayTraceRequest,
-                  request.id==displayed.id,let sheet=root.presentedViewController else {return false}
-            return sheet.viewIfLoaded?.window != nil && !sheet.isBeingDismissed && sheet.transitionCoordinator==nil &&
-                actualTrace(request) && unchanged() && originalExterior()
+        @MainActor func details(_ request:FocusDayTraceRequest?)->String {
+            let traceOK=request.map{actualTrace($0)} ?? false
+            let sameData=request.map{baseline.dayTrace(at:$0.trace.reference,calendar:$0.trace.calendar)==$0.trace} ?? false
+            let native=root.presentedViewController
+            return probe.diagnostics(request)+" requested=\(dayTraceRequest != nil) actualTrace=\(traceOK) snapshotSame=\(sameData) recorded=\((request?.trace.recordedSeconds ?? 0)>0) current=\((request?.trace.currentSeconds ?? 0)>0) native=\(native?.viewIfLoaded?.window != nil) transition=\(native?.transitionCoordinator != nil) unchanged=\(unchanged()) exteriorSame=\(originalExterior())"
         }
-        guard await bridge.wait(seconds:35,condition:{ready()}),let request=probe.mountedRequest,
-              bridge.publish("trace-ready"),await bridge.wait(seconds:120,condition:{bridge.received("trace-captured")}),
-              ready(),probe.mountedRequest?.id==request.id,bridge.publish("trace-accepted"),probe.close(request),
-              await bridge.wait(seconds:30,condition:{
-                  dayTraceRequest==nil && root.presentedViewController==nil && probe.sheetAbsent && probe.canOpen(baseline) &&
-                      unchanged() && originalExterior()
-              }),bridge.publish("trace-complete") else {
-            fail("native trace did not prove actual clipped saved/live coverage, mounted sheet, capture, or original state on Close");return
+        guard await bridge.wait(seconds:15,condition:{dayTraceRequest != nil}),
+              let request=dayTraceRequest,bridge.publish("trace-requested") else {
+            fail("real progress action did not present a trace request: "+details(dayTraceRequest));return
+        }
+        // Distinguish an honest coverage projection from native mount
+        // and host acknowledgement. Keep all original arithmetic checks.
+        guard actualTrace(request),unchanged(),originalExterior(),bridge.publish("trace-model-verified") else {
+            fail("actual clipped saved/live coverage or original state missing: "+details(request));return
+        }
+        @MainActor func nativeSheet()->UIViewController? {
+            guard let current=dayTraceRequest,current.id==request.id,
+                  let sheet=root.presentedViewController,sheet.viewIfLoaded?.window != nil,
+                  !sheet.isBeingPresented,!sheet.isBeingDismissed,sheet.transitionCoordinator==nil else {return nil}
+            return sheet
+        }
+        guard await bridge.wait(seconds:25,condition:{nativeSheet() != nil}),
+              let sheet=nativeSheet(),bridge.publish("trace-sheet-mounted") else {
+            fail("actual native trace sheet did not mount on the same presenter: "+details(request));return
+        }
+        @MainActor func ready()->Bool {
+            guard let mounted=probe.mountedRequest,mounted.id==request.id,nativeSheet()===sheet else {return false}
+            return actualTrace(mounted) && unchanged() && originalExterior()
+        }
+        guard await bridge.wait(seconds:35,condition:{ready()}),bridge.publish("trace-ready") else {
+            fail("actual trace summary/chart/rows/44pt Close or exact unchanged state missing: "+details(request));return
+        }
+        guard await bridge.wait(seconds:120,condition:{bridge.received("trace-captured")}),ready(),
+              bridge.publish("trace-accepted"),probe.close(request) else {
+            fail("actual trace capture or exact mounted Close rejected: "+details(request));return
+        }
+        guard await bridge.wait(seconds:30,condition:{
+            dayTraceRequest==nil && root.presentedViewController==nil && probe.sheetAbsent && probe.canOpen(baseline) &&
+                unchanged() && originalExterior()
+        }),bridge.publish("trace-complete") else {
+            fail("actual native trace Close changed original state or did not clear its owner: "+details(request));return
         }
     }
     #endif
@@ -1411,7 +1754,8 @@ struct Dashboard: View {
                                 onEditContinuation:requestContinuation,short:short,
                                 resetPreviewDeadline:resetProtectionPreviewDeadline,departurePulse:store.departurePulse,
                                 departureOwnerVisible:workspace == .focus && !immersive && !destinationEditorOpen,
-                                onOpenRemaining:requestRemainingRoute,arrivalRestChoices:arrivalRestChoices,
+                                onOpenRemaining:requestRemainingRoute,hasCompletedRouteReceipt:store.currentCompletedRouteReceipt != nil,
+                                arrivalRestChoices:arrivalRestChoices,
                                 onPrepareArrivalRest:requestArrivalRest)
         }
     }
@@ -1420,7 +1764,7 @@ struct Dashboard: View {
         guard workspace == .focus,!immersive,!quietWindow,scenePhase == .active,
               !destinationEditorOpen,displayed==store.session,
               let snapshot=FocusRouteRemainingSnapshot(session:store.session,at:.now) else {return}
-        remainingRouteRequest=RouteRemainingRequest(snapshot:snapshot)
+        remainingRouteRequest=RouteRemainingRequest(snapshot:snapshot,completed:store.currentCompletedRouteReceipt)
     }
 
     private func requestContinuation(_ request:FocusSession) {
@@ -1449,12 +1793,14 @@ struct Dashboard: View {
             quietBinding:quietBinding,stillBinding:stillBinding,immersive:immersive,importingVideo:importingVideo,
             onPresets:{presetLibrary=true},onImportVideo:requestLocalMovieImport,
             onRemoveVideo:requestLocalMovieRemoval,
+            onImportCompanion:requestLocalMovieCompanion,onRemoveCompanion:requestLocalMovieCompanionRemoval,
             onBilibiliPicker:requestBilibiliPicker,showsTrainChoice:workspace == .focus)
     }
 
     private var bilibiliSelectionSnapshot:BilibiliPickerIntent.Snapshot {
         BilibiliPickerIntent.Snapshot(workspaceKey:workspace.rawValue,sceneKey:scene.rawValue,
-            reference:bilibiliURL,localFilename:rainVideoFilename,usesLocal:useRainVideo,usesOnline:useBilibili)
+            reference:bilibiliURL,localFilename:rainVideoFilename,usesLocal:useRainVideo,usesOnline:useBilibili,
+            localPairRaw:moviePairRaw)
     }
     private var dynamicRainPicker:Bool {scene == .rain && !quietWindow && !stillScene && !immersive}
     private func requestBilibiliPicker() {
@@ -1514,6 +1860,7 @@ struct Dashboard: View {
     }
 
     private func requestLocalMovieImport() {
+        guard moviePairRaw.isEmpty else {videoImportError=LocalMovieFileTransaction.Failure.companionPresent.localizedDescription;return}
         guard !importingVideo,!showVideoImporter,localMoviePickerID==nil,localMovieImportTask==nil,
               pendingLocalMovieAction==nil,dynamicRainPicker,scenePhase == .active else {return}
         let snapshot=LocalMovieSelectionSnapshot.capture()
@@ -1527,7 +1874,30 @@ struct Dashboard: View {
         else {presentLocalMoviePicker(id:intent.id)}
     }
 
+    private func requestLocalMovieCompanion() {
+        guard moviePairRaw.isEmpty,!importingVideo,!showVideoImporter,localMoviePickerID==nil,localMovieImportTask==nil,
+              pendingLocalMovieAction==nil,dynamicRainPicker,scenePhase == .active,
+              RainVideoStorage.url(for:rainVideoFilename) != nil else {return}
+        let snapshot=LocalMovieSelectionSnapshot.capture()
+        guard snapshot.filename==rainVideoFilename,snapshot.pairRaw.isEmpty,!snapshot.selectedSpaceQuietOrStill else {return}
+        cancelLocalMovieImport()
+        let intent=LocalMovieImportIntent(snapshot:snapshot,replacing:false,companion:true)
+        localMovieImportIntent=intent
+        movieFiles.claimImportIntent(intent.id)
+        presentLocalMoviePicker(id:intent.id)
+    }
+
+    private func requestLocalMovieCompanionRemoval() {
+        guard !importingVideo,!moviePairRaw.isEmpty,dynamicRainPicker,scenePhase == .active else {return}
+        let snapshot=LocalMovieSelectionSnapshot.capture()
+        guard snapshot.filename==rainVideoFilename,snapshot.pairRaw==moviePairRaw,
+              !snapshot.selectedSpaceQuietOrStill else {return}
+        cancelLocalMovieImport();movieFiles.revokeImportIntent()
+        pendingLocalMovieAction = .removeCompanion(snapshot)
+    }
+
     private func requestLocalMovieRemoval() {
+        guard moviePairRaw.isEmpty else {videoImportError=LocalMovieFileTransaction.Failure.companionPresent.localizedDescription;return}
         guard !importingVideo,RainVideoStorage.url(for:rainVideoFilename) != nil else {return}
         cancelLocalMovieImport()
         movieFiles.revokeImportIntent()
@@ -1560,7 +1930,7 @@ struct Dashboard: View {
                 cancelLocalMovieImport(expectedID:intent.id);return
             }
             localMovieImportIntent=intent
-            let expected=intent.expected,removeConfirmed=intent.removeConfirmed
+            let expected=intent.expected,removeConfirmed=intent.removeConfirmed,companion=intent.companion
             let originWorkspace=intent.snapshot.workspace
             localMovieImportTask=Task { @MainActor in
                 defer {
@@ -1569,18 +1939,29 @@ struct Dashboard: View {
                     localMovieImportTask=nil
                 }
                 do {
-                    let warning=try await movieFiles.replace(from:url,expected:expected,removeConfirmed:removeConfirmed,
-                        authorized:{_ in !Task.isCancelled && permitsLocalMovie(id,phase:.copy)}) { filename in
-                        // Commit the original AppStorage pointer before any
-                        // explicitly authorized old-copy deletion.
-                        // This guarded synchronous commit consumes the scope
-                        // before its own defaults notifications are delivered.
-                        localMovieImportIntent=nil
-                        movieFiles.releaseImportIntent(id)
-                        rainVideoFilename=filename
-                        localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
-                        useBilibili=false
-                        useRainVideo=true
+                    let warning:String?
+                    if companion {
+                        try await movieFiles.attachCompanion(from:url,expected:expected,
+                            authorized:{_ in !Task.isCancelled && permitsLocalMovie(id,phase:.copy)}) {raw in
+                            localMovieImportIntent=nil
+                            movieFiles.releaseImportIntent(id)
+                            // One atomic companion association. Do not change
+                            // the original primary, framing or media choice.
+                            moviePairRaw=raw
+                        }
+                        warning=nil
+                    } else {
+                        warning=try await movieFiles.replace(from:url,expected:expected,removeConfirmed:removeConfirmed,
+                            authorized:{_ in !Task.isCancelled && permitsLocalMovie(id,phase:.copy)}) { filename in
+                            // Commit the original AppStorage pointer before any
+                            // explicitly authorized old-copy deletion.
+                            localMovieImportIntent=nil
+                            movieFiles.releaseImportIntent(id)
+                            rainVideoFilename=filename
+                            localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+                            useBilibili=false
+                            useRainVideo=true
+                        }
                     }
                     // Do not disturb a different workspace with a late alert.
                     if localMovieOwnerEligible,LocalMovieSelectionSnapshot.capture().workspace==originWorkspace {
@@ -1610,6 +1991,18 @@ struct Dashboard: View {
             }
             localMovieImportIntent=intent
             presentLocalMoviePicker(id:id)
+        case .removeCompanion(let snapshot):
+            guard localMovieOwnerEligible,UIApplication.shared.applicationState == .active,
+                  snapshot==LocalMovieSelectionSnapshot.capture(),
+                  snapshot.filename==rainVideoFilename,snapshot.pairRaw==moviePairRaw else {
+                if workspace.rawValue==snapshot.workspace {
+                    videoImportError=LocalMovieFileTransaction.Failure.changedSelection.localizedDescription
+                }
+                return
+            }
+            do {
+                videoImportError=try movieFiles.removeCompanion(expected:snapshot.filename,expectedRaw:snapshot.pairRaw) {moviePairRaw=""}
+            } catch {videoImportError=error.localizedDescription}
         case .remove(let expected):
             do {
                 try movieFiles.remove(expected: expected) {

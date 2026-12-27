@@ -19,6 +19,7 @@ import OSLog
     var session = FocusSession() {
         didSet {
             if let arrivalSnapshot,!arrivalSnapshot.isCurrent(for:session) {clearCompletionPresentation()}
+            if let routeTraversal,!routeTraversal.compatible(session) {self.routeTraversal=nil;completedRouteReceipt=nil}
             #if DEBUG
             if session.finishedCountdown { completionLog.notice("finished session setter entered") }
             #endif
@@ -52,6 +53,12 @@ import OSLog
     var completionMessage: String?
     // Current result only; never persisted, backed up, or counted a second time.
     private(set) var arrivalSnapshot:FocusArrivalSnapshot?
+    @ObservationIgnored private var routeTraversal:FocusRouteTraversalProof?
+    private(set) var completedRouteReceipt:FocusCompletedRouteReceipt?
+    var currentCompletedRouteReceipt:FocusCompletedRouteReceipt? {
+        guard let completedRouteReceipt,completedRouteReceipt.matches(session:session,arrival:arrivalSnapshot) else {return nil}
+        return completedRouteReceipt
+    }
     private(set) var focusIntention=UserDefaults.standard.string(forKey:"focus.intention").flatMap(FocusProgram.cleanedIntention) {
         didSet {defaults.set(focusIntention,forKey:"focus.intention")}
     }
@@ -262,6 +269,8 @@ import OSLog
     func restoreBackup(_ backup: StudyBackup) {
         // User explicitly confirms this replacement in DataToolsView.
         cancelTimerNotification()
+        routeTraversal=nil
+        completedRouteReceipt=nil
         var restored=backup.session
         restored.clearContinuationCue()
         session = restored
@@ -276,6 +285,7 @@ import OSLog
     }
     private func clearCompletionPresentation() {
         completionMessage=nil;completionPulseID=nil;completionPulseAt=nil;arrivalSnapshot=nil;departurePulse=nil
+        completedRouteReceipt=nil
     }
 
     func tick(now: Date = .now, allowAutoAdvance: Bool = false) {
@@ -291,8 +301,16 @@ import OSLog
             #endif
             let arrival=FocusArrivalSnapshot(before:previous,after:next,at:now,
                                              intention:focusIntention,taskTitle:selectedTask?.title)
+            var fullReceipt:FocusCompletedRouteReceipt?
+            if var evidence=routeTraversal {
+                if let arrival,evidence.recordNatural(before:previous,after:next,arrival:arrival) {
+                    routeTraversal=evidence
+                    fullReceipt=evidence.completed(session:next,arrival:arrival)
+                } else {routeTraversal=nil}
+            }
             session = next
             arrivalSnapshot=arrival
+            completedRouteReceipt=fullReceipt
             #if DEBUG
             completionLog.notice("finished session published")
             if let arrival {
@@ -414,6 +432,7 @@ import OSLog
         guard taskSelection.apply(to:&next,at:now),configure(&next) else {return false}
         focusIntention=FocusProgram.cleanedIntention(intention)
         clearCompletionPresentation()
+        routeTraversal=FocusRouteTraversalProof(session:next,at:now)
         session=next
         departurePulse=FocusDeparturePulse(session:next,at:now)
         cancelTimerNotification()
@@ -437,7 +456,17 @@ import OSLog
         } else {
             if session.activeRoute == nil && (session.finishedCountdown || session.elapsedAt(now)==0 && session.phase == .focus) {focusIntention=nil}
             clearCompletionPresentation()
-            session.start(at:now)
+            let before=session
+            var next=before
+            next.start(at:now)
+            if intent.action == .restartRoute {
+                routeTraversal=FocusRouteTraversalProof(session:next,at:now)
+            } else if intent.action == .nextStop || intent.action == .nextStudy {
+                if var evidence=routeTraversal,evidence.beginFollowing(before:before,after:next,at:now) {
+                    routeTraversal=evidence
+                } else {routeTraversal=nil}
+            }
+            session=next
             if FocusDeparturePulse.celebrates(intent.action) {
                 departurePulse=FocusDeparturePulse(session:session,at:now)
             }
@@ -475,6 +504,7 @@ import OSLog
     }
 
     private func resetReconciledTimer(at now:Date) {
+        routeTraversal=nil
         session.reset(at:now)
         focusIntention=nil
         clearCompletionPresentation()
@@ -515,7 +545,7 @@ import OSLog
     }
 
     private func publishTimerConfiguration(_ next:FocusSession,reset:Bool) {
-        if reset {focusIntention=nil;clearCompletionPresentation()}
+        if reset {routeTraversal=nil;focusIntention=nil;clearCompletionPresentation()}
         session=next
         if reset {cancelTimerNotification()}
     }
@@ -562,6 +592,9 @@ import OSLog
                 request:request,minutes:minutes,at:now) else {return false}
             arrivalSnapshot=retained
         }
+        if var evidence=routeTraversal,evidence.acceptUpcomingEdit(before:before,after:next) {
+            routeTraversal=evidence
+        } else {routeTraversal=nil}
         session=next
         // Same absolute deadline: existing worker reuses it, and there is
         // no cancellation, reschedule, reset, or audio action here.
@@ -572,6 +605,9 @@ import OSLog
         tick(now:now)
         var next=session
         guard next.endStopoverEarly(ifUnchanged:request,confirmed:confirmed,at:now) else {return false}
+        if var evidence=routeTraversal,evidence.recordEarlyStop(before:session,after:next,at:now) {
+            routeTraversal=evidence
+        } else {routeTraversal=nil}
         clearCompletionPresentation()
         session=next
         departurePulse=FocusDeparturePulse(session:next,at:now)

@@ -45,6 +45,12 @@ import SwiftUI
         guard mountedRequest?.id==request.id,let action=closes.values.first?.action else {return false}
         action();return true
     }
+    func diagnostics(_ request:FocusDayTraceRequest?)->String {
+        let expected=request.map {Array($0.trace.segments.reversed().prefix(4))} ?? []
+        let actual=rows.values.map{$0.segment}.sorted{$0.start<$1.start}
+        let rowIDs=request.map {value in rows.values.allSatisfy{$0.requestID==value.id}} ?? false
+        return "entries=\(entries.count) summaries=\(summaries.count) rows=\(rows.count)/\(expected.count) closes=\(closes.count) charts=\(charts.count) rowIDs=\(rowIDs) exactRows=\(actual==expected.sorted{$0.start<$1.start}) mountedRequest=\(mountedRequest != nil)"
+    }
     var sheetAbsent:Bool {summaries.isEmpty && rows.isEmpty && closes.isEmpty && charts.isEmpty}
 }
 #endif
@@ -111,12 +117,9 @@ struct FocusStatsCard: View {
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
                             if DayTraceNativeSmoke.requested,readoutVisible {
-                                GeometryReader {geometry in
-                                    LocalMovieRenderMount {id,mounted in
-                                        DayTraceNativeSmoke.shared.entry(id:id,session:session,
-                                            mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,
-                                            action:{onOpenDayTrace(session)})
-                                    }
+                                NativeControlMountProbe {id,view in
+                                    DayTraceNativeSmoke.shared.entry(id:id,session:session,
+                                        mounted:view != nil,action:{onOpenDayTrace(session)})
                                 }.allowsHitTesting(false).accessibilityHidden(true)
                             }
                         }
@@ -223,8 +226,8 @@ struct FocusDayTraceSheet:View {
                     #if DEBUG && targetEnvironment(simulator)
                     .background {
                         if DayTraceNativeSmoke.requested {
-                            LocalMovieRenderMount {id,mounted in
-                                DayTraceNativeSmoke.shared.summary(id:id,request:request,mounted:mounted)
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                DayTraceNativeSmoke.shared.summary(id:id,request:request,mounted:view != nil)
                             }
                         }
                     }
@@ -257,12 +260,9 @@ struct FocusDayTraceSheet:View {
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
                                 if DayTraceNativeSmoke.requested {
-                                    GeometryReader {geometry in
-                                        LocalMovieRenderMount {id,mounted in
-                                            DayTraceNativeSmoke.shared.close(id:id,requestID:request.id,
-                                                mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,
-                                                action:{dismiss()})
-                                        }
+                                    NativeControlMountProbe {id,view in
+                                        DayTraceNativeSmoke.shared.close(id:id,requestID:request.id,
+                                            mounted:view != nil,action:{dismiss()})
                                     }.allowsHitTesting(false).accessibilityHidden(true)
                                 }
                             }
@@ -289,11 +289,9 @@ struct FocusDayTraceSheet:View {
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
                     if DayTraceNativeSmoke.requested {
-                        GeometryReader {geometry in
-                            LocalMovieRenderMount {id,mounted in
-                                DayTraceNativeSmoke.shared.chart(id:id,requestID:request.id,
-                                    mounted:mounted && geometry.size.width>=44 && geometry.size.height>=14)
-                            }
+                        NativeControlMountProbe(minimum:14) {id,view in
+                            DayTraceNativeSmoke.shared.chart(id:id,requestID:request.id,
+                                mounted:(view?.bounds.width ?? 0)>=44)
                         }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
@@ -320,8 +318,8 @@ struct FocusDayTraceSheet:View {
         #if DEBUG && targetEnvironment(simulator)
         .background {
             if DayTraceNativeSmoke.requested {
-                LocalMovieRenderMount {id,mounted in
-                    DayTraceNativeSmoke.shared.row(id:id,requestID:request.id,segment:item,mounted:mounted)
+                NativeControlMountProbe(minimum:1) {id,view in
+                    DayTraceNativeSmoke.shared.row(id:id,requestID:request.id,segment:item,mounted:view != nil)
                 }
             }
         }

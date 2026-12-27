@@ -16,8 +16,8 @@ def required_batch_shots(family=None):
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
             "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
-            "soundscapes", "mixer", "focus-routine", "focus-routine-running",
-            "batch-completion-final", "homeward", "arrival-rest", "sleep-lights-out", "sleep-untimed", "day-trace", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
+            "soundscapes", "mixer", "mixer-audition", "focus-routine", "focus-routine-running",
+            "batch-completion-final", "homeward", "arrival-rest", "sleep-lights-out", "sleep-untimed", "day-trace", "completed-route", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
             "multi-route-editor-landscape", "immersive-plan-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
@@ -26,6 +26,7 @@ def required_batch_shots(family=None):
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
             "train-landscape-night", "train-portrait-night", "train-landscape-seat-left", "train-portrait-seat-left",
             "local-movie-fit", "local-movie-train", "local-movie-still", "local-movie-still-second",
+            "local-movie-pair-portrait", "local-movie-pair-landscape",
         )
     }
     for scene in ("window", "creek", "rain"):
@@ -45,9 +46,9 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-sleep-bedroom-landscape","-immersive-plan-landscape","-local-movie-pair-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-day-trace","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-sleep-pure","-sleep-closed-eyes","-sleep-lights-out","-sleep-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-day-trace","-completed-route","-mixer-audition","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-sleep-pure","-sleep-closed-eyes","-sleep-lights-out","-sleep-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("sleep-lights-out"):
         # Actual toolbar and music summary are permitted only at the

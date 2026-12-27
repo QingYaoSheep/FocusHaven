@@ -422,6 +422,141 @@ capture_snow_bedroom() {
   return 1
 }
 
+run_local_movie_pair_case() {
+  local token launch pid container folder passed=true
+  local vertical="$OUT/FocusHaven-iPhone-local-movie-pair-portrait.png"
+  local horizontal="$OUT/FocusHaven-iPhone-local-movie-pair-landscape.png"
+  token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  launch="$(bounded_host 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
+    --movie-pair-token "$token" -workspace.mode focus \
+    -scene.v1 rain -appearance.trainJourney YES -appearance.hdScenes YES -appearance.photoScenes YES \
+    -rain.bundledVideo YES -appearance.economyRendering NO -appearance.immersivePlan NO)" || return 1
+  echo "$launch"; pid="${launch##*: }"
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  if ! container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  folder="$container/tmp/movie-pair-$token"
+  # Original synthetic, silent geometry fixtures only; no user or external
+  # content, no app asset changes. Both native dimensions are actually encoded.
+  if ! mkdir -p "$folder" ||
+     ! bounded_host 30 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=180x320:rate=24 \
+        -t 4 -an -c:v libx264 -pix_fmt yuv420p -threads 2 -movflags +faststart "$folder/vertical.mp4" ||
+     ! bounded_host 30 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 \
+        -t 4 -an -c:v libx264 -pix_fmt yuv420p -threads 2 -movflags +faststart "$folder/horizontal.mp4" ||
+     ! wind_send_phase "$folder" "$pid" "$token" pair-source-ready ||
+     ! wind_wait_phase "$folder" "$pid" "$token" pair-portrait-ready 150 "Actual paired portrait native video" ||
+     ! bounded_host 45 xcrun simctl io "$device" screenshot "$vertical" ||
+     ! python3 Scripts/verify_simulator_shots.py "$vertical" --single ||
+     ! wind_send_phase "$folder" "$pid" "$token" pair-portrait-captured ||
+     ! wind_wait_phase "$folder" "$pid" "$token" pair-landscape-ready 85 "Actual companion landscape video with old AV released" ||
+     ! bounded_host 45 xcrun simctl io "$device" screenshot "$horizontal" ||
+     ! python3 Scripts/verify_simulator_shots.py "$horizontal" --single ||
+     ! wind_send_phase "$folder" "$pid" "$token" pair-landscape-captured ||
+     ! wind_wait_phase "$folder" "$pid" "$token" pair-complete 210 "Actual paired static/black/return and explicit unlink" ||
+     ! capture_phase_receipts "$folder" "$pid" "$token" "$OUT/iPhone-local-movie-pair.receipts" \
+        pair-source-ready pair-invalid-stale-rejected pair-copied pair-primary-protected pair-portrait-ready \
+        pair-portrait-captured pair-portrait-accepted pair-landscape-ready pair-landscape-captured \
+        pair-landscape-accepted pair-still pair-black pair-returned pair-unlinked pair-complete; then
+    passed=false
+    if [[ -s "$vertical" ]]; then mv "$vertical" "${vertical%.png}-unverified.png"; fi
+    if [[ -s "$horizontal" ]]; then mv "$horizontal" "${horizontal%.png}-unverified.png"; fi
+    if [[ -s "$folder/failure-detail" ]] && [[ "$(head -n 1 "$folder/failure-detail")" == "$pid $token failure" ]]; then
+      cp "$folder/failure-detail" "$OUT/iPhone-local-movie-pair-native-diagnostic.txt"
+    fi
+    bounded_host 25 xcrun simctl io "$device" screenshot "$OUT/iPhone-local-movie-pair-diagnostic-unverified.png" || true
+    # The failed phase stays failed. Only allow fixture-owned cleanup after
+    # the diagnostic attempt finishes, even if the host could not capture a
+    # frame; this is not a screenshot acknowledgment or evidence of success.
+    if [[ -e "$folder/failure" ]]; then
+      if wind_send_phase "$folder" "$pid" "$token" pair-failure-diagnostic-finished; then
+        for ((cleanup_wait=0; cleanup_wait<100; cleanup_wait++)); do
+          if [[ -s "$folder/pair-failure-cleaned" ]] &&
+             [[ "$(cat "$folder/pair-failure-cleaned")" == "$pid $token pair-failure-cleaned" ]]; then
+            echo "Failed pair fixture cleaned only its own generated app copies"; break
+          fi
+          sleep 0.25
+        done
+      fi
+    fi
+    capture_rejected_phase_log MoviePairSmoke "$pid" "$OUT/iPhone-local-movie-pair-diagnostic.log"
+  fi
+  bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+  [[ "$passed" == true ]]
+}
+
+run_completed_route_case() {
+  local token launch pid container folder
+  local target="$OUT/FocusHaven-iPhone-completed-route.png" passed=true
+  token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  launch="$(bounded_host 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
+    --completed-route-token "$token" --preview-route-ticket -workspace.mode focus -focus.quietWindow NO -focus.stillScene NO \
+    -scene.v1 rain -appearance.trainJourney YES -appearance.hdScenes YES -appearance.photoScenes YES \
+    -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.economyRendering NO -appearance.immersivePlan NO)" || return 1
+  echo "$launch"; pid="${launch##*: }"
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  if ! container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  folder="$container/tmp/completed-route-$token"
+  if ! wind_wait_phase "$folder" "$pid" "$token" journey-ready 250 "Actual complete natural route ticket" ||
+     ! bounded_host 45 xcrun simctl io "$device" screenshot "$target" ||
+     ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
+     ! wind_send_phase "$folder" "$pid" "$token" journey-captured ||
+     ! wind_wait_phase "$folder" "$pid" "$token" journey-complete 60 "Actual receipt closure" ||
+     ! capture_phase_receipts "$folder" "$pid" "$token" "$OUT/iPhone-completed-route.receipts" \
+        journey-departed journey-first-natural journey-real-shortened journey-terminal-natural journey-entry journey-ready journey-captured journey-accepted journey-complete; then
+    passed=false
+    if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+    capture_rejected_phase_log CompletedRouteSmoke "$pid" "$OUT/iPhone-completed-route-diagnostic.log"
+  fi
+  bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+  [[ "$passed" == true ]]
+}
+
+run_mixer_audition_case() {
+  local token launch pid container folder
+  local target="$OUT/FocusHaven-iPhone-mixer-audition.png" passed=true
+  token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  launch="$(bounded_host 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
+    --preview-mixer --mixer-audition-token "$token" -workspace.mode focus -focus.quietWindow NO -focus.stillScene NO \
+    -scene.v1 rain -appearance.trainJourney YES -appearance.hdScenes YES -appearance.photoScenes YES \
+    -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.economyRendering NO \
+    -ambient.volume 0.36 -ambient.blendFraction 0.35)" || return 1
+  echo "$launch"; pid="${launch##*: }"
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  if ! container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  folder="$container/tmp/mixer-audition-$token"
+  if ! wind_wait_phase "$folder" "$pid" "$token" audition-primary-ready 100 "Actual mounted dual-player audition" ||
+     ! bounded_host 45 xcrun simctl io "$device" screenshot "$target" ||
+     ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
+     ! wind_send_phase "$folder" "$pid" "$token" audition-primary-captured ||
+     ! wind_wait_phase "$folder" "$pid" "$token" audition-complete 90 "Actual mixer return and original stop" ||
+     ! capture_phase_receipts "$folder" "$pid" "$token" "$OUT/iPhone-mixer-audition.receipts" \
+        audition-idle audition-dual audition-primary-ready audition-primary-captured audition-primary-accepted \
+        audition-secondary audition-original audition-dismissed audition-stopped audition-complete; then
+    passed=false
+    if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+    capture_rejected_phase_log MixerAuditionSmoke "$pid" "$OUT/iPhone-mixer-audition-diagnostic.log"
+  fi
+  bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+  [[ "$passed" == true ]]
+}
+
 run_day_trace_case() {
   local trace_token trace_launch trace_pid trace_container trace_folder
   local target="$OUT/FocusHaven-iPhone-day-trace.png" passed=true
@@ -446,9 +581,16 @@ run_day_trace_case() {
      ! wind_send_phase "$trace_folder" "$trace_pid" "$trace_token" trace-captured ||
      ! wind_wait_phase "$trace_folder" "$trace_pid" "$trace_token" trace-complete 55 "Actual daily trace closure" ||
      ! capture_phase_receipts "$trace_folder" "$trace_pid" "$trace_token" "$OUT/iPhone-day-trace.receipts" \
-        trace-recorded trace-active trace-entry trace-ready trace-captured trace-accepted trace-complete; then
+        trace-recorded trace-active trace-entry trace-requested trace-model-verified trace-sheet-mounted \
+        trace-ready trace-captured trace-accepted trace-complete; then
     passed=false
     if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+    # Failure diagnostics never replace a canonical actual accepted frame.
+    if [[ -s "$trace_folder/failure-detail" ]] &&
+       [[ "$(head -n 1 "$trace_folder/failure-detail")" == "$trace_pid $trace_token failure" ]]; then
+      cp "$trace_folder/failure-detail" "$OUT/iPhone-day-trace-native-diagnostic.txt"
+    fi
+    bounded_host 25 xcrun simctl io "$device" screenshot "$OUT/iPhone-day-trace-diagnostic-unverified.png" || true
     capture_rejected_phase_log DayTraceSmoke "$trace_pid" "$OUT/iPhone-day-trace-diagnostic.log"
   fi
   bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
@@ -1058,7 +1200,7 @@ batch_capture() {
          route-entered route-ticker route-departed route-waiting route-named-waiting route-cue-saved route-cue-mounted route-wait-mounted \
          route-editor-focused route-editor-inserted route-editor-landscape continuation-ready continuation-captured route-editor-portrait route-editor-cancelled \
          route-cue-cleared route-stop-started route-stop-clock route-named-glance route-glance route-cutoff-mounted captured route-stop-captured \
-         route-early-action route-early-confirmation route-early-started route-shortened-rail route-named-next route-early-captured \
+         route-early-action route-early-confirmation route-early-modal-restored route-early-started route-shortened-rail route-named-next route-early-captured \
          route-adjust-next-mounted route-adjust-next-verified route-adjust-next-departed \
          route-ticket-entry route-ticket-ready route-ticket-captured route-ticket-accepted route-ticket-restored route-complete; then
       :
@@ -2013,6 +2155,13 @@ while IFS=$'\t' read -r family device state model; do
     done
   fi
   if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
+    # Real recorded/current trace and complete short route use actual
+    # forward wall-clock intervals before the later backdated fixtures.
+    if [[ "$family" == iPhone ]]; then
+      if ! run_day_trace_case; then failures=$((failures+1)); fi
+      if ! run_completed_route_case; then failures=$((failures+1)); fi
+      if ! run_local_movie_pair_case; then failures=$((failures+1)); fi
+    fi
     # Capture clean immersive and the separate utility opened state.
     batch_capture immersive-clean 6 FocusStageSmoke "clean immersive stage mounted" --preview-immersive --preview-clean-stage --preview-running -appearance.immersivePlan NO -appearance.immersiveDial journey -focus.quietWindow NO \
       -appearance.trainJourney YES -scene.v1 rain -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -rain.bundledVideo YES
@@ -2038,6 +2187,7 @@ while IFS=$'\t' read -r family device state model; do
       batch_capture soundscapes 7 SoundscapeSmoke "preset applied without playback" --preview-soundscapes
       batch_capture mixer 7 MixerSmoke "mixer sheet verified playback and remains mounted" --preview-mixer \
         -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35
+      if ! run_mixer_audition_case; then failures=$((failures+1)); fi
       batch_capture focus-routine 6 DepartureBoardSmoke "actual departure goal 25 minute selection and action remained together in the first safe viewport without starting time or audio" --preview-focus-routine
       # Actual deadline regression with short screen recording, never just a mock.
       completion_task_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
@@ -2096,7 +2246,6 @@ while IFS=$'\t' read -r family device state model; do
         --preview-immersive --preview-completion --preview-homeward --preview-arrival-rest -focus.quietWindow NO -sleep.quietWindow NO -sleep.nightWindowLead 0 \
         -scene.v1 rain -rain.useVideo NO -rain.useBilibili NO
       batch_capture focus-routine-running 8 FocusRoutineSmoke "deep focus routine started; journey goal verified" --preview-focus-routine-run
-      if ! run_day_trace_case; then failures=$((failures+1)); fi
       # Actual AVPlayer readiness for every newly encoded standard HEVC scene.
       for scene in window snow ocean fireplace; do
         batch_capture "standard-$scene" 8 StandardVideoSmoke "Standard video ready: $scene-live-loop.mp4" --preview-immersive -scene.v1 "$scene" -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES -focus.quietWindow NO

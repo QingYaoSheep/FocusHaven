@@ -36,6 +36,15 @@ private struct RoutineSingleDurationRequest:Identifiable {
     #endif
 }
 
+private struct RoutineRouteEditorRequest:Identifiable {
+    let id=UUID()
+    let plan:FocusRoutePlan?
+    let goal:String
+    #if DEBUG && targetEnvironment(simulator)
+    var preview:RouteNameSmokeRequest?=nil
+    #endif
+}
+
 /// A deliberate, one-tap start ritual using the existing absolute timer.
 struct FocusRoutineSheet:View {
     @Bindable var store:StudyStore
@@ -57,7 +66,8 @@ struct FocusRoutineSheet:View {
     @State private var timeOrigin:RoutineSingleDurationRequest?
     // Only the reference at selection/edit, no ticking or future schedule.
     @State private var routeReference=Date.now
-    @State private var showRouteEditor = false
+    @State private var routeEditorRequest:RoutineRouteEditorRequest?
+    private var showRouteEditor:Bool {routeEditorRequest != nil}
     @State private var editor: FocusTicketEditorRequest?
     @State private var pendingDeletion: FocusTicket?
     private var selectedTicket: FocusTicket? { store.focusTickets.first { $0.id == ticketID } }
@@ -81,7 +91,6 @@ struct FocusRoutineSheet:View {
     @State private var customSmokeVerified:RoutineDurationSmokeChoice?
     @State private var customSmokeDismissed=false
     @State private var customSmokeApplyDetails="not-attempted"
-    @State private var routeNameSmokeAction:RouteNameSmokeAction?
     @State private var routeNameSmokeDismissed=false
     #endif
     private var taskSelection:FocusDepartureTaskSelection {
@@ -206,14 +215,13 @@ struct FocusRoutineSheet:View {
                 editor.presentationDetents([.large])
                 #endif
             }
-            .sheet(isPresented:$showRouteEditor,onDismiss:{
+            .sheet(item:$routeEditorRequest,onDismiss:{
                 #if DEBUG && targetEnvironment(simulator)
                 routeNameSmokeDismissed=true
                 #endif
-            }) {
-                let routeEditor=FocusRouteEditor(plan: routeDraft ?? store.lastRoutePlan,
-                                 goal: intention.isEmpty ? (store.lastRoutePlan?.goal ?? "") : intention,
-                                 accent: scene.accent) { route in
+            }) {request in
+                let routeEditor=FocusRouteEditor(plan:request.plan,goal:request.goal,accent:scene.accent) {route in
+                    guard routeEditorRequest?.id==request.id else {return}
                     routeDraft = route
                     routeReference = .now
                     ticketID = nil
@@ -222,9 +230,9 @@ struct FocusRoutineSheet:View {
                     store.rememberRoute(route)
                 }
                 #if DEBUG && targetEnvironment(simulator)
-                routeEditor.previewNames(routeNameSmokeAction)
+                routeEditor.previewNames(request.preview).id(request.id)
                 #else
-                routeEditor
+                routeEditor.id(request.id)
                 #endif
             }
             .sheet(item: $editor) { request in
@@ -690,23 +698,27 @@ struct FocusRoutineSheet:View {
               boardOwner.presentedViewController==nil else {
             bridge.fail("original departure presenter still occupied after previous native duration editor",category:category);return
         }
-        routeNameSmokeAction = .cancel
+        var cancelRouteRequest=makeRouteEditorRequest()
+        let cancelRouteSmoke=RouteNameSmokeRequest(action:.cancel,board:boardOwner)
+        cancelRouteRequest.preview=cancelRouteSmoke
         routeNameSmokeDismissed=false
-        showRouteEditor=true
+        routeEditorRequest=cancelRouteRequest
         guard await bridge.wait(seconds:40,condition:{
             bridge.received("route-name-cancelled") && !showRouteEditor && routeNameSmokeDismissed &&
                 visibleBoardOwner()===boardOwner && boardOwner.presentedViewController==nil && routeDraft==nil && unchanged()
         }),store.lastRoutePlan==oldRoute,store.tasks==oldTasks,store.arrivalSnapshot==oldArrival,
               store.focusIntention==actualGoal,bridge.publish("route-name-cancel-dismissed") else {
             if !bridge.received("failure") {
-                let details="childMounted=\(bridge.received("route-name-cancel-mounted")) inputVerified=\(bridge.received("route-name-cancelled")) dismissed=\(routeNameSmokeDismissed) sameOwner=\(visibleBoardOwner()===boardOwner) binding=\(showRouteEditor) noDraft=\(routeDraft==nil) unchanged=\(unchanged())"
+                let details="childMounted=\(bridge.received("route-name-cancel-mounted")) inputVerified=\(bridge.received("route-name-cancelled")) dismissed=\(routeNameSmokeDismissed) sameOwner=\(visibleBoardOwner()===boardOwner) binding=\(showRouteEditor) noDraft=\(routeDraft==nil) unchanged=\(unchanged()) child=\(cancelRouteSmoke.diagnostic)"
                 bridge.fail("actual named route cancel changed original preparation or state: "+details,category:category)
             }
             return
         }
-        routeNameSmokeAction = .save
+        var saveRouteRequest=makeRouteEditorRequest()
+        let saveRouteSmoke=RouteNameSmokeRequest(action:.save,board:boardOwner)
+        saveRouteRequest.preview=saveRouteSmoke
         routeNameSmokeDismissed=false
-        showRouteEditor=true
+        routeEditorRequest=saveRouteRequest
         guard await bridge.wait(seconds:40,condition:{
             guard let route=routeDraft else {return false}
             return bridge.received("route-name-saved") && !showRouteEditor && routeNameSmokeDismissed &&
@@ -716,9 +728,9 @@ struct FocusRoutineSheet:View {
         }),let route=routeDraft,store.lastRoutePlan==route,store.tasks==oldTasks,store.arrivalSnapshot==oldArrival,
               store.focusIntention==actualGoal,departureDraft?.taskSelection==originalDraft.taskSelection,
               bridge.publish("route-name-save-dismissed"),bridge.publish("departure-named-route-verified") else {
-            bridge.fail("actual named route save or protected departure state missing",category:category);return
+            let details="mounted=\(bridge.received("route-name-save-mounted")) input=\(bridge.received("route-name-saved")) dismissed=\(routeNameSmokeDismissed) originalBoard=\(visibleBoardOwner()===boardOwner) sameState=\(unchanged()) child=\(saveRouteSmoke.diagnostic)"
+            bridge.fail("actual named route save or protected departure state missing: "+details,category:category);return
         }
-        routeNameSmokeAction=nil
         intention=originalDraft.intention
         selectProgram(.classic)
         guard await bridge.wait(seconds:15,condition:{ready()}) else {
@@ -728,8 +740,15 @@ struct FocusRoutineSheet:View {
     }
     #endif
 
+    private func makeRouteEditorRequest()->RoutineRouteEditorRequest {
+        RoutineRouteEditorRequest(plan:routeDraft ?? store.lastRoutePlan,
+                                  goal:intention.isEmpty ? (store.lastRoutePlan?.goal ?? ""):intention)
+    }
+
     private var routeChoice: some View {
-        Button { showRouteEditor = true } label: {
+        Button {
+            if routeEditorRequest==nil {routeEditorRequest=makeRouteEditorRequest()}
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: "tram.fill")
                     .font(.title2).foregroundStyle(scene.accent)
@@ -1017,6 +1036,38 @@ private struct FocusTicketEditor: View {
 }
 
 #if DEBUG && targetEnvironment(simulator)
+/// Immutable action + exact weak original board/child evidence. The
+/// sheet item carries this before SwiftUI presentation, not a separate
+/// mutable action State which the first content evaluation could miss.
+@MainActor private final class RouteNameSmokeRequest {
+    let action:RouteNameSmokeAction
+    private weak var board:UIViewController?
+    private weak var mountedView:UIView?
+    private var mountedID:UUID?
+    init(action:RouteNameSmokeAction,board:UIViewController) {
+        self.action=action;self.board=board
+    }
+    func observe(id:UUID,view:UIView?) {
+        if let view {mountedID=id;mountedView=view}
+        else if mountedID==id {mountedID=nil;mountedView=nil}
+    }
+    func actualEditor()->UIViewController? {
+        guard let board,let view=mountedView,let window=view.window,
+              UIApplication.shared.applicationState == .active,
+              window.windowScene?.activationState == .foregroundActive,window.isKeyWindow,
+              let root=window.rootViewController else {return nil}
+        var top=root
+        var sawBoard=top===board
+        while let next=top.presentedViewController {top=next;sawBoard=sawBoard || top===board}
+        guard sawBoard,top !== board,let content=top.viewIfLoaded,content.window===window,
+              view.isDescendant(of:content),top.transitionCoordinator==nil,
+              !top.isBeingPresented,!top.isBeingDismissed else {return nil}
+        return top
+    }
+    var diagnostic:String {
+        "nativeMounted=\(mountedView?.window != nil) originalBoard=\(board?.viewIfLoaded?.window != nil) actualEditor=\(actualEditor() != nil)"
+    }
+}
 private enum RouteNameSmokeAction:Equatable {case cancel,save
     static let example="复习基础题"
     func changedName(from original:String)->String {
@@ -1042,10 +1093,10 @@ private struct FocusRouteEditor: View {
     @State private var stopMinutes: Int
     @State private var estimateReference=Date.now
     #if DEBUG && targetEnvironment(simulator)
-    private var nameSmokeAction:RouteNameSmokeAction?
+    private var nameSmokeRequest:RouteNameSmokeRequest?
     @State private var namesSmokeStarted=false
-    func previewNames(_ action:RouteNameSmokeAction?)->Self {
-        var view=self;view.nameSmokeAction=action;return view
+    func previewNames(_ request:RouteNameSmokeRequest?)->Self {
+        var view=self;view.nameSmokeRequest=request;return view
     }
     #endif
 
@@ -1163,6 +1214,12 @@ private struct FocusRouteEditor: View {
                     }
                 }
             #if DEBUG && targetEnvironment(simulator)
+            .background(alignment:.topLeading) {
+                if let nameSmokeRequest {
+                    NativeControlMountProbe(minimum:1) {id,view in nameSmokeRequest.observe(id:id,view:view)}
+                        .frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .task {await verifyNativeStationName(scrollToField:{scroll.scrollTo("route-name-0",anchor:.center)})}
             #endif
             }
@@ -1170,18 +1227,14 @@ private struct FocusRouteEditor: View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
-    @MainActor private func nativeInput()->(any UITextInput)? {
+    @MainActor private func nativeInput(in editor:UIViewController)->(any UITextInput)? {
         func find(_ view:UIView)->(any UITextInput)? {
             if view.isFirstResponder,let input=view as? any UITextInput {return input}
             for child in view.subviews {if let input=find(child) {return input}}
             return nil
         }
-        guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
-            .first(where:{$0.activationState == .foregroundActive}),
-              let window=scene.windows.first(where:{$0.isKeyWindow}),
-              var top=window.rootViewController else {return nil}
-        while let next=top.presentedViewController {top=next}
-        guard let view=top.viewIfLoaded,view.window != nil else {return nil}
+        guard nameSmokeRequest?.actualEditor()===editor,
+              let view=editor.viewIfLoaded,view.window != nil else {return nil}
         return find(view)
     }
     @MainActor private func nativeText(_ input:any UITextInput)->String? {
@@ -1193,9 +1246,14 @@ private struct FocusRouteEditor: View {
               let bridge=PureControlsCaptureBridge(argument:"--departure-board-token",directoryPrefix:"departure-board-") else {return}
         namesSmokeStarted=true
         let category="DepartureBoardSmoke"
-        guard let action=nameSmokeAction else {
-            bridge.fail("actual native route editor mounted without its requested test action",category:category);return
+        guard let request=nameSmokeRequest else {
+            bridge.fail("actual native route editor mounted without immutable test request",category:category);return
         }
+        guard await bridge.wait(seconds:20,condition:{request.actualEditor() != nil}),
+              let editor=request.actualEditor() else {
+            bridge.fail("actual requested native route editor/board missing: "+request.diagnostic,category:category);return
+        }
+        let action=request.action
         let mountedPhase=action == .cancel ? "route-name-cancel-mounted":"route-name-save-mounted"
         guard bridge.publish(mountedPhase) else {return}
         let original=stationNames,originalMinutes=stationMinutes,originalStop=stopMinutes
@@ -1209,15 +1267,15 @@ private struct FocusRouteEditor: View {
         do {try await Task.sleep(for:.milliseconds(300))} catch {return}
         focusedStation=0
         guard await bridge.wait(seconds:12,condition:{
-            focusedStation==0 && self.nativeInput().flatMap{self.nativeText($0)}==original.first
-        }),let input=nativeInput(),let range=input.textRange(from:input.beginningOfDocument,to:input.endOfDocument) else {
-            bridge.fail("actual native station name input was not mounted",category:category);return
+            focusedStation==0 && self.nativeInput(in:editor).flatMap{self.nativeText($0)}==original.first
+        }),let input=nativeInput(in:editor),let range=input.textRange(from:input.beginningOfDocument,to:input.endOfDocument) else {
+            bridge.fail("actual native station name input was not mounted on requested editor: "+request.diagnostic,category:category);return
         }
         input.selectedTextRange=range
         input.insertText(typed)
         guard await bridge.wait(seconds:12,condition:{
-            self.nativeInput().flatMap{self.nativeText($0)}==typed && stationNames.first==typed
-        }),stationMinutes==originalMinutes,stopMinutes==originalStop,
+            self.nativeInput(in:editor).flatMap{self.nativeText($0)}==typed && stationNames.first==typed
+        }),request.actualEditor()===editor,stationMinutes==originalMinutes,stopMinutes==originalStop,
               Array(stationNames.dropFirst())==Array(original.dropFirst()),
               plan?.stationName(at:1)==typed else {
             bridge.fail("actual station name input altered route timing or failed to update local draft",category:category);return

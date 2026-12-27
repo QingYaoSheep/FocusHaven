@@ -1139,7 +1139,7 @@ struct WorkspacePreviewFlags {
             if (try? String(contentsOf:ack,encoding:.utf8)) == expected {captured=true;break}
             do {try await Task.sleep(for:.milliseconds(200))} catch {return}
         }
-        guard captured,store.session.isRunning,!store.session.isStudyPhase,
+        guard captured,immersive,store.session.isRunning,!store.session.isStudyPhase,
               store.session.activeRoute?.segmentIndex == 1,
               let deadline=store.session.deadline,Date.now<deadline else {
             log.error("original actual stopover image not acknowledged within real stop deadline");return
@@ -1195,9 +1195,11 @@ struct WorkspacePreviewFlags {
         }
         log.notice("actual confirmed early stopover started next study without changing prior history or independent sleep and audio")
         #if targetEnvironment(simulator)
-        guard let bridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-"),bridge.publish("route-early-started"),
+        guard let bridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-"),
+              await bridge.wait(seconds:25,condition:{bridge.received("route-early-modal-restored")}),
+              immersive,store.session==next,bridge.publish("route-early-started"),
               await bridge.wait(seconds:80,condition:{bridge.received("route-early-captured")}),
-              store.session.isRunning,store.session.isStudyPhase,store.session.activeRoute==next.activeRoute,
+              immersive,store.session.isRunning,store.session.isStudyPhase,store.session.activeRoute==next.activeRoute,
               store.session.deadline==next.deadline,store.session.history==next.history,
               sound.sleepTimer==originalSleep,sound.hasPlaybackRequest==originalRequest,
               sound.isPlaying==originalPlaying,sceneKey==originalScene,

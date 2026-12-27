@@ -7,7 +7,7 @@ struct LocalMovieFileTransaction {
     let directory: URL
 
     enum Failure: LocalizedError {
-        case invalidFile, tooLarge, unavailableDirectory, changedSelection, confirmationRequired
+        case invalidFile, tooLarge, unavailableDirectory, changedSelection, confirmationRequired, incompatibleOrientation, companionPresent
         var errorDescription: String? {
             switch self {
             case .invalidFile: "视频文件无效或无法完成完整复制。"
@@ -15,6 +15,8 @@ struct LocalMovieFileTransaction {
             case .unavailableDirectory: "暂时无法访问应用内的视频副本。"
             case .changedSelection: "视频选择已变化或另一窗口正在操作，请重新打开背景菜单。"
             case .confirmationRequired: "请先确认替换或移除应用内的视频副本。"
+            case .incompatibleOrientation: "需要一段真实横向和一段真实竖向的可播放本地影片；近方形画面不能配对。"
+            case .companionPresent: "请先明确移除补充画幅，再更换或移除主视频。"
             }
         }
     }
@@ -46,6 +48,11 @@ struct LocalMovieFileTransaction {
         guard Self.ownsFilename(filename), directoryIsSafe() else { return nil }
         let candidate = directory.appendingPathComponent(filename, isDirectory: false)
         return regularFileSize(candidate) == nil ? nil : candidate
+    }
+
+    func existingSize(for filename:String)->Int? {
+        guard let url=existingURL(for:filename) else {return nil}
+        return regularFileSize(url)
     }
 
     /// A new same-directory stage is fully copied and checked before rename.
@@ -92,6 +99,59 @@ struct LocalMovieFileTransaction {
     }
 }
 
+/// Native oriented dimensions, measured from the track's preferred
+/// transform, not its container name, advertised aspect or device rotation.
+struct LocalMovieOrientedFormat:Codable,Equatable {
+    enum Orientation:String,Codable,Equatable {case portrait,landscape}
+    let width:Double
+    let height:Double
+    var orientation:Orientation? {
+        guard width.isFinite,height.isFinite,width>0,height>0,width<=32768,height<=32768 else {return nil}
+        if width>height*1.01 {return .landscape}
+        if height>width*1.01 {return .portrait}
+        return nil
+    }
+}
+
+/// One atomic optional association, bound to the old, unchanged primary
+/// AppStorage filename. It contains only app-copy identities and verified
+/// dimensions. A stale/malformed association never names an authorized copy.
+struct LocalMoviePairSelection:Codable,Equatable {
+    static let defaultsKey="rain.moviePair.v1"
+    let primary:String
+    let companion:String
+    let primaryFormat:LocalMovieOrientedFormat
+    let companionFormat:LocalMovieOrientedFormat
+
+    var valid:Bool {
+        guard LocalMovieFileTransaction.ownsFilename(primary),LocalMovieFileTransaction.ownsFilename(companion),
+              primary != companion,let first=primaryFormat.orientation,let second=companionFormat.orientation else {return false}
+        return first != second
+    }
+    static func withinBudget(primaryBytes:Int,companionBytes:Int)->Bool {
+        let maximum=LocalMovieFileTransaction.maximumBytes
+        return primaryBytes>0 && companionBytes>0 && companionBytes<=maximum && primaryBytes<=maximum-companionBytes
+    }
+    static func decode(_ raw:String,primary:String)->Self? {
+        guard !raw.isEmpty,raw.utf8.count<=2048,
+              let value=try? JSONDecoder().decode(Self.self,from:Data(raw.utf8)),
+              value.valid,value.primary==primary,value.encoded()==raw else {return nil}
+        return value
+    }
+    func encoded()->String? {
+        guard valid else {return nil}
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        guard let data=try? encoder.encode(self) else {return nil}
+        return String(data:data,encoding:.utf8)
+    }
+    /// The actual window aperture decides. Near-square windows and invalid
+    /// geometry fall back to the primary without guessing a third source.
+    func filename(width:Double,height:Double)->String {
+        guard valid,let wanted=LocalMovieOrientedFormat(width:width,height:height).orientation else {return primary}
+        return primaryFormat.orientation==wanted ? primary:companion
+    }
+}
+
 /// A transient, explicit local-background choice. It has no file path or
 /// persisted ticket. The current shared defaults are read again before any
 /// async candidate can become the selected background.
@@ -99,6 +159,7 @@ struct LocalMovieSelectionSnapshot:Equatable {
     let workspace:String
     let scene:String
     let filename:String
+    let pairRaw:String
     let onlineReference:String
     let usesLocal:Bool
     let usesOnline:Bool
@@ -122,6 +183,7 @@ struct LocalMovieSelectionSnapshot:Equatable {
         return Self(workspace:defaults.string(forKey:"workspace.mode") ?? "focus",
                     scene:defaults.string(forKey:"scene.v1") ?? "rain",
                     filename:defaults.string(forKey:"rain.videoFilename") ?? "",
+                    pairRaw:defaults.string(forKey:LocalMoviePairSelection.defaultsKey) ?? "",
                     onlineReference:defaults.string(forKey:"rain.bilibiliURL") ?? "",
                     usesLocal:flag("rain.useVideo",false),usesOnline:flag("rain.useBilibili",false),
                     framing:defaults.string(forKey:"rain.localMoviePresentation") ?? "complete",
@@ -144,9 +206,14 @@ struct LocalMovieStillIdentity:Hashable {
     let workspace:FocusWorkspaceMode
     let filename:String
 
-    static func capture(defaults:UserDefaults = .standard)->Self? {
+    static func capture(defaults:UserDefaults = .standard,selectedFilename:String?=nil)->Self? {
         let workspaceKey=defaults.string(forKey:"workspace.mode") ?? "focus"
-        let filename=defaults.string(forKey:"rain.videoFilename") ?? ""
+        let primary=defaults.string(forKey:"rain.videoFilename") ?? ""
+        let filename=selectedFilename ?? primary
+        if filename != primary {
+            guard LocalMoviePairSelection.decode(defaults.string(forKey:LocalMoviePairSelection.defaultsKey) ?? "",
+                                                 primary:primary)?.companion==filename else {return nil}
+        }
         guard let workspace=FocusWorkspaceMode(rawValue:workspaceKey),
               (defaults.string(forKey:"scene.v1") ?? "rain")=="rain",
               defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
@@ -163,13 +230,14 @@ struct LocalMovieImportIntent:Equatable {
     enum Phase:Equatable {case confirmation,picker,copy}
     let id:UUID
     let snapshot:LocalMovieSelectionSnapshot
+    let companion:Bool
     private(set) var phase:Phase
     private(set) var removeConfirmed=false
     private(set) var invalidated=false
     var expected:String {snapshot.filename}
 
-    init(snapshot:LocalMovieSelectionSnapshot,replacing:Bool,id:UUID=UUID()) {
-        self.snapshot=snapshot; self.id=id
+    init(snapshot:LocalMovieSelectionSnapshot,replacing:Bool,id:UUID=UUID(),companion:Bool=false) {
+        self.snapshot=snapshot; self.id=id;self.companion=companion
         phase=replacing ? .confirmation:.picker
     }
     mutating func invalidate() {invalidated=true}
@@ -183,6 +251,7 @@ struct LocalMovieImportIntent:Equatable {
     }
     func permits(id:UUID,phase:Phase,current:LocalMovieSelectionSnapshot,eligible:Bool)->Bool {
         !invalidated && self.id==id && self.phase==phase && snapshot==current &&
+            current.pairRaw.isEmpty && (!companion || LocalMovieFileTransaction.ownsFilename(current.filename)) &&
             eligible && !current.selectedSpaceQuietOrStill
     }
     mutating func confirm(id:UUID,current:LocalMovieSelectionSnapshot,eligible:Bool)->Bool {

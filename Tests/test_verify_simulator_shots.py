@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png")) else (600, 800), color)
         if patterned:
             if "sleep-lights-out" in name:
                 draw=ImageDraw.Draw(image)
@@ -249,6 +249,86 @@ class ScreenshotGateTests(unittest.TestCase):
         image=Image.new("RGB",(800,600),(0,0,0))
         ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
         image.save(self.directory / "FocusHaven-iPhone-sleep-untimed.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_local_pair_portrait_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-local-movie-pair-portrait.png").unlink()
+        with self.assertRaisesRegex(ValueError,"local-movie-pair-portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_local_pair_landscape_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-local-movie-pair-landscape.png").unlink()
+        with self.assertRaisesRegex(ValueError,"local-movie-pair-landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_local_pair_portrait_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-local-movie-pair-portrait.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_local_pair_landscape_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-local-movie-pair-landscape.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_local_pair_portrait_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-local-movie-pair-portrait.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_local_pair_landscape_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(600,800),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,550,750),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-local-movie-pair-landscape.png")
+        with self.assertRaisesRegex(ValueError,"landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_mixer_audition_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-mixer-audition.png").unlink()
+        with self.assertRaisesRegex(ValueError,"mixer-audition"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_mixer_audition_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-mixer-audition.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_mixer_audition_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-mixer-audition.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_completed_route_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-completed-route.png").unlink()
+        with self.assertRaisesRegex(ValueError,"completed-route"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_completed_route_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-completed-route.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_completed_route_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-completed-route.png")
         with self.assertRaisesRegex(ValueError,"portrait"):
             self.validate(batch=True,family="iPhone")
 

@@ -175,12 +175,13 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         let args=ProcessInfo.processInfo.arguments
         return args.contains("--cabin-tone-token") ||
             (immersiveSurface && (args.contains("--preview-window-glance") || args.contains("--preview-route-ticket"))) ||
-            (!immersiveSurface && args.contains("--day-trace-token"))
+            (!immersiveSurface && (args.contains("--day-trace-token") || args.contains("--mixer-audition-token")))
     }
     #endif
     private var traceExteriorEvidence:Bool {
         #if DEBUG && targetEnvironment(simulator)
-        !immersiveSurface && ProcessInfo.processInfo.arguments.contains("--day-trace-token")
+        !immersiveSurface && (ProcessInfo.processInfo.arguments.contains("--day-trace-token") ||
+            ProcessInfo.processInfo.arguments.contains("--mixer-audition-token"))
         #else
         false
         #endif

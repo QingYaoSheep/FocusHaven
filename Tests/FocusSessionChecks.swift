@@ -489,6 +489,35 @@ import Foundation
         assertEqual(try Data(contentsOf: replacement), original, "new candidate validated")
         assertEqual(try Data(contentsOf: prior), original, "old remains until selected commit")
 
+        let horizontalMovie=LocalMovieOrientedFormat(width:1920,height:1080)
+        let verticalMovie=LocalMovieOrientedFormat(width:1080,height:1920)
+        let squareMovie=LocalMovieOrientedFormat(width:1080,height:1080)
+        assertEqual(horizontalMovie.orientation,.landscape,"real oriented horizontal track")
+        assertEqual(verticalMovie.orientation,.portrait,"real oriented vertical track")
+        assertEqual(squareMovie.orientation,nil,"square is not silently classified")
+        assertEqual(LocalMovieOrientedFormat(width:.nan,height:1080).orientation,nil,"invalid track dimensions rejected")
+        let companionPair=LocalMoviePairSelection(primary:first,companion:second,
+            primaryFormat:horizontalMovie,companionFormat:verticalMovie)
+        guard let pairRaw=companionPair.encoded() else {fatalError("valid complementary association missing")}
+        assertEqual(LocalMoviePairSelection.decode(pairRaw,primary:first),companionPair,"atomic compatible association")
+        assertEqual(LocalMoviePairSelection.decode(pairRaw,primary:second),nil,"stale main identity cannot resolve companion")
+        assertEqual(LocalMoviePairSelection.decode("corrupted",primary:first),nil,"malformed pairing never names a file")
+        assertEqual(LocalMoviePairSelection.decode(" "+pairRaw,primary:first),nil,"noncanonical damaged association cannot authorize deletion")
+        assertEqual(companionPair.filename(width:400,height:800),second,"actual tall aperture gets portrait")
+        assertEqual(companionPair.filename(width:800,height:400),first,"actual wide aperture gets landscape")
+        assertEqual(companionPair.filename(width:600,height:600),first,"square aperture uses original")
+        assertEqual(LocalMoviePairSelection(primary:first,companion:first,
+                    primaryFormat:horizontalMovie,companionFormat:verticalMovie).encoded(),nil,"pair cannot name primary twice")
+        assertEqual(LocalMoviePairSelection(primary:first,companion:second,
+                    primaryFormat:horizontalMovie,companionFormat:horizontalMovie).encoded(),nil,"same native direction rejected")
+        assertEqual(LocalMoviePairSelection(primary:first,companion:"../original.mp4",
+                    primaryFormat:horizontalMovie,companionFormat:verticalMovie).encoded(),nil,"no arbitrary companion path")
+        let cap=LocalMovieFileTransaction.maximumBytes
+        assertEqual(LocalMoviePairSelection.withinBudget(primaryBytes:cap-1,companionBytes:1),true,"combined 300MB boundary")
+        assertEqual(LocalMoviePairSelection.withinBudget(primaryBytes:cap,companionBytes:1),false,"both files cannot exceed original cap")
+        assertEqual(LocalMoviePairSelection.withinBudget(primaryBytes:1,companionBytes:Int.max),false,"malformed size cannot overflow")
+        assertEqual(files.existingSize(for:first),original.count,"actual copied primary size")
+
         // Stale confirmation and concurrent windows are rejected before any
         // removal or committing an obsolete pointer.
         var lease = LocalMovieTransactionLease()
@@ -1054,6 +1083,74 @@ import Foundation
         assertEqual(transport.events().last, "failed:current-fails:denied", "current failure remains visible")
         worker.cancel(generation: 11); flush(worker)
         assertEqual(transport.events().last, "remove", "failure still permits conservative cleanup")
+    }
+
+    static func checkCompleteRouteReceipt() throws {
+        let base=Date(timeIntervalSinceReferenceDate:700000000)
+        let plan=FocusRoutePlan(goal:"两站实际旅途",studyMinutes:[1,1],stopMinutes:1,stationNames:["基础","复盘"])!
+        var journey=FocusSession()
+        assertEqual(journey.startRoute(plan,at:base),true,"real first route departure")
+        guard var proof=FocusRouteTraversalProof(session:journey,at:base) else {fatalError("missing live route proof")}
+        // A real pause and resume split study records but never add paused time.
+        journey.pause(at:base.addingTimeInterval(20))
+        journey.start(at:base.addingTimeInterval(35))
+        let first=journey,firstEnd=base.addingTimeInterval(75)
+        assertEqual(journey.advanceIfDue(at:firstEnd,inForeground:false),true,"natural first arrival")
+        let firstReceipt=FocusArrivalSnapshot(before:first,after:journey,at:firstEnd,intention:nil,taskTitle:nil)!
+        assertEqual(proof.recordNatural(before:first,after:journey,arrival:firstReceipt),true,"actual record durations and natural receipt")
+        var repeated=proof
+        assertEqual(repeated.recordNatural(before:first,after:journey,arrival:firstReceipt),false,"duplicate leg rejected")
+        assertEqual(proof.completed(session:journey,arrival:firstReceipt),nil,"intermediate not a full journey")
+        let beforeStop=journey,stopStart=firstEnd.addingTimeInterval(8)
+        journey.start(at:stopStart)
+        assertEqual(proof.beginFollowing(before:beforeStop,after:journey,at:stopStart),true,"explicit actual stop")
+        let stopEnd=stopStart.addingTimeInterval(4)
+        let beforeEarly=journey
+        let stopAction=FocusStopoverAdvanceIntent(session:journey,at:stopEnd)!
+        assertEqual(journey.endStopoverEarly(ifUnchanged:stopAction,confirmed:true,at:stopEnd),true,"real shortened stop")
+        assertEqual(proof.recordEarlyStop(before:beforeEarly,after:journey,at:stopEnd),true,"actual four seconds, not planned minute")
+        assertEqual(FocusRouteTraversalProof(session:journey,at:stopEnd)==nil,true,"mid-route restart cannot invent earlier steps")
+        let beforeFinal=journey,finalEnd=stopEnd.addingTimeInterval(60)
+        assertEqual(journey.advanceIfDue(at:finalEnd,inForeground:false),true,"natural final arrival")
+        let finalReceipt=FocusArrivalSnapshot(before:beforeFinal,after:journey,at:finalEnd,intention:nil,taskTitle:nil)!
+        assertEqual(proof.recordNatural(before:beforeFinal,after:journey,arrival:finalReceipt),true,"actual final record")
+        guard let completed=proof.completed(session:journey,arrival:finalReceipt) else {fatalError("missing actual complete receipt")}
+        assertEqual(completed.legs.map{$0.kind},[.study,.shortenedStop,.study],"only actual consecutive phases")
+        assertEqual(completed.studySeconds,120,"study history sum excluding true pause/stop/wait")
+        assertEqual(completed.stopSeconds,4,"actual early stop not planned duration")
+        assertEqual(completed.stations,2,"completed natural study stages")
+        assertEqual(completed.arrival.durationSeconds,60,"old final receipt remains last study only")
+        assertEqual(completed.matches(session:journey,arrival:finalReceipt),true,"same final receipt")
+        assertEqual(completed.matches(session:journey,arrival:firstReceipt),false,"old nonterminal receipt rejected")
+        assertEqual(journey.history?.count,3,"actual split learning records unchanged")
+        let actualHistory=journey.history
+        journey.start(at:finalEnd.addingTimeInterval(10))
+        assertEqual(completed.matches(session:journey,arrival:finalReceipt),false,"old final no longer current after genuine next departure")
+        assertEqual(journey.history,actualHistory,"reading the receipt did not change old real history")
+
+        // A future duration edit is legal only before that stage. The
+        // earlier observed legs and true current stop remain unchanged.
+        var edited=FocusSession()
+        _=edited.startRoute(plan,at:base)
+        var editedProof=FocusRouteTraversalProof(session:edited,at:base)!
+        let oldFirst=edited
+        _=edited.advanceIfDue(at:base.addingTimeInterval(60),inForeground:false)
+        let actualFirst=FocusArrivalSnapshot(before:oldFirst,after:edited,at:base.addingTimeInterval(60),intention:nil,taskTitle:nil)!
+        assertEqual(editedProof.recordNatural(before:oldFirst,after:edited,arrival:actualFirst),true,"actual original first")
+        let oldWaiting=edited
+        edited.start(at:base.addingTimeInterval(61))
+        assertEqual(editedProof.beginFollowing(before:oldWaiting,after:edited,at:base.addingTimeInterval(61)),true,"actual stop begins")
+        let oldEdit=edited,editTime=base.addingTimeInterval(62)
+        let edit=FocusNextStudyAdjustmentIntent(session:edited,at:editTime)!
+        assertEqual(edited.adjustNextStudy(ifUnchanged:edit,minutes:6,at:editTime),true,"fresh future stage edit")
+        assertEqual(editedProof.acceptUpcomingEdit(before:oldEdit,after:edited),true,"same prior actual proof survives legal future edit")
+        assertEqual(editedProof.legs.count,1,"future edit cannot manufacture completion")
+        let beforeNaturalStop=edited,stopCutoff=base.addingTimeInterval(121)
+        _=edited.advanceIfDue(at:stopCutoff,inForeground:false)
+        let naturalStop=FocusArrivalSnapshot(before:beforeNaturalStop,after:edited,at:stopCutoff,intention:nil,taskTitle:nil)!
+        assertEqual(editedProof.recordNatural(before:beforeNaturalStop,after:edited,arrival:naturalStop),true,"actual naturally completed stop")
+        assertEqual(editedProof.legs.map{$0.seconds},[60,60],"actual study and natural stop distinct")
+        assertEqual(editedProof.completed(session:edited,arrival:naturalStop),nil,"no false journey end")
     }
 
     static func checkDayTrace() throws {
@@ -1857,6 +1954,7 @@ import Foundation
         try checkNamedRouteStages(at:base)
         try checkShortOnwardDeparture(at:base)
         try checkDayTrace()
+        try checkCompleteRouteReceipt()
         checkSleepTimeline(at:base)
         checkActualEndpoints(at:base)
         checkResetProtection(at:base)
@@ -2638,6 +2736,33 @@ import Foundation
                     AmbientMixGains(primary:1,secondary:0),"invalid bounds cannot exceed master gain")
         assertEqual(AmbientMixGains.make(master:.nan,blend:.nan,sleepGain:1,hasDistinctSecondary:true),
                     AmbientMixGains(primary:0,secondary:0),"nonfinite levels are safe")
+        // Audition is an ephemeral mask over the real original gains, not
+        // normalization or a second sound request. Check every envelope.
+        for envelope in [0.0,0.25,1.0] {
+            let original=AmbientMixGains.make(master:0.36,blend:0.35,sleepGain:envelope,hasDistinctSecondary:true)
+            assertEqual(AmbientAuditionChoice.mixed.gains(original),original,"restoring audition keeps original targets")
+            assertEqual(AmbientAuditionChoice.primary.gains(original),
+                        AmbientMixGains(primary:original.primary,secondary:0),"primary audition cannot boost")
+            assertEqual(AmbientAuditionChoice.secondary.gains(original),
+                        AmbientMixGains(primary:0,secondary:original.secondary),"secondary audition cannot boost")
+        }
+        let auditionBase=AmbientMixGains.make(master:0.36,blend:0.35,sleepGain:1,hasDistinctSecondary:true)
+        var auditionTimer=SleepTimerState()
+        assertEqual(AmbientAuditionChoice.permits(timer:auditionTimer,now:base,fadeSeconds:30,
+                    gentleOnset:false,base:auditionBase),true,"untimed steady dual request qualifies")
+        auditionTimer.start(minutes:1,at:base)
+        for (offset,allowed) in [(29.9,true),(30.0,false),(30.1,false),(60.0,false),(61.0,false)] {
+            assertEqual(AmbientAuditionChoice.permits(timer:auditionTimer,now:base.addingTimeInterval(offset),
+                        fadeSeconds:30,gentleOnset:false,base:auditionBase),allowed,"original fade/cutoff revokes audition")
+        }
+        assertEqual(AmbientAuditionChoice.permits(timer:auditionTimer,now:base.addingTimeInterval(59),
+                    fadeSeconds:0,gentleOnset:false,base:auditionBase),true,"zero fade permits steady until hard cutoff")
+        assertEqual(AmbientAuditionChoice.permits(timer:auditionTimer,now:base.addingTimeInterval(60),
+                    fadeSeconds:0,gentleOnset:false,base:auditionBase),false,"zero fade still never outlives cutoff")
+        assertEqual(AmbientAuditionChoice.permits(timer:auditionTimer,now:base,
+                    fadeSeconds:30,gentleOnset:true,base:auditionBase),false,"gentle onset cannot be overridden")
+        assertEqual(AmbientAuditionChoice.permits(timer:auditionTimer,now:base,
+                    fadeSeconds:30,gentleOnset:false,base:AmbientMixGains(primary:0,secondary:0.3)),false,"one zero source is not a distinct audible pair")
         assertEqual(AmbientOutputCategory.resolve([]),.unknown,"no known current system port")
         assertEqual(AmbientOutputCategory.resolve([.wiredHeadphones]),.wiredHeadphones,"explicit wired headphone type")
         assertEqual(AmbientOutputCategory.resolve([.builtInSpeaker]),.builtInSpeaker,"actual device speaker")

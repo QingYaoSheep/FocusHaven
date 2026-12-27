@@ -702,6 +702,36 @@ struct AmbientMixGains: Equatable {
     }
 }
 
+/// Listening changes only a gain mask; it never constructs a playback
+/// request or boosts the selected source to the total master gain.
+enum AmbientAuditionChoice:String,CaseIterable,Equatable {
+    case mixed,primary,secondary
+    var title:String {
+        switch self {
+        case .mixed:"原混音"
+        case .primary:"只听主音景"
+        case .secondary:"只听叠加音景"
+        }
+    }
+    func gains(_ original:AmbientMixGains)->AmbientMixGains {
+        switch self {
+        case .mixed:original
+        case .primary:AmbientMixGains(primary:original.primary,secondary:0)
+        case .secondary:AmbientMixGains(primary:0,secondary:original.secondary)
+        }
+    }
+    // Audition is only for a genuinely steady dual request. The original
+    // scheduler revokes it as soon as the real final fade begins.
+    static func permits(timer:SleepTimerState,now:Date,fadeSeconds:Int,gentleOnset:Bool,
+                        base:AmbientMixGains)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,!gentleOnset,
+              base.primary>0,base.secondary>0 else {return false}
+        guard let deadline=timer.deadline else {return true}
+        let remaining=deadline.timeIntervalSince(now)
+        return remaining.isFinite && remaining>Double(max(0,fadeSeconds))
+    }
+}
+
 /// A readout's spoken duration uses the same displayed seconds; colons
 /// can be interpreted as a time of day by assistive technologies.
 enum TimerAccessibilityText {

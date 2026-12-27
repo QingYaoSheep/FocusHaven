@@ -23,6 +23,7 @@ struct BilibiliPickerIntent:Equatable {
         let localFilename:String
         let usesLocal:Bool
         let usesOnline:Bool
+        var localPairRaw:String=""
     }
     let id:UUID
     let snapshot:Snapshot

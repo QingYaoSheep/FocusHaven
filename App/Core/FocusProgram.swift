@@ -1067,6 +1067,147 @@ struct FocusOnwardDepartureIntent:Equatable {
     }
 }
 
+/// A full-journey receipt exists only when the live process observed
+/// every real leg from explicit departure to the final natural arrival.
+/// It is not Codable, a history record, or another timing mechanism.
+struct FocusCompletedRouteReceipt:Equatable {
+    enum Kind:Equatable {case study,stop,shortenedStop}
+    struct Leg:Identifiable,Equatable {
+        let id:Int
+        let station:Int
+        let name:String?
+        let kind:Kind
+        let beganAt:Date
+        let completedAt:Date
+        let seconds:TimeInterval
+        var title:String {
+            let base="第\(station)站"+(name.map{" · "+$0} ?? "")
+            return kind == .study ? base:base+" · 停靠"
+        }
+        var status:String {
+            switch kind {
+            case .study:return "实际专注"
+            case .stop:return "实际停靠"
+            case .shortenedStop:return "实际停靠 · 提前续程"
+            }
+        }
+    }
+    let goal:String
+    let departedAt:Date
+    let arrival:FocusArrivalSnapshot
+    let legs:[Leg]
+    var studySeconds:TimeInterval {legs.filter{$0.kind == .study}.reduce(0){$0+$1.seconds}}
+    var stopSeconds:TimeInterval {legs.filter{$0.kind != .study}.reduce(0){$0+$1.seconds}}
+    var stations:Int {legs.filter{$0.kind == .study}.count}
+    func matches(session:FocusSession,arrival current:FocusArrivalSnapshot?)->Bool {
+        current==arrival && arrival.kind == .routeFinal && arrival.permitsHomeward(for:session)
+    }
+}
+
+/// Bounded in-process chain of actual existing events, never a second
+/// clock and never written into backup/CSV/Live Activity/history.
+struct FocusRouteTraversalProof {
+    private(set) var plan:FocusRoutePlan
+    private let departedAt:Date
+    private var beganAt:Date?
+    private(set) var legs:[FocusCompletedRouteReceipt.Leg]=[]
+
+    init?(session:FocusSession,at now:Date) {
+        guard now.timeIntervalSinceReferenceDate.isFinite,session.mode == .countdown,
+              let route=session.activeRoute,route.isValid,route.segmentIndex==0,
+              session.startedAt==now,session.elapsed==0,!session.finishedCountdown,
+              session.isStudyPhase,route.plan.segments.count<=7 else {return nil}
+        plan=route.plan;departedAt=now;beganAt=now
+    }
+    func compatible(_ session:FocusSession)->Bool {
+        guard session.mode == .countdown,let route=session.activeRoute,route.isValid,
+              route.plan==plan,let current=route.current,session.duration==Double(current.minutes*60) else {return false}
+        if session.finishedCountdown {
+            return beganAt==nil && !session.isRunning && legs.count==route.segmentIndex+1
+        }
+        guard let beganAt,route.segmentIndex==legs.count else {return false}
+        return session.startedAt.map{$0>=beganAt} ?? true
+    }
+
+    // Actual saved records from the sole FocusSession, not plan arithmetic.
+    // Reject ambiguous imported overlaps, missing, truncated or crossed
+    // boundaries. Paused time and waiting are absent from the real records.
+    private func studyRecordsMatch(_ session:FocusSession,start:Date,end:Date,expected:TimeInterval)->Bool {
+        let records=(session.history ?? []).filter{$0.end>start && $0.start<end}.sorted{$0.start<$1.start}
+        if expected==0 {return records.isEmpty}
+        var previousEnd=start
+        var total:TimeInterval=0
+        for record in records {
+            guard record.mode == .countdown,record.start>=previousEnd,record.start>=start,
+                  record.end<=end,record.end>record.start else {return false}
+            total += record.end.timeIntervalSince(record.start)
+            previousEnd=record.end
+        }
+        return total.isFinite && abs(total-expected)<0.025
+    }
+    private mutating func append(session:FocusSession,segment:FocusRoutePlan.Segment,
+                                 index:Int,kind:FocusCompletedRouteReceipt.Kind,
+                                 end:Date,seconds:TimeInterval)->Bool {
+        guard let beganAt,legs.count==index,index<7,end.timeIntervalSinceReferenceDate.isFinite,
+              end>=beganAt,seconds.isFinite,seconds>=0,seconds<=Double(segment.minutes*60),
+              end.timeIntervalSince(beganAt)>=seconds-0.025,
+              legs.last.map({$0.completedAt<=beganAt}) ?? (beganAt==departedAt),
+              studyRecordsMatch(session,start:beganAt,end:end,expected:kind == .study ? seconds:0) else {return false}
+        legs.append(.init(id:index,station:segment.station,name:plan.stationName(at:segment.station),kind:kind,
+                          beganAt:beganAt,completedAt:end,seconds:seconds))
+        self.beganAt=nil
+        return true
+    }
+
+    mutating func recordNatural(before:FocusSession,after:FocusSession,arrival:FocusArrivalSnapshot)->Bool {
+        guard compatible(before),before.isRunning,!before.finishedCountdown,
+              let route=before.activeRoute,let part=route.current,after.activeRoute==route,
+              arrival.completedAt==before.deadline,arrival.isCurrent(for:after),after.finishedCountdown,
+              arrival.durationSeconds==part.minutes*60,
+              arrival.kind == (part.isStop ? .routeStop:(route.isLast ? .routeFinal:.routeStudy)) else {return false}
+        return append(session:after,segment:part,index:route.segmentIndex,kind:part.isStop ? .stop:.study,
+                      end:arrival.completedAt,seconds:Double(arrival.durationSeconds)) && compatible(after)
+    }
+    mutating func beginFollowing(before:FocusSession,after:FocusSession,at now:Date)->Bool {
+        guard compatible(before),before.finishedCountdown,
+              let old=before.activeRoute,let next=after.activeRoute,
+              old.segmentIndex+1==next.segmentIndex,next.plan==plan,next.isValid,
+              next.segmentIndex==legs.count,after.startedAt==now,after.elapsed==0,!after.finishedCountdown,
+              let last=legs.last,now>=last.completedAt else {return false}
+        beganAt=now
+        return compatible(after)
+    }
+    mutating func recordEarlyStop(before:FocusSession,after:FocusSession,at now:Date)->Bool {
+        guard compatible(before),let old=before.activeRoute,let part=old.current,part.isStop,
+              !before.finishedCountdown,let next=after.activeRoute,next.plan==plan,
+              old.segmentIndex+1==next.segmentIndex,next.isValid,
+              let seconds=next.actualShortenedStop(at:old.segmentIndex),
+              abs(seconds-before.elapsedAt(now))<0.025,seconds<Double(part.minutes*60),
+              after.startedAt==now,after.elapsed==0,!after.finishedCountdown,
+              append(session:after,segment:part,index:old.segmentIndex,kind:.shortenedStop,end:now,seconds:seconds) else {return false}
+        beganAt=now
+        return compatible(after)
+    }
+    /// Called only after the original exact upcoming-study authorization.
+    mutating func acceptUpcomingEdit(before:FocusSession,after:FocusSession)->Bool {
+        guard compatible(before),let old=before.activeRoute,let next=after.activeRoute,
+              old.segmentIndex==next.segmentIndex,next.isValid,old.plan.goal==next.plan.goal,
+              old.plan.stationNames==next.plan.stationNames,old.plan.stopMinutes==next.plan.stopMinutes,
+              old.plan.segments.count==next.plan.segments.count,
+              old.plan.segments.prefix(old.segmentIndex+1).elementsEqual(next.plan.segments.prefix(old.segmentIndex+1)) else {return false}
+        plan=next.plan
+        return compatible(after)
+    }
+    func completed(session:FocusSession,arrival:FocusArrivalSnapshot)->FocusCompletedRouteReceipt? {
+        guard compatible(session),arrival.kind == .routeFinal,arrival.permitsHomeward(for:session),
+              legs.count==plan.segments.count,legs.last?.completedAt==arrival.completedAt,
+              legs.allSatisfy({leg in
+                  studyRecordsMatch(session,start:leg.beganAt,end:leg.completedAt,expected:leg.kind == .study ? leg.seconds:0)
+              }) else {return nil}
+        return .init(goal:plan.goal,departedAt:departedAt,arrival:arrival,legs:legs)
+    }
+}
+
 /// A one-time rest preparation is not another timer or a saved preference.
 /// Both the receipt and exact original idle/untimed playback request must
 /// survive the real navigation and the later explicit Start.

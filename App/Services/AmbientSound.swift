@@ -1,6 +1,7 @@
 import SwiftUI
 import Observation
 import AVFoundation
+import UIKit
 #if DEBUG
 import OSLog
 #endif
@@ -75,16 +76,93 @@ extension AmbientSourcePresentation {
 
 @MainActor @Observable final class AmbientSound {
     @ObservationIgnored private var player: AVAudioPlayer?
-    @ObservationIgnored private var retiringPlayer: AVAudioPlayer?
+    private var retiringPlayer: AVAudioPlayer?
     @ObservationIgnored private var layerPlayer: AVAudioPlayer?
-    @ObservationIgnored private var retiringLayer: AVAudioPlayer?
+    private var retiringLayer: AVAudioPlayer?
     @ObservationIgnored private var layerFadeTask: Task<Void,Never>?
     // Actual recording identity is observed exclusively for truthful labels.
     private var playingLayerScene: AmbientScene?
     @ObservationIgnored private var batchingPreset=false
+    private var auditionOwner:UUID?
+    @ObservationIgnored private weak var auditionHost:UIView?
+    private var auditionRevision:UInt64=0
+    private var auditionWorkspace:FocusWorkspaceMode?
+    private var auditionVisual:AmbientScene?
+    private(set) var auditionChoice:AmbientAuditionChoice = .mixed
+    struct MixerAuditionRequest:Equatable {
+        fileprivate let owner:UUID
+        fileprivate let revision:UInt64
+        fileprivate let workspace:FocusWorkspaceMode
+        fileprivate let visual:AmbientScene
+        fileprivate let timer:SleepTimerState
+        fileprivate let scheduleRevision:UInt64
+        fileprivate let primary:ObjectIdentifier
+        fileprivate let secondary:ObjectIdentifier
+        fileprivate let master:Double
+        fileprivate let blend:Double
+    }
+    private var currentWorkspace:FocusWorkspaceMode {
+        FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus
+    }
+    private var currentVisual:AmbientScene {
+        AmbientScene(rawValue:UserDefaults.standard.string(forKey:"scene.v1") ?? "") ?? .rain
+    }
+    @discardableResult func openMixerAudition(owner:UUID,host:UIView,workspace:FocusWorkspaceMode,visual:AmbientScene,
+                                             newSheet:Bool)->Bool {
+        guard UIApplication.shared.applicationState == .active,
+              host.window?.windowScene?.activationState == .foregroundActive,
+              currentWorkspace==workspace,currentVisual==visual,
+              auditionOwner==nil || auditionOwner==owner || newSheet else {return false}
+        if auditionOwner==owner,auditionHost===host,auditionWorkspace==workspace,auditionVisual==visual {return true}
+        invalidateMixerAudition(relinquish:true)
+        auditionOwner=owner;auditionHost=host;auditionWorkspace=workspace;auditionVisual=visual
+        auditionRevision &+= 1
+        return true
+    }
+    private func steadyAudition(at now:Date)->Bool {
+        guard auditionOwner != nil,auditionWorkspace==currentWorkspace,auditionVisual==currentVisual,
+              auditionHost?.window?.windowScene?.activationState == .foregroundActive,
+              UIApplication.shared.applicationState == .active,isPlaying,!isAwaitingResume,
+              !isSleepNightWindowVisible,sleepCompletedAt==nil,
+              let requestedScene,let playingLayerScene,requestedScene != playingLayerScene,
+              requestedScene==resolvedSource(visual:currentVisual),playingLayerScene==distinctLayer(visual:currentVisual),
+              player?.isPlaying==true,layerPlayer?.isPlaying==true,retiringPlayer==nil,retiringLayer==nil else {return false}
+        let original=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
+        return AmbientAuditionChoice.permits(timer:sleepTimer,now:now,
+            fadeSeconds:SleepRoutine.normalizedFade(sleepFadeSeconds),gentleOnset:gentleOnsetActive,base:original)
+    }
+    func mixerAuditionRequest(owner:UUID,at now:Date = .now)->MixerAuditionRequest? {
+        guard auditionOwner==owner,steadyAudition(at:now),let workspace=auditionWorkspace,
+              let visual=auditionVisual,let player,let layerPlayer else {return nil}
+        return MixerAuditionRequest(owner:owner,revision:auditionRevision,workspace:workspace,visual:visual,
+            timer:sleepTimer,scheduleRevision:sleepScheduleRevision,primary:ObjectIdentifier(player),
+            secondary:ObjectIdentifier(layerPlayer),master:volume,blend:blendFraction)
+    }
+    func mixerAuditionChoice(owner:UUID)->AmbientAuditionChoice {
+        auditionOwner==owner ? auditionChoice:.mixed
+    }
+    @discardableResult func selectMixerAudition(_ choice:AmbientAuditionChoice,request:MixerAuditionRequest,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tickSleep(now:now)
+        guard mixerAuditionRequest(owner:request.owner,at:now)==request else {return false}
+        auditionChoice=choice;auditionRevision &+= 1
+        applyGain(fade:0.12)
+        return auditionOwner==request.owner && auditionChoice==choice
+    }
+    // Revocation invalidates old rendered intents even when the UI currently
+    // displays the original mix. Restore only to the CURRENT real envelope.
+    func invalidateMixerAudition(owner:UUID?=nil,relinquish:Bool=false,restore:Bool=true) {
+        guard let current=auditionOwner,owner==nil || owner==current else {return}
+        let wasSelected=auditionChoice != .mixed
+        auditionChoice = .mixed
+        auditionRevision &+= 1
+        if relinquish {auditionOwner=nil;auditionHost=nil;auditionWorkspace=nil;auditionVisual=nil}
+        if wasSelected && restore {applyGain(fade:0.12)}
+    }
     private(set) var layerScene: AmbientScene?
     var blendFraction: Double = 0.35 {
         didSet {
+            invalidateMixerAudition(restore:false)
             UserDefaults.standard.set(AmbientMixGains.unit(blendFraction),forKey:"ambient.blendFraction")
             if !batchingPreset {applyGain(fade:0.15)}
         }
@@ -146,6 +224,7 @@ extension AmbientSourcePresentation {
     func setSleepNightWindowMinutes(_ minutes: Int) {
         let lead = SleepNightWindowState.normalizedLead(minutes)
         guard sleepNightWindowMinutes != lead else { return }
+        invalidateMixerAudition()
         sleepNightWindowMinutes = lead
         UserDefaults.standard.set(lead, forKey: "sleep.nightWindowLead")
         refreshSleepNightWindow()
@@ -204,12 +283,14 @@ extension AmbientSourcePresentation {
     static let supportedSleepFades = SleepRoutine.supportedFades
     var sleepFadeSeconds: Int = 30 {
         didSet {
+            invalidateMixerAudition(restore:false)
             UserDefaults.standard.set(sleepFadeSeconds, forKey: "ambient.sleepFadeSeconds")
             if !batchingPreset {applyGain(fade:0.3);rescheduleSleepWake()}
         }
     }
     var volume: Double = 0.36 {
         didSet {
+            invalidateMixerAudition(restore:false)
             if !batchingPreset {applyGain()}
             UserDefaults.standard.set(volume, forKey: "ambient.volume")
         }
@@ -281,6 +362,7 @@ extension AmbientSourcePresentation {
         // This is the user's explicit selection of the original source.
         // Use the existing persisted preference; no new request/revision,
         // interruption bookmark, layer, player or cutoff is changed.
+        invalidateMixerAudition()
         sourceSelection.choose(source.rawValue)
         UserDefaults.standard.set(source.rawValue,forKey:"ambient.independentSource")
         return true
@@ -341,6 +423,7 @@ extension AmbientSourcePresentation {
         tickSleep(now:now)
         guard let current=savedWindowSoundRequest(owner:request.owner,visual:request.visual,target:request.target),
               current==request,!sleepTimer.isExpired(at:now) else {return false}
+        invalidateMixerAudition()
         switch request.plan {
         case .keepSelection:
             return true
@@ -460,6 +543,7 @@ extension AmbientSourcePresentation {
         if request.plan.stage == .playing {
             guard let output=request.output,output.permitsPlayback(on:currentOutputIdentity()) else {return false}
         }
+        invalidateMixerAudition()
         batchingPreset=true
         sourceSelection.choose(source.rawValue)
         UserDefaults.standard.set(source.rawValue,forKey:"ambient.independentSource")
@@ -489,6 +573,7 @@ extension AmbientSourcePresentation {
     }
 
     func setSoundSource(_ source:AmbientScene?,visual scene:AmbientScene) {
+        invalidateMixerAudition()
         sourceSelection.choose(source?.rawValue)
         UserDefaults.standard.set(source?.rawValue,forKey:"ambient.independentSource")
         changeScene(scene)
@@ -499,6 +584,7 @@ extension AmbientSourcePresentation {
     func applySoundscape(_ preset:ScenePreset,visual scene:AmbientScene) {
         guard let safe=preset.normalized() else {return}
         tickSleep()
+        invalidateMixerAudition()
         batchingPreset=true
         sourceSelection.choose(safe.independentKey)
         UserDefaults.standard.set(safe.independentKey,forKey:"ambient.independentSource")
@@ -524,6 +610,7 @@ extension AmbientSourcePresentation {
     }
     func setLayer(_ layer:AmbientScene?) {
         tickSleep()
+        invalidateMixerAudition()
         layerScene=layer
         UserDefaults.standard.set(layer?.rawValue,forKey:"ambient.layerScene")
         // Changing a mix while muted or interrupted never starts audio.
@@ -780,6 +867,22 @@ extension AmbientSourcePresentation {
         return previewSleepControlStopped() && outputPresentation == .silent
     }
 
+    /// Observe actual AVAudioPlayer gain properties only. No audio sample,
+    /// additional decoder or player request is created by this proof.
+    func previewMixerAuditionMatches(_ choice:AmbientAuditionChoice,
+                                    original:SleepControlAudioEvidence)->Bool {
+        guard let player,let layerPlayer,player.isPlaying,layerPlayer.isPlaying,
+              ObjectIdentifier(player)==original.primary,ObjectIdentifier(layerPlayer)==original.secondary,
+              requestedScene==original.source,playingLayerScene==original.layer,
+              overrideScene==original.overrideSource,layerScene==original.configuredLayer,
+              volume==original.volume,blendFraction==original.blend,sleepFadeSeconds==original.fade,
+              sleepNightWindowMinutes==original.nightLead,hasPlaybackRequest,!isAwaitingResume,
+              retiringPlayer==nil,retiringLayer==nil,auditionChoice==choice else {return false}
+        let gains=choice.gains(AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true))
+        return abs(Double(player.volume)-gains.primary)<0.002 &&
+            abs(Double(layerPlayer.volume)-gains.secondary)<0.002
+    }
+
     /// CI-only setup: explicit quiet start and distinct offline sources.
     /// Do not persist these fixture-only source/mix changes.
     func prepareMixerPreview(scene:AmbientScene)->Bool {
@@ -948,6 +1051,7 @@ extension AmbientSourcePresentation {
         _ = performPlaybackControl(playbackControlIntent, scene: scene)
     }
     func changeScene(_ scene: AmbientScene) {
+        invalidateMixerAudition()
         // A scene change is never a new playback request. If the sleep deadline
         // passed while suspended, don't let switching scenes wake the audio.
         tickSleep()
@@ -1010,6 +1114,7 @@ extension AmbientSourcePresentation {
                       expectedOutput:AmbientOutputIdentity? = nil,
                       primaryBookmark:AmbientLoopBookmark? = nil,
                       secondaryBookmark:AmbientLoopBookmark? = nil) {
+        invalidateMixerAudition()
         let continuationDeadline = respectingSleepDeadline ? sleepTimer.deadline : nil
         do {
             guard allowContinuation(deadline: continuationDeadline) else { return }
@@ -1074,6 +1179,7 @@ extension AmbientSourcePresentation {
     /// the primary recording. Both players share the sleep deadline and master gain.
     private func syncLayer(for primary:AmbientScene,expectedOutput:AmbientOutputIdentity? = nil,
                            bookmark:AmbientLoopBookmark? = nil) {
+        invalidateMixerAudition()
         let wanted=(layerScene == primary ? nil:layerScene)
         let deadline=sleepTimer.deadline
         guard allowPlaybackContinuation(deadline:deadline,expectedOutput:expectedOutput) else {return}
@@ -1113,6 +1219,7 @@ extension AmbientSourcePresentation {
         }
     }
     private func releasePlayers() {
+        invalidateMixerAudition(restore:false)
         fadeTask?.cancel(); fadeTask = nil
         layerFadeTask?.cancel(); layerFadeTask=nil
         retiringPlayer?.stop(); retiringPlayer = nil
@@ -1263,6 +1370,7 @@ extension AmbientSourcePresentation {
     func handleRouteChange(_ notification: Notification) {
         guard let raw=notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason=AVAudioSession.RouteChangeReason(rawValue:raw) else {return}
+        if reason != .oldDeviceUnavailable {invalidateMixerAudition()}
         if reason == .oldDeviceUnavailable {
             tickSleep()
             if requestedScene != nil || isAwaitingResume {stopForSafety(.outputUnavailable)}
@@ -1303,7 +1411,11 @@ extension AmbientSourcePresentation {
         let gains=AmbientMixGains.make(master:volume,blend:blendFraction,
                                       sleepGain:ramp.targetGain,
                                       hasDistinctSecondary:layerPlayer?.isPlaying == true)
-        let primaryTarget=Float(gains.primary),secondaryTarget=Float(gains.secondary)
+        if auditionChoice != .mixed && !steadyAudition(at:now) {
+            invalidateMixerAudition(restore:false)
+        }
+        let masked=auditionChoice.gains(gains)
+        let primaryTarget=Float(masked.primary),secondaryTarget=Float(masked.secondary)
         player?.setVolume(primaryTarget,fadeDuration:ramp.duration)
         layerPlayer?.setVolume(secondaryTarget,fadeDuration:ramp.duration)
         #if DEBUG
@@ -1377,6 +1489,7 @@ extension AmbientSourcePresentation {
     private func installSleepSchedule(cutoff:Date,at now:Date,scene:AmbientScene)->Bool {
         var next=SleepTimerState()
         guard next.start(until:cutoff,at:now) else {return false}
+        invalidateMixerAudition()
         safetyStopNotice=nil
         sleepCompletedAt=nil
         sleepNightWindow.reset()
@@ -1455,6 +1568,7 @@ extension AmbientSourcePresentation {
                                                        currentSettings:adjustmentSettings(),at:now) else {return false}
         // No play/stop, gain command, resetting night state or separate clock.
         // Both deadlines are strictly before all current wind-down boundaries.
+        invalidateMixerAudition()
         sleepTimer=adjusted
         sleepScheduleRevision &+= 1
         refreshSleepNightWindow(at:now)
@@ -1494,6 +1608,7 @@ extension AmbientSourcePresentation {
     }
     func reconcileClockChange() {
         tickSleep()
+        invalidateMixerAudition()
         rescheduleSleepWake()
     }
     /// Cancel only this still-current, not-yet-due schedule. Preserve the
@@ -1524,6 +1639,7 @@ extension AmbientSourcePresentation {
     }
 
     private func clearSleepSchedule() {
+        invalidateMixerAudition(restore:false)
         sleepTask?.cancel(); sleepTask = nil
         sleepTimer.cancel()
         sleepScheduleRevision &+= 1

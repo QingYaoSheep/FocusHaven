@@ -6,6 +6,18 @@ import OSLog
 
 #if DEBUG
 #if targetEnvironment(simulator)
+/// Exactly one genuine immersive native early-stop button may drive the
+/// existing confirmation fixture. The Dashboard is also laid out under the
+/// cover; its hidden button must never drive the same UIKit dialog.
+@MainActor private final class EarlyStopoverConfirmationSmoke {
+    static let shared=EarlyStopoverConfirmationSmoke()
+    private var claimed=false
+    func claim()->Bool {
+        guard !claimed else {return false}
+        claimed=true
+        return true
+    }
+}
 /// The existing route fixture invokes the same action captured by the actual
 /// fullscreen Menu. It cannot substitute a model-only mutation for mounting.
 @MainActor final class UpcomingStudyMenuEvidence {
@@ -133,6 +145,7 @@ struct ArrivalRestPreparation:Equatable {
 struct RouteRemainingRequest:Identifiable {
     let id=UUID()
     let snapshot:FocusRouteRemainingSnapshot
+    var completed:FocusCompletedRouteReceipt?=nil
 }
 
 #if DEBUG && targetEnvironment(simulator)
@@ -190,34 +203,42 @@ struct RouteRemainingSheet:View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:18) {
-                    summary
-                    Divider().overlay(.white.opacity(0.1))
-                    Text("沿途站点").font(.headline)
-                    VStack(alignment:.leading,spacing:13) {
-                        ForEach(snapshot.legs) {leg in row(leg)}
+                    if let receipt=request.completed {
+                        completedSummary(receipt)
+                        Divider().overlay(.white.opacity(0.1))
+                        Text("本程实际站段").font(.headline)
+                        VStack(alignment:.leading,spacing:13) {
+                            ForEach(receipt.legs) {leg in completedRow(leg)}
+                        }
+                        Text("仅本程真正完成的计时片段；停靠、暂停及等待不计入专注。实际专注时长不代表作业已完成。")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    } else {
+                        summary
+                        Divider().overlay(.white.opacity(0.1))
+                        Text("沿途站点").font(.headline)
+                        VStack(alignment:.leading,spacing:13) {
+                            ForEach(snapshot.legs) {leg in row(leg)}
+                        }
+                        Text("已完成的学习站仅列原计划；提前停靠另标实际时长。每一段结束仍须手动续程，停靠不计学习。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal:false,vertical:true)
                     }
-                    Text("已完成的学习站仅列原计划；提前停靠另标实际时长。每一段结束仍须手动续程，停靠不计学习。")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal:false,vertical:true)
                 }.padding(22).frame(maxWidth:560)
                     .frame(maxWidth:.infinity)
             }.scrollIndicators(.hidden)
-            .navigationTitle("看看余程")
+            .navigationTitle(request.completed == nil ? "看看余程":"本程行车回执")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.confirmationAction) {
                     Button {dismiss()} label: {
                         Text("完成").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                     }
-                        .accessibilityLabel("关闭余程快照")
+                        .accessibilityLabel(request.completed == nil ? "关闭余程快照":"关闭本程行车回执")
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
                             if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
-                                GeometryReader {geometry in
-                                    LocalMovieRenderMount {id,mounted in
-                                        RouteRemainingNativeSmoke.shared.closeControl(id:id,request:request,
-                                            mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,action:{dismiss()})
-                                    }
+                                NativeControlMountProbe {id,view in
+                                    RouteRemainingNativeSmoke.shared.closeControl(id:id,request:request,mounted:view != nil,action:{dismiss()})
                                 }.allowsHitTesting(false).accessibilityHidden(true)
                             }
                         }
@@ -225,6 +246,61 @@ struct RouteRemainingSheet:View {
                 }
             }
         }
+    }
+
+    private func completedSummary(_ receipt:FocusCompletedRouteReceipt)->some View {
+        VStack(alignment:.leading,spacing:8) {
+            Label("已抵达 · 本程实际完成",systemImage:"checkmark.seal")
+                .font(.caption.weight(.medium)).foregroundStyle(accent)
+            Text(receipt.goal.isEmpty ? "本次旅途":receipt.goal)
+                .font(.system(.title,design:.rounded).weight(.medium)).accessibilityAddTraits(.isHeader)
+            Text("本程实际专注").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(FocusDayTrace.duration(receipt.studySeconds))
+                .font(.system(.largeTitle,design:.rounded).weight(.medium)).monospacedDigit()
+                .foregroundStyle(accent)
+            Text("完成 \(receipt.stations) 站 · 实际停靠 "+FocusDayTrace.duration(receipt.stopSeconds))
+                .font(.subheadline.weight(.medium))
+            let departedText=receipt.departedAt.formatted(.dateTime.month().day().hour().minute())
+            let arrivedText=receipt.arrival.completedAt.formatted(.dateTime.month().day().hour().minute())
+            Text("\(departedText) 出发 · \(arrivedText) 抵达")
+                .font(.caption).foregroundStyle(.secondary)
+            if !snapshot.matches(current:current()) {
+                Label("当前旅途已变化；这是先前打开的真实回执。",systemImage:"info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
+                    NativeControlMountProbe(minimum:1) {id,view in
+                        RouteRemainingNativeSmoke.shared.summary(id:id,request:request,mounted:view != nil)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+
+    private func completedRow(_ leg:FocusCompletedRouteReceipt.Leg)->some View {
+        HStack(alignment:.top,spacing:12) {
+            Image(systemName:leg.kind == .study ? "checkmark.circle.fill":(leg.kind == .stop ? "cup.and.saucer":"clock.badge.checkmark"))
+                .foregroundStyle(leg.kind == .study ? accent:Color.secondary).frame(width:24,height:26).accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:4) {
+                Text(leg.title).font(.subheadline.weight(.medium))
+                Text(leg.status+" "+FocusDayTrace.duration(leg.seconds))
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }.fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:0)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
+                    NativeControlMountProbe(minimum:1) {id,view in
+                        RouteRemainingNativeSmoke.shared.row(id:id,requestID:request.id,legID:leg.id,mounted:view != nil)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+            .accessibilityElement(children:.combine)
     }
 
     private var summary:some View {
@@ -333,6 +409,7 @@ struct WindowlineFocusHero: View {
     var departurePulse:FocusDeparturePulse?=nil
     var departureOwnerVisible=true
     var onOpenRemaining:(@MainActor (FocusSession)->Void)?=nil
+    var hasCompletedRouteReceipt=false
     var arrivalRestChoices:[ArrivalRestRequest]=[]
     var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
 
@@ -344,7 +421,8 @@ struct WindowlineFocusHero: View {
                                    onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
                                    clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false,
                                    departurePulse:departurePulse,departureOwnerVisible:departureOwnerVisible,
-                                   onOpenRemaining:onOpenRemaining,arrivalRestChoices:arrivalRestChoices,
+                                   onOpenRemaining:onOpenRemaining,hasCompletedRouteReceipt:hasCompletedRouteReceipt,
+                                   arrivalRestChoices:arrivalRestChoices,
                                    onPrepareArrivalRest:onPrepareArrivalRest)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
@@ -383,6 +461,7 @@ struct WindowlineFocusReadout: View {
     var departurePulse:FocusDeparturePulse?=nil
     var departureOwnerVisible=true
     var onOpenRemaining:(@MainActor (FocusSession)->Void)?=nil
+    var hasCompletedRouteReceipt=false
     var arrivalRestChoices:[ArrivalRestRequest]=[]
     var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
     @Environment(\.scenePhase) private var phase
@@ -510,7 +589,8 @@ struct WindowlineFocusReadout: View {
                                  showsHeader:false,trackWidth:clockSize >= 94 ? 480:340,
                                  elaborate:readoutMotion,showsHorizontalRail:!sideRail,
                                  openRemaining:open,
-                                 remainingSession:open != nil ? session:nil,immersiveRemainingEvidence:immersiveSurface)
+                                 remainingSession:open != nil ? session:nil,immersiveRemainingEvidence:immersiveSurface,
+                                 completedReceiptAvailable:hasCompletedRouteReceipt)
                         .frame(maxWidth:.infinity,alignment:.center)
                 case .line:
                     if session.mode != .stopwatch {
@@ -846,7 +926,6 @@ struct WindowlineFocusActions:View {
     @State private var upcomingStudyRejected=false
     #if DEBUG
     @State private var didPreviewResetProtection=false
-    @State private var didPreviewEarlyStop=false
     #endif
 
     var body:some View {
@@ -1019,21 +1098,34 @@ struct WindowlineFocusActions:View {
                 } message: { _ in
                     Text("立即开始下一段专注。未使用的停靠时间不会算作已完成的休息或学习，之前实际学习记录不变。")
                 }
-                #if DEBUG
-                .onAppear {
-                    // Only the second, independently prepared three-minute
-                    // stop after the original screenshot may run this proof.
-                    if ProcessInfo.processInfo.arguments.contains("--stopover-token"),
-                       session.activeRoute?.plan.stopMinutes == 3,!didPreviewEarlyStop,
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    // Both the Dashboard underneath and adaptive dock
+                    // candidates can construct this SwiftUI button. Only
+                    // the actual foreground immersive native instance may
+                    // request the existing confirmation dialog, exactly once.
+                    if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token"),
+                       session.activeRoute?.plan.stopMinutes == 3,
                        let request=FocusStopoverAdvanceIntent(session:session) {
-                        didPreviewEarlyStop=true
-                        Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
-                            .notice("actual early stopover secondary action mounted")
-                            #if targetEnvironment(simulator)
-                            _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-early-action")
-                            #endif
-                        pendingEarlyStop=request
-                        verifyEarlyStopDialog(request)
+                        NativeControlMountProbe {_,view in
+                            guard let view else {return}
+                            Task { @MainActor in
+                                guard let window=view.window,
+                                      window.windowScene?.activationState == .foregroundActive,
+                                      let root=window.rootViewController,let cover=root.presentedViewController,
+                                      let content=cover.viewIfLoaded,content.window===window,
+                                      view.isDescendant(of:content),cover.presentedViewController==nil,
+                                      !cover.isBeingDismissed,
+                                      request.permits(current:session,confirmed:true,at:.now),
+                                      EarlyStopoverConfirmationSmoke.shared.claim(),
+                                      let bridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-") else {return}
+                                Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                                    .notice("actual early stopover secondary action mounted")
+                                guard bridge.publish("route-early-action") else {return}
+                                pendingEarlyStop=request
+                                verifyEarlyStopDialog(request,root:root,cover:cover,window:window,bridge:bridge)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
                 #endif
@@ -1058,37 +1150,43 @@ struct WindowlineFocusActions:View {
     }
 
     #if DEBUG
-    private func verifyEarlyStopDialog(_ request:FocusStopoverAdvanceIntent) {
-        let log=Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+    #if targetEnvironment(simulator)
+    private func verifyEarlyStopDialog(_ request:FocusStopoverAdvanceIntent,root:UIViewController,
+                                       cover:UIViewController,window:UIWindow,bridge:PureControlsCaptureBridge) {
+        let category="MultiRouteSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
         Task { @MainActor in
             for _ in 0..<80 {
-                guard !Task.isCancelled,pendingEarlyStop == request else {return}
-                if let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
-                    .first(where:{$0.activationState == .foregroundActive}),
-                   let root=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController {
-                    // The focus cover is already presented. Require the actual
-                    // top native confirmation above it, not merely that cover.
-                    var top=root
-                    while let child=top.presentedViewController {top=child}
-                    if let alert=top as? UIAlertController,
-                       alert.title == "提前结束停靠？",alert.viewIfLoaded?.window != nil {
-                        log.notice("actual early stopover native confirmation presented")
-                        #if targetEnvironment(simulator)
-                        _=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-early-confirmation")
-                        #endif
-                        guard !onAdvanceStop(request,false) else {
-                            log.error("unconfirmed early stop unexpectedly accepted");return
-                        }
-                        // Call the exact visible confirmation action handler.
-                        applyEarlyStop(request,confirmed:true)
-                        return
+                guard !Task.isCancelled,pendingEarlyStop == request,
+                      root.presentedViewController===cover,cover.viewIfLoaded?.window===window,
+                      window.windowScene?.activationState == .foregroundActive else {return}
+                // Require the real native dialog ABOVE the exact original
+                // immersive owner, never the underlying Dashboard's dialog.
+                var top=cover
+                while let child=top.presentedViewController {top=child}
+                if let alert=top as? UIAlertController,
+                   alert.title == "提前结束停靠？",alert.viewIfLoaded?.window===window,
+                   !alert.isBeingDismissed {
+                    log.notice("actual early stopover native confirmation presented")
+                    guard bridge.publish("route-early-confirmation"),!onAdvanceStop(request,false) else {
+                        bridge.fail("unconfirmed early stop unexpectedly accepted or receipt missing",category:category);return
                     }
+                    applyEarlyStop(request,confirmed:true)
+                    guard await bridge.wait(seconds:20,condition:{
+                        root.presentedViewController===cover && cover.viewIfLoaded?.window===window &&
+                            !cover.isBeingDismissed && cover.presentedViewController==nil &&
+                            cover.transitionCoordinator==nil
+                    }),bridge.publish("route-early-modal-restored") else {
+                        bridge.fail("actual original immersive cover did not survive the one native confirmation",category:category);return
+                    }
+                    return
                 }
                 do {try await Task.sleep(for:.milliseconds(250))} catch {return}
             }
-            log.error("early stop native confirmation was not observed")
+            bridge.fail("early stop native confirmation was not observed",category:category)
         }
     }
+    #endif
     private func verifyResetDialog() {
         // Confirm an actual system presentation, not merely a changed binding.
         guard let request=pendingReset,request.requiresConfirmation,session.isRunning,

@@ -1159,7 +1159,7 @@ struct ImmersiveView: View {
               !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
               remainingRouteRequest==nil,displayed==store.session,
               let snapshot=FocusRouteRemainingSnapshot(session:store.session,at:.now) else {return}
-        remainingRouteRequest=RouteRemainingRequest(snapshot:snapshot)
+        remainingRouteRequest=RouteRemainingRequest(snapshot:snapshot,completed:store.currentCompletedRouteReceipt)
     }
 
     private func requestContinuation(_ request:FocusSession) {
@@ -1379,7 +1379,8 @@ struct ImmersiveView: View {
             },windowGlance:windowGlance,departurePulse:store.departurePulse,
             departureOwnerVisible:coverIsPresented && actionWindow.foreground && !presetLibrary &&
                 continuationRequest==nil && !showSceneGallery && quickTaskDraft==nil && remainingRouteRequest==nil,
-            onOpenRemaining:requestRemainingRoute,arrivalRestChoices:availableArrivalRestChoices?() ?? [],
+            onOpenRemaining:requestRemainingRoute,hasCompletedRouteReceipt:store.currentCompletedRouteReceipt != nil,
+            arrivalRestChoices:availableArrivalRestChoices?() ?? [],
             onPrepareArrivalRest:{request in
                 guard coverIsPresented,actionWindow.foreground,quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,
                       visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,

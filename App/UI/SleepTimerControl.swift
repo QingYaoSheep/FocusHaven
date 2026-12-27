@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 #if DEBUG
 import OSLog
 #endif
@@ -248,11 +249,95 @@ struct AmbientSourceControl: View {
     }
 }
 
+/// A weak real native owner for each one-time audition sheet. A stale
+/// dismissal/layout from another native view cannot relinquish a new owner.
+@MainActor private final class MixerAuditionOwnerAnchor {
+    private var id:UUID?
+    private(set) weak var view:UIView?
+    var registered=false
+    func report(id:UUID,view:UIView?)->Bool {
+        if let view {
+            if self.id==id,self.view===view {return false}
+            self.id=id;self.view=view
+        } else {
+            guard self.id==id else {return false}
+            self.id=nil;self.view=nil
+        }
+        return true
+    }
+}
+#if DEBUG && targetEnvironment(simulator)
+/// Same mounted menu/action used by the actual sheet, never a separate
+/// fixture-only control or direct gain setter.
+@MainActor private final class MixerAuditionMount {
+    static let shared=MixerAuditionMount()
+    private struct Entry {
+        let owner:UUID
+        let request:AmbientSound.MixerAuditionRequest
+        let choice:AmbientAuditionChoice
+        weak var view:UIView?
+        let action:@MainActor (AmbientAuditionChoice)->Bool
+    }
+    private var entries:[UUID:Entry]=[:]
+    func observe(id:UUID,owner:UUID,request:AmbientSound.MixerAuditionRequest?,choice:AmbientAuditionChoice,
+                 view:UIView?,action:@escaping @MainActor (AmbientAuditionChoice)->Bool) {
+        if let request,let view {
+            entries[id]=Entry(owner:owner,request:request,choice:choice,view:view,action:action)
+        } else {entries[id]=nil}
+    }
+    func active(owner:UUID,request:AmbientSound.MixerAuditionRequest,choice:AmbientAuditionChoice)->Bool {
+        guard entries.count==1,let entry=entries.values.first,entry.owner==owner,
+              entry.request==request,entry.choice==choice,let view=entry.view,let window=view.window,
+              window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>=44,view.bounds.height>=44 else {return false}
+        return window.bounds.contains(view.convert(view.bounds,to:window))
+    }
+    func mountedView(owner:UUID)->UIView? {
+        guard entries.count==1,let entry=entries.values.first,entry.owner==owner else {return nil}
+        return entry.view
+    }
+    func choose(_ choice:AmbientAuditionChoice,owner:UUID,request:AmbientSound.MixerAuditionRequest,
+                current:AmbientAuditionChoice)->Bool {
+        guard active(owner:owner,request:request,choice:current),let entry=entries.values.first else {return false}
+        return entry.action(choice)
+    }
+}
+#endif
+
 struct AmbientMixSheet:View {
     @Bindable var sound:AmbientSound
     let scene:AmbientScene
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.scenePhase) private var auditionPhase
+    @AppStorage("workspace.mode") private var auditionWorkspaceKey=FocusWorkspaceMode.focus.rawValue
+    @State private var auditionOwner=UUID()
+    @State private var auditionAnchor=MixerAuditionOwnerAnchor()
+    @State private var originalAuditionWorkspace:FocusWorkspaceMode?
+    @State private var originalAuditionVisual:AmbientScene?
+    #if DEBUG && targetEnvironment(simulator)
+    @Environment(StudyStore.self) private var auditionStudy:StudyStore?
+    #endif
+    private var auditionWorkspace:FocusWorkspaceMode {FocusWorkspaceMode(rawValue:auditionWorkspaceKey) ?? .focus}
+    private func openAuditionOwner() {
+        if originalAuditionWorkspace==nil {
+            originalAuditionWorkspace=auditionWorkspace
+            originalAuditionVisual=scene
+        }
+        guard originalAuditionWorkspace==auditionWorkspace,originalAuditionVisual==scene,
+              auditionPhase != .background,let host=auditionAnchor.view,
+              host.window?.windowScene?.activationState == .foregroundActive else {return}
+        if sound.openMixerAudition(owner:auditionOwner,host:host,workspace:auditionWorkspace,visual:scene,
+                                  newSheet:!auditionAnchor.registered) {
+            auditionAnchor.registered=true
+        }
+    }
+    private func chooseAudition(_ choice:AmbientAuditionChoice,request:AmbientSound.MixerAuditionRequest)->Bool {
+        guard originalAuditionWorkspace==auditionWorkspace,originalAuditionVisual==scene,
+              auditionAnchor.view?.window?.windowScene?.activationState == .foregroundActive,
+              auditionPhase != .background,UIApplication.shared.applicationState == .active else {return false}
+        return sound.selectMixerAudition(choice,request:request)
+    }
     private var displayedVisual:AmbientScene {
         #if DEBUG
         return previewBlendVisual ?? scene
@@ -281,6 +366,10 @@ struct AmbientMixSheet:View {
         NavigationStack {
             Form {
                 Section {
+                    if sound.sourcePresentation(visual:scene).stage == .playing,
+                       sound.sourcePresentation(visual:scene).secondary != nil {
+                        auditionMenu
+                    }
                     HStack(spacing:12) {
                         if let primary {mixTile(primary,role:"主音景")}
                         else {
@@ -355,8 +444,30 @@ struct AmbientMixSheet:View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.navigationTitle("双层音景").navigationBarTitleDisplayMode(.inline)
-                .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {dismiss()}}}
+                .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {closeMixer()}}}
         }.presentationDetents([.large])
+        .background(alignment:.topLeading) {
+            NativeControlMountProbe(minimum:1) {id,view in
+                guard auditionAnchor.report(id:id,view:view) else {return}
+                // Native layout may precede SwiftUI appearance. The signal
+                // uses the current weak anchor, not a retained old UIView.
+                Task { @MainActor in
+                    if auditionAnchor.view==nil {
+                        sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)
+                    } else {openAuditionOwner()}
+                }
+            }.frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .onAppear {openAuditionOwner()}
+        .onDisappear {sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)}
+        .onChange(of:auditionPhase) {_,phase in
+            if phase == .active {openAuditionOwner()}
+            else {sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)}
+        }
+        .onChange(of:auditionWorkspaceKey) {_,_ in
+            sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)
+        }
+        .onChange(of:scene) {_,_ in sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)}
         #if DEBUG
         .onChange(of:presentation) {_,value in
             // Mounted real sheet must receive the actual source projection.
@@ -375,6 +486,12 @@ struct AmbientMixSheet:View {
                 log.error("mixer sheet mounted without distinct silent sources");return
             }
             log.notice("mixer sheet mounted with distinct offline sources")
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--mixer-audition-token") {
+                await runAuditionCapture()
+                return
+            }
+            #endif
             if await sound.validateMixerPreview(scene:scene),!Task.isCancelled,
                await sound.validateMixerSettingPreview(scene:scene,verify:{visual,stage in
                    await verifyMountedBlend(visual:visual,stage:stage)
@@ -383,6 +500,137 @@ struct AmbientMixSheet:View {
             } else {previewBlendVisual=nil}
         }
         #endif
+    }
+
+    private func closeMixer() {
+        sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)
+        dismiss()
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func runAuditionCapture() async {
+        guard let bridge=PureControlsCaptureBridge(argument:"--mixer-audition-token",directoryPrefix:"mixer-audition-") else {return}
+        let category="MixerAuditionSmoke",probe=MixerAuditionMount.shared
+        let cabin=CabinToneSmoke.shared,musicProbe=DayTraceNativeSmoke.shared
+        @MainActor func fail(_ message:String) {bridge.fail(message,category:category);sound.stop()}
+        guard let store=auditionStudy,!sound.hasPlaybackRequest,!sound.sleepTimer.isActive,
+              sound.mixerAuditionRequest(owner:auditionOwner)==nil,
+              await bridge.wait(seconds:25,condition:{
+                  musicProbe.musicID != nil && cabin.mounted?.aperture.portrait==true
+              }),let music=musicProbe.musicID,let exterior=cabin.mounted,
+              cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective),
+              bridge.publish("audition-idle") else {fail("silent setup or actual original exterior/music missing");return}
+        store.resetTimer()
+        guard store.startProgram(.classic,intention:"雨夜学习",taskSelection:.unlinked),
+              let focusDeadline=store.session.deadline,store.session.isRunning else {fail("actual focus start missing");return}
+        let focus=store.session,tasks=store.tasks,arrival=store.arrivalSnapshot,goal=store.focusIntention
+        sound.startSleepTimer(minutes:30,scene:scene)
+        guard await bridge.wait(seconds:20,condition:{sound.previewSleepControlAudio() != nil}),
+              let original=sound.previewSleepControlAudio(),sound.sleepTimer.isActive,
+              let deadline=sound.sleepTimer.deadline else {fail("actual two original AV players or sleep cutoff missing");return}
+        let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision,owner=auditionOwner
+        let playback=sound.playbackControlIntent
+        @MainActor func focusAndExteriorSame()->Bool {
+            store.session==focus && store.session.deadline==focusDeadline && store.tasks==tasks &&
+                store.arrivalSnapshot==arrival && store.focusIntention==goal &&
+                musicProbe.musicID==music &&
+                cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
+        }
+        @MainActor func unchanged(_ choice:AmbientAuditionChoice)->Bool {
+            focusAndExteriorSame() && sound.sleepTimer==timer && sound.sleepTimer.deadline==deadline &&
+                sound.sleepScheduleRevision==revision && sound.playbackControlIntent==playback &&
+                sound.previewMixerAuditionMatches(choice,original:original)
+        }
+        @MainActor func mounted(_ choice:AmbientAuditionChoice)->Bool {
+            guard let request=sound.mixerAuditionRequest(owner:owner) else {return false}
+            return probe.active(owner:owner,request:request,choice:choice) && unchanged(choice)
+        }
+        @MainActor func choose(_ wanted:AmbientAuditionChoice,from originalChoice:AmbientAuditionChoice)->Bool {
+            guard let request=sound.mixerAuditionRequest(owner:owner) else {return false}
+            return probe.choose(wanted,owner:owner,request:request,current:originalChoice)
+        }
+        guard await bridge.wait(seconds:20,condition:{mounted(.mixed)}),
+              let old=sound.mixerAuditionRequest(owner:owner),bridge.publish("audition-dual"),
+              choose(.primary,from:.mixed),
+              await bridge.wait(seconds:12,condition:{mounted(.primary)}),
+              !sound.selectMixerAudition(.secondary,request:old),unchanged(.primary),
+              sound.mixerAuditionRequest(owner:UUID())==nil,bridge.publish("audition-primary-ready"),
+              await bridge.wait(seconds:80,condition:{bridge.received("audition-primary-captured")}),
+              mounted(.primary),bridge.publish("audition-primary-accepted"),
+              choose(.secondary,from:.primary),
+              await bridge.wait(seconds:12,condition:{mounted(.secondary)}),
+              bridge.publish("audition-secondary"),
+              choose(.mixed,from:.secondary),
+              await bridge.wait(seconds:12,condition:{mounted(.mixed)}),
+              bridge.publish("audition-original"),
+              choose(.primary,from:.mixed),
+              await bridge.wait(seconds:12,condition:{mounted(.primary)}),
+              let stale=sound.mixerAuditionRequest(owner:owner),
+              let view=probe.mountedView(owner:owner) else {
+            fail("actual audition owner, real gain constraints, capture, switch or restoration failed");return
+        }
+        // The actual toolbar handler closes the native sheet. Verify the
+        // original mounted menu loses its UIWindow, not just its request.
+        // This bounded DEBUG task outlives the dismissed sheet task.
+        Task { @MainActor in
+            guard await bridge.wait(seconds:25,condition:{
+                view.window==nil && unchanged(.mixed)
+            }),sound.mixerAuditionRequest(owner:owner)==nil,
+                  !sound.selectMixerAudition(.secondary,request:stale),
+                  unchanged(.mixed),bridge.publish("audition-dismissed"),
+                  sound.performPlaybackControl(playback,scene:scene),
+                  sound.previewSleepControlStopped(),sound.auditionChoice == .mixed,
+                  focusAndExteriorSame(),bridge.publish("audition-stopped"),
+                  bridge.publish("audition-complete") else {
+                fail("actual native dismissal did not restore both original gains, or original Stop failed");return
+            }
+        }
+        closeMixer()
+    }
+    #endif
+
+    private var auditionMenu:some View {
+        let selection=sound.mixerAuditionChoice(owner:auditionOwner)
+        let request=sound.mixerAuditionRequest(owner:auditionOwner)
+        return Menu {
+            if let request {
+                ForEach(AmbientAuditionChoice.allCases,id:\.rawValue) {choice in
+                    Button {
+                        _=chooseAudition(choice,request:request)
+                    } label: {
+                        if choice==selection {Label(choice.title,systemImage:"checkmark")}
+                        else {Text(choice.title)}
+                    }
+                }
+            }
+        } label: {
+            VStack(alignment:.leading,spacing:3) {
+                HStack {
+                    Label(selection == .mixed ? "临时试听":selection.title,systemImage:"ear")
+                        .font(.subheadline.weight(.medium))
+                    Spacer(minLength:4)
+                    Image(systemName:"chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
+                }
+                Text(selection == .mixed ? "只听一层，不改变设定混音":"另一层暂时静音 · 可随时恢复原混音")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        }.disabled(request==nil)
+            .accessibilityLabel("临时试听")
+            .accessibilityValue(selection.title)
+            .accessibilityHint("保留原混音音量、助眠截止和播放请求；退出或开始渐弱即恢复")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--mixer-audition-token") {
+                    NativeControlMountProbe {id,view in
+                        MixerAuditionMount.shared.observe(id:id,owner:auditionOwner,request:request,
+                            choice:selection,view:view) {choice in
+                                guard let request else {return false}
+                                return chooseAudition(choice,request:request)
+                            }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
     }
 
     #if DEBUG

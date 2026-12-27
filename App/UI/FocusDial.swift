@@ -242,6 +242,7 @@ struct JourneyRoute: View {
     var openRemaining:(@MainActor ()->Void)?=nil
     var remainingSession:FocusSession?=nil
     var immersiveRemainingEvidence=false
+    var completedReceiptAvailable=false
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -253,18 +254,15 @@ struct JourneyRoute: View {
             Button {openRemaining()} label: {
                 routeContent.frame(minHeight:44).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityLabel("查看余程")
+                .accessibilityLabel(completedReceiptAvailable ? "查看本程行车回执":"查看余程")
                 .accessibilityValue(accessibleProgress)
                 .accessibilityHint("打开当前真实行程的只读快照，不改变专注计时")
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
                     if immersiveRemainingEvidence,let remainingSession,
                        ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
-                        GeometryReader {geometry in
-                            LocalMovieRenderMount {id,mounted in
-                                RouteRemainingNativeSmoke.shared.entry(id:id,session:remainingSession,
-                                    mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,action:openRemaining)
-                            }
+                        NativeControlMountProbe {id,view in
+                            RouteRemainingNativeSmoke.shared.entry(id:id,session:remainingSession,mounted:view != nil,action:openRemaining)
                         }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
@@ -347,7 +345,8 @@ struct JourneyRoute: View {
                 Text(presentation.hasShortenedStop ? "路线位置 "+percent+" · 提前停靠":percent)
                     .monospacedDigit()
                 if openRemaining != nil {
-                    Label("余程",systemImage:"chevron.down").font(.caption2.weight(.medium))
+                    Label(completedReceiptAvailable ? "本程回执":"余程",systemImage:"chevron.down")
+                        .font(.caption2.weight(.medium))
                 }
             }.font(.caption.weight(.semibold)).foregroundStyle(momentTint)
             if let endpoint=journey.endpoint {JourneyDeadlineLabel(endpoint:endpoint,accent:momentTint)}

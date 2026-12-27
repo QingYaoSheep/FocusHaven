@@ -57,6 +57,8 @@ struct EnvironmentControlsView: View {
     let onPresets:()->Void
     let onImportVideo:()->Void
     let onRemoveVideo:()->Void
+    let onImportCompanion:()->Void
+    let onRemoveCompanion:()->Void
     let onBilibiliPicker:()->Void
     var showsTrainChoice=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
@@ -70,6 +72,7 @@ struct EnvironmentControlsView: View {
     @State private var thermalState=ProcessInfo.processInfo.thermalState
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
+    @AppStorage(LocalMoviePairSelection.defaultsKey) private var moviePairRaw=""
     private var localMoviePresentation:LocalMoviePresentation {LocalMoviePresentation(stored:localMoviePresentationKey)}
     private var localPresentationChoice:Binding<String> {
         Binding(get:{(showsTrainChoice ? localMoviePresentation:localMoviePresentation.ordinary).rawValue},
@@ -216,7 +219,13 @@ struct EnvironmentControlsView: View {
                             }
                         }
                         Button("导入本地雨林视频", systemImage: "folder") { onImportVideo() }
-                        if RainVideoStorage.url(for: rainVideoFilename) != nil {
+                            .disabled(!moviePairRaw.isEmpty)
+                        if !moviePairRaw.isEmpty {
+                            Button(role:.destructive) {onRemoveCompanion()} label: {
+                                Label("移除补充画幅",systemImage:"rectangle.portrait.slash")
+                            }
+                        } else if RainVideoStorage.url(for:rainVideoFilename) != nil {
+                            Button("添加另一画幅…",systemImage:"rectangle.on.rectangle") {onImportCompanion()}
                             Button(role: .destructive) { onRemoveVideo() } label: {
                                 Label("移除导入的视频副本", systemImage: "trash")
                             }
@@ -239,6 +248,12 @@ struct EnvironmentControlsView: View {
                 } else if useRainVideo && RainVideoStorage.url(for:rainVideoFilename) != nil {
                     Text(localPresentationText+" 影片保持静音，环境音独立。")
                         .font(.caption2).foregroundStyle(.secondary)
+                    if !moviePairRaw.isEmpty {
+                        let valid=LocalMoviePairSelection.decode(moviePairRaw,primary:rainVideoFilename) != nil
+                        Text(valid ? "双画幅搭配 · 按实际窗口选择一段影片；补充片不可用时仍使用主片。解除搭配后才可替换主片。" :
+                             "双画幅关联无效，可明确解除；不会删除不明文件。")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 } else if !useRainVideo {
                     if photoScenes && bundledVideo {
                         Text("所选模式支持横屏实拍雨林、竖屏高清摄影与实时雨雾；视频受系统动态和节能限制，保持静音及原画比例。").font(.caption2).foregroundStyle(.secondary)

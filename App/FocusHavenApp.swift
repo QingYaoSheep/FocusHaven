@@ -22,7 +22,7 @@ import WidgetKit
         if args.contains("--preview-snow-bedroom") {
             defaults.set(AmbientScene.snow.rawValue,forKey:"scene.v1")
         }
-        if args.contains("--preview-local-movie-fit") {
+        if args.contains("--preview-local-movie-fit") || args.contains("--movie-pair-token") {
             defaults.set(false,forKey:"focus.quietWindow")
             defaults.set(false,forKey:"focus.stillScene")
         }
@@ -32,6 +32,9 @@ import WidgetKit
     var body: some Scene {
         WindowGroup {
             Dashboard(store:store,sound:sound,presets:presets)
+                #if DEBUG && targetEnvironment(simulator)
+                .environment(store)
+                #endif
                 .preferredColorScheme(.dark)
                 // With no widgetURL or Link, ActivityKit supplies this system
                 // user activity on a tap. Do not register an external URL,
@@ -41,6 +44,7 @@ import WidgetKit
                 }
                 .onChange(of:scenePhase,initial:true) { _, phase in
                     store.setForeground(phase == .active)
+                    if phase != .active {sound.invalidateMixerAudition(relinquish:true)}
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification).receive(on: RunLoop.main)) { _ in
                     store.reconcileClockChange()

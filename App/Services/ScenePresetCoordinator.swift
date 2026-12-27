@@ -49,7 +49,7 @@ import Foundation
     // preset cannot override an intervening window/black-window choice.
     private static func windowPreferences()->[String?] {
         let defaults=UserDefaults.standard
-        let keys=["workspace.mode","scene.v1","rain.useVideo","rain.useBilibili",
+        let keys=["workspace.mode","scene.v1","rain.useVideo","rain.useBilibili",LocalMoviePairSelection.defaultsKey,
                   "appearance.photoScenes","appearance.liveSceneVideos","rain.bundledVideo","appearance.hdScenes",
                   "appearance.rainLighting","rain.intensity","appearance.trainJourney","appearance.sleepSnowBedroom",
                   "focus.quietWindow","sleep.quietWindow","focus.stillScene","sleep.stillScene",

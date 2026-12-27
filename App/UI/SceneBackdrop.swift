@@ -74,6 +74,7 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.rainLighting") private var rainLightKey=PhotographicRainLight.overcast.rawValue
     private var rainLight:PhotographicRainLight {PhotographicRainLight(rawValue:rainLightKey) ?? .overcast}
     @AppStorage("rain.videoFilename") private var rainVideoFilename = ""
+    @AppStorage(LocalMoviePairSelection.defaultsKey) private var moviePairRaw=""
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
     @AppStorage("appearance.sceneDim") private var sceneDim = 0.05
     @AppStorage("appearance.photoScenes") private var photoScenes = true
@@ -142,7 +143,8 @@ struct SceneBackdrop: View {
                 }
                 #if DEBUG
                 .background {
-                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") ||
+                       ProcessInfo.processInfo.arguments.contains("--movie-pair-token") {
                         LocalMovieRenderMount {id,mounted in
                             LocalMovieStillSmoke.shared.observeQuiet(owner:id,mounted:mounted)
                         }
@@ -153,20 +155,28 @@ struct SceneBackdrop: View {
                 // Explicitly selected local footage keeps its own real still
                 // image, never an AVPlayer, Web player or weather timeline.
                 // Hidden/thermal fallback preserves all original preferences.
-                if scene == .rain,useRainVideo,!useBilibili,scenePhase == .active,!thermalPressure,
-                   let identity=LocalMovieStillIdentity.capture(),identity.filename==rainVideoFilename,
-                   let url=RainVideoStorage.url(for:identity.filename) {
-                    LocalMovieStillBackdrop(identity:identity,url:url,
-                        presentation:LocalMoviePresentation(stored:localMoviePresentationKey),
-                        efficient:economy || lowPower) {stillPhoto}
+                if scene == .rain,useRainVideo,!useBilibili,scenePhase == .active,!thermalPressure {
+                    GeometryReader {geometry in
+                        if let url=RainVideoStorage.selectedURL(primary:rainVideoFilename,pairRaw:moviePairRaw,size:geometry.size),
+                           let identity=LocalMovieStillIdentity.capture(selectedFilename:url.lastPathComponent) {
+                            LocalMovieStillBackdrop(identity:identity,url:url,
+                                presentation:LocalMoviePresentation(stored:localMoviePresentationKey),
+                                efficient:economy || lowPower) {stillPhoto}
+                        } else {stillPhoto}
+                    }
                 } else {stillPhoto}
             } else {
                 Group {
                 if scene == .rain {
-                if useRainVideo, let url = RainVideoStorage.url(for: rainVideoFilename) {
-                    // Imported video also relinquishes its decoder when inactive,
-                    // in economy mode, or under thermal pressure.
-                    cinematicBackdrop(url:url,imported:true)
+                if useRainVideo,!useBilibili,RainVideoStorage.url(for:rainVideoFilename) != nil {
+                    // The ACTUAL window/aperture decides which single local
+                    // source owns this stable native host. No full-screen
+                    // orientation guess, duplicate decoder or second layer.
+                    GeometryReader {geometry in
+                        if let url=RainVideoStorage.selectedURL(primary:rainVideoFilename,pairRaw:moviePairRaw,size:geometry.size) {
+                            cinematicBackdrop(url:url,imported:true)
+                        } else {stillPhoto}
+                    }
                 } else if photoScenes && bundledVideo && !useBilibili {
                     GeometryReader { geometry in
                         bundledRainBackdrop(size:geometry.size)
@@ -402,12 +412,14 @@ struct SceneBackdrop: View {
             highDefinition:highDefinition,forcedEfficient:thermalPressure,directionAwareRain:directionAwareRain,staticOnly:staticPoster)
         return Group {
             if useVideo {
-                // Each actual URL owns its own first-frame handoff. Changing
-                // orientation, scene or decoder budget cannot inherit readiness.
+                // The local PRIMARY owns one stable surface across its
+                // optional companion switch. The representable retires the
+                // old decoder before creating the new URL. Bundled behavior
+                // retains its original per-URL identity.
                 CinematicVideoSurface(url:url,scene:scene,imported:imported,
                     presentation:imported ? LocalMoviePresentation(stored:localMoviePresentationKey):.fill,
                     rainLight:rainLight,poster:poster)
-                    .id(url)
+                    .id(imported ? "local:"+rainVideoFilename:url.absoluteString)
             } else {
                 poster
             }
@@ -590,7 +602,8 @@ private struct CinematicVideoSurface<Poster:View>:View {
     #if DEBUG
     @Environment(\.trainGlanceExterior) private var trainGlanceExterior
     #endif
-    @State private var frameFullyPresented=false
+    @State private var presentedURL:URL?
+    private var frameFullyPresented:Bool {presentedURL==url}
     private var completeLocalFrame:Bool {imported && presentation.fitsOriginal}
 
     var body:some View {
@@ -615,7 +628,8 @@ private struct CinematicVideoSurface<Poster:View>:View {
                 Color(red:0.025,green:0.035,blue:0.045)
             }
             RainVideoBackdrop(url:url,playing:true,presentation:presentation,onFramePresentationChanged:{ presented in
-                if frameFullyPresented != presented {frameFullyPresented=presented}
+                if presented {presentedURL=url}
+                else if presentedURL==url {presentedURL=nil}
             })
             .overlay {
                 if scene == .rain && !imported {rainLight.videoOverlay.allowsHitTesting(false)}
@@ -624,6 +638,9 @@ private struct CinematicVideoSurface<Poster:View>:View {
                 LinearGradient(colors:imported ? [.black.opacity(0.20),.black.opacity(0.24),.black.opacity(0.65)] : [.black.opacity(0.13),.clear,.black.opacity(0.30)],
                                startPoint:.top,endPoint:.bottom).allowsHitTesting(false)
             }
+        }
+        .onChange(of:url) {_,newURL in
+            if presentedURL != newURL {presentedURL=nil}
         }
         #if DEBUG
         .onChange(of:frameFullyPresented && !imported && scene == .rain ? rainLight.rawValue:"",initial:true) {_,light in

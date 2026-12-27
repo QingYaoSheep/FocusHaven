@@ -30,14 +30,51 @@ enum RainVideoStorage {
         (try? fileStore())?.existingURL(for: filename)
     }
 
+    /// A selected imported movie is always a self-contained, local-only
+    /// asset. Do not permit a QuickTime external/alias media reference.
+    static func localAsset(for url:URL)->AVURLAsset? {
+        guard url.isFileURL else {return nil}
+        let asset=AVURLAsset(url:url,options:[
+            AVURLAssetReferenceRestrictionsKey:NSNumber(value:AVAssetReferenceRestrictions.forbidAll.rawValue)
+        ])
+        return asset.referenceRestrictions == .forbidAll ? asset:nil
+    }
+    static func orientedFormat(for url:URL) async throws->LocalMovieOrientedFormat {
+        guard let asset=localAsset(for:url) else {throw ImportError.invalidVideo}
+        defer {asset.cancelLoading()}
+        let protected=try await asset.load(.hasProtectedContent)
+        let playable=try await asset.load(.isPlayable)
+        let duration=try await asset.load(.duration)
+        let tracks=try await asset.loadTracks(withMediaType:.video)
+        guard !protected,playable,duration.seconds.isFinite,duration.seconds>0,
+              tracks.count==1,let track=tracks.first else {throw ImportError.invalidVideo}
+        let native=try await track.load(.naturalSize)
+        let transform=try await track.load(.preferredTransform)
+        try Task.checkCancellation()
+        let oriented=CGRect(origin:.zero,size:native).applying(transform).standardized.size
+        let format=LocalMovieOrientedFormat(width:Double(oriented.width),height:Double(oriented.height))
+        guard format.orientation != nil else {throw LocalMovieFileTransaction.Failure.incompatibleOrientation}
+        return format
+    }
+    /// Only resolve one effective URL after the caller has ruled out quiet.
+    /// A missing/malformed companion never hides a still-valid primary.
+    static func selectedURL(primary:String,pairRaw:String,size:CGSize)->URL? {
+        guard let files=try? fileStore(),let original=files.existingURL(for:primary) else {return nil}
+        guard let pair=LocalMoviePairSelection.decode(pairRaw,primary:primary),
+              let first=files.existingSize(for:primary),let second=files.existingSize(for:pair.companion),
+              LocalMoviePairSelection.withinBudget(primaryBytes:first,companionBytes:second) else {return original}
+        return files.existingURL(for:pair.filename(width:Double(size.width),height:Double(size.height))) ?? original
+    }
+
     /// Security scope is open through the complete copy, with no previous
     /// filename involved. Verify the actual app copy before returning it.
-    static func prepareMovie(from source: URL) async throws -> String {
+    static func prepareMovie(from source: URL,maximumBytes:Int=LocalMovieFileTransaction.maximumBytes) async throws -> String {
         let accessible = source.startAccessingSecurityScopedResource()
         defer { if accessible { source.stopAccessingSecurityScopedResource() } }
         let fileSize = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard fileSize > 0 else { throw ImportError.invalidVideo }
-        guard fileSize <= LocalMovieFileTransaction.maximumBytes else { throw ImportError.tooLarge }
+        guard maximumBytes>0,maximumBytes<=LocalMovieFileTransaction.maximumBytes,
+              fileSize<=maximumBytes else {throw ImportError.tooLarge}
         let ext = source.pathExtension.lowercased()
         guard ["mp4", "mov", "m4v"].contains(ext) else { throw ImportError.invalidVideo }
         let files = try fileStore()
@@ -54,11 +91,12 @@ enum RainVideoStorage {
         defer { if !verified { try? files.removeOwnedCopy(filename) } }
         try Task.checkCancellation()
         guard let candidate = files.existingURL(for: filename) else { throw ImportError.invalidVideo }
-        let asset = AVURLAsset(url: candidate)
+        guard let asset=localAsset(for:candidate) else {throw ImportError.invalidVideo}
         let playable = try await asset.load(.isPlayable)
+        let protected=try await asset.load(.hasProtectedContent)
         let tracks = try await asset.loadTracks(withMediaType: .video)
         try Task.checkCancellation()
-        guard playable, !tracks.isEmpty else { throw ImportError.invalidVideo }
+        guard !protected,playable,!tracks.isEmpty else {throw ImportError.invalidVideo}
         verified = true
         return filename
     }
@@ -81,6 +119,9 @@ enum RainVideoStorage {
     static var currentFilename: String {
         UserDefaults.standard.string(forKey: "rain.videoFilename") ?? ""
     }
+    static var currentPairRaw:String {
+        UserDefaults.standard.string(forKey:LocalMoviePairSelection.defaultsKey) ?? ""
+    }
 
     /// Returns a warning only if the new, verified selection was committed but
     /// an explicitly authorized old-copy removal failed. Do not roll back the
@@ -90,6 +131,7 @@ enum RainVideoStorage {
         // nil is the preflight; a nonnil value is this verified, uncommitted
         // copy. Neither check changes shared selection or retires any old copy.
         guard authorized(nil) else {throw CancellationError()}
+        guard Self.currentPairRaw.isEmpty else {throw LocalMovieFileTransaction.Failure.companionPresent}
         guard let token = lease.begin(expected: expected, actual: Self.currentFilename) else {
             throw LocalMovieFileTransaction.Failure.changedSelection
         }
@@ -109,7 +151,7 @@ enum RainVideoStorage {
         // pointer/lease check through selecting the candidate and retiring an
         // explicitly authorized prior app copy.
         guard authorized(candidate) else {throw CancellationError()}
-        guard lease.permitsCommit(token, actual: Self.currentFilename) else {
+        guard lease.permitsCommit(token, actual: Self.currentFilename),Self.currentPairRaw.isEmpty else {
             throw LocalMovieFileTransaction.Failure.changedSelection
         }
         commit(candidate)
@@ -122,7 +164,73 @@ enum RainVideoStorage {
         return nil
     }
 
+    /// Attach only a verified complementary copy to the unchanged selected
+    /// primary. Both checks share the ORIGINAL cross-window transaction.
+    /// The optional pair is published once, synchronously, as one value.
+    func attachCompanion(from source:URL,expected:String,authorized:(String?)->Bool,
+                         commit:(String)->Void) async throws {
+        guard authorized(nil),Self.currentPairRaw.isEmpty,
+              let token=lease.begin(expected:expected,actual:Self.currentFilename) else {
+            throw LocalMovieFileTransaction.Failure.changedSelection
+        }
+        defer {lease.finish(token)}
+        let files=try RainVideoStorage.fileStore()
+        guard let primaryURL=files.existingURL(for:expected),
+              let primaryBytes=files.existingSize(for:expected) else {throw RainVideoStorage.ImportError.invalidVideo}
+        let primaryFormat=try await RainVideoStorage.orientedFormat(for:primaryURL)
+        try Task.checkCancellation()
+        guard authorized(nil),lease.permitsCommit(token,actual:Self.currentFilename),
+              Self.currentPairRaw.isEmpty else {throw CancellationError()}
+        let remaining=LocalMovieFileTransaction.maximumBytes-primaryBytes
+        guard remaining>0 else {throw LocalMovieFileTransaction.Failure.tooLarge}
+        let candidate=try await RainVideoStorage.prepareMovie(from:source,maximumBytes:remaining)
+        var committed=false
+        defer {
+            // Only our own never-selected candidate may be removed.
+            if !committed,Self.currentFilename != candidate,
+               LocalMoviePairSelection.decode(Self.currentPairRaw,primary:Self.currentFilename)?.companion != candidate {
+                try? files.removeOwnedCopy(candidate)
+            }
+        }
+        guard let companionURL=files.existingURL(for:candidate),
+              let companionBytes=files.existingSize(for:candidate),
+              LocalMoviePairSelection.withinBudget(primaryBytes:primaryBytes,companionBytes:companionBytes) else {
+            throw LocalMovieFileTransaction.Failure.tooLarge
+        }
+        let companionFormat=try await RainVideoStorage.orientedFormat(for:companionURL)
+        let pair=LocalMoviePairSelection(primary:expected,companion:candidate,
+            primaryFormat:primaryFormat,companionFormat:companionFormat)
+        guard let raw=pair.encoded() else {throw LocalMovieFileTransaction.Failure.incompatibleOrientation}
+        try Task.checkCancellation()
+        guard authorized(candidate),lease.permitsCommit(token,actual:Self.currentFilename),
+              Self.currentPairRaw.isEmpty,files.existingSize(for:expected)==primaryBytes,
+              files.existingSize(for:candidate)==companionBytes else {throw LocalMovieFileTransaction.Failure.changedSelection}
+        commit(raw)
+        guard Self.currentPairRaw==raw,Self.currentFilename==expected else {throw LocalMovieFileTransaction.Failure.changedSelection}
+        committed=true
+    }
+
+    /// Never infer deletion from a broken or stale association. Explicit
+    /// unlink clears the atomic value first; only its valid known app copy
+    /// is then removable. The primary/user original cannot be touched.
+    func removeCompanion(expected:String,expectedRaw:String,commit:()->Void) throws ->String? {
+        guard !expectedRaw.isEmpty,Self.currentPairRaw==expectedRaw,
+              let token=lease.begin(expected:expected,actual:Self.currentFilename) else {
+            throw LocalMovieFileTransaction.Failure.changedSelection
+        }
+        defer {lease.finish(token)}
+        let pair=LocalMoviePairSelection.decode(expectedRaw,primary:expected)
+        commit()
+        guard Self.currentPairRaw.isEmpty,Self.currentFilename==expected else {throw LocalMovieFileTransaction.Failure.changedSelection}
+        guard let pair else {return "已解除无效双画幅关联，未移除任何不明文件。"}
+        let files=try RainVideoStorage.fileStore()
+        guard files.existingURL(for:pair.companion) != nil else {return nil}
+        do {try files.removeOwnedCopy(pair.companion);return nil}
+        catch {return "已解除搭配；补充应用副本未能移除，主片和原文件不受影响。"}
+    }
+
     func remove(expected: String, commit: () -> Void) throws {
+        guard Self.currentPairRaw.isEmpty else {throw LocalMovieFileTransaction.Failure.companionPresent}
         guard let token = lease.begin(expected: expected, actual: Self.currentFilename) else {
             throw LocalMovieFileTransaction.Failure.changedSelection
         }
@@ -565,7 +673,7 @@ private struct LocalMovieStillKey:Hashable {
     @MainActor private func authorized()->Bool {
         phase == .active && UIApplication.shared.applicationState == .active &&
             ProcessInfo.processInfo.thermalState != .serious && ProcessInfo.processInfo.thermalState != .critical &&
-            LocalMovieStillIdentity.capture()==identity &&
+            LocalMovieStillIdentity.capture(selectedFilename:identity.filename)==identity &&
             RainVideoStorage.url(for:identity.filename)==url
     }
 
@@ -590,7 +698,8 @@ private struct LocalMovieStillKey:Hashable {
                                         nativeSize:frame.sourceSize,limit:frame.limit,actualTime:frame.actualTime,
                                         viewport:geometry.frame(in:.global),imageRect:actual.frame(in:.global),
                                         aperture:trainApertureEvidence)
-                                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") ||
+                                       ProcessInfo.processInfo.arguments.contains("--movie-pair-token") {
                                         LocalMovieRenderMount {id,mounted in
                                             if mounted,authorized() {
                                                 LocalMovieStillSmoke.shared.mountStill(owner:id,value:proof)
@@ -615,6 +724,85 @@ private struct LocalMovieStillKey:Hashable {
         .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// Native layer/player evidence for the actual two-film aperture switch.
+/// Weak references cannot retain an old decoder or manufacture readiness.
+@MainActor final class LocalMoviePairSmoke {
+    static let shared=LocalMoviePairSmoke()
+    struct Identity:Equatable {
+        let view:ObjectIdentifier
+        let layer:ObjectIdentifier
+        let player:ObjectIdentifier
+        let filename:String
+    }
+    private final class Mount {
+        let filename:String
+        weak var view:UIView?
+        weak var layer:AVPlayerLayer?
+        weak var player:AVQueuePlayer?
+        let aperture:CGSize?
+        let framePresented:Bool
+        let presentation:LocalMoviePresentation
+        init(filename:String,view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer,aperture:CGSize?,
+             framePresented:Bool,presentation:LocalMoviePresentation) {
+            self.filename=filename;self.view=view;self.layer=layer;self.player=player;self.aperture=aperture
+            self.framePresented=framePresented;self.presentation=presentation
+        }
+    }
+    private var mounts:[ObjectIdentifier:Mount]=[:]
+    private weak var retiredPlayer:AVQueuePlayer?
+    private var retiredPlayerID:ObjectIdentifier?
+    private var retiringLayerID:ObjectIdentifier?
+    private var detachedBeforeReplacement=false
+
+    func observe(filename:String,view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer,aperture:CGSize?,
+                 framePresented:Bool,presentation:LocalMoviePresentation) {
+        mounts[ObjectIdentifier(layer)]=Mount(filename:filename,view:view,layer:layer,player:player,
+            aperture:aperture,framePresented:framePresented,presentation:presentation)
+    }
+    func beforeRetirement(layer:AVPlayerLayer,player:AVQueuePlayer) {
+        retiredPlayer=player;retiredPlayerID=ObjectIdentifier(player);retiringLayerID=ObjectIdentifier(layer)
+        detachedBeforeReplacement=false
+    }
+    func afterRetirement(layer:AVPlayerLayer) {
+        guard retiringLayerID==ObjectIdentifier(layer) else {return}
+        detachedBeforeReplacement=layer.player==nil &&
+            (retiredPlayer?.items().isEmpty ?? true) && (retiredPlayer?.rate==0 || retiredPlayer==nil)
+    }
+    func remove(layer:AVPlayerLayer) {mounts[ObjectIdentifier(layer)]=nil}
+    var noLivePlayers:Bool {mounts.values.allSatisfy{$0.player==nil && $0.layer?.player==nil}}
+    // Failure cleanup may leave the bundled fallback mounted. Only our
+    // fixture-owned local decoder must actually be detached before unlink.
+    var noLocalPlayers:Bool {
+        mounts.values.filter{LocalMovieFileTransaction.ownsFilename($0.filename)}
+            .allSatisfy{$0.player==nil && $0.layer?.player==nil}
+    }
+    func released(_ prior:Identity)->Bool {
+        retiredPlayerID==prior.player && retiringLayerID==prior.layer &&
+            detachedBeforeReplacement && retiredPlayer==nil
+    }
+    func ready(filename:String,format:LocalMovieOrientedFormat)->Identity? {
+        let live=mounts.values.filter{$0.player != nil || $0.layer?.player != nil}
+        guard live.count==1,let m=live.first,m.filename==filename,m.framePresented,m.presentation == .cabinComplete,
+              let view=m.view,view.window != nil,let layer=m.layer,let player=m.player,
+              layer.player===player,layer.isReadyForDisplay,layer.opacity==1,player.rate>0,
+              player.isMuted,player.volume==0,layer.videoGravity == .resizeAspect,
+              let aperture=m.aperture,abs(aperture.width-layer.bounds.width)<=2.5,
+              abs(aperture.height-layer.bounds.height)<=2.5,
+              LocalMovieOrientedFormat(width:Double(aperture.width),height:Double(aperture.height)).orientation==format.orientation,
+              let size=player.currentItem?.presentationSize,
+              abs(Double(size.width)-format.width)<=1,abs(Double(size.height)-format.height)<=1,
+              let expected=LocalMoviePresentation.cabinComplete.frame(width:Double(aperture.width),height:Double(aperture.height),
+                  sourceWidth:Double(size.width),sourceHeight:Double(size.height)) else {return nil}
+        let rect=layer.videoRect
+        guard abs(rect.width-CGFloat(expected.width))<=2.5,abs(rect.height-CGFloat(expected.height))<=2.5,
+              abs(rect.midX-layer.bounds.midX)<=2.5,abs(rect.midY-layer.bounds.midY)<=2.5,
+              layer.bounds.insetBy(dx:-2.5,dy:-2.5).contains(rect) else {return nil}
+        return Identity(view:ObjectIdentifier(view),layer:ObjectIdentifier(layer),player:ObjectIdentifier(player),filename:filename)
+    }
+}
+#endif
 
 struct RainVideoBackdrop: UIViewRepresentable {
     let url: URL
@@ -680,7 +868,28 @@ struct RainVideoBackdrop: UIViewRepresentable {
             CATransaction.commit()
         }
         if context.coordinator.url != url {
+            let layer=view.playerLayer
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--movie-pair-token"),let old=context.coordinator.player {
+                LocalMoviePairSmoke.shared.beforeRetirement(layer:layer,player:old)
+            }
+            #endif
+            // Detach, stop and empty the old queue before a replacement AV
+            // object is constructed. One stable UIView/AVLayer per local URL
+            // transition, even as the aperture changes from tall to wide.
+            layer.opacity=0
+            layer.player=nil
             context.coordinator.reset()
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--movie-pair-token") {
+                LocalMoviePairSmoke.shared.afterRetirement(layer:layer)
+            }
+            #endif
+            let asset:AVURLAsset
+            if LocalMovieFileTransaction.ownsFilename(url.lastPathComponent) {
+                guard let local=RainVideoStorage.localAsset(for:url) else {return}
+                asset=local
+            } else {asset=AVURLAsset(url:url)}
             let audioSession = AVAudioSession.sharedInstance()
             // Avoid reconfiguring the shared session every time a silent scene changes.
             // Preserve mixing with separately playing Apple Music and nature audio.
@@ -691,11 +900,10 @@ struct RainVideoBackdrop: UIViewRepresentable {
             let player = AVQueuePlayer()
             player.isMuted = true // ambient sound remains separate, never include movie music.
             player.volume = 0
-            let item = AVPlayerItem(asset: AVURLAsset(url: url))
+            let item = AVPlayerItem(asset:asset)
             context.coordinator.looper = AVPlayerLooper(player: player, templateItem: item)
             context.coordinator.player = player
             context.coordinator.url = url
-            let layer=view.playerLayer
             let coordinator=context.coordinator
             layer.opacity=0
             layer.player = player
@@ -772,10 +980,18 @@ struct RainVideoBackdrop: UIViewRepresentable {
            let player=context.coordinator.player {
             StandardVideoCaptureSmoke.shared.observe(filename:url.lastPathComponent,view:view,layer:view.playerLayer,player:player)
         }
-        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),let player=context.coordinator.player {
+        if (ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") ||
+            ProcessInfo.processInfo.arguments.contains("--movie-pair-token")),let player=context.coordinator.player {
             LocalMovieStillSmoke.shared.observeVideo(filename:url.lastPathComponent,presentation:presentation,
                 view:view,layer:view.playerLayer,player:player,aperture:trainApertureEvidence)
         }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--movie-pair-token"),let player=context.coordinator.player {
+            LocalMoviePairSmoke.shared.observe(filename:url.lastPathComponent,view:view,layer:view.playerLayer,
+                player:player,aperture:trainApertureEvidence,framePresented:context.coordinator.geometryFramePresented,
+                presentation:presentation)
+        }
+        #endif
         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),
            // AppStorage and native host geometry may publish on separate
            // updates; wait until this real view has the matching placement.
@@ -813,10 +1029,22 @@ struct RainVideoBackdrop: UIViewRepresentable {
             CabinToneSmoke.shared.removeVideo(layer:uiView.playerLayer)
         }
         #endif
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--movie-pair-token"),let old=coordinator.player {
+            LocalMoviePairSmoke.shared.beforeRetirement(layer:uiView.playerLayer,player:old)
+        }
+        #endif
         uiView.playerLayer.player = nil
         coordinator.reset()
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--movie-pair-token") {
+            LocalMoviePairSmoke.shared.afterRetirement(layer:uiView.playerLayer)
+            LocalMoviePairSmoke.shared.remove(layer:uiView.playerLayer)
+        }
+        #endif
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") ||
+           ProcessInfo.processInfo.arguments.contains("--movie-pair-token") {
             LocalMovieStillSmoke.shared.removeVideo(layer:uiView.playerLayer)
         }
         if ProcessInfo.processInfo.arguments.contains("--standard-video-token") || ProcessInfo.processInfo.arguments.contains("--rain-landscape-token") {
