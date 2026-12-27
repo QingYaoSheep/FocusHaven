@@ -1211,6 +1211,38 @@ enum TrainReadingLampPolicy {
     }
 }
 
+/// An optional, window-local vector material. Coordinates are normalized to
+/// the true aperture; no timer, randomness, image filter or external media.
+enum TrainRainGlassPolicy {
+    struct Mark:Equatable {
+        let x:Double
+        let y:Double
+        let radius:Double
+        let length:Double
+        let drift:Double
+        func drawingX(mirrored:Bool)->Double {mirrored ? 1-x:x}
+        func drawingDrift(mirrored:Bool)->Double {mirrored ? -drift:drift}
+    }
+    static func eligible(train:Bool,quiet:Bool,sceneKey:String,localVideo:Bool,onlineVideo:Bool)->Bool {
+        TrainJourneyPolicy.framesOfflineRain(enabled:train,quiet:quiet,sceneKey:sceneKey,
+                                             localVideo:localVideo,onlineVideo:onlineVideo)
+    }
+    static let marks:[Mark] = {
+        // Sparse irregular marks along BOTH sides, away from the clear
+        // central window. Deterministic, not falling or filmed rain.
+        let xs:[Double]=[0.121,0.186,0.145,0.204,0.111,0.178,0.132,0.195,0.155,0.108,0.188,0.137]
+        let ys:[Double]=[0.155,0.174,0.202,0.229,0.251,0.277,0.296,0.318,0.343,0.365,0.389,0.414]
+        return (0..<24).map {index in
+            let i=index%12
+            let right=index>=12
+            let x=xs[i]
+            let y=ys[right ? (i+5)%12:i]
+            return Mark(x:right ? 1-x:x,y:y,radius:1.3+Double((index*7)%5)*0.22,
+                        length:5+Double((index*3)%7),drift:Double(index%3-1)*0.65)
+        }
+    }()
+}
+
 enum TrainJourneyPolicy {
     struct Aperture:Equatable {
         let x:Double

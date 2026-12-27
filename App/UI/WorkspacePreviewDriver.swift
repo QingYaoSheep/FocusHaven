@@ -1355,21 +1355,43 @@ struct WorkspacePreviewFlags {
                   snapshot.legs[4].stationName=="总结",snapshot.legs[4].plannedMinutes==3 else {return false}
             return true
         }
-        @MainActor func sheetReady()->Bool {
-            guard let request=evidence.mountedSnapshot,let sheet=cover.presentedViewController else {return false}
-            return root.presentedViewController===cover && sheet.viewIfLoaded?.window != nil &&
-                matches(request) && unchanged() && exteriorSame()
+        @MainActor func detail()->String {
+            let request=evidence.summaryRequest
+            let sheet=cover.presentedViewController
+            let arithmetic=request.map{matches($0)} ?? false
+            return evidence.diagnostics+" arithmetic=\(arithmetic) native=\(sheet?.viewIfLoaded?.window != nil) transition=\(sheet?.transitionCoordinator != nil) coverSame=\(root.presentedViewController===cover) unchanged=\(unchanged()) exteriorSame=\(exteriorSame()) clockSame=\(native.normalTimelineOwner==clockOwner) musicSame=\(native.musicOwner==musicOwner)"
         }
-        guard await bridge.wait(seconds:35,condition:{sheetReady()}),
-              let request=evidence.mountedSnapshot,bridge.publish("route-ticket-ready"),
-              await bridge.wait(seconds:120,condition:{bridge.received("route-ticket-captured")}),
+        @MainActor func nativeSheet()->UIViewController? {
+            guard root.presentedViewController===cover,let sheet=cover.presentedViewController,
+                  sheet.viewIfLoaded?.window != nil,!sheet.isBeingPresented,
+                  !sheet.isBeingDismissed,sheet.transitionCoordinator==nil else {return nil}
+            return sheet
+        }
+        guard await bridge.wait(seconds:35,condition:{
+            guard let summary=evidence.summaryRequest else {return false}
+            return nativeSheet() != nil && matches(summary) && unchanged() && exteriorSame()
+        }),let sheet=nativeSheet(),let summary=evidence.summaryRequest,
+              bridge.publish("route-ticket-model-native") else {
+            bridge.fail("actual remaining ticket native sheet/model missing: "+detail(),category:category);return false
+        }
+        @MainActor func sheetReady()->Bool {
+            guard let request=evidence.mountedSnapshot,request.id==summary.id else {return false}
+            return nativeSheet()===sheet && matches(request) && unchanged() && exteriorSame()
+        }
+        guard await bridge.wait(seconds:25,condition:{sheetReady()}),
+              let request=evidence.mountedSnapshot,bridge.publish("route-ticket-ready") else {
+            bridge.fail("actual remaining ticket rows or 44pt Close missing: "+detail(),category:category);return false
+        }
+        guard await bridge.wait(seconds:120,condition:{bridge.received("route-ticket-captured")}),
               sheetReady(),evidence.mountedSnapshot?.id==request.id,bridge.publish("route-ticket-accepted"),
-              evidence.close(request),
-              await bridge.wait(seconds:25,condition:{
-                  evidence.absent && root.presentedViewController===cover && cover.presentedViewController==nil &&
-                      unchanged() && exteriorSame() && evidence.canOpen(displayed)
-              }),bridge.publish("route-ticket-restored") else {
-            bridge.fail("actual native remaining ticket, snapshot arithmetic, capture or exact unchanged original owner/state missing",category:category);return false
+              evidence.close(request) else {
+            bridge.fail("actual remaining ticket capture or explicit Close changed state: "+detail(),category:category);return false
+        }
+        guard await bridge.wait(seconds:25,condition:{
+            evidence.absent && root.presentedViewController===cover && cover.presentedViewController==nil &&
+                unchanged() && exteriorSame() && evidence.canOpen(displayed)
+        }),bridge.publish("route-ticket-restored") else {
+            bridge.fail("actual remaining ticket Close did not restore exact original owner/state: "+detail(),category:category);return false
         }
         Logger(subsystem:"com.focushaven.study",category:category)
             .notice("actual revised named remaining route ticket mounted, captured and closed; original focus sleep dual audio and portrait cabin unchanged")
@@ -2039,12 +2061,36 @@ struct WorkspacePreviewFlags {
                         workspaceKey==FocusWorkspaceMode.sleep.rawValue && store.session.isRunning &&
                         deadline.map({Date.now < $0}) == true
                     }
-                    guard await bridge.wait(seconds:25,condition:{
-                        unchanged() && sound.isSleepNightWindowVisible && bridge.received("night-black-mounted")
-                    }),bridge.publish("night-black-ready"),
-                        await bridge.wait(seconds:120,condition:{bridge.received("night-black-captured")}),
-                        unchanged(),sound.isSleepNightWindowVisible,bridge.publish("night-black-accepted") else {
-                        bridge.fail("night black actual scene removal/state/capture not retained",category:"NightWindowSmoke");return
+                    let native=NightWindowNativeSmoke.shared
+                    @MainActor func blackReady()->Bool {
+                        unchanged() && sound.isSleepNightWindowVisible &&
+                            bridge.received("night-black-mounted") && native.ready(black:true)
+                    }
+                    @MainActor func restoredReady()->Bool {
+                        unchanged() && !sound.isSleepNightWindowVisible && sound.hasRestoredCurrentSleepWindow &&
+                            bridge.received("night-live-mounted") && native.ready(black:false)
+                    }
+                    // A host may request exactly one replacement of a
+                    // missing screenshot from the current actual phase.
+                    // Never extend the real deadline or reuse an earlier
+                    // mounted receipt as proof of the replacement state.
+                    @MainActor func waitCapture(_ phase:String,seconds:TimeInterval,ready:()->Bool) async->Bool {
+                        await bridge.wait(seconds:seconds,condition:{
+                            if bridge.received("failure") {return false}
+                            if bridge.received(phase+"-retry-request"),!bridge.received(phase+"-retry-ready") {
+                                guard ready() else {
+                                    bridge.fail("actual same night state lost before host-only retry: "+phase+" "+native.diagnostics,category:"NightWindowSmoke")
+                                    return false
+                                }
+                                guard bridge.publish(phase+"-retry-ready") else {return false}
+                            }
+                            return bridge.received(phase+"-captured")
+                        })
+                    }
+                    guard await bridge.wait(seconds:25,condition:{blackReady()}),bridge.publish("night-black-ready"),
+                          await waitCapture("night-black",seconds:150,ready:{blackReady()}),
+                          blackReady(),bridge.publish("night-black-accepted") else {
+                        bridge.fail("night black actual scene removal/state/capture not retained: "+native.diagnostics+" unchanged=\(unchanged()) captured=\(bridge.received("night-black-captured"))",category:"NightWindowSmoke");return
                     }
                     if home {
                         guard bridge.publish("night-window-home-complete") else {return}
@@ -2053,17 +2099,13 @@ struct WorkspacePreviewFlags {
                     // Invoke exactly the existing user restore action, only
                     // after the host has acknowledged the real black picture.
                     sound.restoreSleepNightWindow()
-                    guard await bridge.wait(seconds:25,condition:{
-                        unchanged() && !sound.isSleepNightWindowVisible &&
-                        sound.hasRestoredCurrentSleepWindow && bridge.received("night-live-mounted")
-                    }),bridge.publish("night-restored-ready") else {
-                        bridge.fail("night restored actual scene or original two sounds/cutoff changed",category:"NightWindowSmoke");return
+                    guard await bridge.wait(seconds:25,condition:{restoredReady()}),bridge.publish("night-restored-ready") else {
+                        bridge.fail("night restored actual scene or original two sounds/cutoff changed: "+native.diagnostics+" unchanged=\(unchanged())",category:"NightWindowSmoke");return
                     }
                     log.notice("night window restored this session without changing audio, deadline or manual quiet")
-                    guard await bridge.wait(seconds:100,condition:{bridge.received("night-restored-captured")}),
-                          unchanged(),!sound.isSleepNightWindowVisible,sound.hasRestoredCurrentSleepWindow,
-                          bridge.received("night-live-mounted"),bridge.publish("night-window-complete") else {
-                        bridge.fail("night restored screenshot lost actual original state",category:"NightWindowSmoke");return
+                    guard await waitCapture("night-restored",seconds:135,ready:{restoredReady()}),
+                          restoredReady(),bridge.publish("night-window-complete") else {
+                        bridge.fail("night restored screenshot lost actual original state: "+native.diagnostics+" unchanged=\(unchanged()) captured=\(bridge.received("night-restored-captured"))",category:"NightWindowSmoke");return
                     }
                     return
                 }

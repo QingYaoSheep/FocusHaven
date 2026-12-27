@@ -91,7 +91,7 @@ struct PhotographicSceneRenderer: View {
     private func cabinPhotoMount(ready:Bool,name:String,size:CGSize)->CabinToneSmoke.PhotoMount? {
         guard ready,let expected=trainApertureEvidence,
               abs(size.width-expected.width)<1.5,abs(size.height-expected.height)<1.5 else {return nil}
-        return CabinToneSmoke.PhotoMount(name:name,light:light.rawValue,size:size)
+        return CabinToneSmoke.PhotoMount(name:name,light:light.rawValue,size:size,staticOnly:staticOnly)
     }
     #endif
     @AppStorage("appearance.economyRendering") private var economy = false
@@ -165,7 +165,7 @@ struct PhotographicSceneRenderer: View {
                     SnowBedroomSmoke.shared.observePhoto(id:debugSnowPhotoID,value:nil)
                 }
             }
-            .onChange(of:cabinPhotoMount(ready:portraitWeatherReady,name:name,size:size),initial:true) {_,value in
+            .onChange(of:cabinPhotoMount(ready:portraitWeatherReady || (staticOnly && scene == .rain && portrait && name=="photo-hd-rain-portrait" && preferred != nil),name:name,size:size),initial:true) {_,value in
                 if tracksCabinPhoto {
                     CabinToneSmoke.shared.observePhoto(id:debugCabinPhotoID,value:value)
                 }

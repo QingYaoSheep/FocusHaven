@@ -5,6 +5,21 @@ import OSLog
 #endif
 
 #if DEBUG && targetEnvironment(simulator)
+/// Current native branch lifetime, not an earlier receipt or a timer guess.
+@MainActor final class NightWindowNativeSmoke {
+    static let shared=NightWindowNativeSmoke()
+    private var black=Set<UUID>()
+    private var live=Set<UUID>()
+    func observe(id:UUID,black isBlack:Bool,mounted:Bool) {
+        if isBlack {if mounted {black.insert(id)} else {black.remove(id)}}
+        else {if mounted {live.insert(id)} else {live.remove(id)}}
+    }
+    func ready(black isBlack:Bool)->Bool {
+        isBlack ? black.count==1 && live.isEmpty:live.count==1 && black.isEmpty
+    }
+    var diagnostics:String {"blackNative=\(black.count) liveNative=\(live.count)"}
+}
+
 /// Evidence only from the actual outgoing cached photo and transition
 /// subtree. A completed phase needs a mounted photo, constant actual
 /// scale of one, and real disappearance. No animation simulator.
@@ -149,6 +164,13 @@ struct SceneBackdrop: View {
                             LocalMovieStillSmoke.shared.observeQuiet(owner:id,mounted:mounted)
                         }
                     }
+                    #if targetEnvironment(simulator)
+                    if animate,ProcessInfo.processInfo.arguments.contains("--preview-night-window") {
+                        LocalMovieRenderMount {id,mounted in
+                            NightWindowNativeSmoke.shared.observe(id:id,black:true,mounted:mounted)
+                        }
+                    }
+                    #endif
                 }
                 #endif
             } else if BackgroundRenderBudget.sceneMode(quiet:quiet,still:still) == .still {
@@ -213,6 +235,15 @@ struct SceneBackdrop: View {
                     }
                     #endif
                 }
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if animate,ProcessInfo.processInfo.arguments.contains("--preview-night-window") {
+                        LocalMovieRenderMount {id,mounted in
+                            NightWindowNativeSmoke.shared.observe(id:id,black:false,mounted:mounted)
+                        }
+                    }
+                }
+                #endif
             }
         }
         // A single AV decoder remains active. The brief outgoing layer is a

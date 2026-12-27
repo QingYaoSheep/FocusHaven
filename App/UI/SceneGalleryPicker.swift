@@ -180,6 +180,8 @@ struct SceneGalleryPicker: View {
     var onWindowGlance:(()->Void)?=nil
     var readingLampOn:Bool?=nil
     var onReadingLamp:((Bool)->Void)?=nil
+    var rainGlassOn:Bool?=nil
+    var onRainGlass:((Bool)->Bool)?=nil
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
@@ -228,6 +230,25 @@ struct SceneGalleryPicker: View {
                                 if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
                                     NativeControlMountProbe {id,view in
                                         CabinReadingLampNativeSmoke.shared.observe(id:id,on:readingLampOn,mounted:view != nil,action:onReadingLamp)
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                    }
+                    if showsTrainChoice,let rainGlassOn,let onRainGlass {
+                        Button {_=onRainGlass(rainGlassOn)} label: {
+                            Label(rainGlassOn ? "擦净车窗":"玻璃雨痕 · 近景",
+                                  systemImage:rainGlassOn ? "drop.triangle.fill":"drop")
+                                .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                        }.buttonStyle(.glass).tint(selected.accent)
+                            .accessibilityLabel("玻璃雨痕")
+                            .accessibilityValue(rainGlassOn ? "已开启":"已关闭")
+                            .accessibilityHint("仅本次车窗的静态水痕，不改变窗外原画、声音或计时")
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                                    NativeControlMountProbe {id,view in
+                                        CabinRainGlassNativeSmoke.shared.observe(id:id,on:rainGlassOn,view:view,action:onRainGlass)
                                     }.allowsHitTesting(false).accessibilityHidden(true)
                                 }
                             }

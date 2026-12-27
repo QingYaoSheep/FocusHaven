@@ -252,24 +252,36 @@ struct FocusDayTraceSheet:View {
                     Text("相邻或重叠的记录在轨迹中合并，不代表专注次数。原历史、科目与今日统计保持不变。")
                         .font(.caption2).foregroundStyle(.secondary)
                 }.padding(22).frame(maxWidth:580).frame(maxWidth:.infinity)
-            }.navigationTitle("今天的行车记录").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement:.confirmationAction) {
-                        Button {dismiss()} label:{Text("完成").frame(minWidth:44,minHeight:44).contentShape(Rectangle())}
-                            .accessibilityLabel("关闭今日记录快照")
-                            #if DEBUG && targetEnvironment(simulator)
-                            .background {
-                                if DayTraceNativeSmoke.requested {
-                                    NativeControlMountProbe {id,view in
-                                        DayTraceNativeSmoke.shared.close(id:id,requestID:request.id,
-                                            mounted:view != nil,action:{dismiss()})
-                                    }.allowsHitTesting(false).accessibilityHidden(true)
-                                }
-                            }
-                            #endif
+            }
+            // UIKit navigation toolbars can constrain or replace a SwiftUI
+            // label's background. Use one genuinely sized, pinned native
+            // 44pt Close in the scrolling sheet's own content instead.
+            .safeAreaInset(edge:.top,spacing:0) {traceHeader}
+            .toolbar(.hidden,for:.navigationBar)
+        }
+    }
+    private var traceHeader:some View {
+        HStack(spacing:12) {
+            Text("今天的行车记录").font(.headline)
+                .fixedSize(horizontal:false,vertical:true).accessibilityAddTraits(.isHeader)
+            Spacer(minLength:4)
+            Button {dismiss()} label: {
+                Text("完成").font(.subheadline.weight(.medium))
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.glass)
+                .accessibilityLabel("关闭今日记录快照")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if DayTraceNativeSmoke.requested {
+                        NativeControlMountProbe {id,view in
+                            DayTraceNativeSmoke.shared.close(id:id,requestID:request.id,
+                                mounted:view != nil,action:{dismiss()})
+                        }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-        }
+                #endif
+        }.padding(.horizontal,22).padding(.vertical,3).frame(maxWidth:580)
+            .frame(maxWidth:.infinity).background(.regularMaterial)
     }
     private var timeline:some View {
         VStack(spacing:8) {

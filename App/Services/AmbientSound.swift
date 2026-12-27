@@ -89,6 +89,35 @@ extension AmbientSourcePresentation {
     private var auditionWorkspace:FocusWorkspaceMode?
     private var auditionVisual:AmbientScene?
     private(set) var auditionChoice:AmbientAuditionChoice = .mixed
+    // One explicitly authorized balance for the current playback only.
+    // The UI authorizer is the original mixer; the playback owner is its
+    // actual key window and the unchanged current pair. Never persist these.
+    private(set) var stereoBalanceChoice:AmbientStereoBalanceChoice = .center
+    private var stereoRevision:UInt64=0
+    @ObservationIgnored private var stereoLease:StereoPlaybackProof?
+    @ObservationIgnored private weak var stereoWindow:UIWindow?
+    @ObservationIgnored private var stereoOutputObservation:NSKeyValueObservation?
+    @ObservationIgnored private var stereoOutputObserverID:UUID?
+    fileprivate struct StereoPlaybackProof:Equatable {
+        let window:ObjectIdentifier
+        let workspace:FocusWorkspaceMode
+        let visual:AmbientScene
+        let timer:SleepTimerState
+        let scheduleRevision:UInt64
+        let primary:ObjectIdentifier
+        let secondary:ObjectIdentifier
+        let primarySource:AmbientScene
+        let secondarySource:AmbientScene
+        let master:Double
+        let blend:Double
+        let output:AmbientOutputIdentity
+    }
+    struct MixerStereoBalanceRequest:Equatable {
+        fileprivate let authorization:MixerAuditionRequest
+        fileprivate let playback:StereoPlaybackProof
+        fileprivate let revision:UInt64
+        fileprivate let displayed:AmbientStereoBalanceChoice
+    }
     struct MixerAuditionRequest:Equatable {
         fileprivate let owner:UUID
         fileprivate let revision:UInt64
@@ -114,15 +143,24 @@ extension AmbientSourcePresentation {
               currentWorkspace==workspace,currentVisual==visual,
               auditionOwner==nil || auditionOwner==owner || newSheet else {return false}
         if auditionOwner==owner,auditionHost===host,auditionWorkspace==workspace,auditionVisual==visual {return true}
-        invalidateMixerAudition(relinquish:true)
+        // Opening another genuine mixer authorizer does not transport
+        // balance to a different playback or automatically clear a valid
+        // current lease on the same key window.
+        invalidateMixerAudition(relinquish:true,preserveStereoLease:true)
+        if let previous=stereoWindow,host.window !== previous {invalidateStereoBalance()}
         auditionOwner=owner;auditionHost=host;auditionWorkspace=workspace;auditionVisual=visual
         auditionRevision &+= 1
+        reconcileStereoBalance()
+        updateStereoOutputObserver()
         return true
     }
     private func steadyAudition(at now:Date)->Bool {
         guard auditionOwner != nil,auditionWorkspace==currentWorkspace,auditionVisual==currentVisual,
-              auditionHost?.window?.windowScene?.activationState == .foregroundActive,
-              UIApplication.shared.applicationState == .active,isPlaying,!isAwaitingResume,
+              auditionHost?.window?.windowScene?.activationState == .foregroundActive else {return false}
+        return steadyDualPlayback(at:now)
+    }
+    private func steadyDualPlayback(at now:Date)->Bool {
+        guard UIApplication.shared.applicationState == .active,isPlaying,!isAwaitingResume,
               !isSleepNightWindowVisible,sleepCompletedAt==nil,
               let requestedScene,let playingLayerScene,requestedScene != playingLayerScene,
               requestedScene==resolvedSource(visual:currentVisual),playingLayerScene==distinctLayer(visual:currentVisual),
@@ -145,19 +183,130 @@ extension AmbientSourcePresentation {
         guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
         tickSleep(now:now)
         guard mixerAuditionRequest(owner:request.owner,at:now)==request else {return false}
+        if choice != .mixed {invalidateStereoBalance()}
         auditionChoice=choice;auditionRevision &+= 1
         applyGain(fade:0.12)
         return auditionOwner==request.owner && auditionChoice==choice
     }
     // Revocation invalidates old rendered intents even when the UI currently
     // displays the original mix. Restore only to the CURRENT real envelope.
-    func invalidateMixerAudition(owner:UUID?=nil,relinquish:Bool=false,restore:Bool=true) {
+    func invalidateMixerAudition(owner:UUID?=nil,relinquish:Bool=false,restore:Bool=true,
+                                 preserveStereoLease:Bool=false) {
+        // All existing ownerless new playback/schedule/configuration paths
+        // revoke balance before a player can retire or a new intent attaches.
+        // A particular UI sheet disappearing only revokes its authorization.
+        if owner==nil && !preserveStereoLease {invalidateStereoBalance()}
+        else {reconcileStereoBalance()}
         guard let current=auditionOwner,owner==nil || owner==current else {return}
         let wasSelected=auditionChoice != .mixed
         auditionChoice = .mixed
         auditionRevision &+= 1
         if relinquish {auditionOwner=nil;auditionHost=nil;auditionWorkspace=nil;auditionVisual=nil}
+        updateStereoOutputObserver()
         if wasSelected && restore {applyGain(fade:0.12)}
+    }
+
+    private func currentStereoOutput(primary:AVAudioPlayer,secondary:AVAudioPlayer)->AmbientOutputIdentity? {
+        let session=AVAudioSession.sharedInstance()
+        let outputs=session.currentRoute.outputs
+        guard outputs.count==1,let port=outputs.first,
+              let actual=outputIdentity(outputs),actual==playbackOutput else {return nil}
+        // Require a known actual stereo transport and the actual output
+        // channel count; an unverified route, receiver or voice transport
+        // cannot authorize an effect. Transport is not a headphone claim.
+        switch port.portType {
+        case .builtInSpeaker,.headphones,.bluetoothA2DP,.usbAudio,.lineOut,.HDMI,.displayPort:break
+        default:return nil
+        }
+        guard AmbientStereoBalanceChoice.permits(primaryChannels:primary.numberOfChannels,
+                secondaryChannels:secondary.numberOfChannels,outputChannels:session.outputNumberOfChannels,
+                routeVerified:true,mono:UIAccessibility.isMonoAudioEnabled) else {return nil}
+        return actual
+    }
+    private func currentStereoProof(window:UIWindow,at now:Date)->StereoPlaybackProof? {
+        let workspace=currentWorkspace,visual=currentVisual
+        let quietKey=workspace == .focus ? "focus.quietWindow":"sleep.quietWindow"
+        guard window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
+              !UserDefaults.standard.bool(forKey:quietKey),auditionChoice == .mixed,steadyDualPlayback(at:now),
+              let player,let layerPlayer,let requestedScene,let playingLayerScene,
+              let output=currentStereoOutput(primary:player,secondary:layerPlayer) else {return nil}
+        let target=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
+        guard abs(Double(player.volume)-target.primary)<0.002,
+              abs(Double(layerPlayer.volume)-target.secondary)<0.002 else {return nil}
+        return StereoPlaybackProof(window:ObjectIdentifier(window),workspace:workspace,visual:visual,
+            timer:sleepTimer,scheduleRevision:sleepScheduleRevision,primary:ObjectIdentifier(player),
+            secondary:ObjectIdentifier(layerPlayer),primarySource:requestedScene,secondarySource:playingLayerScene,
+            master:volume,blend:blendFraction,output:output)
+    }
+    func mixerStereoBalanceRequest(owner:UUID,at now:Date = .now)->MixerStereoBalanceRequest? {
+        guard let authorization=mixerAuditionRequest(owner:owner,at:now),let window=auditionHost?.window,
+              let proof=currentStereoProof(window:window,at:now),
+              stereoLease==nil || stereoLease==proof else {return nil}
+        return MixerStereoBalanceRequest(authorization:authorization,playback:proof,revision:stereoRevision,
+                                         displayed:stereoBalanceChoice)
+    }
+    @discardableResult func selectMixerStereoBalance(_ choice:AmbientStereoBalanceChoice,request:MixerStereoBalanceRequest,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        if sleepTimer.isExpired(at:now) {tickSleep(now:now)}
+        else if sleepTimer.isActive {refreshSleepNightWindow(at:now)}
+        reconcileStereoBalance(at:now)
+        guard mixerStereoBalanceRequest(owner:request.authorization.owner,at:now)==request,
+              let window=auditionHost?.window,let player,let layerPlayer else {return false}
+        if choice == .center {invalidateStereoBalance();return true}
+        // The only two commands: the same modest pan on the original pair.
+        // No volume ramp, setCategory, activation, source or deadline write.
+        player.pan=choice.pan;layerPlayer.pan=choice.pan
+        // Re-read actual route/Mono/window and original playback after both
+        // synchronous AV commands; a concurrent output change is no consent.
+        guard currentStereoProof(window:window,at:.now)==request.playback,
+              abs(player.pan-choice.pan)<0.001,abs(layerPlayer.pan-choice.pan)<0.001 else {
+            player.pan=0;layerPlayer.pan=0;invalidateStereoBalance();return false
+        }
+        stereoWindow=window;stereoLease=request.playback
+        stereoBalanceChoice=choice;stereoRevision &+= 1
+        updateStereoOutputObserver()
+        return true
+    }
+    func invalidateStereoBalance() {
+        // Invalidate a stale centered menu too (e.g. a changed mono/route
+        // returning to its old value must not resurrect an earlier action).
+        stereoRevision &+= 1
+        if stereoLease != nil || stereoBalanceChoice != .center {
+            player?.pan=0;layerPlayer?.pan=0
+            retiringPlayer?.pan=0;retiringLayer?.pan=0
+        }
+        stereoLease=nil;stereoWindow=nil;stereoBalanceChoice = .center
+        updateStereoOutputObserver()
+    }
+    func reconcileStereoBalance(at now:Date = .now) {
+        guard let lease=stereoLease else {return}
+        guard let window=stereoWindow,currentStereoProof(window:window,at:now)==lease,
+              let player,let layerPlayer,
+              abs(player.pan-stereoBalanceChoice.pan)<0.001,
+              abs(layerPlayer.pan-stereoBalanceChoice.pan)<0.001 else {
+            invalidateStereoBalance();return
+        }
+    }
+    func stereoWindowLost(_ window:UIWindow?) {
+        guard let window,window===stereoWindow || window===auditionHost?.window else {return}
+        invalidateStereoBalance()
+    }
+    // Apple's current output-channel property is KVO-observable. Listen
+    // only while a real mixer authorizer or current pan lease exists, and
+    // reconcile on MainActor; no new timer/periodic route query.
+    private func updateStereoOutputObserver() {
+        if auditionOwner==nil && stereoLease==nil {
+            stereoOutputObservation?.invalidate();stereoOutputObservation=nil;stereoOutputObserverID=nil
+        } else if stereoOutputObservation==nil {
+            let id=UUID()
+            stereoOutputObserverID=id
+            stereoOutputObservation=AVAudioSession.sharedInstance().observe(\.outputNumberOfChannels,options:[.new]) { [weak self] _,_ in
+                Task { @MainActor [weak self] in
+                    guard let self,self.stereoOutputObserverID==id else {return}
+                    self.invalidateStereoBalance()
+                }
+            }
+        }
     }
     private(set) var layerScene: AmbientScene?
     var blendFraction: Double = 0.35 {
@@ -883,6 +1032,43 @@ extension AmbientSourcePresentation {
             abs(Double(layerPlayer.volume)-gains.secondary)<0.002
     }
 
+    #if targetEnvironment(simulator)
+    /// Actual AV properties, not acoustic samples, route fabrication or a
+    /// second playback. Never print output names/UIDs or channel metadata.
+    var previewStereoPansCentered:Bool {
+        guard let player,let layerPlayer,player.isPlaying,layerPlayer.isPlaying else {return false}
+        return stereoLease==nil && stereoBalanceChoice == .center &&
+            abs(player.pan)<0.001 && abs(layerPlayer.pan)<0.001
+    }
+    func previewStereoBalanceMatches(_ choice:AmbientStereoBalanceChoice,
+                                     original:SleepControlAudioEvidence)->Bool {
+        guard previewMixerAuditionMatches(.mixed,original:original),
+              let player,let layerPlayer,stereoBalanceChoice==choice,
+              abs(player.pan-choice.pan)<0.001,abs(layerPlayer.pan-choice.pan)<0.001 else {return false}
+        if choice == .center {return previewStereoPansCentered}
+        guard let window=stereoWindow,let lease=stereoLease else {return false}
+        return currentStereoProof(window:window,at:.now)==lease
+    }
+    /// The real later fade has begun on these two original players, and
+    /// the pan has already returned to zero. Only AV properties are observed.
+    func previewStereoFadeCentered(original:SleepControlAudioEvidence)->Bool {
+        guard previewStereoPansCentered,previewSleepControlAudio()==original,
+              let player,let layerPlayer else {return false}
+        let gains=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
+        return Double(player.volume)>0 && Double(player.volume)<gains.primary-0.0001 &&
+            Double(layerPlayer.volume)>0 && Double(layerPlayer.volume)<gains.secondary-0.0001
+    }
+    func previewStereoCapabilityDiagnostics(owner:UUID)->String {
+        let session=AVAudioSession.sharedInstance()
+        let ports=session.currentRoute.outputs
+        let route=outputIdentity(ports)==playbackOutput && playbackOutput != nil
+        let outputVerified:Bool
+        if let player,let layerPlayer {outputVerified=currentStereoOutput(primary:player,secondary:layerPlayer) != nil}
+        else {outputVerified=false}
+        return "primaryChannels=\(player?.numberOfChannels ?? 0) secondaryChannels=\(layerPlayer?.numberOfChannels ?? 0) outputChannels=\(session.outputNumberOfChannels) outputCount=\(ports.count) sameVerifiedIdentity=\(route) outputEligible=\(outputVerified) mono=\(UIAccessibility.isMonoAudioEnabled) authorizer=\(auditionOwner==owner) stereoRequest=\(mixerStereoBalanceRequest(owner:owner) != nil) centered=\(previewStereoPansCentered)"
+    }
+    #endif
+
     /// CI-only setup: explicit quiet start and distinct offline sources.
     /// Do not persist these fixture-only source/mix changes.
     func prepareMixerPreview(scene:AmbientScene)->Bool {
@@ -1267,6 +1453,7 @@ extension AmbientSourcePresentation {
     /// iOS 27 lifecycle events replace the legacy begin/end notifications.
     /// The system may recommend resumption; activation alone grants nothing.
     func handleAudioDeactivation(_ notification:Notification) {
+        invalidateStereoBalance()
         guard let context=notification.userInfo?[AVAudioSession.deactivationContextKey]
                 as? AVAudioSession.DeactivationContext else {return}
         switch context.source {
@@ -1368,6 +1555,7 @@ extension AmbientSourcePresentation {
 
     /// An unplugged or disconnected output must not unexpectedly continue on speakers.
     func handleRouteChange(_ notification: Notification) {
+        invalidateStereoBalance()
         guard let raw=notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason=AVAudioSession.RouteChangeReason(rawValue:raw) else {return}
         if reason != .oldDeviceUnavailable {invalidateMixerAudition()}
@@ -1388,6 +1576,7 @@ extension AmbientSourcePresentation {
     }
     func refresh() {
         tickSleep()
+        reconcileStereoBalance()
         if isPlaying {
             if player?.isPlaying != true {stop()}
             else if !isAwaitingResume {observePlayingOutput(replacePlaybackIdentity:false)}
@@ -1407,6 +1596,7 @@ extension AmbientSourcePresentation {
         // Sample the real dispatch instant exactly once. A preceding caller's
         // reconciliation snapshot can be older after synchronous audio work.
         let now=Date.now
+        reconcileStereoBalance(at:now)
         let ramp=gainRamp(fade:fade,at:now,scheduledTick:scheduledTick)
         let gains=AmbientMixGains.make(master:volume,blend:blendFraction,
                                       sleepGain:ramp.targetGain,

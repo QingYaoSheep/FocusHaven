@@ -30,6 +30,7 @@ extension EnvironmentValues {
         let aperture:TrainJourneyPolicy.Aperture
         let perspective:TrainSeatPerspective
         var readingLamp=false
+        var rainGlass=false
     }
     private var cabinID:UUID?
     private(set) var mounted:Mounted?
@@ -37,6 +38,7 @@ extension EnvironmentValues {
         let name:String
         let light:String
         let size:CGSize
+        var staticOnly=false
     }
     private var photoID:UUID?
     private var baselinePhotoID:UUID?
@@ -72,11 +74,11 @@ extension EnvironmentValues {
         return abs(Double(box.width)-aperture.width)<2.5 && abs(Double(box.height)-aperture.height)<2.5
     }
     private func photoReady(aperture:TrainJourneyPolicy.Aperture,light:String)->Bool {
-        guard let photoMount,photoMount.name=="photo-hd-rain-portrait",photoMount.light==light,photoID != nil else {return false}
+        guard let photoMount,!photoMount.staticOnly,photoMount.name=="photo-hd-rain-portrait",photoMount.light==light,photoID != nil else {return false}
         return abs(Double(photoMount.size.width)-aperture.width)<1.5 && abs(Double(photoMount.size.height)-aperture.height)<1.5
     }
     func captureBaseline(tone:TrainCabinTone,landscape:Bool,perspective:TrainSeatPerspective = .rightSeat)->Bool {
-        guard let mounted,mounted.tone==tone,mounted.perspective==perspective,!mounted.readingLamp,
+        guard let mounted,mounted.tone==tone,mounted.perspective==perspective,!mounted.readingLamp,!mounted.rainGlass,
               mounted.aperture.portrait != landscape else {return false}
         if landscape {
             guard videoReady(aperture:mounted.aperture,light:tone.mood.rawValue),
@@ -89,14 +91,34 @@ extension EnvironmentValues {
         return true
     }
     func matches(tone:TrainCabinTone,aperture:TrainJourneyPolicy.Aperture,landscape:Bool,
-                 perspective:TrainSeatPerspective = .rightSeat,readingLamp:Bool=false)->Bool {
-        guard mounted==Mounted(tone:tone,aperture:aperture,perspective:perspective,readingLamp:readingLamp) else {return false}
+                 perspective:TrainSeatPerspective = .rightSeat,readingLamp:Bool=false,rainGlass:Bool=false)->Bool {
+        guard mounted==Mounted(tone:tone,aperture:aperture,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass) else {return false}
         if landscape {
             guard let baselineView,let baselinePlayer,let baselineLayer,
                   baselineView === currentView,baselinePlayer === currentPlayer,baselineLayer === currentLayer else {return false}
             return videoReady(aperture:aperture,light:tone.mood.rawValue)
         }
         return baselinePhotoID != nil && baselinePhotoID==photoID && photoReady(aperture:aperture,light:tone.mood.rawValue)
+    }
+    private func staticPhotoReady(_ expected:Mounted)->Bool {
+        guard let photoMount,photoMount.staticOnly,photoMount.name=="photo-hd-rain-portrait",
+              photoMount.light==expected.tone.mood.rawValue,photoID != nil,expected.aperture.portrait,
+              currentView==nil,currentLayer==nil,currentPlayer==nil else {return false}
+        return abs(Double(photoMount.size.width)-expected.aperture.width)<1.5 &&
+            abs(Double(photoMount.size.height)-expected.aperture.height)<1.5
+    }
+    func captureStaticBaseline(_ expected:Mounted)->Bool {
+        guard mounted==expected,!expected.rainGlass,!expected.readingLamp,staticPhotoReady(expected) else {return false}
+        baselinePhotoID=photoID;return true
+    }
+    var measuredExteriorReleased:Bool {
+        mounted==nil && cabinID==nil && photoMount==nil && photoID==nil &&
+            currentView==nil && currentLayer==nil && currentPlayer==nil &&
+            baselineView==nil && baselineLayer==nil && baselinePlayer==nil
+    }
+    func matchesStatic(_ expected:Mounted,rainGlass:Bool)->Bool {
+        var candidate=expected;candidate.rainGlass=rainGlass
+        return mounted==candidate && baselinePhotoID != nil && baselinePhotoID==photoID && staticPhotoReady(candidate)
     }
 }
 #endif
@@ -120,6 +142,7 @@ struct FocusJourneyBackdrop:View {
     var immersiveSurface=false
     var still=false
     var readingLamp=false
+    var rainGlass=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("appearance.trainSeatPerspective") private var seatPerspectiveKey=TrainSeatPerspective.rightSeat.rawValue
     @AppStorage("rain.useVideo") private var useLocal=false
@@ -153,7 +176,7 @@ struct FocusJourneyBackdrop:View {
             } else if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                                                     localVideo:useLocal,onlineVideo:useOnline) {
                 TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone,perspective:perspective,
-                    readingLamp:immersiveSurface && readingLamp) {SceneBackdrop(scene:scene,quiet:false,still:still)}
+                    readingLamp:immersiveSurface && readingLamp,rainGlass:immersiveSurface && rainGlass) {SceneBackdrop(scene:scene,quiet:false,still:still)}
             } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
@@ -168,6 +191,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     let tone:TrainCabinTone
     let perspective:TrainSeatPerspective
     let readingLamp:Bool
+    let rainGlass:Bool
     let exterior:Exterior
     #if DEBUG
     @State private var debugCabinID=UUID()
@@ -187,9 +211,9 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         #endif
     }
     init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,
-         readingLamp:Bool=false,@ViewBuilder exterior:()->Exterior) {
+         readingLamp:Bool=false,rainGlass:Bool=false,@ViewBuilder exterior:()->Exterior) {
         self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective
-        self.readingLamp=readingLamp;self.exterior=exterior()
+        self.readingLamp=readingLamp;self.rainGlass=rainGlass;self.exterior=exterior()
     }
 
     var body:some View {
@@ -226,10 +250,10 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                     .onAppear {
                         if tracksActualCabin {
                             CabinToneSmoke.shared.observeCabin(id:debugCabinID,
-                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp))
+                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass))
                         }
                     }
-                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp)) {_,value in
+                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass)) {_,value in
                         if tracksActualCabin {
                             CabinToneSmoke.shared.updateCabin(id:debugCabinID,value:value)
                         }
@@ -395,8 +419,40 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                                   width:max(0.5,rim*0.08),height:max(0,window.height-radius*2))
         glass.fill(rounded(edgeReflection,rim*0.06),with:.linearGradient(Gradient(colors:[.clear,.white.opacity(0.10),.clear]),
             startPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.minY),endPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.maxY)))
+        if rainGlass {drawRainGlass(glass,window:window)}
         if perspective.showsSeat {seat(ctx,size:size,window:window,portrait:portrait)}
         if readingLamp {readingLight(ctx,size:size,window:window,rim:rim)}
+    }
+
+    /// Faint near-glass water beads and short gravity streaks. The
+    /// existing Canvas is already clipped to the true rounded aperture;
+    /// neither its central image nor its actual exterior media is changed.
+    private func drawRainGlass(_ glass:GraphicsContext,window:CGRect) {
+        let mirrored=perspective.foregroundScale<0
+        let scale=min(1,max(0.55,min(window.width,window.height)/260))
+        let strength=1-tone.dim*0.55
+        for mark in TrainRainGlassPolicy.marks {
+            let x=window.minX+window.width*CGFloat(mark.drawingX(mirrored:mirrored))
+            let y=window.minY+window.height*CGFloat(mark.y)
+            let r=CGFloat(mark.radius)*scale
+            let length=CGFloat(mark.length)*scale
+            let drift=CGFloat(mark.drawingDrift(mirrored:mirrored))*scale
+            let side:CGFloat=mirrored ? -1:1
+            let trail=Path {p in
+                p.move(to:CGPoint(x:x,y:y))
+                p.addQuadCurve(to:CGPoint(x:x+drift,y:y+length),
+                               control:CGPoint(x:x+drift*0.35,y:y+length*0.55))
+            }
+            glass.stroke(trail,with:.color(.black.opacity(0.24*strength)),lineWidth:1.65*scale)
+            glass.stroke(trail.applying(CGAffineTransform(translationX:-side*0.55*scale,y:0)),
+                         with:.linearGradient(Gradient(colors:[.white.opacity(0.32*strength),.clear]),
+                            startPoint:CGPoint(x:x,y:y),endPoint:CGPoint(x:x,y:y+length)),lineWidth:0.9*scale)
+            let bead=CGRect(x:x-r,y:y-r*0.8,width:r*2,height:r*1.65)
+            glass.fill(Path(ellipseIn:bead),with:.color(.black.opacity(0.16*strength)))
+            glass.stroke(Path(ellipseIn:bead),with:.linearGradient(Gradient(colors:[
+                Color(red:0.83,green:0.92,blue:0.94).opacity(0.46*strength),.clear,.black.opacity(0.29*strength)]),
+                startPoint:CGPoint(x:x-r*side,y:y-r),endPoint:CGPoint(x:x+r*side,y:y+r)),lineWidth:0.82*scale)
+        }
     }
 
     /// One quiet reflected pool from an implied overhead reading light.

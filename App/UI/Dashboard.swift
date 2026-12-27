@@ -288,6 +288,7 @@ struct Dashboard: View {
             // Unrelated timer or audio preference changes are not a conflict.
             reconcileLocalMovieImport()
             reconcileArrivalRestPreparation()
+            sound.reconcileStereoBalance()
         }
         .onChange(of:sound.arrivalRestAudioSnapshot(visual:scene)) {_,_ in reconcileArrivalRestPreparation()}
         .onChange(of:sleepMinutes) {_,_ in reconcileArrivalRestPreparation()}
@@ -303,7 +304,12 @@ struct Dashboard: View {
                 if pendingArrivalRest != nil {cancelPendingHomeward(reason:"another cover")}
             }
         }
-        .onChange(of:quietWindow) {_,quiet in if quiet {remainingRouteRequest=nil;dayTraceRequest=nil}}
+        .onChange(of:workspaceKey) {_,_ in sound.reconcileStereoBalance()}
+        .onChange(of:sceneKey) {_,_ in sound.reconcileStereoBalance()}
+        .onChange(of:quietWindow) {_,quiet in
+            if quiet {remainingRouteRequest=nil;dayTraceRequest=nil}
+            sound.reconcileStereoBalance()
+        }
         .onChange(of:store.arrivalSnapshot) {_,receipt in
             if let pending=pendingDestination,!pending.matches(current:store.session,arrival:receipt) {pendingDestination=nil}
             reconcileArrivalRestPreparation()
@@ -1507,17 +1513,45 @@ struct Dashboard: View {
         }
         guard await bridge.wait(seconds:25,condition:{unchanged() && probe.canOpen(baseline) && cover.presentedViewController==nil}),
               bridge.publish("journey-entry"),probe.open(baseline) else {fail("actual terminal 44pt ticket missing");return}
-        @MainActor func ready()->Bool {
-            guard let request=probe.mountedSnapshot,request.completed==receipt,request.snapshot.phase == .arrived,
-                  let sheet=cover.presentedViewController else {return false}
-            return sheet.viewIfLoaded?.window != nil && sheet.transitionCoordinator==nil &&
-                !sheet.isBeingDismissed && !sheet.isBeingPresented && unchanged()
+        @MainActor func detail()->String {
+            let requested=probe.summaryRequest
+            let sheet=cover.presentedViewController
+            return probe.diagnostics+" arrived=\(requested?.snapshot.phase == .arrived) receiptSame=\(requested?.completed==receipt) native=\(sheet?.viewIfLoaded?.window != nil) transition=\(sheet?.transitionCoordinator != nil) coverSame=\(root.presentedViewController===cover) unchanged=\(unchanged()) originalCover=\(originalCover())"
         }
-        guard await bridge.wait(seconds:35,condition:{ready()}),let request=probe.mountedSnapshot,
-              bridge.publish("journey-ready"),await bridge.wait(seconds:120,condition:{bridge.received("journey-captured")}),
-              ready(),probe.mountedSnapshot?.id==request.id,bridge.publish("journey-accepted"),probe.close(request),
-              await bridge.wait(seconds:35,condition:{cover.presentedViewController==nil && probe.absent && probe.canOpen(baseline) && unchanged()}),
-              bridge.publish("journey-complete") else {fail("actual complete journey ticket contents/capture/closure changed original state");return}
+        @MainActor func modelMatches(_ request:RouteRemainingRequest)->Bool {
+            request.completed==receipt && request.snapshot.phase == .arrived
+        }
+        @MainActor func nativeSheet()->UIViewController? {
+            guard root.presentedViewController===cover,let sheet=cover.presentedViewController,
+                  sheet.viewIfLoaded?.window != nil,sheet.transitionCoordinator==nil,
+                  !sheet.isBeingDismissed,!sheet.isBeingPresented else {return nil}
+            return sheet
+        }
+        guard await bridge.wait(seconds:35,condition:{
+            guard let summary=probe.summaryRequest else {return false}
+            return modelMatches(summary) && nativeSheet() != nil && unchanged()
+        }),let sheet=nativeSheet(),let summary=probe.summaryRequest,
+              bridge.publish("journey-model-native") else {
+            fail("actual complete journey native sheet/model missing: "+detail());return
+        }
+        @MainActor func ready()->Bool {
+            guard let request=probe.mountedSnapshot,request.id==summary.id else {return false}
+            return modelMatches(request) && nativeSheet()===sheet && unchanged()
+        }
+        guard await bridge.wait(seconds:25,condition:{ready()}),
+              let request=probe.mountedSnapshot,bridge.publish("journey-ready") else {
+            fail("actual complete journey rows or 44pt Close missing: "+detail());return
+        }
+        guard await bridge.wait(seconds:120,condition:{bridge.received("journey-captured")}),
+              ready(),probe.mountedSnapshot?.id==request.id,bridge.publish("journey-accepted"),
+              probe.close(request) else {
+            fail("actual complete journey capture or explicit Close changed state: "+detail());return
+        }
+        guard await bridge.wait(seconds:35,condition:{
+            cover.presentedViewController==nil && probe.absent && probe.canOpen(baseline) && unchanged()
+        }),bridge.publish("journey-complete") else {
+            fail("actual complete journey close did not restore exact original owner/state: "+detail());return
+        }
     }
 
     @MainActor private func verifyActualDayTrace() async {

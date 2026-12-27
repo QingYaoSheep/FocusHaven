@@ -186,6 +186,15 @@ struct RouteRemainingRequest:Identifiable {
         guard mountedSnapshot?.id==request.id,let action=closes.values.first?.action else {return false}
         action();return true
     }
+    var summaryRequest:RouteRemainingRequest? {summaries.count==1 ? summaries.values.first:nil}
+    var diagnostics:String {
+        let request=summaryRequest
+        let expected=request?.snapshot.legs.map{$0.id}.sorted() ?? []
+        let actual=rows.values.map{$0.legID}.sorted()
+        let rowIDs=request.map {value in rows.values.allSatisfy{$0.requestID==value.id}} ?? false
+        let closeID=request.map {value in closes.values.first?.request.id==value.id} ?? false
+        return "entries=\(entries.count) summaries=\(summaries.count) rows=\(actual)/\(expected) rowIDs=\(rowIDs) closes=\(closes.count) closeID=\(closeID) completed=\(request?.completed != nil) mountedSnapshot=\(mountedSnapshot != nil)"
+    }
     var absent:Bool {summaries.isEmpty && rows.isEmpty && closes.isEmpty}
 }
 #endif
@@ -226,26 +235,34 @@ struct RouteRemainingSheet:View {
                 }.padding(22).frame(maxWidth:560)
                     .frame(maxWidth:.infinity)
             }.scrollIndicators(.hidden)
-            .navigationTitle(request.completed == nil ? "看看余程":"本程行车回执")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement:.confirmationAction) {
-                    Button {dismiss()} label: {
-                        Text("完成").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                    }
-                        .accessibilityLabel(request.completed == nil ? "关闭余程快照":"关闭本程行车回执")
-                        #if DEBUG && targetEnvironment(simulator)
-                        .background {
-                            if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
-                                NativeControlMountProbe {id,view in
-                                    RouteRemainingNativeSmoke.shared.closeControl(id:id,request:request,mounted:view != nil,action:{dismiss()})
-                                }.allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        #endif
-                }
-            }
+            .safeAreaInset(edge:.top,spacing:0) {ticketHeader}
+            .toolbar(.hidden,for:.navigationBar)
         }
+    }
+
+    // Both genuine route projection and completed receipt have the same
+    // stable explicit 44pt Close; not a compressed toolbar surrogate.
+    private var ticketHeader:some View {
+        HStack(spacing:12) {
+            Text(request.completed == nil ? "看看余程":"本程行车回执")
+                .font(.headline).fixedSize(horizontal:false,vertical:true).accessibilityAddTraits(.isHeader)
+            Spacer(minLength:4)
+            Button {dismiss()} label: {
+                Text("完成").font(.subheadline.weight(.medium))
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.glass)
+                .accessibilityLabel(request.completed == nil ? "关闭余程快照":"关闭本程行车回执")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
+                        NativeControlMountProbe {id,view in
+                            RouteRemainingNativeSmoke.shared.closeControl(id:id,request:request,mounted:view != nil,action:{dismiss()})
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }.padding(.horizontal,22).padding(.vertical,3).frame(maxWidth:560)
+            .frame(maxWidth:.infinity).background(.regularMaterial)
     }
 
     private func completedSummary(_ receipt:FocusCompletedRouteReceipt)->some View {

@@ -78,6 +78,33 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
         action(on);return true
     }
 }
+/// The production glass control must really be mounted in its native
+/// foreground gallery; no fixture-only setter or strong UIView owner.
+@MainActor final class CabinRainGlassNativeSmoke {
+    static let shared=CabinRainGlassNativeSmoke()
+    private struct Mount {
+        let on:Bool
+        weak var view:UIView?
+        let action:@MainActor (Bool)->Bool
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,on:Bool,view:UIView?,action:@escaping @MainActor (Bool)->Bool) {
+        if let view {mounts[id]=Mount(on:on,view:view,action:action)}
+        else {mounts[id]=nil}
+    }
+    var absent:Bool {mounts.isEmpty}
+    func ready(on:Bool)->Bool {
+        guard mounts.count==1,let entry=mounts.values.first,entry.on==on,
+              let view=entry.view,let window=view.window,
+              window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>=44,view.bounds.height>=44 else {return false}
+        return window.bounds.insetBy(dx:-1,dy:-1).contains(view.convert(view.bounds,to:window))
+    }
+    func choose(on:Bool)->Bool {
+        guard ready(on:on),let entry=mounts.values.first else {return false}
+        return entry.action(on)
+    }
+}
 enum WindowGlanceFrameArea:Equatable {case ticket,clock,goal,station,restore,safeControl,exit}
 struct WindowGlanceFrame:Equatable {
     let area:WindowGlanceFrameArea
@@ -226,6 +253,14 @@ struct ImmersiveView: View {
     // Original pure/plan/filter/scene preferences are never written.
     @State private var windowGlanceRequested=false
     @State private var readingLampRequested=false
+    @State private var rainGlassRequested=false
+    private var rainGlassAvailable:Bool {
+        coverIsPresented && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+            scenePhase != .background &&
+            TrainRainGlassPolicy.eligible(train:trainJourney,quiet:quiet,sceneKey:sceneKey,
+                                         localVideo:useRainVideo,onlineVideo:useBilibili)
+    }
+    private var rainGlassActive:Bool {rainGlassRequested && rainGlassAvailable}
     private var readingLampAvailable:Bool {
         coverIsPresented && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
             scenePhase != .background &&
@@ -285,7 +320,8 @@ struct ImmersiveView: View {
             let short=size.height<510
             let planVisible=planPresentation.visible(chrome:visibleChrome,wide:wide,widePreference:widePlanVisible)
             ZStack {
-                FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still,readingLamp:readingLampActive)
+                FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still,
+                                     readingLamp:readingLampActive,rainGlass:rainGlassActive)
                 if !quiet { WindowlineSceneScrim(sleeping:false) }
                 VStack(spacing:short ? 5:10) {
                     header(wide:wide)
@@ -351,6 +387,10 @@ struct ImmersiveView: View {
             if !available {readingLampRequested=false}
         }
         .animation(nil,value:readingLampRequested)
+        .onChange(of:rainGlassAvailable) {_,available in
+            if !available {rainGlassRequested=false}
+        }
+        .animation(nil,value:rainGlassRequested)
         #if DEBUG && targetEnvironment(simulator)
         .task {await runPureFocusCapture()}
         #endif
@@ -957,13 +997,13 @@ struct ImmersiveView: View {
         let originalTasks=store.tasks,originalPlan=planPresentation,originalWide=widePlanVisible
         let originalGoal=store.focusIntention,originalChrome=showChrome,originalDetails=soundDetails
         let originalScene=sceneKey,originalQuiet=quiet,originalStill=still,originalRevision=sound.sleepScheduleRevision
-        @MainActor func unchanged()->Bool {
+        @MainActor func unchanged(expectedStill:Bool?=nil,expectedQuiet:Bool?=nil)->Bool {
             store.session==originalFocus && store.arrivalSnapshot==originalReceipt && store.selectedTask==originalTask &&
                 store.tasks==originalTasks && store.focusIntention==originalGoal &&
                 planPresentation==originalPlan && widePlanVisible==originalWide && showChrome==originalChrome &&
                 soundDetails==originalDetails && sound.sleepTimer==originalSleep &&
                 sound.sleepScheduleRevision==originalRevision && sound.previewSleepControlAudio()==originalAudio &&
-                sceneKey==originalScene && quiet==originalQuiet && still==originalStill &&
+                sceneKey==originalScene && quiet==(expectedQuiet ?? originalQuiet) && still==(expectedStill ?? originalStill) &&
                 !useRainVideo && !useBilibili && trainJourney && coverIsPresented && actionWindow.foreground
         }
         @MainActor func orientation(_ landscape:Bool)->Bool {
@@ -985,9 +1025,9 @@ struct ImmersiveView: View {
             }
             return true
         }
-        @MainActor func ordinaryReady(_ landscape:Bool)->Bool {
+        @MainActor func ordinaryReady(_ landscape:Bool,expectedStill:Bool?=nil)->Bool {
             let panels=previewPlanFrames.filter{$0.area == .panel}
-            return orientation(landscape) && !windowGlanceRequested && !windowGlanceActive && unchanged() &&
+            return orientation(landscape) && !windowGlanceRequested && !windowGlanceActive && unchanged(expectedStill:expectedStill) &&
                 native.singleTimeline(glance:false) && native.musicOwner != nil && previewFocusDockMounted &&
                 pureFocusMounted==nil && panels.count==1 && panels.first?.filter==originalPlan.filter
         }
@@ -1107,6 +1147,103 @@ struct ImmersiveView: View {
                       await setLamp(from:true),!readingLampRequested,!readingLampActive,
                       unchanged(),bridge.publish(lampPrefix+"-restored") else {
                     bridge.fail("actual gallery light-off did not restore original material and native media: "+lampPrefix,category:category);return false
+                }
+
+                // Portrait uses the genuine existing static HD branch for
+                // strict pixel attribution, not two moving weather frames.
+                // Landscape keeps the actual original playing native AV.
+                let glassProbe=CabinRainGlassNativeSmoke.shared
+                let glassPrefix=landscape ? "glass-landscape":"glass-portrait"
+                let expectedStill = landscape ? originalStill:true
+                guard !originalStill,!originalQuiet,!rainGlassRequested,!rainGlassActive else {
+                    bridge.fail("rain glass requires original dynamic visible cabin",category:category);return false
+                }
+                if !landscape {still=true}
+                guard await bridge.wait(seconds:30,condition:{
+                    guard ordinaryReady(landscape,expectedStill:expectedStill),
+                          let current=cabin.mounted,current.aperture==exterior.aperture,
+                          current.tone==exterior.tone,current.perspective==exterior.perspective,
+                          !current.rainGlass,!current.readingLamp else {return false}
+                    return landscape ? cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:true,
+                                                       perspective:exterior.perspective):
+                        cabin.captureStaticBaseline(current)
+                }),let glassExterior=cabin.mounted else {
+                    bridge.fail("actual original glass exterior or static decoded photo missing: "+glassPrefix,category:category);return false
+                }
+                @MainActor func glassMedia(_ on:Bool)->Bool {
+                    if landscape {
+                        return cabin.matches(tone:glassExterior.tone,aperture:glassExterior.aperture,landscape:true,
+                                             perspective:glassExterior.perspective,rainGlass:on)
+                    }
+                    return cabin.matchesStatic(glassExterior,rainGlass:on)
+                }
+                @MainActor func glassReady(_ on:Bool)->Bool {
+                    rainGlassActive==on && windowGlanceRequested && windowGlanceActive &&
+                        unchanged(expectedStill:expectedStill) && native.singleTimeline(glance:true) &&
+                        native.musicOwner==musicOwner && !previewFocusDockMounted && pureFocusMounted == .pause &&
+                        compactLayoutReady(landscape) && glassMedia(on)
+                }
+                @MainActor func setGlass(from displayed:Bool) async->Bool {
+                    guard ordinaryReady(landscape,expectedStill:expectedStill),rainGlassActive==displayed,
+                          rainGlassAvailable,!showSceneGallery,glassProbe.absent,galleryCleared(),glassMedia(displayed) else {return false}
+                    showSceneGallery=true
+                    guard await bridge.wait(seconds:25,condition:{showSceneGallery && glassProbe.ready(on:displayed)}),
+                          rainGlassActive==displayed,unchanged(expectedStill:expectedStill),
+                          glassProbe.choose(on:displayed),
+                          await bridge.wait(seconds:30,condition:{
+                              !showSceneGallery && glassProbe.absent && galleryCleared() &&
+                                  ordinaryReady(landscape,expectedStill:expectedStill) &&
+                                  rainGlassActive == !displayed && native.musicOwner==musicOwner && glassMedia(!displayed)
+                          }) else {return false}
+                    return true
+                }
+                @MainActor func captureGlass(_ suffix:String,on:Bool) async->Bool {
+                    let stage=glassPrefix+suffix
+                    guard requestWindowGlance(displayed:originalFocus),
+                          await bridge.wait(seconds:30,condition:{glassReady(on)}),
+                          bridge.publish(stage+"-ready"),
+                          await bridge.wait(seconds:100,condition:{bridge.received(stage+"-captured")}),
+                          glassReady(on),bridge.publish(stage+"-accepted") else {return false}
+                    restoreWindowGlance()
+                    return await bridge.wait(seconds:30,condition:{
+                        ordinaryReady(landscape,expectedStill:expectedStill) && glassMedia(on)
+                    })
+                }
+                if !landscape {
+                    guard await captureGlass("-off",on:false) else {
+                        bridge.fail("actual clear static portrait glass capture failed",category:category);return false
+                    }
+                }
+                guard await setGlass(from:false),bridge.publish(glassPrefix+"-selected"),
+                      await captureGlass("-on",on:true),
+                      await setGlass(from:true),!rainGlassRequested,!rainGlassActive,glassMedia(false) else {
+                    bridge.fail("actual glass toggle, compact clock, same exterior or capture failed: "+glassPrefix,category:category);return false
+                }
+                // Explicit off has already restored the SAME actual AV
+                // identity. Only then test quiet with the option enabled:
+                // actual cabin subtree/weak original video must disappear,
+                // and the transient choice must not return on unquiet.
+                if landscape {
+                    guard await setGlass(from:false),glassMedia(true) else {
+                        bridge.fail("actual glass choice before quiet release failed",category:category);return false
+                    }
+                    quiet=true
+                    guard await bridge.wait(seconds:35,condition:{
+                        quiet && !rainGlassAvailable && !rainGlassRequested && !rainGlassActive &&
+                            cabin.measuredExteriorReleased && unchanged(expectedQuiet:true) &&
+                            native.musicOwner==musicOwner
+                    }),bridge.publish("glass-landscape-quiet-released") else {
+                        bridge.fail("actual quiet did not clear glass and release original native exterior",category:category);return false
+                    }
+                    quiet=originalQuiet
+                } else {
+                    // Restore the ordinary portrait weather branch only
+                    // after proving the same static photo in both captures.
+                    still=originalStill
+                }
+                guard await bridge.wait(seconds:45,condition:{phase(landscape)}),
+                      !rainGlassRequested,!rainGlassActive,unchanged(),bridge.publish(glassPrefix+"-restored") else {
+                    bridge.fail("actual original dynamic exterior and state did not restore: "+glassPrefix,category:category);return false
                 }
             }
             return true
@@ -1253,6 +1390,14 @@ struct ImmersiveView: View {
         showSceneGallery=false
         return true
     }
+    @discardableResult private func changeRainGlass(displayed:Bool)->Bool {
+        guard rainGlassAvailable,rainGlassRequested==displayed,showSceneGallery,coverIsPresented,
+              actionWindow.foreground,visibleChrome,!presetLibrary,continuationRequest==nil,
+              quickTaskDraft==nil,remainingRouteRequest==nil else {return false}
+        rainGlassRequested.toggle()
+        showSceneGallery=false
+        return true
+    }
     private var scenePicker: some View {
         let displayed=store.session
         let glanceAction:(()->Void)?=windowGlanceAvailable ? {
@@ -1280,7 +1425,9 @@ struct ImmersiveView: View {
                     visualOnlyMenu:VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.focus),
                     onWindowGlance:glanceAction,
                     readingLampOn:readingLampAvailable ? readingLampActive:nil,
-                    onReadingLamp:{displayed in _=changeReadingLamp(displayed:displayed)})
+                    onReadingLamp:{displayed in _=changeReadingLamp(displayed:displayed)},
+                    rainGlassOn:rainGlassAvailable ? rainGlassActive:nil,
+                    onRainGlass:{displayed in changeRainGlass(displayed:displayed)})
                     .presentationCompactAdaptation(.sheet)
                     .presentationDetents([.medium,.large])
             }

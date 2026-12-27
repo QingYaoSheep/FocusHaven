@@ -8,7 +8,7 @@ import unittest
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Scripts"))
-from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair, train_window_regions, verify_local_movie_still_pair
+from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair, train_window_regions, verify_local_movie_still_pair, rain_glass_regions, verify_rain_glass_capture
 
 
 class ScreenshotGateTests(unittest.TestCase):
@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-focus-window-glance-landscape-glass.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png")) else (600, 800), color)
         if patterned:
             if "sleep-lights-out" in name:
                 draw=ImageDraw.Draw(image)
@@ -44,6 +44,17 @@ class ScreenshotGateTests(unittest.TestCase):
             for left,right in ((.01,.025),(.975,.99)):
                 color=(91,81,66) if name.endswith("-lamp.png") and left>.5 else (55,65,77)
                 draw.rectangle((int(w*left),int(h*.67),int(w*right),int(h*.77)),fill=color)
+        if patterned and name.endswith(("-focus-window-glance-glass-clear.png","-focus-window-glance-glass.png")):
+            draw=ImageDraw.Draw(image)
+            bands,_=rain_glass_regions(image)
+            for x,y,r,b in bands:
+                for row in range(y,b):
+                    value=60+(row%9)*4
+                    draw.line((x,row,r-1,row),fill=(value,value+5,value+10))
+                if name.endswith("-glass.png"):
+                    for i in range(3):
+                        cx=x+10+i*8;cy=y+8+i*11
+                        draw.ellipse((cx,cy,cx+2,cy+4),fill=(154,179,183))
         if patterned and name.endswith(("-train-landscape.png","-train-portrait.png","-train-landscape-night.png","-train-portrait-night.png")):
             w,h=image.size
             draw=ImageDraw.Draw(image)
@@ -185,6 +196,58 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"portrait"):
             self.validate(batch=True,family="iPhone")
 
+    def test_missing_rain_glass_capture_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-focus-window-glance-glass-clear.png").unlink()
+        with self.assertRaisesRegex(ValueError,"glass-clear"):
+            self.validate(batch=True,family="iPhone")
+
+    def rain_glass_pair(self):
+        self.fixture("FocusHaven-iPhone-focus-window-glance-glass-clear.png",patterned=True)
+        self.fixture("FocusHaven-iPhone-focus-window-glance-glass.png",patterned=True)
+        with Image.open(self.directory / "FocusHaven-iPhone-focus-window-glance-glass-clear.png") as a:
+            clear=a.convert("RGB")
+        with Image.open(self.directory / "FocusHaven-iPhone-focus-window-glance-glass.png") as b:
+            marked=b.convert("RGB")
+        return clear,marked
+
+    def test_rain_glass_sparse_pair_passes(self):
+        clear,marked=self.rain_glass_pair()
+        verify_rain_glass_capture(clear,marked)
+
+    def test_rain_glass_clock_only_or_identical_rejected(self):
+        clear,_=self.rain_glass_pair()
+        other=clear.copy()
+        ImageDraw.Draw(other).rectangle((260,630,330,690),fill=(220,220,220))
+        for changed in (clear,other):
+            with self.assertRaisesRegex(ValueError,"all four side bands"):
+                verify_rain_glass_capture(clear,changed)
+
+    def test_rain_glass_one_side_rejected(self):
+        clear,marked=self.rain_glass_pair()
+        bands,_=rain_glass_regions(clear)
+        for box in bands[2:]:marked.paste(clear.crop(box),box)
+        with self.assertRaisesRegex(ValueError,"all four side bands"):
+            verify_rain_glass_capture(clear,marked)
+
+    def test_rain_glass_global_tint_or_clear_centre_rejected(self):
+        clear,marked=self.rain_glass_pair()
+        _,unchanged=rain_glass_regions(clear)
+        ImageDraw.Draw(marked).rectangle(unchanged[0],fill=(180,180,180))
+        with self.assertRaisesRegex(ValueError,"clear centre"):
+            verify_rain_glass_capture(clear,marked)
+        bands,_=rain_glass_regions(clear)
+        large=clear.copy()
+        for box in bands:ImageDraw.Draw(large).rectangle(box,fill=(200,200,200))
+        with self.assertRaisesRegex(ValueError,"sparse local marks"):
+            verify_rain_glass_capture(clear,large)
+
+    def test_rain_glass_wrong_orientation_rejected(self):
+        clear,marked=self.rain_glass_pair()
+        with self.assertRaisesRegex(ValueError,"portrait viewport"):
+            verify_rain_glass_capture(clear.transpose(Image.Transpose.ROTATE_90),
+                                      marked.transpose(Image.Transpose.ROTATE_90))
+
     def test_missing_reading_lamp_rejected(self):
         self.batch("iPhone")
         (self.directory/"FocusHaven-iPhone-focus-window-glance-landscape-lamp.png").unlink()
@@ -244,6 +307,26 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"blank"):
             self.validate(batch=True,family="iPhone")
 
+    def test_missing_breathing_cue_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-sleep-breathing.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-breathing"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_breathing_cue_wrong_orientation_rejected(self):
+        self.fixture("FocusHaven-iPhone-sleep-breathing.png",patterned=True)
+        path=self.directory / "FocusHaven-iPhone-sleep-breathing.png"
+        with Image.open(path) as source:
+            rotated=source.transpose(Image.Transpose.ROTATE_90)
+        rotated.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait screenshot"):
+            self.validate()
+
+    def test_breathing_cue_blank_frame_rejected(self):
+        self.fixture("FocusHaven-iPhone-sleep-breathing.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate()
+
     def test_wrong_untimed_rest_orientation_rejected(self):
         self.batch("iPhone")
         image=Image.new("RGB",(800,600),(0,0,0))
@@ -291,6 +374,26 @@ class ScreenshotGateTests(unittest.TestCase):
         image.save(self.directory / "FocusHaven-iPhone-local-movie-pair-landscape.png")
         with self.assertRaisesRegex(ValueError,"landscape"):
             self.validate(batch=True,family="iPhone")
+
+    def test_missing_stereo_balance_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-mixer-stereo-balance.png").unlink()
+        with self.assertRaisesRegex(ValueError,"mixer-stereo-balance"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_stereo_balance_rejected(self):
+        self.fixture("FocusHaven-iPhone-mixer-stereo-balance.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate()
+
+    def test_wrong_stereo_balance_orientation_rejected(self):
+        self.fixture("FocusHaven-iPhone-mixer-stereo-balance.png",patterned=True)
+        path=self.directory / "FocusHaven-iPhone-mixer-stereo-balance.png"
+        with Image.open(path) as source:
+            image=source.transpose(Image.Transpose.ROTATE_90)
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait screenshot"):
+            self.validate()
 
     def test_missing_mixer_audition_rejected(self):
         self.batch("iPhone")

@@ -14,15 +14,18 @@ import WidgetKit
 
     #if DEBUG && targetEnvironment(simulator)
     init() {
-        // These two fixtures must EDIT the real persisted preference later.
+        // These fixtures must EDIT the real persisted preference later.
         // A command-line defaults override takes precedence over the app
         // domain and can mask a real AppStorage write in another view.
         let args=ProcessInfo.processInfo.arguments
         let defaults=UserDefaults.standard
         if args.contains("--preview-snow-bedroom") {
             defaults.set(AmbientScene.snow.rawValue,forKey:"scene.v1")
+            defaults.set(false,forKey:"sleep.breathing")
+            defaults.set(false,forKey:"appearance.economyRendering")
         }
-        if args.contains("--preview-local-movie-fit") || args.contains("--movie-pair-token") {
+        if args.contains("--preview-local-movie-fit") || args.contains("--movie-pair-token") ||
+            args.contains("--preview-window-glance") {
             defaults.set(false,forKey:"focus.quietWindow")
             defaults.set(false,forKey:"focus.stillScene")
         }
@@ -63,6 +66,15 @@ import WidgetKit
                 }
                 .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification).receive(on: RunLoop.main)) { _ in
                     sound.handleMediaServicesReset()
+                }
+                .onReceive(NotificationCenter.default.publisher(for:UIAccessibility.monoAudioStatusDidChangeNotification).receive(on:RunLoop.main)) { _ in
+                    sound.invalidateStereoBalance()
+                }
+                .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) { note in
+                    sound.stereoWindowLost(note.object as? UIWindow)
+                }
+                .onReceive(NotificationCenter.default.publisher(for:UIWindow.didBecomeHiddenNotification)) { note in
+                    sound.stereoWindowLost(note.object as? UIWindow)
                 }
         }
     }

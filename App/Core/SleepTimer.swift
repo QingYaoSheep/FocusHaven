@@ -1,5 +1,37 @@
 import Foundation
 
+/// Visual-only optional breathing cue. No schedule, deadline, timer, health
+/// measurement or playback input. The existing animation Timeline supplies
+/// its reference time; this pure projection is not a second clock.
+enum SleepBreathingCuePolicy {
+    enum Phase:Equatable {
+        case inhale,exhale
+        var title:String {self == .inhale ? "缓缓吸气":"缓缓呼气"}
+    }
+    struct Sample:Equatable {
+        let phase:Phase
+        let expansion:Double
+    }
+    static let framesPerSecond:Double=15
+    static let minimumDiameter:Double=200
+    static func permitsAnimation(enabled:Bool,elaborate:Bool,visible:Bool,foreground:Bool,
+                                 quiet:Bool,pure:Bool,accessibility:Bool,thermalPressure:Bool,
+                                 diameter:Double)->Bool {
+        enabled && elaborate && visible && foreground && !quiet && !pure && !accessibility &&
+            !thermalPressure && diameter.isFinite && diameter>=minimumDiameter
+    }
+    static func sample(referenceSeconds:Double)->Sample? {
+        guard referenceSeconds.isFinite else {return nil}
+        let remainder=referenceSeconds.truncatingRemainder(dividingBy:10)
+        let position=remainder<0 ? remainder+10:remainder
+        let inhale=position<4
+        let linear=inhale ? position/4:1-(position-4)/6
+        let clamped=min(1,max(0,linear))
+        let smooth=clamped*clamped*(3-2*clamped)
+        return Sample(phase:inhale ? .inhale:.exhale,expansion:smooth)
+    }
+}
+
 /// Independent of the focus timer. Absolute deadline prevents drift on suspension.
 struct SleepTimerState: Equatable {
     private(set) var deadline: Date?
@@ -729,6 +761,26 @@ enum AmbientAuditionChoice:String,CaseIterable,Equatable {
         guard let deadline=timer.deadline else {return true}
         let remaining=deadline.timeIntervalSince(now)
         return remaining.isFinite && remaining>Double(max(0,fadeSeconds))
+    }
+}
+
+/// Explicit ephemeral stereo balance for the actual already playing pair.
+/// No gain changes, audio engine, route selection or device-hearing claim.
+enum AmbientStereoBalanceChoice:String,CaseIterable,Equatable {
+    case center,left,right
+    var title:String {
+        switch self {
+        case .center:"原声居中"
+        case .left:"轻偏左"
+        case .right:"轻偏右"
+        }
+    }
+    var pan:Float {
+        switch self {case .center:0;case .left:-0.16;case .right:0.16}
+    }
+    static func permits(primaryChannels:Int,secondaryChannels:Int,outputChannels:Int,
+                        routeVerified:Bool,mono:Bool)->Bool {
+        primaryChannels==2 && secondaryChannels==2 && outputChannels==2 && routeVerified && !mono
     }
 }
 

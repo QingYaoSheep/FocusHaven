@@ -302,6 +302,48 @@ struct AmbientSourceControl: View {
         return entry.action(choice)
     }
 }
+/// Another actual mounted menu, independent of the existing solo menu.
+@MainActor private final class MixerStereoBalanceMount {
+    static let shared=MixerStereoBalanceMount()
+    private struct Entry {
+        let owner:UUID
+        let request:AmbientSound.MixerStereoBalanceRequest?
+        let choice:AmbientStereoBalanceChoice
+        weak var view:UIView?
+        let action:@MainActor (AmbientStereoBalanceChoice)->Bool
+    }
+    private var entries:[UUID:Entry]=[:]
+    func observe(id:UUID,owner:UUID,request:AmbientSound.MixerStereoBalanceRequest?,choice:AmbientStereoBalanceChoice,
+                 view:UIView?,action:@escaping @MainActor (AmbientStereoBalanceChoice)->Bool) {
+        if let view {entries[id]=Entry(owner:owner,request:request,choice:choice,view:view,action:action)}
+        else {entries[id]=nil}
+    }
+    func active(owner:UUID,request:AmbientSound.MixerStereoBalanceRequest?,choice:AmbientStereoBalanceChoice)->Bool {
+        guard entries.count==1,let entry=entries.values.first,entry.owner==owner,
+              entry.request==request,entry.choice==choice,let view=entry.view,let window=view.window,
+              window.isKeyWindow,window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>=44,view.bounds.height>=44 else {return false}
+        let actual=view.convert(view.bounds,to:window)
+        guard window.bounds.insetBy(dx:-1,dy:-1).contains(actual) else {return false}
+        var parent=view.superview
+        while let ancestor=parent {
+            if ancestor.clipsToBounds {
+                guard ancestor.convert(ancestor.bounds,to:window).insetBy(dx:-1,dy:-1).contains(actual) else {return false}
+            }
+            parent=ancestor.superview
+        }
+        return true
+    }
+    func mountedView(owner:UUID)->UIView? {
+        guard entries.count==1,let entry=entries.values.first,entry.owner==owner else {return nil}
+        return entry.view
+    }
+    func choose(_ wanted:AmbientStereoBalanceChoice,owner:UUID,request:AmbientSound.MixerStereoBalanceRequest,
+                current:AmbientStereoBalanceChoice)->Bool {
+        guard active(owner:owner,request:request,choice:current),let action=entries.values.first?.action else {return false}
+        return action(wanted)
+    }
+}
 #endif
 
 struct AmbientMixSheet:View {
@@ -338,6 +380,12 @@ struct AmbientMixSheet:View {
               auditionPhase != .background,UIApplication.shared.applicationState == .active else {return false}
         return sound.selectMixerAudition(choice,request:request)
     }
+    private func chooseStereoBalance(_ choice:AmbientStereoBalanceChoice,request:AmbientSound.MixerStereoBalanceRequest)->Bool {
+        guard originalAuditionWorkspace==auditionWorkspace,originalAuditionVisual==scene,
+              auditionAnchor.view?.window?.windowScene?.activationState == .foregroundActive,
+              auditionPhase != .background,UIApplication.shared.applicationState == .active else {return false}
+        return sound.selectMixerStereoBalance(choice,request:request)
+    }
     private var displayedVisual:AmbientScene {
         #if DEBUG
         return previewBlendVisual ?? scene
@@ -369,6 +417,7 @@ struct AmbientMixSheet:View {
                     if sound.sourcePresentation(visual:scene).stage == .playing,
                        sound.sourcePresentation(visual:scene).secondary != nil {
                         auditionMenu
+                        stereoBalanceMenu
                     }
                     HStack(spacing:12) {
                         if let primary {mixTile(primary,role:"主音景")}
@@ -476,7 +525,8 @@ struct AmbientMixSheet:View {
             log.notice("mixer sheet mounted with distinct offline sources")
             #if targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("--mixer-audition-token") {
-                await runAuditionCapture()
+                if ProcessInfo.processInfo.arguments.contains("--preview-stereo-balance") {await runStereoBalanceCapture()}
+                else {await runAuditionCapture()}
                 return
             }
             #endif
@@ -496,6 +546,134 @@ struct AmbientMixSheet:View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func runStereoBalanceCapture() async {
+        guard let bridge=PureControlsCaptureBridge(argument:"--mixer-audition-token",directoryPrefix:"mixer-audition-") else {return}
+        let category="MixerStereoSmoke",panProbe=MixerStereoBalanceMount.shared,soloProbe=MixerAuditionMount.shared
+        let cabin=CabinToneSmoke.shared,musicProbe=DayTraceNativeSmoke.shared
+        @MainActor func fail(_ message:String) {
+            bridge.fail(message+" "+sound.previewStereoCapabilityDiagnostics(owner:auditionOwner),category:category)
+            sound.stop()
+        }
+        guard let store=auditionStudy,!sound.hasPlaybackRequest,!sound.sleepTimer.isActive,
+              sound.mixerStereoBalanceRequest(owner:auditionOwner)==nil,
+              await bridge.wait(seconds:25,condition:{musicProbe.musicID != nil && cabin.mounted?.aperture.portrait==true}),
+              let music=musicProbe.musicID,let exterior=cabin.mounted,
+              cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective),
+              bridge.publish("stereo-idle-rejected") else {fail("actual silent setup or original exterior/music missing");return}
+        store.resetTimer()
+        guard store.startProgram(.classic,intention:"靠窗数学复习"),store.session.isRunning else {
+            fail("actual independent focus start missing");return
+        }
+        let focus=store.session,tasks=store.tasks,arrival=store.arrivalSnapshot,goal=store.focusIntention
+        // Real user-editable settings in this isolated native fixture only.
+        // The short final night must reach its actual positive fade, not
+        // immediately enter an inherited automatic black window.
+        let savedFade=sound.sleepFadeSeconds,savedLead=sound.sleepNightWindowMinutes
+        sound.sleepFadeSeconds=30;sound.setSleepNightWindowMinutes(0)
+        sound.startSleepTimer(minutes:30,scene:scene)
+        guard await bridge.wait(seconds:20,condition:{sound.previewSleepControlAudio() != nil}),
+              let original=sound.previewSleepControlAudio(),sound.sleepTimer.isActive,
+              let firstDeadline=sound.sleepTimer.deadline else {fail("actual original dual audio or cutoff missing");return}
+        let firstTimer=sound.sleepTimer,firstRevision=sound.sleepScheduleRevision,owner=auditionOwner
+        @MainActor func independentSame()->Bool {
+            store.session==focus && store.tasks==tasks && store.arrivalSnapshot==arrival &&
+                store.focusIntention==goal && musicProbe.musicID==music &&
+                cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
+        }
+        @MainActor func originalSame()->Bool {
+            independentSame() && sound.sleepTimer==firstTimer && sound.sleepTimer.deadline==firstDeadline &&
+                sound.sleepScheduleRevision==firstRevision
+        }
+        @MainActor func mounted(_ choice:AmbientStereoBalanceChoice)->Bool {
+            guard let request=sound.mixerStereoBalanceRequest(owner:owner) else {return false}
+            return panProbe.active(owner:owner,request:request,choice:choice) &&
+                sound.previewStereoBalanceMatches(choice,original:original)
+        }
+        @MainActor func choose(_ wanted:AmbientStereoBalanceChoice,from current:AmbientStereoBalanceChoice)->Bool {
+            guard let request=sound.mixerStereoBalanceRequest(owner:owner) else {return false}
+            return panProbe.choose(wanted,owner:owner,request:request,current:current)
+        }
+        @MainActor func solo(_ wanted:AmbientAuditionChoice,from current:AmbientAuditionChoice)->Bool {
+            guard let request=sound.mixerAuditionRequest(owner:owner) else {return false}
+            return soloProbe.choose(wanted,owner:owner,request:request,current:current)
+        }
+        // A simulator with an unverified output must fail CLOSED. Its true
+        // unavailable-state diagnostic is never the required positive image.
+        guard await bridge.wait(seconds:20,condition:{mounted(.center) && originalSame()}),
+              let center=sound.mixerStereoBalanceRequest(owner:owner) else {
+            if sound.mixerStereoBalanceRequest(owner:owner)==nil,
+               panProbe.active(owner:owner,request:nil,choice:.center),
+               sound.previewStereoPansCentered,originalSame() {
+                _=bridge.publish("stereo-actual-output-unavailable")
+            }
+            fail("actual known stereo output and original two-channel players not proven");return
+        }
+        guard bridge.publish("stereo-dual-eligible"),choose(.left,from:.center),
+              await bridge.wait(seconds:15,condition:{mounted(.left) && originalSame()}),
+              !sound.selectMixerStereoBalance(.right,request:center),
+              sound.mixerStereoBalanceRequest(owner:UUID())==nil,mounted(.left),originalSame(),
+              bridge.publish("stereo-left-stale-rejected"),
+              let left=sound.mixerStereoBalanceRequest(owner:owner),
+              solo(.primary,from:.mixed),
+              await bridge.wait(seconds:15,condition:{
+                  sound.previewStereoPansCentered && sound.previewMixerAuditionMatches(.primary,original:original) &&
+                      sound.mixerStereoBalanceRequest(owner:owner)==nil &&
+                      panProbe.active(owner:owner,request:nil,choice:.center) && originalSame()
+              }),
+              !sound.selectMixerStereoBalance(.right,request:left),bridge.publish("stereo-solo-centers"),
+              solo(.mixed,from:.primary),
+              await bridge.wait(seconds:15,condition:{mounted(.center) && originalSame()}),
+              bridge.publish("stereo-mix-no-replay"),choose(.right,from:.center),
+              await bridge.wait(seconds:15,condition:{mounted(.right) && originalSame()}),
+              bridge.publish("stereo-ready"),
+              await bridge.wait(seconds:90,condition:{bridge.received("stereo-captured")}),
+              mounted(.right),originalSame(),bridge.publish("stereo-accepted") else {
+            fail("actual balance, stale rejection, solo reset, or original capture changed");return
+        }
+        // Explicitly replace only the existing schedule in this fixture,
+        // proving that the previous pan does not migrate to a new request.
+        guard let old=sound.mixerStereoBalanceRequest(owner:owner),
+              sound.cancelSleepTimerKeepingSound(expectedDeadline:firstDeadline,expectedRevision:firstRevision),
+              !sound.sleepTimer.isActive,sound.previewStereoPansCentered,
+              sound.previewSleepControlAudio()==original,independentSame(),
+              !sound.selectMixerStereoBalance(.right,request:old),
+              bridge.publish("stereo-explicit-cancel-centers") else {fail("new explicit schedule intent did not center");return}
+        // Real one-minute timer, already playing the SAME two AV objects.
+        // No backdating, manufactured system event, or test-only pan setter.
+        sound.startSleepTimer(minutes:1,scene:scene)
+        guard let finalDeadline=sound.sleepTimer.deadline,finalDeadline != firstDeadline,
+              sound.sleepTimer.duration==60,sound.previewSleepControlAudio()==original,independentSame(),
+              await bridge.wait(seconds:12,condition:{mounted(.center)}),
+              choose(.right,from:.center),await bridge.wait(seconds:12,condition:{mounted(.right)}),
+              let stale=sound.mixerStereoBalanceRequest(owner:owner),let view=panProbe.mountedView(owner:owner),
+              bridge.publish("stereo-new-cutoff-explicit") else {fail("actual new one-minute cutoff or explicit balance unavailable");return}
+        let finalTimer=sound.sleepTimer,finalRevision=sound.sleepScheduleRevision
+        @MainActor func finalSame()->Bool {
+            independentSame() && sound.sleepTimer==finalTimer && sound.sleepScheduleRevision==finalRevision
+        }
+        Task { @MainActor in
+            guard await bridge.wait(seconds:12,condition:{
+                view.window==nil && sound.mixerStereoBalanceRequest(owner:owner)==nil &&
+                    sound.previewStereoBalanceMatches(.right,original:original) && finalSame()
+            }),!sound.selectMixerStereoBalance(.left,request:stale),
+                  bridge.publish("stereo-dismissed-current-playback") else {
+                fail("actual sheet close lost current playback or authorized a stale action");return
+            }
+            guard await bridge.wait(seconds:48,condition:{
+                let remaining=finalTimer.remaining(at:.now)
+                return remaining>2 && remaining<=30 && finalSame() && sound.previewStereoFadeCentered(original:original)
+            }),bridge.publish("stereo-real-fade-centered"),
+                  await bridge.wait(seconds:48,condition:{sound.previewWindDownCompleted(deadline:finalDeadline)}),
+                  sound.stereoBalanceChoice == .center,sound.mixerStereoBalanceRequest(owner:owner)==nil,
+                  independentSame(),bridge.publish("stereo-natural-cutoff-stopped") else {
+                fail("real final fade/cutoff did not center and stop the original pair");return
+            }
+            sound.sleepFadeSeconds=savedFade;sound.setSleepNightWindowMinutes(savedLead)
+            guard bridge.publish("stereo-complete") else {fail("complete receipt write failed");return}
+        }
+        closeMixer()
+    }
+
     @MainActor private func runAuditionCapture() async {
         guard let bridge=PureControlsCaptureBridge(argument:"--mixer-audition-token",directoryPrefix:"mixer-audition-") else {return}
         let category="MixerAuditionSmoke",probe=MixerAuditionMount.shared
@@ -600,6 +778,47 @@ struct AmbientMixSheet:View {
             }
         }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             .accessibilityElement(children:.combine)
+    }
+
+    private var stereoBalanceMenu:some View {
+        let selection=sound.stereoBalanceChoice
+        let request=sound.mixerStereoBalanceRequest(owner:auditionOwner)
+        return Menu {
+            if let request {
+                ForEach(AmbientStereoBalanceChoice.allCases,id:\.rawValue) {choice in
+                    Button {_=chooseStereoBalance(choice,request:request)} label: {
+                        if selection==choice {Label(choice.title,systemImage:"checkmark")}
+                        else {Text(choice.title)}
+                    }
+                }
+            }
+        } label: {
+            VStack(alignment:.leading,spacing:3) {
+                HStack {
+                    Label("靠窗听雨 · "+selection.title,systemImage:"headphones")
+                        .font(.subheadline.weight(.medium))
+                    Spacer(minLength:4)
+                    Image(systemName:"chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
+                }
+                Text(request==nil ? "需原混音和已确认双声道输出":"仅本次当前播放 · 轻微左右平衡")
+                    .font(.caption).foregroundStyle(.secondary)
+            }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        }.disabled(request==nil)
+            .accessibilityLabel("靠窗听雨，左右声音平衡")
+            .accessibilityValue(selection.title)
+            .accessibilityHint(request==nil ? "当前条件不支持；保持原声居中":"不是空间音频，不改音量或停声时刻；仅当前原混音播放")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-stereo-balance") {
+                    NativeControlMountProbe {id,view in
+                        MixerStereoBalanceMount.shared.observe(id:id,owner:auditionOwner,request:request,choice:selection,view:view) {choice in
+                            guard let request else {return false}
+                            return chooseStereoBalance(choice,request:request)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
     }
 
     private var auditionMenu:some View {
