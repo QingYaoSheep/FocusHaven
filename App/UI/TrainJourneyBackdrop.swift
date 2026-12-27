@@ -29,6 +29,7 @@ extension EnvironmentValues {
         let tone:TrainCabinTone
         let aperture:TrainJourneyPolicy.Aperture
         let perspective:TrainSeatPerspective
+        var readingLamp=false
     }
     private var cabinID:UUID?
     private(set) var mounted:Mounted?
@@ -75,7 +76,8 @@ extension EnvironmentValues {
         return abs(Double(photoMount.size.width)-aperture.width)<1.5 && abs(Double(photoMount.size.height)-aperture.height)<1.5
     }
     func captureBaseline(tone:TrainCabinTone,landscape:Bool,perspective:TrainSeatPerspective = .rightSeat)->Bool {
-        guard let mounted,mounted.tone==tone,mounted.perspective==perspective,mounted.aperture.portrait != landscape else {return false}
+        guard let mounted,mounted.tone==tone,mounted.perspective==perspective,!mounted.readingLamp,
+              mounted.aperture.portrait != landscape else {return false}
         if landscape {
             guard videoReady(aperture:mounted.aperture,light:tone.mood.rawValue),
                   let view=currentView,let player=currentPlayer,let layer=currentLayer else {return false}
@@ -87,8 +89,8 @@ extension EnvironmentValues {
         return true
     }
     func matches(tone:TrainCabinTone,aperture:TrainJourneyPolicy.Aperture,landscape:Bool,
-                 perspective:TrainSeatPerspective = .rightSeat)->Bool {
-        guard mounted==Mounted(tone:tone,aperture:aperture,perspective:perspective) else {return false}
+                 perspective:TrainSeatPerspective = .rightSeat,readingLamp:Bool=false)->Bool {
+        guard mounted==Mounted(tone:tone,aperture:aperture,perspective:perspective,readingLamp:readingLamp) else {return false}
         if landscape {
             guard let baselineView,let baselinePlayer,let baselineLayer,
                   baselineView === currentView,baselinePlayer === currentPlayer,baselineLayer === currentLayer else {return false}
@@ -117,6 +119,7 @@ struct FocusJourneyBackdrop:View {
     let quiet:Bool
     var immersiveSurface=false
     var still=false
+    var readingLamp=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("appearance.trainSeatPerspective") private var seatPerspectiveKey=TrainSeatPerspective.rightSeat.rawValue
     @AppStorage("rain.useVideo") private var useLocal=false
@@ -149,7 +152,8 @@ struct FocusJourneyBackdrop:View {
                 }
             } else if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                                                     localVideo:useLocal,onlineVideo:useOnline) {
-                TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone,perspective:perspective) {SceneBackdrop(scene:scene,quiet:false,still:still)}
+                TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone,perspective:perspective,
+                    readingLamp:immersiveSurface && readingLamp) {SceneBackdrop(scene:scene,quiet:false,still:still)}
             } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
@@ -163,17 +167,28 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     let enabled:Bool
     let tone:TrainCabinTone
     let perspective:TrainSeatPerspective
+    let readingLamp:Bool
     let exterior:Exterior
     #if DEBUG
     @State private var debugCabinID=UUID()
     private var tracksActualCabin:Bool {
         let args=ProcessInfo.processInfo.arguments
         return args.contains("--cabin-tone-token") ||
-            (immersiveSurface && (args.contains("--preview-window-glance") || args.contains("--preview-route-ticket")))
+            (immersiveSurface && (args.contains("--preview-window-glance") || args.contains("--preview-route-ticket"))) ||
+            (!immersiveSurface && args.contains("--day-trace-token"))
     }
     #endif
-    init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,@ViewBuilder exterior:()->Exterior) {
-        self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective;self.exterior=exterior()
+    private var traceExteriorEvidence:Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        !immersiveSurface && ProcessInfo.processInfo.arguments.contains("--day-trace-token")
+        #else
+        false
+        #endif
+    }
+    init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,
+         readingLamp:Bool=false,@ViewBuilder exterior:()->Exterior) {
+        self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective
+        self.readingLamp=readingLamp;self.exterior=exterior()
     }
 
     var body:some View {
@@ -194,7 +209,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 // Structural identity stays stable in both placements. The
                 // media gets the real window size rather than a raster crop
                 // of a second full-screen rendering.
-                exterior.expectedTrainAperture(layout == nil ? nil:window.size,glanceScope:immersiveSurface)
+                exterior.expectedTrainAperture(layout == nil ? nil:window.size,glanceScope:immersiveSurface || traceExteriorEvidence)
                     .frame(width:window.width,height:window.height)
                     .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
                     .position(x:window.midX,y:window.midY)
@@ -210,10 +225,10 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                     .onAppear {
                         if tracksActualCabin {
                             CabinToneSmoke.shared.observeCabin(id:debugCabinID,
-                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective))
+                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp))
                         }
                     }
-                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective)) {_,value in
+                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp)) {_,value in
                         if tracksActualCabin {
                             CabinToneSmoke.shared.updateCabin(id:debugCabinID,value:value)
                         }
@@ -380,6 +395,30 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         glass.fill(rounded(edgeReflection,rim*0.06),with:.linearGradient(Gradient(colors:[.clear,.white.opacity(0.10),.clear]),
             startPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.minY),endPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.maxY)))
         if perspective.showsSeat {seat(ctx,size:size,window:window,portrait:portrait)}
+        if readingLamp {readingLight(ctx,size:size,window:window,rim:rim)}
+    }
+
+    /// One quiet reflected pool from an implied overhead reading light.
+    /// Its entire drawing is clipped OUTSIDE the original rectangular
+    /// media aperture, including when the interior is mirrored. No new
+    /// renderer, shader, view animation or changing exterior pixels.
+    private func readingLight(_ ctx:GraphicsContext,size:CGSize,window:CGRect,rim:CGFloat) {
+        let full=CGRect(origin:.zero,size:size)
+        var outside=Path(full)
+        outside.addRect(window)
+        var interior=ctx
+        interior.clip(to:outside,style:FillStyle(eoFill:true))
+        let center=CGPoint(x:size.width*0.965,y:min(size.height*0.90,max(size.height*0.69,window.maxY+rim*0.25)))
+        let radius=max(1,min(size.width,size.height)*0.72)
+        let strength=TrainReadingLampPolicy.strength(dim:tone.dim)
+        let warm=Color(red:0.91,green:0.73,blue:0.48)
+        // The existing seat cloth, trim and sill remain visible. The pool
+        // affects only their reflected color, not the rest of the carriage.
+        interior.fill(Path(full),with:.radialGradient(Gradient(stops:[
+            .init(color:warm.opacity(strength),location:0),
+            .init(color:warm.opacity(strength*0.66),location:0.52),
+            .init(color:warm.opacity(0),location:1)
+        ]),center:center,startRadius:0,endRadius:radius))
     }
 
     /// A seat photographed from beside its left rear quarter: separate

@@ -141,6 +141,17 @@ enum SleepLightsOutPolicy {
     }
 }
 
+/// A locally selected, untimed place to sit. There is no second timer.
+/// A later real schedule immediately returns ownership to the original night.
+enum SleepUntimedRestPolicy {
+    static func mayDisplay(timer:SleepTimerState,blocked:Bool)->Bool {
+        !timer.isActive && !blocked
+    }
+    static func mayEnter(timer:SleepTimerState,awaitingResume:Bool,ownerActive:Bool,blocked:Bool)->Bool {
+        ownerActive && !awaitingResume && mayDisplay(timer:timer,blocked:blocked)
+    }
+}
+
 /// The pure night toolbar offers one stop, never a hidden audio start.
 struct SleepPureStopIntent: Equatable {
     private let revision:UInt64

@@ -178,6 +178,8 @@ struct SceneGalleryPicker: View {
     var showsTrainChoice=false
     var visualOnlyMenu:VisualOnlyWindowMenu?=nil
     var onWindowGlance:(()->Void)?=nil
+    var readingLampOn:Bool?=nil
+    var onReadingLamp:((Bool)->Void)?=nil
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
@@ -212,6 +214,25 @@ struct SceneGalleryPicker: View {
                             }.buttonStyle(.glass)
                         }
                     } else {
+                    if showsTrainChoice,let readingLampOn,let onReadingLamp {
+                        Button {onReadingLamp(readingLampOn)} label: {
+                            Label(readingLampOn ? "关闭车内夜读灯":"开启车内夜读灯",
+                                  systemImage:readingLampOn ? "lamp.desk.fill":"lamp.desk")
+                                .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                        }.buttonStyle(.glass).tint(selected.accent)
+                            .accessibilityLabel("车内夜读灯")
+                            .accessibilityValue(readingLampOn ? "已开启":"已关闭")
+                            .accessibilityHint("仅本次全屏车内暖光，不改变窗外、声音或计时")
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                                    NativeControlMountProbe {id,view in
+                                        CabinReadingLampNativeSmoke.shared.observe(id:id,on:readingLampOn,mounted:view != nil,action:onReadingLamp)
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                    }
                     if let visualOnlyMenu {visualOnlyMenu}
                     if showsTrainChoice {
                         Toggle(isOn:$trainJourney) {

@@ -354,6 +354,51 @@ struct DailyFocus: Identifiable, Equatable {
     var id: Date { date }
 }
 
+/// One local-day coverage snapshot. Intervals describe recorded coverage,
+/// not trips, inferred breaks or a replacement for existing statistics.
+struct FocusDayTrace:Equatable {
+    enum Kind:Equatable {case recorded,current}
+    struct Segment:Identifiable,Equatable {
+        let start:Date
+        let end:Date
+        let kind:Kind
+        var id:Date {start}
+        var seconds:TimeInterval {end.timeIntervalSince(start)}
+    }
+    let reference:Date
+    let day:DateInterval
+    let calendar:Calendar
+    let segments:[Segment]
+    let overlappingRecords:Bool
+    var recordedSeconds:TimeInterval {segments.filter{$0.kind == .recorded}.reduce(0){$0+$1.seconds}}
+    var currentSeconds:TimeInterval {segments.filter{$0.kind == .current}.reduce(0){$0+$1.seconds}}
+    var coverageSeconds:TimeInterval {recordedSeconds+currentSeconds}
+    func fraction(_ date:Date)->Double {
+        min(1,max(0,date.timeIntervalSince(day.start)/day.duration))
+    }
+    var dayLabel:String {
+        let value=calendar.dateComponents([.year,.month,.day],from:reference)
+        return "\(value.year ?? 0)年\(value.month ?? 0)月\(value.day ?? 0)日"
+    }
+    func timeLabel(_ date:Date)->String {
+        let value=calendar.dateComponents([.hour,.minute,.second],from:date)
+        let clock=String(format:"%02d:%02d:%02d",value.hour ?? 0,value.minute ?? 0,value.second ?? 0)
+        let local=date==day.end ? "次日 "+clock:clock
+        // A repeated or skipped local hour is not a 24-hour uniform wall
+        // clock. Keep the actual absolute placement and disambiguate labels.
+        guard abs(day.duration-86400)>1 else {return local}
+        let offset=calendar.timeZone.secondsFromGMT(for:date)
+        let sign=offset<0 ? "-":"+"
+        let zone=String(format:"%02d:%02d",abs(offset)/3600,(abs(offset)%3600)/60)
+        return local+" GMT"+sign+zone
+    }
+    static func duration(_ seconds:TimeInterval)->String {
+        guard seconds.isFinite,seconds>=0,seconds<=172800 else {return "未知"}
+        if seconds>0,seconds<1 {return "不足1秒"}
+        return TimerAccessibilityText.duration(seconds:Int(seconds.rounded(.down)))
+    }
+}
+
 /// Pure value-type state machine. Uses absolute dates, not accumulated UI ticks.
 struct FocusSession: Codable, Equatable {
     var mode: TimerMode = .pomodoro
@@ -490,6 +535,53 @@ struct FocusSession: Codable, Equatable {
         let cutoff = now.addingTimeInterval(-366 * 86400)
         history = records.filter { $0.end >= cutoff }
     }
+    /// Do not change existing historical/subject totals. This optional
+    /// read-only visualization depicts the union of actually covered time.
+    /// Saved coverage wins when an old imported record overlaps the actual
+    /// active prefix; only its otherwise-uncovered time is shown as current.
+    func dayTrace(at reference:Date,calendar:Calendar = .current)->FocusDayTrace? {
+        guard reference.timeIntervalSinceReferenceDate.isFinite,
+              let day=calendar.dateInterval(of:.day,for:reference),
+              day.duration.isFinite,day.duration>0,day.duration<=172800,
+              reference>=day.start,reference<day.end else {return nil}
+        func clipped(_ record:FocusRecord,kind:FocusDayTrace.Kind)->FocusDayTrace.Segment? {
+            guard record.start.timeIntervalSinceReferenceDate.isFinite,
+                  record.end.timeIntervalSinceReferenceDate.isFinite,record.end>record.start else {return nil}
+            let start=max(day.start,record.start)
+            let end=min(day.end,min(reference,record.end))
+            guard end>start else {return nil}
+            return .init(start:start,end:end,kind:kind)
+        }
+        let raw=(history ?? []).compactMap{clipped($0,kind:.recorded)}.sorted{
+            $0.start==$1.start ? $0.end<$1.end:$0.start<$1.start
+        }
+        var saved:[FocusDayTrace.Segment]=[]
+        var overlap=false
+        for item in raw {
+            if let last=saved.last,item.start<=last.end {
+                if item.start<last.end {overlap=true}
+                saved[saved.count-1] = .init(start:last.start,end:max(last.end,item.end),kind:.recorded)
+            } else {saved.append(item)}
+        }
+        var segments=saved
+        if let current=activeRecord(at:reference).flatMap({clipped($0,kind:.current)}) {
+            var cursor=current.start
+            for record in saved {
+                if record.end<=cursor {continue}
+                if record.start>=current.end {break}
+                if record.start>cursor {
+                    segments.append(.init(start:cursor,end:min(record.start,current.end),kind:.current))
+                }
+                overlap=true
+                cursor=max(cursor,record.end)
+                if cursor>=current.end {break}
+            }
+            if cursor<current.end {segments.append(.init(start:cursor,end:current.end,kind:.current))}
+        }
+        return FocusDayTrace(reference:reference,day:day,calendar:calendar,
+                             segments:segments.sorted{$0.start<$1.start},overlappingRecords:overlap)
+    }
+
     func focusSeconds(on day: Date, asOf now: Date, calendar: Calendar = .current) -> TimeInterval {
         guard let interval = calendar.dateInterval(of: .day, for: day) else { return 0 }
         let recorded = (history ?? []).reduce(0) { $0 + $1.overlap(with: interval) }
@@ -1103,6 +1195,19 @@ enum FocusWindowGlancePolicy {
                 localVideo:localVideo,onlineVideo:onlineVideo),
               let safe=FocusPureControlIntent(session:session) else {return false}
         return safe.permits(current:session,at:now)
+    }
+}
+
+/// An explicit temporary reading light on the built-in cabin surface only.
+/// The ordinary rain mood, actual media aperture and audio policy are unchanged.
+enum TrainReadingLampPolicy {
+    static func eligible(train:Bool,quiet:Bool,sceneKey:String,localVideo:Bool,onlineVideo:Bool)->Bool {
+        TrainJourneyPolicy.framesOfflineRain(enabled:train,quiet:quiet,sceneKey:sceneKey,
+                                             localVideo:localVideo,onlineVideo:onlineVideo)
+    }
+    static func strength(dim:Double)->Double {
+        let safe=dim.isFinite ? min(0.40,max(0,dim)):0.05
+        return 0.34*(1-safe)
     }
 }
 

@@ -122,6 +122,9 @@ struct ArrivalRestPreparation:Equatable {
         clocks.count==1 && clocks.values.first==minutes*60 && cancels.isEmpty && starts.isEmpty
     }
     var controlsAbsent:Bool {cancels.isEmpty && starts.isEmpty}
+    var diagnostics:String {
+        "menus=\(menus.count) clocks=\(clocks.values.sorted()) cancels=\(cancels.count) starts=\(starts.count)"
+    }
 }
 #endif
 
@@ -744,11 +747,8 @@ struct WindowlineFocusReadout: View {
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
                     if immersiveSurface,readoutVisible,contextVisible,ArrivalRestNativeSmoke.requested {
-                        GeometryReader {geometry in
-                            LocalMovieRenderMount {id,mounted in
-                                ArrivalRestNativeSmoke.shared.menu(id:id,choices:arrivalRestChoices,
-                                    mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,action:prepare)
-                            }
+                        NativeControlMountProbe {id,view in
+                            ArrivalRestNativeSmoke.shared.menu(id:id,choices:arrivalRestChoices,mounted:view != nil,action:prepare)
                         }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
@@ -919,19 +919,16 @@ struct WindowlineFocusActions:View {
             }
         } label: {
             Label("调整下一站时长",systemImage:"clock.arrow.circlepath")
-                .font(.caption.weight(.medium)).frame(minHeight:44)
-        }.tint(accent)
+                .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }.tint(accent).frame(minWidth:44,minHeight:44)
             .accessibilityValue("第\(request.station)站，\(request.minutes)分钟")
             .accessibilityHint("仅改变当前旅途未开始的下一站计划时间；保留所有实际记录，不结束停靠、不启动计时")
             #if DEBUG && targetEnvironment(simulator)
             .background {
                 if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
-                    GeometryReader {geometry in
-                        LocalMovieRenderMount {id,mounted in
-                            UpcomingStudyMenuEvidence.shared.observe(id:id,request:request,
-                                mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44) {minutes in
-                                applyUpcomingStudy(request,minutes:minutes)
-                            }
+                    NativeControlMountProbe {id,view in
+                        UpcomingStudyMenuEvidence.shared.observe(id:id,request:request,mounted:view != nil) {minutes in
+                            applyUpcomingStudy(request,minutes:minutes)
                         }
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }

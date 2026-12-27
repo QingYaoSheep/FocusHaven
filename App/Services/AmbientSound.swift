@@ -556,6 +556,10 @@ extension AmbientSourcePresentation {
         let log=Logger(subsystem:"com.focushaven.study",category:"WindDownSmoke")
         log.notice("old Play rejected without stopping either original player or changing active deadline")
         log.notice("precise sleep deadline started")
+        #if targetEnvironment(simulator)
+        guard let events=PureControlsCaptureBridge(argument:"--wind-down-token",directoryPrefix:"wind-down-"),
+              events.publish("event-old-play-rejected"),events.publish("event-deadline-started") else {return nil}
+        #endif
         return deadline
     }
     private func observeWindDownGainRamp(_ ramp:SleepGainRampPlan,at now:Date,primaryTarget:Float,secondaryTarget:Float) {
@@ -1555,10 +1559,18 @@ extension AmbientSourcePresentation {
                 // closed-eye night still proves both actual players stopped,
                 // but cannot be judged against the first night's trace.
                 if let trace {
+                    #if targetEnvironment(simulator)
+                    if sameWindDownPlayers,trace.timer.deadline==completedDeadline,retiringPlayer==nil,retiringLayer==nil {
+                        _=PureControlsCaptureBridge(argument:"--wind-down-token",directoryPrefix:"wind-down-")?.publish("event-expired-players-stopped")
+                    }
+                    #endif
                     if sameWindDownPlayers,!trace.invalid,trace.verifiedCount>0,
                        trace.verifiedPositiveCount>0,
                        trace.timer.deadline==completedDeadline && retiringPlayer==nil && retiringLayer==nil {
                         log.notice("actual deadline-aligned gain ramps issued to both original players before natural cutoff")
+                        #if targetEnvironment(simulator)
+                        _=PureControlsCaptureBridge(argument:"--wind-down-token",directoryPrefix:"wind-down-")?.publish("event-real-gain-ramps")
+                        #endif
                         if trace.reachedZeroTarget {
                             // An actual terminal positive-time wake is observed
                             // when scheduling permits. A late suspension never

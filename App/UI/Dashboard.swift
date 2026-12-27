@@ -148,6 +148,10 @@ struct Dashboard: View {
     // than a hero moved between the vertical and side-dock layouts.
     @State private var continuationRequest:FocusSession?
     @State private var remainingRouteRequest:RouteRemainingRequest?
+    @State private var dayTraceRequest:FocusDayTraceRequest?
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var dayTraceSmokeStarted=false
+    #endif
     // This is only a pending user navigation choice, not an audio or timer state.
     @State private var pendingHomeward:FocusArrivalSnapshot?
     @State private var pendingArrivalRest:ArrivalRestPreparation?
@@ -197,7 +201,16 @@ struct Dashboard: View {
             } dock: {
                 if !immersive {utilityDock}
             } player: {
-                if !immersive {NowPlayingBar(quiet:quietWindow)}
+                if !immersive {
+                    NowPlayingBar(quiet:quietWindow)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if DayTraceNativeSmoke.requested {
+                                LocalMovieRenderMount {id,mounted in DayTraceNativeSmoke.shared.musicOwner(id:id,mounted:mounted)}
+                            }
+                        }
+                        #endif
+                }
             } sidePanel: { height in
                 if shortWide,let utility {
                     utilityPanel(utility,availableHeight:height)
@@ -228,6 +241,9 @@ struct Dashboard: View {
             // but UIKit must prove that its presenter has no cover.
             if hasPendingCoverNavigation,!immersive {observeWorkspaceCoverDeparture()}
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {await verifyActualDayTrace()}
+        #endif
         .onDisappear {
             // A disappearing owner must not finish a prepared import in a
             // discarded window. A currently presenting native Files picker
@@ -238,7 +254,7 @@ struct Dashboard: View {
         }
         .onChange(of: workspaceKey) { _, _ in
             utility=nil
-            if workspace != .focus {continuationRequest=nil;remainingRouteRequest=nil;invalidateQuickTimerEditors()}
+            if workspace != .focus {continuationRequest=nil;remainingRouteRequest=nil;dayTraceRequest=nil;invalidateQuickTimerEditors()}
             if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
             if workspace != .focus {pendingDestination=nil}
             if workspace != .sleep,pendingLiveActivityReturn != nil {pendingLiveActivityReturn=nil}
@@ -265,16 +281,19 @@ struct Dashboard: View {
         }
         .onChange(of:sound.arrivalRestAudioSnapshot(visual:scene)) {_,_ in reconcileArrivalRestPreparation()}
         .onChange(of:sleepMinutes) {_,_ in reconcileArrivalRestPreparation()}
-        .onChange(of:utility) {_,item in if item != nil {arrivalRestPreparation=nil}}
+        .onChange(of:utility) {_,item in
+            if item != nil {arrivalRestPreparation=nil}
+            if item != .progress {dayTraceRequest=nil}
+        }
         .onChange(of:presetLibrary) {_,shown in if shown {arrivalRestPreparation=nil}}
         .onChange(of:immersive) {_,covered in
             if covered {
-                continuationRequest=nil;remainingRouteRequest=nil;invalidateQuickTimerEditors();pendingDestination=nil
+                continuationRequest=nil;remainingRouteRequest=nil;dayTraceRequest=nil;invalidateQuickTimerEditors();pendingDestination=nil
                 arrivalRestPreparation=nil
                 if pendingArrivalRest != nil {cancelPendingHomeward(reason:"another cover")}
             }
         }
-        .onChange(of:quietWindow) {_,quiet in if quiet {remainingRouteRequest=nil}}
+        .onChange(of:quietWindow) {_,quiet in if quiet {remainingRouteRequest=nil;dayTraceRequest=nil}}
         .onChange(of:store.arrivalSnapshot) {_,receipt in
             if let pending=pendingDestination,!pending.matches(current:store.session,arrival:receipt) {pendingDestination=nil}
             reconcileArrivalRestPreparation()
@@ -296,6 +315,7 @@ struct Dashboard: View {
                 cancelLocalMovieImport()
                 invalidateQuickTimerEditors()
                 remainingRouteRequest=nil
+                dayTraceRequest=nil
                 arrivalRestPreparation=nil
                 pendingDestination=nil
             }
@@ -331,6 +351,9 @@ struct Dashboard: View {
         .alert("视频背景", isPresented: Binding(get: { videoImportError != nil }, set: { if !$0 { videoImportError = nil } })) {
             Button("好", role: .cancel) { videoImportError = nil }
         } message: { Text(videoImportError ?? "") }
+        .sheet(item:$dayTraceRequest) {request in
+            FocusDayTraceSheet(request:request,accent:scene.accent).presentationDetents([.large])
+        }
         .sheet(item:$remainingRouteRequest) {request in
             RouteRemainingSheet(request:request,accent:scene.accent,current:{store.session})
                 .presentationDetents([.large])
@@ -356,7 +379,7 @@ struct Dashboard: View {
             finishPendingCoverNavigation(confirmed:true)
         }) {
             if workspace == .sleep {
-                SleepImmersiveView(sound:sound,presets:presets,focusSnapshot:{store.session})
+                SleepImmersiveView(sound:sound,presets:presets,coverIsPresented:$immersive,focusSnapshot:{store.session})
                     #if DEBUG
                     .onAppear {
                         if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return"),
@@ -498,7 +521,7 @@ struct Dashboard: View {
     }
 
     private var homewardEditorOpen:Bool {
-        settings || presetLibrary || focusRoutine || editedTask != nil || remainingRouteRequest != nil ||
+        settings || presetLibrary || focusRoutine || editedTask != nil || remainingRouteRequest != nil || dayTraceRequest != nil ||
         customDurationPanel || showBilibiliPicker || showVideoImporter || pendingLocalMovieAction != nil || pendingTimerConfiguration != nil
     }
     private func homewardTrace(_ message:String) {
@@ -812,7 +835,12 @@ struct Dashboard: View {
         let defaults=UserDefaults.standard
         let domain=Bundle.main.bundleIdentifier ?? ""
         let savedDefault=defaults.persistentDomain(forName:domain)?["sleep.durationMinutes"] as? Int
-        @MainActor func fail(_ reason:String)->Bool {bridge.fail(reason,category:category);return false}
+        @MainActor func fail(_ reason:String)->Bool {
+            let phases=["rest-idle-original","rest-idle-menu-mounted","rest-idle-prepared","rest-idle-cancelled","rest-dual-original","rest-dual-menu-mounted"]
+            let received=phases.filter{bridge.received($0)}
+            let details=" phases=\(received) "+probe.diagnostics+" workspace=\(workspace.rawValue) cover=\(immersive) pending=\(pendingArrivalRest != nil) prepared=\(arrivalRestPreparation?.minutes ?? -1) visible=\(visibleArrivalRest?.minutes ?? -1) default=\(sleepMinutes) originalDefault=\(originalDefault) focusSame=\(store.session==focus) receiptSame=\(store.arrivalSnapshot==arrival) tasksSame=\(store.tasks==tasks) sceneSame=\(sceneKey==originalScene) requested=\(sound.hasPlaybackRequest) timerActive=\(sound.sleepTimer.isActive)"
+            bridge.fail(reason+details,category:category);return false
+        }
         @MainActor func focusSame()->Bool {
             store.session==focus && store.arrivalSnapshot==arrival && store.tasks==tasks &&
                 store.focusIntention==intention && sceneKey==originalScene && sleepMinutes==originalDefault &&
@@ -1048,7 +1076,7 @@ struct Dashboard: View {
             return
         }
         // Never dismiss an editor or discard unsaved work to fulfill a shortcut.
-        if settings || presetLibrary || focusRoutine || creatingTask || editedTask != nil ||
+        if settings || presetLibrary || focusRoutine || creatingTask || editedTask != nil || dayTraceRequest != nil ||
             customDurationPanel || showBilibiliPicker || showVideoImporter || pendingLocalMovieAction != nil {
             shortcutNotice = "请先完成当前编辑，再使用快捷指令。"
             #if DEBUG
@@ -1175,6 +1203,111 @@ struct Dashboard: View {
             }
         }
     }
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyActualDayTrace() async {
+        guard !dayTraceSmokeStarted,
+              let bridge=PureControlsCaptureBridge(argument:"--day-trace-token",directoryPrefix:"day-trace-") else {return}
+        dayTraceSmokeStarted=true
+        let category="DayTraceSmoke",probe=DayTraceNativeSmoke.shared,cabin=CabinToneSmoke.shared
+        @MainActor func fail(_ reason:String) {bridge.fail(reason,category:category)}
+        guard await bridge.wait(seconds:30,condition:{
+            guard let root=arrivalRestPresenter else {return false}
+            return workspace == .focus && !immersive && !quietWindow && root.presentedViewController==nil
+        }),sound.prepareMixerPreview(scene:scene) else {fail("real focus root or local dual sound fixture missing");return}
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:scene)
+        guard await bridge.wait(seconds:18,condition:{sound.previewSleepControlAudio() != nil && sound.sleepTimer.isActive}),
+              let audio=sound.previewSleepControlAudio() else {fail("real dual players and sleep cutoff missing");return}
+        // Only real production Store start/pause/resume, at the actual
+        // elapsed times. Never seed a FocusRecord or create a fake history.
+        let sleep=sound.sleepTimer,revision=sound.sleepScheduleRevision
+        store.resetTimer()
+        guard store.startProgram(.classic,intention:"今日真实专注",taskSelection:.unlinked),
+              let started=store.session.startedAt,
+              await bridge.wait(seconds:10,condition:{Date.now.timeIntervalSince(started)>=3}),
+              store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)),
+              let recorded=store.session.history?.last,recorded.start==started,
+              recorded.end.timeIntervalSince(recorded.start)>=3,!store.session.isRunning,
+              bridge.publish("trace-recorded") else {fail("real first recorded interval could not be created");return}
+        // A genuine paused interval leaves an unrecorded gap; the trace
+        // must not invent a rest record for it.
+        guard await bridge.wait(seconds:10,condition:{Date.now.timeIntervalSince(recorded.end)>=1}),
+              store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)),
+              let resumed=store.session.startedAt,resumed>recorded.end,
+              await bridge.wait(seconds:10,condition:{Date.now.timeIntervalSince(resumed)>=3}),
+              store.session.isRunning,store.session.history?.last==recorded,
+              let deadline=store.session.deadline,bridge.publish("trace-active") else {
+            fail("actual resumed focus and real saved interval missing");return
+        }
+        let baseline=store.session,arrival=store.arrivalSnapshot,tasks=store.tasks,goal=store.focusIntention
+        let originalScene=sceneKey,originalQuiet=focusQuiet,originalStill=focusStill,originalDefault=sleepMinutes
+        @MainActor func unchanged()->Bool {
+            store.session==baseline && store.arrivalSnapshot==arrival && store.tasks==tasks && store.focusIntention==goal &&
+                store.session.deadline==deadline && sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision &&
+                sound.previewSleepControlAudio()==audio && sceneKey==originalScene && focusQuiet==originalQuiet &&
+                focusStill==originalStill && sleepMinutes==originalDefault && utility == .progress &&
+                workspace == .focus && !immersive
+        }
+        selectUtility(.progress)
+        guard await bridge.wait(seconds:30,condition:{
+            probe.canOpen(baseline) && probe.musicID != nil && cabin.mounted?.aperture.portrait==true && unchanged()
+        }),let music=probe.musicID,let exterior=cabin.mounted,
+              cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective),
+              let root=arrivalRestPresenter,root.presentedViewController==nil,
+              bridge.publish("trace-entry"),probe.open(baseline) else {
+            fail("actual progress entry, original sound, window photograph or music owner missing");return
+        }
+        @MainActor func originalExterior()->Bool {
+            probe.musicID==music && cabin.matches(tone:exterior.tone,aperture:exterior.aperture,
+                landscape:false,perspective:exterior.perspective)
+        }
+        @MainActor func actualTrace(_ request:FocusDayTraceRequest)->Bool {
+            let trace=request.trace
+            guard let expected=baseline.dayTrace(at:trace.reference,calendar:trace.calendar),
+                  expected==trace,trace.reference>=resumed,trace.reference<deadline,
+                  trace.recordedSeconds>0,trace.currentSeconds>0 else {return false}
+            let actualStart=max(trace.day.start,recorded.start)
+            let actualEnd=min(trace.reference,recorded.end)
+            let activeStart=max(trace.day.start,resumed)
+            guard actualEnd>actualStart else {return false}
+            let saved=trace.segments.contains{$0.kind == .recorded && $0.start<=actualStart && $0.end>=actualEnd}
+            let active=trace.segments.contains{$0.kind == .current && $0.start==activeStart && $0.end==trace.reference}
+            return saved && active && trace.segments.allSatisfy{$0.start>=trace.day.start && $0.end<=trace.reference}
+        }
+        @MainActor func ready()->Bool {
+            guard let request=probe.mountedRequest,let displayed=dayTraceRequest,
+                  request.id==displayed.id,let sheet=root.presentedViewController else {return false}
+            return sheet.viewIfLoaded?.window != nil && !sheet.isBeingDismissed && sheet.transitionCoordinator==nil &&
+                actualTrace(request) && unchanged() && originalExterior()
+        }
+        guard await bridge.wait(seconds:35,condition:{ready()}),let request=probe.mountedRequest,
+              bridge.publish("trace-ready"),await bridge.wait(seconds:120,condition:{bridge.received("trace-captured")}),
+              ready(),probe.mountedRequest?.id==request.id,bridge.publish("trace-accepted"),probe.close(request),
+              await bridge.wait(seconds:30,condition:{
+                  dayTraceRequest==nil && root.presentedViewController==nil && probe.sheetAbsent && probe.canOpen(baseline) &&
+                      unchanged() && originalExterior()
+              }),bridge.publish("trace-complete") else {
+            fail("native trace did not prove actual clipped saved/live coverage, mounted sheet, capture, or original state on Close");return
+        }
+    }
+    #endif
+
+    private var dayTraceAction:(@MainActor (FocusSession)->Void)? {
+        guard workspace == .focus,!quietWindow,!immersive,utility == .progress else {return nil}
+        return {requestDayTrace($0)}
+    }
+
+    private func requestDayTrace(_ displayed:FocusSession) {
+        // Revalidate the current real progress surface and exact session.
+        // Do not tick, reconcile, export, or write any underlying history.
+        guard workspace == .focus,actualArrivalRestWorkspace(.focus),utility == .progress,
+              !quietWindow,!immersive,!destinationEditorOpen,!hasPendingCoverNavigation,
+              UIApplication.shared.applicationState == .active,
+              let root=arrivalRestPresenter,root.presentedViewController==nil,
+              displayed==store.session,let trace=store.session.dayTrace(at:.now) else {return}
+        dayTraceRequest=FocusDayTraceRequest(trace:trace)
+    }
+
     private func selectUtility(_ item:WorkspaceUtility?) {
         withAnimation(elaborateMotion ? .spring(response:0.30,dampingFraction:0.94):nil) {utility=item}
     }
@@ -1196,7 +1329,9 @@ struct Dashboard: View {
                     case .ambience: environmentCard
                     case .plan: planRail
                     case .progress:
-                        FocusStatsCard(session:store.session,tasks:store.tasks,goal:goalMinutes,accent:scene.accent)
+                        FocusStatsCard(session:store.session,tasks:store.tasks,goal:goalMinutes,accent:scene.accent,
+                            onOpenDayTrace:dayTraceAction)
+                            .environment(\.workspaceReadoutVisible,!immersive && dayTraceRequest==nil)
                     case .night:
                         SleepSetupPanel(sound:sound,scene:scene,compact:compact,elaborate:elaborateMotion)
                     }

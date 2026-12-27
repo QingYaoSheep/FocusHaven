@@ -31,6 +31,9 @@ private struct RoutineSingleDurationRequest:Identifiable {
     let originalDraft:FocusDepartureDraft?
     let session:FocusSession
     let arrival:FocusArrivalSnapshot?
+    #if DEBUG && targetEnvironment(simulator)
+    var preview:RoutineDurationSmokeRequest?=nil
+    #endif
 }
 
 /// A deliberate, one-tap start ritual using the existing absolute timer.
@@ -196,7 +199,7 @@ struct FocusRoutineSheet:View {
                     applySingleDuration(minutes,request:request)
                 }
                 #if DEBUG && targetEnvironment(simulator)
-                editor.previewDepartureChoice(customSmokeChoice) {actual in customSmokeVerified=actual}
+                editor.previewDepartureChoice(request.preview) {actual in customSmokeVerified=actual}
                     .id(request.id)
                     .presentationDetents([.large])
                 #else
@@ -631,7 +634,7 @@ struct FocusRoutineSheet:View {
                       departureDraft?.destination == .single(custom) && intention==originalDraft.intention &&
                       departureDraft?.taskSelection==originalDraft.taskSelection && unchanged()
               }) else {
-            let details="requestMinutes=\(singleDurationRequest?.minutes ?? -1) dismissed=\(customSmokeDismissed) editorVerified=\(customSmokeVerified == .apply(35)) boardSame=\(actualDurationBoard()===originalDurationBoard) renderedPlan=\(boardRenderedPlan == .single(custom)) renderedMinutes=\(boardRenderedActionMinutes ?? -1) actualDraft=\(departureDraft?.destination == .single(custom)) originalGoal=\(intention==originalDraft.intention) originalTask=\(departureDraft?.taskSelection==originalDraft.taskSelection) unchanged=\(unchanged()) apply=\(customSmokeApplyDetails)"
+            let details="requestMinutes=\(singleDurationRequest?.minutes ?? -1) dismissed=\(customSmokeDismissed) editorVerified=\(customSmokeVerified == .apply(35)) boardSame=\(actualDurationBoard()===originalDurationBoard) renderedPlan=\(boardRenderedPlan == .single(custom)) renderedMinutes=\(boardRenderedActionMinutes ?? -1) actualDraft=\(departureDraft?.destination == .single(custom)) originalGoal=\(intention==originalDraft.intention) originalTask=\(departureDraft?.taskSelection==originalDraft.taskSelection) unchanged=\(unchanged()) apply=\(customSmokeApplyDetails) child=\(singleDurationRequest?.preview?.diagnostic ?? "no immutable preview request")"
             bridge.fail("actual custom duration editor or 35-minute local board did not update: "+details,category:category);return
         }
         customSmokeChoice = .cancelAfterEdit(40)
@@ -844,8 +847,14 @@ struct FocusRoutineSheet:View {
 
     private func requestSingleDuration() {
         guard routineOwnerIsCurrent(),pendingDeparture==nil,singleDurationRequest==nil else {return}
-        singleDurationRequest=RoutineSingleDurationRequest(minutes:min(240,max(1,departureMinutes)),
+        var request=RoutineSingleDurationRequest(minutes:min(240,max(1,departureMinutes)),
             originalDraft:departureDraft,session:store.session,arrival:store.arrivalSnapshot)
+        #if DEBUG && targetEnvironment(simulator)
+        if let choice=customSmokeChoice,let owner=RoutineDurationSmokeRequest.currentBoard() {
+            request.preview=RoutineDurationSmokeRequest(choice:choice,board:owner)
+        }
+        #endif
+        singleDurationRequest=request
     }
 
     private func applySingleDuration(_ minutes:Int,request:RoutineSingleDurationRequest) {

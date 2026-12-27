@@ -676,6 +676,15 @@ import Foundation
         assertEqual(TrainSeatPerspective.rightSeat.showsSeat,true,"original cabin seat")
         assertEqual(TrainSeatPerspective.leftSeat.showsSeat,true,"alternate cabin seat")
         assertEqual(TrainSeatPerspective.windowFirst.showsSeat,false,"seat-free cabin only omits the static seat")
+        assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"temporary light only on real built-in cabin")
+        assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:true,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"quiet takes priority over lamp")
+        assertEqual(TrainReadingLampPolicy.eligible(train:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"unframed scene never shows lamp")
+        assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:false,sceneKey:"snow",localVideo:false,onlineVideo:false),false,"sleep and non-train scenes unchanged")
+        assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:false,sceneKey:"rain",localVideo:true,onlineVideo:false),false,"user local movie never graded")
+        assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:true),false,"online movie never graded")
+        assertEqual(TrainReadingLampPolicy.strength(dim:.nan),TrainReadingLampPolicy.strength(dim:0.05),"invalid dim uses existing default")
+        assertEqual(TrainReadingLampPolicy.strength(dim:8),TrainReadingLampPolicy.strength(dim:0.40),"reading light respects actual bounded scene dim")
+        assertEqual(TrainReadingLampPolicy.strength(dim:0.40)<TrainReadingLampPolicy.strength(dim:0.05),true,"subdued relative material under original dim")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"default offline rain train cabin")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"user can return to original scene")
         assertEqual(SnowBedroomPolicy.enabled(sceneKey:"snow",sleep:true,selected:false,quiet:false),false,"original snow by default")
@@ -1045,6 +1054,99 @@ import Foundation
         assertEqual(transport.events().last, "failed:current-fails:denied", "current failure remains visible")
         worker.cancel(generation: 11); flush(worker)
         assertEqual(transport.events().last, "remove", "failure still permits conservative cleanup")
+    }
+
+    static func checkDayTrace() throws {
+        var calendar=Calendar(identifier:.gregorian)
+        calendar.timeZone=TimeZone(secondsFromGMT:0)!
+        let utc=ISO8601DateFormatter()
+        let day=utc.date(from:"2026-12-27T00:00:00Z")!
+        let start=day.addingTimeInterval(-45),pause=day.addingTimeInterval(15)
+        let resume=day.addingTimeInterval(30),reference=day.addingTimeInterval(60)
+        var session=FocusSession()
+        session.changeMode(.countdown,at:start)
+        session.configure(focus:25,rest:5,countdown:3,at:start)
+        session.start(at:start)
+        session.pause(at:pause)
+        session.start(at:resume)
+        let original=session
+        guard let trace=session.dayTrace(at:reference,calendar:calendar) else {fatalError("missing actual day trace")}
+        assertEqual(trace.day.start,day,"real local day")
+        assertEqual(trace.day.duration,86400,"actual normal day duration")
+        assertEqual(trace.reference,reference,"one captured snapshot time")
+        assertEqual(trace.segments.map{$0.kind},[.recorded,.current],"recorded and real current prefix distinct")
+        assertEqual(trace.segments[0].start,day,"actual prior-day interval clipped")
+        assertEqual(trace.segments[0].end,pause,"recorded actual pause boundary")
+        assertEqual(trace.segments[1].start,resume,"unrecorded gap is not fabricated")
+        assertEqual(trace.segments[1].end,reference,"no future active time")
+        assertEqual(trace.recordedSeconds,15,"true clipped recorded seconds")
+        assertEqual(trace.currentSeconds,30,"true active prefix only")
+        assertEqual(trace.coverageSeconds,45,"actual union")
+        assertEqual(trace.overlappingRecords,false,"normal records do not claim overlap")
+        assertEqual(session.focusSeconds(on:day,asOf:reference,calendar:calendar),45,"existing statistic unchanged")
+        assertEqual(session,original,"snapshot cannot change timer, record or history")
+        let dueTrace=session.dayTrace(at:day.addingTimeInterval(300),calendar:calendar)!
+        assertEqual(dueTrace.segments.last?.end,session.deadline,"unreconciled due current stops at real deadline")
+        assertEqual(dueTrace.currentSeconds,120,"no unearned time after true cutoff")
+        assertEqual(session,original,"unreconciled projection is not a tick")
+        var paused=session;paused.pause(at:reference)
+        assertEqual(paused.dayTrace(at:reference.addingTimeInterval(30),calendar:calendar)?.currentSeconds,0,"paused interval is recorded, no live prefix")
+        var route=FocusSession()
+        let plan=FocusRoutePlan(goal:"真实停靠",studyMinutes:[1,1],stopMinutes:2)!
+        assertEqual(route.startRoute(plan,at:day),true,"real first stage")
+        assertEqual(route.advanceIfDue(at:reference,inForeground:true),true,"real first study cutoff")
+        route.start(at:reference)
+        let duringStop=route.dayTrace(at:reference.addingTimeInterval(20),calendar:calendar)!
+        assertEqual(duringStop.recordedSeconds,60,"actual saved study only")
+        assertEqual(duringStop.currentSeconds,0,"actual stopover never counted")
+        let empty=FocusSession().dayTrace(at:reference,calendar:calendar)!
+        assertEqual(empty.segments.isEmpty,true,"no invented timeline")
+        do {
+            var split=FocusSession()
+            split.changeMode(.countdown,at:day)
+            split.configure(focus:25,rest:5,countdown:3,at:day)
+            split.start(at:day)
+            let originalDeadline=split.deadline,newTaskID=UUID()
+            split.selectTask(newTaskID,at:day.addingTimeInterval(20))
+            let untouched=split
+            let splitTrace=split.dayTrace(at:day.addingTimeInterval(30),calendar:calendar)!
+            assertEqual(splitTrace.recordedSeconds,20,"real task attribution boundary records the original interval")
+            assertEqual(splitTrace.currentSeconds,10,"current task prefix only, no duplicate prior attribution")
+            assertEqual(splitTrace.coverageSeconds,30,"one real continuous coverage across task switch")
+            assertEqual(split.deadline,originalDeadline,"task split and projection preserve true deadline")
+            assertEqual(split,untouched,"trace never reassigns a task or persists current record")
+        }
+        // Decode real-shaped legacy/imported records with deliberately
+        // overlapping and future/invalid examples. The projection must
+        // neither rewrite them nor claim double covered time.
+        var legacy=try JSONSerialization.jsonObject(with:JSONEncoder().encode(session)) as! [String:Any]
+        let added=[FocusRecord(start:day.addingTimeInterval(5),end:day.addingTimeInterval(40),mode:.countdown,taskID:nil),
+                   FocusRecord(start:day.addingTimeInterval(45),end:day.addingTimeInterval(80),mode:.countdown,taskID:nil),
+                   FocusRecord(start:day.addingTimeInterval(63),end:day.addingTimeInterval(70),mode:.countdown,taskID:nil),
+                   FocusRecord(start:day.addingTimeInterval(55),end:day.addingTimeInterval(50),mode:.countdown,taskID:nil)]
+        legacy["history"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode((session.history ?? [])+added))
+        let imported=try JSONDecoder().decode(FocusSession.self,from:JSONSerialization.data(withJSONObject:legacy))
+        let importedTrace=imported.dayTrace(at:reference,calendar:calendar)!
+        assertEqual(importedTrace.overlappingRecords,true,"overlap explicitly signaled")
+        assertEqual(importedTrace.recordedSeconds,55,"recorded union clipped at actual reference")
+        assertEqual(importedTrace.currentSeconds,5,"current prefix only its uncovered portion")
+        assertEqual(importedTrace.coverageSeconds,60,"overlap cannot double coverage")
+        assertEqual(importedTrace.segments.map{$0.kind},[.recorded,.current,.recorded],"real saved and uncovered live segments")
+        assertEqual(importedTrace.segments[1].start,day.addingTimeInterval(40),"deduct preceding recorded overlap")
+        assertEqual(importedTrace.segments[1].end,day.addingTimeInterval(45),"deduct following recorded overlap")
+        assertEqual(imported.history,Optional((session.history ?? [])+added),"read-only projection preserves every legacy record")
+        assertEqual(imported.dayTrace(at:Date(timeIntervalSinceReferenceDate:.nan),calendar:calendar),nil,"invalid reference rejected")
+        // Test unequal-day placement and repeated local labels, not a
+        // 24-hour assumption under a local clock transition.
+        calendar.timeZone=TimeZone(identifier:"America/New_York")!
+        let repeatedA=utc.date(from:"2026-11-01T05:30:00Z")!
+        let repeatedB=utc.date(from:"2026-11-01T06:30:00Z")!
+        let autumn=FocusSession().dayTrace(at:repeatedB,calendar:calendar)!
+        assertEqual(autumn.day.duration,25*3600,"actual fall-back day")
+        assertEqual(autumn.timeLabel(repeatedA)==autumn.timeLabel(repeatedB),false,"repeated local hour distinguished")
+        assertEqual(autumn.fraction(autumn.day.end),1,"true absolute day-end geometry")
+        let spring=FocusSession().dayTrace(at:utc.date(from:"2026-03-08T16:00:00Z")!,calendar:calendar)!
+        assertEqual(spring.day.duration,23*3600,"actual spring-forward day")
     }
 
     static func checkShortOnwardDeparture(at base:Date) throws {
@@ -1754,6 +1856,7 @@ import Foundation
         try checkShortenedStopover(at:base)
         try checkNamedRouteStages(at:base)
         try checkShortOnwardDeparture(at:base)
+        try checkDayTrace()
         checkSleepTimeline(at:base)
         checkActualEndpoints(at:base)
         checkResetProtection(at:base)
@@ -2450,6 +2553,18 @@ import Foundation
                 assertEqual(SleepLightsOutPolicy.showsScene(lightsOut:false,curtainVisible:true),false,"natural curtain supersedes restoration")
                 assertEqual(SleepLightsOutPolicy.showsReadout(lightsOut:false,closedEyes:closed,curtainVisible:true),false,"natural curtain supersedes any readout")
             }
+        }
+        do {
+            let untimedTimer=SleepTimerState()
+            assertEqual(SleepUntimedRestPolicy.mayEnter(timer:untimedTimer,awaitingResume:false,ownerActive:true,blocked:false),true,"explicit idle rest can show no timer")
+            assertEqual(SleepUntimedRestPolicy.mayEnter(timer:untimedTimer,awaitingResume:true,ownerActive:true,blocked:false),false,"cannot enter while recovery awaits")
+            assertEqual(SleepUntimedRestPolicy.mayEnter(timer:untimedTimer,awaitingResume:false,ownerActive:false,blocked:false),false,"foreign/inactive owner cannot enter")
+            assertEqual(SleepUntimedRestPolicy.mayEnter(timer:untimedTimer,awaitingResume:false,ownerActive:true,blocked:true),false,"quiet or curtain has priority")
+            assertEqual(SleepUntimedRestPolicy.mayDisplay(timer:untimedTimer,blocked:false),true,"ordinary untimed playback or exception can remain visible")
+            assertEqual(SleepUntimedRestPolicy.mayDisplay(timer:eyesTimer,blocked:false),false,"real later cutoff restores ordinary controls without changing it")
+            assertEqual(SleepUntimedRestPolicy.mayDisplay(timer:untimedTimer,blocked:true),false,"owner loss or blocked presentation restores old controls")
+            let oldUntimedStop=AmbientPlaybackControlIntent(revision:100,timer:untimedTimer,playing:true,awaitingResume:false)
+            assertEqual(oldUntimedStop.permits(currentRevision:101,timer:eyesTimer,playing:true,awaitingResume:false,at:midnight),false,"stale untimed action cannot stop newer scheduled sound")
         }
         do {
             let pending=SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:.awaitingSystem)

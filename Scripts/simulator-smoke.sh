@@ -301,13 +301,18 @@ run_wind_down_case() {
        ready start ordinary-mounted active-ready active-ack active-accepted ordinary-unmounted \
        curtain-ready curtain-ack ordinary-restored dismissed-ready dismissed-ack \
        closed-natural-active closed-natural-curtain closed-natural-restored \
-       lights-out-natural-active lights-out-natural-curtain lights-out-natural-restored complete; then
+       lights-out-natural-active lights-out-natural-curtain lights-out-natural-restored complete \
+       event-deadline-started event-old-play-rejected event-active-acknowledged event-expired-players-stopped \
+       event-old-stop-rejected event-real-gain-ramps event-curtain-appeared event-curtain-acknowledged \
+       event-curtain-dismissed event-dismissed-acknowledged; then
     passed=false
   fi
-  # Preserve the original real state log gate in addition to the handshake.
-  # Query once after captures: no historic log marker can authorize a frame.
+  # Every original business event now also writes an independent receipt
+  # at its genuine old assertion site (including the actual AV ramp).
+  # Keep unified logs as additional diagnostics: delayed logd queries
+  # cannot erase or substitute for exact PID/token receipts.
   if ! bounded_host 40 xcrun simctl spawn "$device" log show --last 10m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "WindDownSmoke"' > "$OUT/wind-down.log" 2>&1; then
-    passed=false
+    echo "Wind-down unified-log diagnostic unavailable; real original event receipts remain mandatory."
   fi
   cat "$OUT/wind-down.log"
   for marker in "precise sleep deadline started" \
@@ -320,8 +325,7 @@ run_wind_down_case() {
                 "sleep curtain dismissed" \
                 "dismissed screenshot acknowledged with completed timer and stopped players"; do
     if ! grep -F "FocusHaven[$wind_pid:" "$OUT/wind-down.log" | grep -F "$marker"; then
-      echo "Missing same-PID wind-down marker: $marker" >&2
-      passed=false
+      echo "Unavailable supplemental same-PID unified log: $marker" >&2
     fi
   done
   if [[ "$passed" != true ]]; then
@@ -366,6 +370,16 @@ capture_window_glance_phase() {
     wind_wait_phase "$folder" "$pid" "$token" "$prefix-restored" 40 "Actual original layout restore"
 }
 
+capture_reading_lamp_phase() {
+  local folder="$1" pid="$2" token="$3" direction="$4" original="$5" target="$6"
+  local prefix="lamp-$direction"
+  wind_wait_phase "$folder" "$pid" "$token" "$prefix-ready" 100 "Actual reading light" &&
+    bounded_host 45 xcrun simctl io "$device" screenshot "$target" &&
+    python3 Scripts/verify_simulator_shots.py "$original" --reading-lamp-capture "$target" &&
+    wind_send_phase "$folder" "$pid" "$token" "$prefix-captured" &&
+    wind_wait_phase "$folder" "$pid" "$token" "$prefix-restored" 100 "Actual original cabin light restore"
+}
+
 capture_snow_bedroom() {
   local folder="$1" pid="$2" token="$3" original="$4"
   if [[ "$family" != iPhone || "$name" != sleep-sanctuary ]]; then return 0; fi
@@ -406,6 +420,39 @@ capture_snow_bedroom() {
     if [[ -s "$failed" ]]; then mv "$failed" "${failed%.png}-unverified.png"; fi
   done
   return 1
+}
+
+run_day_trace_case() {
+  local trace_token trace_launch trace_pid trace_container trace_folder
+  local target="$OUT/FocusHaven-iPhone-day-trace.png" passed=true
+  trace_token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  trace_launch="$(bounded_host 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
+    --day-trace-token "$trace_token" -workspace.mode focus -focus.quietWindow NO -focus.stillScene NO \
+    -scene.v1 rain -appearance.trainJourney YES -appearance.hdScenes YES -appearance.photoScenes YES \
+    -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.economyRendering NO)" || return 1
+  echo "$trace_launch"; trace_pid="${trace_launch##*: }"
+  if [[ ! "$trace_pid" =~ ^[0-9]+$ ]]; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  if ! trace_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  trace_folder="$trace_container/tmp/day-trace-$trace_token"
+  if ! wind_wait_phase "$trace_folder" "$trace_pid" "$trace_token" trace-ready 160 "Actual daily focus trace" ||
+     ! bounded_host 45 xcrun simctl io "$device" screenshot "$target" ||
+     ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
+     ! wind_send_phase "$trace_folder" "$trace_pid" "$trace_token" trace-captured ||
+     ! wind_wait_phase "$trace_folder" "$trace_pid" "$trace_token" trace-complete 55 "Actual daily trace closure" ||
+     ! capture_phase_receipts "$trace_folder" "$trace_pid" "$trace_token" "$OUT/iPhone-day-trace.receipts" \
+        trace-recorded trace-active trace-entry trace-ready trace-captured trace-accepted trace-complete; then
+    passed=false
+    if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+    capture_rejected_phase_log DayTraceSmoke "$trace_pid" "$OUT/iPhone-day-trace-diagnostic.log"
+  fi
+  bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+  [[ "$passed" == true ]]
 }
 
 batch_capture() {
@@ -908,8 +955,11 @@ batch_capture() {
     local pure_name pure_target stress_target
     local closed_target="$OUT/FocusHaven-$family-sleep-closed-eyes.png" closed_eyes_retried=false
     local lights_target="$OUT/FocusHaven-$family-sleep-lights-out.png"
+    local untimed_target="$OUT/FocusHaven-$family-sleep-untimed.png"
     local glance_portrait="$OUT/FocusHaven-$family-focus-window-glance.png" glance_portrait_retried=false
     local glance_landscape="$OUT/FocusHaven-$family-focus-window-glance-landscape.png" glance_landscape_retried=false
+    local lamp_portrait="$OUT/FocusHaven-$family-focus-window-glance-lamp.png"
+    local lamp_landscape="$OUT/FocusHaven-$family-focus-window-glance-landscape-lamp.png"
     if [[ "$name" == immersive-clean ]]; then pure_name=focus-pure; else pure_name=sleep-pure; fi
     pure_target="$OUT/FocusHaven-$family-$pure_name.png"
     stress_target="$OUT/FocusHaven-$family-$pure_name-large.png"
@@ -955,8 +1005,16 @@ batch_capture() {
          { [[ "$name" != immersive-clean ]] ||
            { capture_window_glance_phase "$pure_folder" "$pid" "$pure_controls_token" portrait "$glance_portrait" &&
              { [[ "$family" != iPhone ]] ||
-               { capture_window_glance_phase "$pure_folder" "$pid" "$pure_controls_token" landscape "$glance_landscape" &&
+               { capture_reading_lamp_phase "$pure_folder" "$pid" "$pure_controls_token" portrait "$glance_portrait" "$lamp_portrait" &&
+                 capture_window_glance_phase "$pure_folder" "$pid" "$pure_controls_token" landscape "$glance_landscape" &&
+                 capture_reading_lamp_phase "$pure_folder" "$pid" "$pure_controls_token" landscape "$glance_landscape" "$lamp_landscape" &&
                  wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" glance-portrait-returned 55 "Actual original portrait return"; }; }; }; } &&
+         { [[ "$name" != sleep-sanctuary || "$family" != iPhone ]] ||
+           { wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-playing 240 "Actual untimed sitting with two natural players" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$untimed_target" &&
+             python3 Scripts/verify_simulator_shots.py "$untimed_target" --single &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-complete 170 "Actual untimed stop, restore, and later real cutoff"; }; } &&
          wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" complete "$pure_complete_budget" "Pure controls"; then
         if [[ "$name" == sleep-sanctuary ]]; then sleep_pure_phase_complete=true; fi
         if [[ "$name" == immersive-clean ]]; then focus_pure_phase_complete=true; fi
@@ -966,9 +1024,12 @@ batch_capture() {
         if [[ -s "$stress_target" ]]; then mv "$stress_target" "${stress_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$closed_target" ]]; then mv "$closed_target" "${closed_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$lights_target" ]]; then mv "$lights_target" "${lights_target%.png}-unverified.png"; fi
+        if [[ "$name" == sleep-sanctuary && -s "$untimed_target" ]]; then mv "$untimed_target" "${untimed_target%.png}-unverified.png"; fi
         if [[ "$name" == immersive-clean ]]; then
           if [[ -s "$glance_portrait" ]]; then mv "$glance_portrait" "${glance_portrait%.png}-unverified.png"; fi
           if [[ -s "$glance_landscape" ]]; then mv "$glance_landscape" "${glance_landscape%.png}-unverified.png"; fi
+          if [[ -s "$lamp_portrait" ]]; then mv "$lamp_portrait" "${lamp_portrait%.png}-unverified.png"; fi
+          if [[ -s "$lamp_landscape" ]]; then mv "$lamp_landscape" "${lamp_landscape%.png}-unverified.png"; fi
         fi
       fi
     else failures=$((failures+1)); fi
@@ -1342,7 +1403,9 @@ batch_capture() {
         focus_receipts+=(glance-portrait-retry-request glance-portrait-retry-ready)
       fi
       if [[ "$family" == iPhone ]]; then
-        focus_receipts+=(glance-landscape-ready glance-landscape-captured glance-landscape-accepted glance-landscape-restored glance-portrait-returned)
+        focus_receipts+=(lamp-portrait-on lamp-portrait-ready lamp-portrait-captured lamp-portrait-accepted lamp-portrait-restored
+          glance-landscape-ready glance-landscape-captured glance-landscape-accepted glance-landscape-restored
+          lamp-landscape-on lamp-landscape-ready lamp-landscape-captured lamp-landscape-accepted lamp-landscape-restored glance-portrait-returned)
         if [[ "$glance_landscape_retried" == true ]]; then
           focus_receipts+=(glance-landscape-retry-request glance-landscape-retry-ready)
         fi
@@ -1353,7 +1416,8 @@ batch_capture() {
         failures=$((failures+1))
         local rejected
         for rejected in "$target" "$OUT/FocusHaven-$family-focus-pure.png" "$OUT/FocusHaven-$family-focus-pure-large.png" \
-          "$OUT/FocusHaven-$family-focus-window-glance.png" "$OUT/FocusHaven-$family-focus-window-glance-landscape.png"; do
+          "$OUT/FocusHaven-$family-focus-window-glance.png" "$OUT/FocusHaven-$family-focus-window-glance-landscape.png" \
+          "$OUT/FocusHaven-$family-focus-window-glance-lamp.png" "$OUT/FocusHaven-$family-focus-window-glance-landscape-lamp.png"; do
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
         done
       fi
@@ -1393,13 +1457,18 @@ batch_capture() {
       if [[ "$family" == iPhone ]]; then sleep_receipts+=(sleep-calm-scene-out sleep-calm-scene-restored); fi
       sleep_receipts+=(sleep-stop-accepted sleep-gentle-onset-verified sleep-gentle-onset-attach-verified
         sleep-gentle-onset-stop-verified closed-exception-normal-hidden closed-exception-awaiting
-        closed-exception-safety-stop closed-exception-restored complete)
+        closed-exception-safety-stop closed-exception-restored)
+      if [[ "$family" == iPhone ]]; then
+        sleep_receipts+=(untimed-original untimed-idle untimed-playing untimed-captured untimed-accepted
+          untimed-stopped untimed-restored untimed-real-cutoff-restored untimed-complete)
+      fi
+      sleep_receipts+=(complete)
       if [[ "$sleep_original_complete" != true || "$sleep_pure_phase_complete" != true ]] ||
          ! capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-$name.receipts" "${sleep_receipts[@]}"; then
         failures=$((failures+1))
         local rejected
         for rejected in "$target" "$OUT/FocusHaven-$family-sleep-pure.png" "$OUT/FocusHaven-$family-sleep-pure-large.png" \
-          "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-lights-out.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
+          "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-lights-out.png" "$OUT/FocusHaven-$family-sleep-untimed.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png"; do
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
         done
@@ -2027,6 +2096,7 @@ while IFS=$'\t' read -r family device state model; do
         --preview-immersive --preview-completion --preview-homeward --preview-arrival-rest -focus.quietWindow NO -sleep.quietWindow NO -sleep.nightWindowLead 0 \
         -scene.v1 rain -rain.useVideo NO -rain.useBilibili NO
       batch_capture focus-routine-running 8 FocusRoutineSmoke "deep focus routine started; journey goal verified" --preview-focus-routine-run
+      if ! run_day_trace_case; then failures=$((failures+1)); fi
       # Actual AVPlayer readiness for every newly encoded standard HEVC scene.
       for scene in window snow ocean fireplace; do
         batch_capture "standard-$scene" 8 StandardVideoSmoke "Standard video ready: $scene-live-loop.mp4" --preview-immersive -scene.v1 "$scene" -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES -focus.quietWindow NO

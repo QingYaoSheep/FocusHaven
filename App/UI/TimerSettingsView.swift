@@ -183,6 +183,46 @@ enum TimerDurationEditorPurpose:Equatable {
 }
 
 #if DEBUG && targetEnvironment(simulator)
+/// Per-request evidence, with only weak references to actual native objects.
+@MainActor final class RoutineDurationSmokeRequest {
+    let choice:RoutineDurationSmokeChoice
+    private weak var board:UIViewController?
+    private weak var mountedView:UIView?
+    private var mountedID:UUID?
+    init(choice:RoutineDurationSmokeChoice,board:UIViewController) {
+        self.choice=choice;self.board=board
+    }
+    func observe(id:UUID,view:UIView?) {
+        if let view {mountedID=id;mountedView=view}
+        else if mountedID==id {mountedID=nil;mountedView=nil}
+    }
+    static func currentBoard()->UIViewController? {
+        guard UIApplication.shared.applicationState == .active,
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                  .first(where:{$0.activationState == .foregroundActive}),
+              let root=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController else {return nil}
+        var top=root
+        while let next=top.presentedViewController {top=next}
+        guard top !== root,top.viewIfLoaded?.window != nil,top.transitionCoordinator==nil,
+              !top.isBeingPresented,!top.isBeingDismissed else {return nil}
+        return top
+    }
+    func actualEditor()->UIViewController? {
+        guard let board,let view=mountedView,let window=view.window,
+              UIApplication.shared.applicationState == .active,window.windowScene?.activationState == .foregroundActive,
+              window.isKeyWindow,let root=window.rootViewController else {return nil}
+        var top=root
+        var sawBoard=top===board
+        while let next=top.presentedViewController {top=next;sawBoard = sawBoard || top===board}
+        guard sawBoard,top !== board,top.viewIfLoaded?.window===window,
+              let container=top.viewIfLoaded,view.isDescendant(of:container),
+              top.transitionCoordinator==nil,!top.isBeingPresented,!top.isBeingDismissed else {return nil}
+        return top
+    }
+    var diagnostic:String {
+        "nativeMounted=\(mountedView?.window != nil) originalBoard=\(board?.viewIfLoaded?.window != nil) actualEditor=\(actualEditor() != nil)"
+    }
+}
 enum RoutineDurationSmokeChoice:Equatable {
     case apply(Int),cancelAfterEdit(Int),applyArrivalTime(Date),rejectArrivalTime(Date)
     var target:Int? {
@@ -213,12 +253,12 @@ struct TimerDurationEditor: View {
     @State private var renderedSmokeArrival:FocusArrivalTimeReference?
     @State private var renderedSmokeInvalidArrival=false
     @State private var didVerifySmoke=false
-    @State private var smokeEditorMounts=Set<UUID>()
-    private var smokeChoice:RoutineDurationSmokeChoice?
+    private var smokeRequest:RoutineDurationSmokeRequest?
+    private var smokeChoice:RoutineDurationSmokeChoice? {smokeRequest?.choice}
     private var smokeVerified:(@MainActor (RoutineDurationSmokeChoice)->Void)?
-    func previewDepartureChoice(_ choice:RoutineDurationSmokeChoice?,
+    func previewDepartureChoice(_ request:RoutineDurationSmokeRequest?,
                                 verified:@escaping @MainActor (RoutineDurationSmokeChoice)->Void)->Self {
-        var copy=self;copy.smokeChoice=choice;copy.smokeVerified=verified;return copy
+        var copy=self;copy.smokeRequest=request;copy.smokeVerified=verified;return copy
     }
     #endif
     init(minutes:Int,range:ClosedRange<Int>,purpose:TimerDurationEditorPurpose = .currentConfiguration,
@@ -296,10 +336,9 @@ struct TimerDurationEditor: View {
         }
         #if DEBUG && targetEnvironment(simulator)
         .background {
-            if purpose == .departureDraft,smokeChoice != nil {
-                LocalMovieRenderMount {id,mounted in
-                    if mounted {smokeEditorMounts.insert(id)} else {smokeEditorMounts.remove(id)}
-                }
+            if purpose == .departureDraft,let smokeRequest {
+                NativeControlMountProbe(minimum:1) {id,view in smokeRequest.observe(id:id,view:view)}
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
         .task {await verifyDepartureDurationEditor()}
@@ -321,14 +360,7 @@ struct TimerDurationEditor: View {
     // Require the real active window, mounted child and completed UIKit
     // presentation, rather than the possibly stale inherited scenePhase.
     @MainActor private func actualDurationEditorOwner()->UIViewController? {
-        guard smokeEditorMounts.count==1,UIApplication.shared.applicationState == .active,
-              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
-                  .first(where:{$0.activationState == .foregroundActive}),
-              let root=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController,
-              let board=root.presentedViewController,let child=board.presentedViewController,
-              child.presentedViewController==nil,child.viewIfLoaded?.window != nil,
-              child.transitionCoordinator==nil,!child.isBeingDismissed,!child.isBeingPresented else {return nil}
-        return child
+        smokeRequest?.actualEditor()
     }
     @MainActor private func verifyDepartureDurationEditor() async {
         guard purpose == .departureDraft,let choice=smokeChoice,!didVerifySmoke,

@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
         if patterned:
             if "sleep-lights-out" in name:
                 draw=ImageDraw.Draw(image)
@@ -38,6 +38,12 @@ class ScreenshotGateTests(unittest.TestCase):
             draw=ImageDraw.Draw(image)
             draw.rectangle((130,165,160,188),fill=(190,185,180))
             draw.rectangle((435,165,465,188),fill=(25,45,60))
+        if patterned and "focus-window-glance" in name:
+            w,h=image.size
+            draw=ImageDraw.Draw(image)
+            for left,right in ((.01,.025),(.975,.99)):
+                color=(91,81,66) if name.endswith("-lamp.png") and left>.5 else (55,65,77)
+                draw.rectangle((int(w*left),int(h*.67),int(w*right),int(h*.77)),fill=color)
         if patterned and name.endswith(("-train-landscape.png","-train-portrait.png","-train-landscape-night.png","-train-portrait-night.png")):
             w,h=image.size
             draw=ImageDraw.Draw(image)
@@ -176,6 +182,93 @@ class ScreenshotGateTests(unittest.TestCase):
         image=Image.new("RGB",(800,600),(0,0,0))
         ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
         image.save(self.directory / "FocusHaven-iPhone-multi-route-remaining.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_reading_lamp_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-focus-window-glance-landscape-lamp.png").unlink()
+        with self.assertRaisesRegex(ValueError,"landscape-lamp"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_reading_lamp_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-focus-window-glance-landscape-lamp.png"
+        image=Image.new("RGB",(600,800),(20,20,20))
+        ImageDraw.Draw(image).rectangle((10,10,300,650),fill=(180,130,80))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_reading_lamp_timer_change_alone_rejected(self):
+        self.batch("iPhone")
+        stem="FocusHaven-iPhone-focus-window-glance"
+        with Image.open(self.directory/f"{stem}.png") as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((250,350,340,420),fill=(200,200,200))
+        image.save(self.directory/f"{stem}-lamp.png")
+        with self.assertRaisesRegex(ValueError,"actual local warm reading light"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_reading_lamp_full_cabin_tint_rejected(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-focus-window-glance-lamp.png"
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        w,h=image.size
+        ImageDraw.Draw(image).rectangle((int(w*.01),int(h*.67),int(w*.025),int(h*.77)),fill=(91,81,66))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"opposite untouched cabin wall"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_reading_lamp_cold_brightness_rejected(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-focus-window-glance-lamp.png"
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        w,h=image.size
+        ImageDraw.Draw(image).rectangle((int(w*.975),int(h*.67),int(w*.99),int(h*.77)),fill=(75,85,97))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"actual local warm reading light"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_untimed_rest_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-sleep-untimed.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-untimed"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_untimed_rest_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-sleep-untimed.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_untimed_rest_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-sleep-untimed.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_day_trace_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-day-trace.png").unlink()
+        with self.assertRaisesRegex(ValueError,"day-trace"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_day_trace_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-day-trace.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_day_trace_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-day-trace.png")
         with self.assertRaisesRegex(ValueError,"portrait"):
             self.validate(batch=True,family="iPhone")
 

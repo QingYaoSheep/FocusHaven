@@ -126,6 +126,12 @@ extension EnvironmentValues {
         originalView=view;originalLayer=layer;originalPlayer=player
         return true
     }
+    // Only used after remembering an actual ordinary native view/layer/player.
+    // A successful untimed presentation must not replace that existing film.
+    var sameOriginalPlainReady:Bool {
+        guard plainReady,let originalView,let originalLayer,let originalPlayer else {return false}
+        return originalView===view && originalLayer===layer && originalPlayer===player
+    }
     var framedReady:Bool {
         guard let opening=surface?.opening,let surfaceID,foregroundID==surfaceID,
               let expectedSize,let originalView,let originalLayer,let originalPlayer,

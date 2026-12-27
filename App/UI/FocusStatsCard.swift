@@ -1,5 +1,54 @@
 import SwiftUI
 
+#if DEBUG && targetEnvironment(simulator)
+/// All evidence is emitted by the real mounted controls and read-only sheet.
+@MainActor final class DayTraceNativeSmoke {
+    static let shared=DayTraceNativeSmoke()
+    private struct Entry {let session:FocusSession;let action:@MainActor ()->Void}
+    private struct Row {let requestID:UUID;let segment:FocusDayTrace.Segment}
+    private struct Close {let requestID:UUID;let action:@MainActor ()->Void}
+    private var entries:[UUID:Entry]=[:]
+    private var summaries:[UUID:FocusDayTraceRequest]=[:]
+    private var rows:[UUID:Row]=[:]
+    private var closes:[UUID:Close]=[:]
+    private var charts:[UUID:UUID]=[:]
+    private var music=Set<UUID>()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--day-trace-token")}
+    func entry(id:UUID,session:FocusSession,mounted:Bool,action:@escaping @MainActor ()->Void) {
+        entries[id]=mounted ? Entry(session:session,action:action):nil
+    }
+    func canOpen(_ session:FocusSession)->Bool {entries.count==1 && entries.values.first?.session==session}
+    func open(_ session:FocusSession)->Bool {
+        guard canOpen(session),let action=entries.values.first?.action else {return false}
+        action();return true
+    }
+    func summary(id:UUID,request:FocusDayTraceRequest,mounted:Bool) {summaries[id]=mounted ? request:nil}
+    func row(id:UUID,requestID:UUID,segment:FocusDayTrace.Segment,mounted:Bool) {
+        rows[id]=mounted ? Row(requestID:requestID,segment:segment):nil
+    }
+    func close(id:UUID,requestID:UUID,mounted:Bool,action:@escaping @MainActor ()->Void) {
+        closes[id]=mounted ? Close(requestID:requestID,action:action):nil
+    }
+    func chart(id:UUID,requestID:UUID,mounted:Bool) {charts[id]=mounted ? requestID:nil}
+    func musicOwner(id:UUID,mounted:Bool) {if mounted {music.insert(id)} else {music.remove(id)}}
+    var musicID:UUID? {music.count==1 ? music.first:nil}
+    var mountedRequest:FocusDayTraceRequest? {
+        guard summaries.count==1,let request=summaries.values.first,
+              closes.count==1,closes.values.first?.requestID==request.id,
+              charts.count==1,charts.values.first==request.id else {return nil}
+        let expected=Array(request.trace.segments.reversed().prefix(4)).sorted{$0.start<$1.start}
+        let actual=rows.values.map{$0.segment}.sorted{$0.start<$1.start}
+        guard rows.values.allSatisfy({$0.requestID==request.id}),actual==expected else {return nil}
+        return request
+    }
+    func close(_ request:FocusDayTraceRequest)->Bool {
+        guard mountedRequest?.id==request.id,let action=closes.values.first?.action else {return false}
+        action();return true
+    }
+    var sheetAbsent:Bool {summaries.isEmpty && rows.isEmpty && closes.isEmpty && charts.isEmpty}
+}
+#endif
+
 struct FocusStatsCard: View {
     var session: FocusSession
     var tasks: [StudyTask] = []
@@ -9,8 +58,11 @@ struct FocusStatsCard: View {
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.scenePhase) private var phase
     var accent: Color
-    init(session: FocusSession, tasks: [StudyTask] = [], goal: Int, accent: Color) {
+    var onOpenDayTrace:(@MainActor (FocusSession)->Void)?
+    init(session: FocusSession, tasks: [StudyTask] = [], goal: Int, accent: Color,
+         onOpenDayTrace:(@MainActor (FocusSession)->Void)?=nil) {
         self.session = session; self.tasks = tasks; self.goal = goal; self.accent = accent
+        self.onOpenDayTrace=onOpenDayTrace
     }
 
     var body: some View {
@@ -47,6 +99,29 @@ struct FocusStatsCard: View {
                     }.frame(width: 49, height: 49).accessibilityLabel("每日目标完成度")
                 }
                 Text("每日目标 \(goal) 分钟 · 不计入休息").font(.caption).foregroundStyle(.secondary)
+                if let onOpenDayTrace {
+                    Button {onOpenDayTrace(session)} label: {
+                        HStack {
+                            Label("今天的行车记录",systemImage:"clock.arrow.circlepath")
+                            Spacer(minLength:4)
+                            Image(systemName:"chevron.right").font(.caption2)
+                        }.font(.subheadline.weight(.medium)).frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(accent)
+                        .accessibilityHint("查看今日实际覆盖时段的只读快照，不改变计时或声音")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if DayTraceNativeSmoke.requested,readoutVisible {
+                                GeometryReader {geometry in
+                                    LocalMovieRenderMount {id,mounted in
+                                        DayTraceNativeSmoke.shared.entry(id:id,session:session,
+                                            mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,
+                                            action:{onOpenDayTrace(session)})
+                                    }
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
+                }
                 Divider().overlay(.white.opacity(0.04))
                 HStack {
                     Text("最近 7 天").font(.subheadline.weight(.medium))
@@ -110,6 +185,148 @@ struct FocusStatsCard: View {
             Text("按当前作业科目归类；已删除、未关联和未分类的专注时间仍计入。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Stable presentation value owned by the Dashboard rather than the
+/// responsive/original statistics TimelineView.
+struct FocusDayTraceRequest:Identifiable {
+    let id=UUID()
+    let trace:FocusDayTrace
+}
+
+struct FocusDayTraceSheet:View {
+    let request:FocusDayTraceRequest
+    let accent:Color
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var showAll=false
+    private var trace:FocusDayTrace {request.trace}
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:20) {
+                    VStack(alignment:.leading,spacing:8) {
+                        Text(trace.dayLabel).font(.system(.title2,design:.rounded).weight(.medium))
+                        Text("查看于 "+trace.timeLabel(trace.reference)+" · 非实时").font(.caption).foregroundStyle(.secondary)
+                        Text("已记录覆盖 "+FocusDayTrace.duration(trace.recordedSeconds))
+                            .font(.system(.title3,design:.rounded)).monospacedDigit()
+                        if trace.currentSeconds>0 {
+                            Label("当前尚未保存的已发生覆盖 "+FocusDayTrace.duration(trace.currentSeconds),systemImage:"circle.dotted")
+                                .font(.caption.weight(.medium)).foregroundStyle(accent)
+                        }
+                        if trace.overlappingRecords {
+                            Text("原记录有重叠，此图仅合并时间覆盖，不替代原专注统计。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if DayTraceNativeSmoke.requested {
+                            LocalMovieRenderMount {id,mounted in
+                                DayTraceNativeSmoke.shared.summary(id:id,request:request,mounted:mounted)
+                            }
+                        }
+                    }
+                    #endif
+                    if !dynamicType.isAccessibilitySize {timeline}
+                    Text("有颜色的时段才有真实专注记录或已发生的专注；空白表示无记录，不代表休息或未学习。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Divider()
+                    Text("实际覆盖时段 · 由近及远").font(.headline)
+                    if trace.segments.isEmpty {
+                        Text("今天还没有记录。").font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        let ordered=Array(trace.segments.reversed())
+                        VStack(alignment:.leading,spacing:13) {
+                            ForEach(showAll ? ordered:Array(ordered.prefix(4))) {item in row(item)}
+                        }
+                        if ordered.count>4 {
+                            Button(showAll ? "收起其余时段":"查看全部覆盖时段") {showAll.toggle()}
+                                .font(.caption.weight(.medium)).frame(minHeight:44).foregroundStyle(accent)
+                        }
+                    }
+                    Text("相邻或重叠的记录在轨迹中合并，不代表专注次数。原历史、科目与今日统计保持不变。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }.padding(22).frame(maxWidth:580).frame(maxWidth:.infinity)
+            }.navigationTitle("今天的行车记录").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button {dismiss()} label:{Text("完成").frame(minWidth:44,minHeight:44).contentShape(Rectangle())}
+                            .accessibilityLabel("关闭今日记录快照")
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if DayTraceNativeSmoke.requested {
+                                    GeometryReader {geometry in
+                                        LocalMovieRenderMount {id,mounted in
+                                            DayTraceNativeSmoke.shared.close(id:id,requestID:request.id,
+                                                mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,
+                                                action:{dismiss()})
+                                        }
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                    }
+                }
+        }
+    }
+    private var timeline:some View {
+        VStack(spacing:8) {
+            GeometryReader {geometry in
+                let width=geometry.size.width
+                ZStack(alignment:.leading) {
+                    Capsule().fill(Color.secondary.opacity(0.13))
+                    ForEach(trace.segments) {item in
+                        let start=trace.fraction(item.start),end=trace.fraction(item.end)
+                        Rectangle().fill(item.kind == .recorded ? accent.opacity(0.75):accent)
+                            .frame(width:max(0,width*CGFloat(end-start)),height:14).offset(x:width*CGFloat(start))
+                    }
+                    Rectangle().fill(Color.primary.opacity(0.6)).frame(width:1,height:18)
+                        .offset(x:min(max(0,width-1),width*CGFloat(trace.fraction(trace.reference))))
+                }.frame(height:18).clipShape(Capsule())
+            }.frame(height:18)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if DayTraceNativeSmoke.requested {
+                        GeometryReader {geometry in
+                            LocalMovieRenderMount {id,mounted in
+                                DayTraceNativeSmoke.shared.chart(id:id,requestID:request.id,
+                                    mounted:mounted && geometry.size.width>=44 && geometry.size.height>=14)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+            HStack {
+                Text(trace.timeLabel(trace.day.start))
+                Spacer()
+                Text(trace.timeLabel(trace.day.end))
+            }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        }.accessibilityHidden(true)
+    }
+    private func row(_ item:FocusDayTrace.Segment)->some View {
+        HStack(alignment:.top,spacing:10) {
+            Image(systemName:item.kind == .recorded ? "circle.fill":"circle.dotted").foregroundStyle(accent)
+                .accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:4) {
+                Text(trace.timeLabel(item.start)+" – "+trace.timeLabel(item.end))
+                    .font(.subheadline.weight(.medium)).monospacedDigit()
+                Text((item.kind == .recorded ? "已记录":"当前已发生")+" · "+FocusDayTrace.duration(item.seconds))
+                    .font(.caption).foregroundStyle(.secondary)
+            }.fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:0)
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if DayTraceNativeSmoke.requested {
+                LocalMovieRenderMount {id,mounted in
+                    DayTraceNativeSmoke.shared.row(id:id,requestID:request.id,segment:item,mounted:mounted)
+                }
+            }
+        }
+        #endif
+        .accessibilityElement(children:.combine)
     }
 }
 

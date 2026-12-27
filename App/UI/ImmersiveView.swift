@@ -59,6 +59,25 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
         }.onDisappear {WindowGlanceNativeSmoke.shared.music(id:id,visible:false)}
     }
 }
+/// The actual native gallery action; a test cannot write the lamp state
+/// directly or replace it with a diagnostic-only Canvas.
+@MainActor final class CabinReadingLampNativeSmoke {
+    static let shared=CabinReadingLampNativeSmoke()
+    private struct Mount {
+        let on:Bool
+        let action:@MainActor (Bool)->Void
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,on:Bool,mounted:Bool,action:@escaping @MainActor (Bool)->Void) {
+        mounts[id]=mounted ? Mount(on:on,action:action):nil
+    }
+    func ready(on:Bool)->Bool {mounts.count==1 && mounts.values.first?.on==on}
+    var absent:Bool {mounts.isEmpty}
+    func choose(on:Bool)->Bool {
+        guard ready(on:on),let action=mounts.values.first?.action else {return false}
+        action(on);return true
+    }
+}
 enum WindowGlanceFrameArea:Equatable {case ticket,clock,goal,station,restore,safeControl,exit}
 struct WindowGlanceFrame:Equatable {
     let area:WindowGlanceFrameArea
@@ -206,6 +225,14 @@ struct ImmersiveView: View {
     // Only this live cover owns the user's deliberate alternate layout.
     // Original pure/plan/filter/scene preferences are never written.
     @State private var windowGlanceRequested=false
+    @State private var readingLampRequested=false
+    private var readingLampAvailable:Bool {
+        coverIsPresented && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+            scenePhase != .background &&
+            TrainReadingLampPolicy.eligible(train:trainJourney,quiet:quiet,sceneKey:sceneKey,
+                                           localVideo:useRainVideo,onlineVideo:useBilibili)
+    }
+    private var readingLampActive:Bool {readingLampRequested && readingLampAvailable}
     private var windowGlanceAvailable:Bool {
         FocusWindowGlancePolicy.eligible(session:store.session,at:.now,train:trainJourney,quiet:quiet,
             sceneKey:sceneKey,localVideo:useRainVideo,onlineVideo:useBilibili,accessibility:dynamicType.isAccessibilitySize)
@@ -258,7 +285,7 @@ struct ImmersiveView: View {
             let short=size.height<510
             let planVisible=planPresentation.visible(chrome:visibleChrome,wide:wide,widePreference:widePlanVisible)
             ZStack {
-                FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still)
+                FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still,readingLamp:readingLampActive)
                 if !quiet { WindowlineSceneScrim(sleeping:false) }
                 VStack(spacing:short ? 5:10) {
                     header(wide:wide)
@@ -320,6 +347,10 @@ struct ImmersiveView: View {
             if !available {windowGlanceRequested=false}
         }
         .animation(nil,value:windowGlanceRequested)
+        .onChange(of:readingLampAvailable) {_,available in
+            if !available {readingLampRequested=false}
+        }
+        .animation(nil,value:readingLampRequested)
         #if DEBUG && targetEnvironment(simulator)
         .task {await runPureFocusCapture()}
         #endif
@@ -1031,6 +1062,53 @@ struct ImmersiveView: View {
                   }),bridge.publish(prefix+"-restored") else {
                 bridge.fail("actual restored original layout/plan/native source failed: "+prefix,category:category);return false
             }
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                let lampProbe=CabinReadingLampNativeSmoke.shared
+                let lampPrefix=landscape ? "lamp-landscape":"lamp-portrait"
+                @MainActor func galleryCleared()->Bool {
+                    guard let window=actionWindow.window,let root=window.rootViewController,
+                          let cover=root.presentedViewController,cover.viewIfLoaded?.window===window else {return false}
+                    return cover.presentedViewController==nil && cover.transitionCoordinator==nil &&
+                        !cover.isBeingDismissed && !cover.isBeingPresented
+                }
+                @MainActor func setLamp(from displayed:Bool) async->Bool {
+                    guard ordinaryReady(landscape),readingLampActive==displayed,readingLampAvailable,
+                          !showSceneGallery,lampProbe.absent,galleryCleared() else {return false}
+                    showSceneGallery=true
+                    guard await bridge.wait(seconds:25,condition:{showSceneGallery && lampProbe.ready(on:displayed)}),
+                          readingLampActive==displayed,unchanged(),lampProbe.choose(on:displayed),
+                          await bridge.wait(seconds:30,condition:{
+                              !showSceneGallery && lampProbe.absent && galleryCleared() && ordinaryReady(landscape) &&
+                                  readingLampActive == !displayed && native.musicOwner==musicOwner &&
+                                  cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,
+                                                perspective:exterior.perspective,readingLamp:!displayed)
+                          }) else {return false}
+                    return true
+                }
+                guard !readingLampRequested,exterior.perspective == .rightSeat,
+                      await setLamp(from:false),bridge.publish(lampPrefix+"-on"),
+                      requestWindowGlance(displayed:originalFocus) else {
+                    bridge.fail("actual mounted gallery light-on or original native exterior missing: "+lampPrefix,category:category);return false
+                }
+                @MainActor func lampReady()->Bool {
+                    readingLampActive && windowGlanceRequested && windowGlanceActive && unchanged() &&
+                        native.singleTimeline(glance:true) && native.musicOwner==musicOwner &&
+                        !previewFocusDockMounted && pureFocusMounted == .pause && compactLayoutReady(landscape) &&
+                        cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,
+                                      perspective:exterior.perspective,readingLamp:true)
+                }
+                guard await bridge.wait(seconds:30,condition:{lampReady()}),bridge.publish(lampPrefix+"-ready"),
+                      await bridge.wait(seconds:120,condition:{bridge.received(lampPrefix+"-captured")}),
+                      lampReady(),bridge.publish(lampPrefix+"-accepted") else {
+                    bridge.fail("actual local reading light, same original media or real state changed at capture: "+lampPrefix,category:category);return false
+                }
+                restoreWindowGlance()
+                guard await bridge.wait(seconds:30,condition:{ordinaryReady(landscape)}),
+                      await setLamp(from:true),!readingLampRequested,!readingLampActive,
+                      unchanged(),bridge.publish(lampPrefix+"-restored") else {
+                    bridge.fail("actual gallery light-off did not restore original material and native media: "+lampPrefix,category:category);return false
+                }
+            }
             return true
         }
         guard await captureGlance(landscape:false) else {return false}
@@ -1165,6 +1243,16 @@ struct ImmersiveView: View {
             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
             .lineLimit(dynamicType.isAccessibilitySize ? 3:2)
     }
+    @discardableResult private func changeReadingLamp(displayed:Bool)->Bool {
+        guard readingLampAvailable,readingLampRequested==displayed,showSceneGallery,coverIsPresented,
+              actionWindow.foreground,visibleChrome,!presetLibrary,continuationRequest==nil,
+              quickTaskDraft==nil,remainingRouteRequest==nil else {return false}
+        readingLampRequested.toggle()
+        // Reveal the actual interior immediately; never start or stop a
+        // sound, change a stored scene/lights preference, or rebuild AV.
+        showSceneGallery=false
+        return true
+    }
     private var scenePicker: some View {
         let displayed=store.session
         let glanceAction:(()->Void)?=windowGlanceAvailable ? {
@@ -1190,7 +1278,9 @@ struct ImmersiveView: View {
                     localRain:{useBilibili=false;useRainVideo=true;selectScene(.rain)},
                     bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)},showsTrainChoice:true,
                     visualOnlyMenu:VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.focus),
-                    onWindowGlance:glanceAction)
+                    onWindowGlance:glanceAction,
+                    readingLampOn:readingLampAvailable ? readingLampActive:nil,
+                    onReadingLamp:{displayed in _=changeReadingLamp(displayed:displayed)})
                     .presentationCompactAdaptation(.sheet)
                     .presentationDetents([.medium,.large])
             }

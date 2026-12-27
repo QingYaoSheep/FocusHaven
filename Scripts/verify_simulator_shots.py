@@ -15,9 +15,9 @@ def required_batch_shots(family=None):
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
-            "focus-pure-large", "focus-window-glance-landscape", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
+            "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
-            "batch-completion-final", "homeward", "arrival-rest", "sleep-lights-out", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
+            "batch-completion-final", "homeward", "arrival-rest", "sleep-lights-out", "sleep-untimed", "day-trace", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
             "multi-route-editor-landscape", "immersive-plan-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
@@ -45,9 +45,9 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-focus-pure","-focus-window-glance","-sleep-pure","-sleep-closed-eyes","-sleep-lights-out","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-day-trace","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-sleep-pure","-sleep-closed-eyes","-sleep-lights-out","-sleep-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("sleep-lights-out"):
         # Actual toolbar and music summary are permitted only at the
@@ -215,6 +215,40 @@ def verify_cabin_perspective(original, alternate, orientation):
         print(f"train-{orientation}-seat-left foreground {left:.3f}–{right:.3f}: {changed:.1%} materially changed pixels")
 
 
+def verify_cabin_reading_lamp(original, lit, orientation):
+    # Original v1.69 native right-seat glance frames show stable actual
+    # lower sidewalls here: both extreme bands are outside the original
+    # centered aperture, far from the timer, route and music summary.
+    # Never infer a light from the changing rain or a new clock digit.
+    if original.size != lit.size:
+        raise ValueError(f"reading-lamp-{orientation}: expected same native viewport")
+    w,h=original.size
+    if (orientation=="portrait" and w>=h) or (orientation=="landscape" and h>=w):
+        raise ValueError(f"reading-lamp-{orientation}: expected native orientation")
+    def region(left,right):
+        return (int(w*left),int(h*.67),int(w*right),int(h*.77))
+    def change_fraction(a,b):
+        rgb=ImageChops.difference(a,b).split()
+        maximum=ImageChops.lighter(ImageChops.lighter(rgb[0],rgb[1]),rgb[2])
+        return sum(maximum.histogram()[8:])/(maximum.width*maximum.height)
+    left=region(.01,.025)
+    right=region(.975,.99)
+    old_left,new_left=original.crop(left),lit.crop(left)
+    old_right,new_right=original.crop(right),lit.crop(right)
+    left_delta=change_fraction(old_left,new_left)
+    right_delta=change_fraction(old_right,new_right)
+    before=ImageStat.Stat(old_right).mean
+    after=ImageStat.Stat(new_right).mean
+    luma_before=ImageStat.Stat(old_right.convert("L")).mean[0]
+    luma_after=ImageStat.Stat(new_right.convert("L")).mean[0]
+    warmth=(after[0]-after[2])-(before[0]-before[2])
+    if luma_before<12 or luma_after-luma_before<3 or warmth<4 or right_delta<.20:
+        raise ValueError(f"reading-lamp-{orientation}: expected actual local warm reading light")
+    if left_delta>.02 or max(ImageStat.Stat(ImageChops.difference(old_left,new_left)).mean)>1.5:
+        raise ValueError(f"reading-lamp-{orientation}: opposite untouched cabin wall changed")
+    print(f"reading-lamp-{orientation}: local luma {luma_before:.2f}→{luma_after:.2f}, warmth +{warmth:.2f}, right {right_delta:.1%}, opposite {left_delta:.1%}")
+
+
 def verify_snow_bedroom(original, dynamic, still, second):
     # The actual tall-phone room uses the revised 1.28:1 upper aperture.
     # The real native-player/geometry receipt proves the active decoder;
@@ -305,6 +339,10 @@ def verify(directory: Path, *, batch=False, family=None):
                 verify_cabin_material(original.convert("RGB"),night.convert("RGB"),orientation)
             with Image.open(captures[f"{stem}.png"]) as original, Image.open(captures[f"{stem}-seat-left.png"]) as alternate:
                 verify_cabin_perspective(original.convert("RGB"),alternate.convert("RGB"),orientation)
+        for orientation,stem in (("portrait","FocusHaven-iPhone-focus-window-glance"),
+                                 ("landscape","FocusHaven-iPhone-focus-window-glance-landscape")):
+            with Image.open(captures[f"{stem}.png"]) as original, Image.open(captures[f"{stem}-lamp.png"]) as lit:
+                verify_cabin_reading_lamp(original.convert("RGB"),lit.convert("RGB"),orientation)
         prefix="FocusHaven-iPhone-"
         with Image.open(captures[prefix+"sleep-sanctuary.png"]) as original, \
              Image.open(captures[prefix+"sleep-bedroom.png"]) as dynamic, \
@@ -323,6 +361,7 @@ if __name__ == "__main__":
     parser.add_argument("--single", action="store_true", help="Verify one screenshot during capture")
     parser.add_argument("--rain-portrait-pair",type=Path,help="Verify the actual second native portrait before capture acknowledgment")
     parser.add_argument("--local-movie-still-pair",type=Path,help="Verify the real local filled static native viewport pair before acknowledgment")
+    parser.add_argument("--reading-lamp-capture",type=Path,help="Verify actual local cabin light against the same native unlit glance before acknowledgment")
     parser.add_argument("--snow-bedroom-captures",nargs=3,type=Path,metavar=("DYNAMIC","STILL","SECOND"),
                         help="Strictly check the actual same-process bedroom phase captures before acknowledgment")
     args = parser.parse_args()
@@ -336,6 +375,12 @@ if __name__ == "__main__":
                 with Image.open(path) as source:
                     images.append(source.convert("RGB"))
             verify_snow_bedroom(*images)
+        elif args.reading_lamp_capture is not None:
+            verify_capture(args.directory)
+            verify_capture(args.reading_lamp_capture)
+            with Image.open(args.directory) as original, Image.open(args.reading_lamp_capture) as lit:
+                orientation="portrait" if original.height>original.width else "landscape"
+                verify_cabin_reading_lamp(original.convert("RGB"),lit.convert("RGB"),orientation)
         elif args.local_movie_still_pair is not None:
             verify_capture(args.directory)
             verify_capture(args.local_movie_still_pair)

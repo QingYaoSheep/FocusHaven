@@ -1251,7 +1251,7 @@ struct WorkspacePreviewFlags {
         }
         guard await bridge.wait(seconds:20,condition:{probe.mounted(displayed)}),
               store.session==before,bridge.publish("route-adjust-next-mounted") else {
-            return fail("actual upcoming study menu not mounted with original stop: "+probe.diagnostics(displayed)+" focusSame=\(store.session==before)")
+            return fail("actual upcoming study menu not mounted with original stop: "+probe.diagnostics(displayed)+" focusSame=\(store.session==before) immersive=\(immersive) workspace=\(workspaceKey) foreground=\(UIApplication.shared.applicationState == .active)")
         }
         guard probe.choose(displayed,minutes:7) else {
             return fail("actual mounted upcoming study action rejected: "+probe.diagnostics(displayed)+" focusSame=\(store.session==before) immersive=\(immersive) workspace=\(workspaceKey) foreground=\(UIApplication.shared.applicationState == .active)")

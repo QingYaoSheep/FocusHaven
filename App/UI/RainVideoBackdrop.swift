@@ -290,6 +290,37 @@ enum RainVideoStorage {
     }
 }
 
+/// Actual UIView bounds, not a prior SwiftUI GeometryReader proposal.
+/// The report updates both on real layout and when the captured action changes.
+@MainActor struct NativeControlMountProbe:UIViewRepresentable {
+    var minimum:CGFloat=44
+    let report:(UUID,UIView?)->Void
+    final class Probe:UIView {
+        let identity=UUID()
+        var minimum:CGFloat=44
+        var report:((UUID,UIView?)->Void)?
+        func observe() {
+            guard let window,bounds.width>=minimum,bounds.height>=minimum,
+                  bounds.width>0,bounds.height>0 else {report?(identity,nil);return}
+            let frame=convert(bounds,to:window)
+            report?(identity,window.bounds.insetBy(dx:-1,dy:-1).contains(frame) ? self:nil)
+        }
+        override func didMoveToWindow() {super.didMoveToWindow();observe()}
+        override func layoutSubviews() {super.layoutSubviews();observe()}
+    }
+    func makeUIView(context:Context)->Probe {
+        let view=Probe();view.minimum=minimum;view.report=report
+        view.isUserInteractionEnabled=false;view.backgroundColor = .clear
+        return view
+    }
+    func updateUIView(_ uiView:Probe,context:Context) {
+        uiView.minimum=minimum;uiView.report=report;uiView.observe()
+    }
+    static func dismantleUIView(_ uiView:Probe,coordinator:()) {
+        uiView.report?(uiView.identity,nil);uiView.report=nil
+    }
+}
+
 @MainActor final class LocalMovieStillSmoke {
     static let shared=LocalMovieStillSmoke()
     struct Mount:Equatable {
