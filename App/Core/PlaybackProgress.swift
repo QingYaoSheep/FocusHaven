@@ -69,6 +69,11 @@ struct PlaybackIntent: Equatable {
 
 /// Single policy for optional cinematic effects; accessibility and power take precedence.
 enum MotionPolicy {
+    /// A sleep window fades its outgoing cached picture in place. Focus
+    /// keeps its original subtle movement; neither needs a second decoder.
+    static func sceneTransitionTargetScale(sleeping:Bool)->Double {
+        sleeping ? 1:1.018
+    }
     static func allowsElaborate(enabled: Bool, reduceMotion: Bool, economy: Bool, lowPower: Bool) -> Bool {
         enabled && !reduceMotion && !economy && !lowPower
     }

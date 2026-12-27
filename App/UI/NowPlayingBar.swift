@@ -42,6 +42,9 @@ struct NowPlayingBar: View {
     var immersive = false
     var quiet = false
     var summaryOnly = false
+    // Preserve the native panel and authorization owner when the sleep
+    // completion curtain removes the ordinary bar's rendering subtree.
+    var showsBar=true
     @State private var authorization = MusicAuthorization.currentStatus
     @State private var queue = SystemMusicPlayer.shared.queue
     @State private var state = SystemMusicPlayer.shared.state
@@ -174,6 +177,29 @@ struct NowPlayingBar: View {
     }
 
     var body: some View {
+        ZStack {
+            if showsBar {
+                barContents
+                    #if DEBUG && targetEnvironment(simulator)
+                    .modifier(WindDownVisualMount(part:.music))
+                    #endif
+            } else {
+                Color.clear.frame(width:0,height:0)
+                    .accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { authorization = MusicAuthorization.currentStatus }
+        }
+        .sheet(isPresented: $expanded) { MusicPlaybackPanel().presentationDetents([.large]) }
+        .alert("Apple Music", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("好", role: .cancel) { error = nil }
+        } message: { Text(error ?? "") }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(WindDownVisualMount(part:.musicOwner))
+        #endif
+    }
+    private var barContents:some View {
         Group {
             if presentation == .summary {
                 HStack(spacing:8) {
@@ -230,13 +256,6 @@ struct NowPlayingBar: View {
                 .padding(immersive ? 8 : (compact ? 10 : 13)).glassEffect(.regular, in: RoundedRectangle(cornerRadius:immersive ? 20:24))
             }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { authorization = MusicAuthorization.currentStatus }
-        }
-        .sheet(isPresented: $expanded) { MusicPlaybackPanel().presentationDetents([.large]) }
-        .alert("Apple Music", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("好", role: .cancel) { error = nil }
-        } message: { Text(error ?? "") }
     }
 
     @ViewBuilder private func progressBar(duration:TimeInterval)->some View {

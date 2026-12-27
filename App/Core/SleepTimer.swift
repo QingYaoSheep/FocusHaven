@@ -251,8 +251,74 @@ struct SleepExactCutoffDraft:Equatable {
 
 /// Cancel a particular running sleep schedule without making a playback
 /// request. An already-due deadline wins; an old button cannot cancel a new one.
+/// A conservative, one-time adjustment before any current automatic
+/// wind-down boundary. This is a value snapshot of existing choices, not
+/// another timer or a history of previously shown dimming.
+struct SleepCutoffAdjustmentSettings:Equatable {
+    let fadeSeconds:Int
+    let dimEnabled:Bool
+    let dimLead:Int
+    let baseDim:Double
+    let finalDim:Double
+    let quietLead:Int
+    let manualQuiet:Bool
+    let automaticQuiet:Bool
+    let restoredAutomaticQuiet:Bool
+
+    var stableLead:TimeInterval {
+        let fade=Double(SleepRoutine.normalizedFade(fadeSeconds))
+        let dim=SleepWindDownPolicy.hasEffectiveDimming(base:baseDim,final:finalDim,enabled:dimEnabled)
+            ? SleepWindDownPolicy.fadeDuration(dimLead):0
+        let quiet=Double(SleepNightWindowState.normalizedLead(quietLead)*60)
+        return max(fade,max(dim,quiet))
+    }
+    var permitsAdjustment:Bool {
+        baseDim.isFinite && finalDim.isFinite && !manualQuiet && !automaticQuiet && !restoredAutomaticQuiet
+    }
+}
+
+/// User-visible delta from the existing absolute stop, not from the tap
+/// time. Reconstruct the single deadline and total duration from the same
+/// original departure so the progress fraction is not reset.
+struct SleepCutoffAdjustmentDraft:Equatable {
+    static let deltas=[-5,5,10]
+    let original:SleepTimerState
+    let revision:UInt64
+    let settings:SleepCutoffAdjustmentSettings
+    let delta:Int
+    let target:Date
+
+    init?(timer:SleepTimerState,revision:UInt64,settings:SleepCutoffAdjustmentSettings,delta:Int,at now:Date) {
+        guard Self.deltas.contains(delta),let deadline=timer.deadline else {return nil}
+        original=timer;self.revision=revision;self.settings=settings;self.delta=delta
+        target=deadline.addingTimeInterval(Double(delta*60))
+        guard resolvedTimer(current:timer,currentRevision:revision,currentSettings:settings,at:now) != nil else {return nil}
+    }
+    func resolvedTimer(current:SleepTimerState,currentRevision:UInt64,
+                       currentSettings:SleepCutoffAdjustmentSettings,at now:Date)->SleepTimerState? {
+        guard current==original,currentRevision==revision,currentSettings==settings,
+              settings.permitsAdjustment,now.timeIntervalSinceReferenceDate.isFinite,
+              let deadline=original.deadline,original.duration.isFinite,(60...10800).contains(original.duration),
+              deadline.timeIntervalSince(now)>settings.stableLead,
+              target.timeIntervalSince(now)>settings.stableLead,
+              target.timeIntervalSince(now)>=60 else {return nil}
+        let departure=deadline.addingTimeInterval(-original.duration)
+        guard departure<=now else {return nil}
+        var adjusted=SleepTimerState()
+        guard adjusted.start(until:target,at:departure) else {return nil}
+        return adjusted
+    }
+}
+
 enum SleepScheduleChoice {
     enum Resolution:Equatable {case unavailable,completeDue,cancelKeepingPlayback}
+    static func cancel(timer:SleepTimerState,expectedDeadline:Date,now:Date,
+                       currentRevision:UInt64,expectedRevision:UInt64)->Resolution {
+        // An explicit adjustment can restore exactly the original cutoff.
+        // A previously rendered cancel must not acquire the newer schedule.
+        guard currentRevision==expectedRevision else {return .unavailable}
+        return cancel(timer:timer,expectedDeadline:expectedDeadline,now:now)
+    }
     static func cancel(timer:SleepTimerState,expectedDeadline:Date,now:Date)->Resolution {
         guard now.timeIntervalSinceReferenceDate.isFinite,expectedDeadline.timeIntervalSinceReferenceDate.isFinite,
               let actual=timer.deadline,actual == expectedDeadline else {return .unavailable}

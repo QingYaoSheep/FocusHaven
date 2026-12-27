@@ -296,7 +296,10 @@ run_wind_down_case() {
      ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" active-accepted 20 ||
      ! wind_capture_phase "$dir" "$wind_pid" "$wind_token" curtain 105 ||
      ! wind_capture_phase "$dir" "$wind_pid" "$wind_token" dismissed 45 ||
-     ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" complete 20; then
+     ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" complete 20 ||
+     ! capture_phase_receipts "$dir" "$wind_pid" "$wind_token" "$OUT/wind-down.receipts" \
+       ready start ordinary-mounted active-ready active-ack active-accepted ordinary-unmounted \
+       curtain-ready curtain-ack ordinary-restored dismissed-ready dismissed-ack complete; then
     passed=false
   fi
   # Preserve the original real state log gate in addition to the handshake.
@@ -390,7 +393,7 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false ticket_token="" ticket_folder="" ticket_phase_complete=false
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false portrait_retried=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false ticket_token="" ticket_folder="" ticket_phase_complete=false
   local quiet_sleep_token="" quiet_sleep_folder="" quiet_sleep_retried=false
   local standard_video_token="" standard_video_folder="" standard_video_retried=false
   if [[ "$category" == StandardVideoSmoke ]]; then
@@ -427,7 +430,7 @@ batch_capture() {
       # Genuine original snow first, then the optional room in this actual
       # sleep sanctuary PID. Existing standard-snow fixture stays separate.
       set -- "$@" --preview-snow-bedroom -scene.v1 snow -appearance.photoScenes YES \
-        -appearance.liveSceneVideos YES -appearance.economyRendering NO -appearance.sleepDim 0.24
+        -appearance.liveSceneVideos YES -appearance.economyRendering NO -appearance.sleepDim 0.24 -appearance.cinematicMotion YES
     fi
   fi
   local night_window_home=false
@@ -761,6 +764,12 @@ batch_capture() {
       else
         rm -f "$target"
       fi
+    elif [[ -n "$rain_portrait_token" ]]; then
+      if wind_send_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-retry-request &&
+         wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-retry-ready 20 "Actual original portrait retry" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
+        portrait_retried=true
+      else rm -f "$target"; fi
     elif [[ -n "$standard_video_token" ]]; then
       if wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-retry-request &&
          wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-retry-ready 20 "Actual standard video retry" &&
@@ -944,7 +953,10 @@ batch_capture() {
            bounded_host 45 xcrun simctl io "$device" screenshot "$steady_dim_target" &&
            python3 Scripts/verify_simulator_shots.py "$steady_dim_target" --single &&
            wind_send_phase "$night_folder" "$pid" "$night_controls_token" dim-steady-captured &&
-           wind_wait_phase "$night_folder" "$pid" "$night_controls_token" dim-restored 45 "Effective dim"; then
+           wind_wait_phase "$night_folder" "$pid" "$night_controls_token" dim-restored 45 "Effective dim" &&
+           wind_wait_phase "$night_folder" "$pid" "$night_controls_token" cutoff-adjustment-restored 90 "Actual adjusted sleep cutoff" &&
+           capture_phase_receipts "$night_folder" "$pid" "$night_controls_token" "$OUT/$family-$name-adjustment.receipts" \
+             cutoff-adjustment-mounted cutoff-adjustment-extended cutoff-adjustment-restored; then
           if ! wait_for_marker "$category" "$pid" "night controls retained independent running focus and manual quiet preferences" "$OUT/$family-$name.log" 45 ||
              ! wait_for_marker "$category" "$pid" "safety-stop fixture finished with independent focus scene and manual quiet unchanged" "$OUT/$family-$name.log" 45; then
             failures=$((failures+1))
@@ -962,8 +974,16 @@ batch_capture() {
     if [[ "$name" == rain-portrait || "$name" == train-portrait ]]; then
       sleep 2
       local second="$OUT/FocusHaven-$family-$name-second.png"
-      if ! bounded_host 45 xcrun simctl io "$device" screenshot "$second" ||
-         ! python3 Scripts/verify_simulator_shots.py "$second" --single; then
+      if ! bounded_host 45 xcrun simctl io "$device" screenshot "$second"; then
+        rm -f "$second"
+        if [[ -n "$rain_portrait_token" && "$portrait_retried" == false && -s "$target" ]] &&
+           wind_send_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-retry-request &&
+           wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-retry-ready 20 "Actual second portrait retry" &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$second"; then
+          portrait_retried=true
+        else rm -f "$second"; fi
+      fi
+      if ! python3 Scripts/verify_simulator_shots.py "$second" --single; then
         failures=$((failures+1))
       elif [[ -n "$rain_portrait_token" ]]; then
         # The same strict native two-side weather comparison is checked
@@ -971,7 +991,12 @@ batch_capture() {
         if python3 Scripts/verify_simulator_shots.py "$target" --rain-portrait-pair "$second" &&
            wind_send_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-pair-captured &&
            wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" complete 35 "Native portrait"; then
-          portrait_phase_complete=true
+          local portrait_receipts=(portrait-ready)
+          if [[ "$portrait_retried" == true ]]; then portrait_receipts+=(portrait-retry-request portrait-retry-ready); fi
+          portrait_receipts+=(portrait-pair-captured complete)
+          if capture_phase_receipts "$portrait_folder" "$pid" "$rain_portrait_token" "$OUT/$family-$name.receipts" "${portrait_receipts[@]}"; then
+            portrait_phase_complete=true
+          else failures=$((failures+1)); fi
         else failures=$((failures+1)); fi
       elif [[ "$name" == train-portrait ]]; then
         local still_container still_folder still_first="$OUT/FocusHaven-$family-train-still.png"
@@ -1139,10 +1164,13 @@ batch_capture() {
           snow-bedroom-landscape-accepted snow-bedroom-still-ready snow-bedroom-still-captured
           snow-bedroom-still-accepted snow-bedroom-quiet-accepted snow-bedroom-complete)
       fi
+      sleep_receipts+=(bedside-volume-active-mounted bedside-volume-active-zero bedside-volume-active-restored bedside-volume-active-accepted)
       sleep_receipts+=(calm-sleep-readout pure-ready pure-captured)
       if [[ "$family" == iPhone ]]; then
         sleep_receipts+=(toolbar-stress-layout stress-ready stress-captured sleep-stress-accepted)
       fi
+      sleep_receipts+=(bedside-volume-idle-mounted bedside-volume-idle-zero bedside-volume-idle-restored bedside-volume-idle-accepted)
+      if [[ "$family" == iPhone ]]; then sleep_receipts+=(sleep-calm-scene-out sleep-calm-scene-restored); fi
       sleep_receipts+=(sleep-stop-accepted complete)
       if [[ "$sleep_original_complete" != true || "$sleep_pure_phase_complete" != true ]] ||
          ! capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-$name.receipts" "${sleep_receipts[@]}"; then
@@ -1337,6 +1365,7 @@ batch_capture() {
           "actual original five-boundary dim timeline restored with exact deadline and original dual audio" \
           "night controls cancel-only removed cutoff and retained both original playing sources" \
           "actual old timed and untimed Stops rejected without disturbing a newer attached cutoff or either original player" \
+          "actual active cutoff changed and restored same original departure and dual audio; old requests rejected" \
           "night controls immediate stop released both players without false completion" \
           "night controls retained independent running focus and manual quiet preferences" \
           "actual zero master kept both real players and exact cutoff, mounted playing-at-zero status, and restored original gain setting without new request" \

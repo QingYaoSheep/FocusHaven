@@ -169,6 +169,58 @@ import Foundation
         assertEqual(repeatedDraft.resolvedDeadline(currentRevision:9,timer:idle,now:first,calendar:calendar),repeated,"explicit repeated-hour absolute choice preserved")
     }
 
+    static func checkSleepCutoffAdjustment(at base:Date) {
+        func settings(fade:Int=30,dim:Bool=true,lead:Int=10,quiet:Int=5,
+                      manual:Bool=false,automatic:Bool=false,restored:Bool=false)->SleepCutoffAdjustmentSettings {
+            SleepCutoffAdjustmentSettings(fadeSeconds:fade,dimEnabled:dim,dimLead:lead,
+                baseDim:0.24,finalDim:0.78,quietLead:quiet,manualQuiet:manual,
+                automaticQuiet:automatic,restoredAutomaticQuiet:restored)
+        }
+        let normal=settings(),now=base.addingTimeInterval(120)
+        var timer=SleepTimerState();timer.start(minutes:30,at:base)
+        let original=timer
+        let extend=SleepCutoffAdjustmentDraft(timer:timer,revision:7,settings:normal,delta:5,at:now)!
+        let adjusted=extend.resolvedTimer(current:timer,currentRevision:7,currentSettings:normal,at:now)!
+        assertEqual(adjusted.deadline,base.addingTimeInterval(2100),"shift original absolute cutoff, not tap time")
+        assertEqual(adjusted.duration,2100,"total duration preserves original departure")
+        assertEqual(adjusted.deadline!.addingTimeInterval(-adjusted.duration),base,"same genuine departure")
+        assertEqual(adjusted.remainingFraction(at:now),1980.0/2100.0,"already elapsed time is not reset")
+        assertEqual(timer,original,"value projection does not mutate original timer")
+        assertEqual(extend.resolvedTimer(current:adjusted,currentRevision:8,currentSettings:normal,at:now),nil,"old delta cannot repeat")
+        assertEqual(extend.resolvedTimer(current:timer,currentRevision:8,currentSettings:normal,at:now),nil,"same deadline still rejects old revision")
+        assertEqual(extend.resolvedTimer(current:timer,currentRevision:7,currentSettings:settings(lead:20),at:now),nil,"changed wind-down choices reject old menu")
+        let back=SleepCutoffAdjustmentDraft(timer:adjusted,revision:8,settings:normal,delta:-5,at:now)!
+        assertEqual(back.resolvedTimer(current:adjusted,currentRevision:8,currentSettings:normal,at:now),original,"explicit reverse uses same real original departure")
+        let restored=back.resolvedTimer(current:adjusted,currentRevision:8,currentSettings:normal,at:now)!
+        assertEqual(SleepScheduleChoice.cancel(timer:restored,expectedDeadline:original.deadline!,now:now,
+                                               currentRevision:9,expectedRevision:7),.unavailable,
+                    "old cancel-only cannot remove an equal cutoff restored by a newer revision")
+        assertEqual(SleepScheduleChoice.cancel(timer:restored,expectedDeadline:original.deadline!,now:now,
+                                               currentRevision:9,expectedRevision:9),.cancelKeepingPlayback,
+                    "fresh cancel-only may still remove the actual restored schedule")
+        assertEqual(SleepScheduleChoice.cancel(timer:restored,expectedDeadline:original.deadline!,now:original.deadline!,
+                                               currentRevision:9,expectedRevision:9),.completeDue,
+                    "fresh current cancellation at cutoff is still natural completion")
+        assertEqual(extend.resolvedTimer(current:timer,currentRevision:7,currentSettings:normal,at:timer.deadline!),nil,"due original naturally wins")
+        assertEqual(SleepCutoffAdjustmentDraft(timer:timer,revision:7,settings:normal,delta:5,at:base.addingTimeInterval(1200)),nil,"exact dim boundary cannot be extended")
+        assertEqual(SleepCutoffAdjustmentDraft(timer:timer,revision:7,settings:normal,delta:-5,at:base.addingTimeInterval(1080)),nil,"shorter cutoff would enter dimming immediately")
+        let fadeOnly=settings(fade:120,dim:false,quiet:0)
+        assertEqual(SleepCutoffAdjustmentDraft(timer:timer,revision:7,settings:fadeOnly,delta:5,at:base.addingTimeInterval(1680)),nil,"exact fade boundary rejects")
+        let quietOnly=settings(fade:0,dim:false,quiet:15)
+        assertEqual(SleepCutoffAdjustmentDraft(timer:timer,revision:7,settings:quietOnly,delta:5,at:base.addingTimeInterval(900)),nil,"automatic black boundary rejects")
+        for blocked in [settings(manual:true),settings(automatic:true),settings(restored:true)] {
+            assertEqual(SleepCutoffAdjustmentDraft(timer:timer,revision:7,settings:blocked,delta:5,at:now),nil,"black or previously restored window not adjusted")
+        }
+        let noTransition=settings(fade:0,dim:false,quiet:0)
+        assertEqual(SleepCutoffAdjustmentDraft(timer:timer,revision:7,settings:noTransition,delta:-5,at:base.addingTimeInterval(1441)),nil,"new cutoff must leave at least one real minute")
+        assertEqual(SleepCutoffAdjustmentDraft(timer:timer,revision:7,settings:noTransition,delta:1,at:now),nil,"only explicit offered delta allowed")
+        var maximal=SleepTimerState();maximal.start(minutes:180,at:base)
+        assertEqual(SleepCutoffAdjustmentDraft(timer:maximal,revision:7,settings:normal,delta:5,at:now),nil,"180-minute total remains upper boundary from original departure")
+        var minimal=SleepTimerState();minimal.start(minutes:1,at:base)
+        assertEqual(SleepCutoffAdjustmentDraft(timer:minimal,revision:7,settings:noTransition,delta:-5,at:base),nil,"one-minute minimum cannot become negative")
+        assertEqual(SleepCutoffAdjustmentDraft(timer:SleepTimerState(),revision:7,settings:normal,delta:5,at:now),nil,"no actual timer cannot be created by adjustment")
+    }
+
     static func checkSleepCancellation(at base:Date) {
         var timer=SleepTimerState()
         assertEqual(SleepScheduleChoice.cancel(timer:timer,expectedDeadline:base,now:base),.unavailable,"no inactive cutoff to cancel")
@@ -1368,6 +1420,7 @@ import Foundation
         checkLocalMovieImportIntent()
         checkRoutePlanningPreview()
         checkSleepCancellation(at:base)
+        checkSleepCutoffAdjustment(at:base)
         checkExactSleepCutoff()
         checkRelativeSleepPreparationAndStart()
         checkWorkspaceActivitySignal(at:base)
@@ -2398,6 +2451,8 @@ import Foundation
         assertEqual(HDScenePolicy.photo(sceneKey:"rain",enabled:true,rainVideo:false),true,"HD foggy photo mode")
         assertEqual(HDScenePolicy.photo(sceneKey:"rain",enabled:true,rainVideo:true),false,"real rain video keeps matching frame")
         assertEqual(HDScenePolicy.photo(sceneKey:"snow",enabled:true,rainVideo:false),false,"unsupported scene never claims 4K")
+        assertEqual(MotionPolicy.sceneTransitionTargetScale(sleeping:true),1,"sleep scene fades without geometric zoom")
+        assertEqual(MotionPolicy.sceneTransitionTargetScale(sleeping:false),1.018,"focus journey retains original subtle zoom")
         assertEqual(MotionPolicy.allowsElaborate(enabled:true,reduceMotion:false,economy:false,lowPower:false),true,"cinematic motion enabled by default")
         assertEqual(MotionPolicy.allowsElaborate(enabled:true,reduceMotion:true,economy:false,lowPower:false),false,"reduce motion overrides")
         assertEqual(MotionPolicy.allowsElaborate(enabled:true,reduceMotion:false,economy:true,lowPower:false),false,"economy overrides")

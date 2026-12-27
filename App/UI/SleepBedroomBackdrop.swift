@@ -232,7 +232,7 @@ private struct BedroomWindowSurface:View {
                 // existing snow video is already in use, the same URL/layer
                 // simply gets resized. There is never a second exterior.
                 SceneBackdrop(scene:scene,animate:animate,quiet:quiet,still:still,
-                              snowWindowExterior:opening != nil)
+                              snowWindowExterior:opening != nil,sleepingTransition:true)
                     #if DEBUG
                     .environment(\.snowBedroomAperture,opening == nil ? nil:window.size)
                     #endif

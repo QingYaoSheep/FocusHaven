@@ -576,6 +576,16 @@ extension AmbientSourcePresentation {
                   volume:volume,blend:blendFraction,
                   fade:sleepFadeSeconds,nightLead:sleepNightWindowMinutes)
     }
+    /// Actual two zero-gain AVAudioPlayers, not a meter or playback
+    /// approximation. Used by the real full-screen master-level fixture.
+    func previewSleepControlZeroGain(retaining original:SleepControlAudioEvidence)->Bool {
+        guard let player,let layerPlayer,player.isPlaying,layerPlayer.isPlaying,
+              ObjectIdentifier(player)==original.primary,ObjectIdentifier(layerPlayer)==original.secondary,
+              hasPlaybackRequest,masterLevel.isZero,player.volume==0,layerPlayer.volume==0 else {return false}
+        return requestedScene==original.source && playingLayerScene==original.layer &&
+            overrideScene==original.overrideSource && layerScene==original.configuredLayer &&
+            blendFraction==original.blend && sleepFadeSeconds==original.fade && sleepNightWindowMinutes==original.nightLead
+    }
     func previewSleepControlStopped()->Bool {
         !sleepTimer.isActive && sleepCompletedAt == nil && !hasPlaybackRequest &&
         player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil
@@ -1256,6 +1266,65 @@ extension AmbientSourcePresentation {
         return true
     }
 
+    /// Capture the actual active request and output identities. This initial
+    /// adjustment affordance is only for steady, currently playing nights;
+    /// never extend a held/resuming request or a crossfade in flight.
+    struct SleepCutoffAdjustmentRequest:Equatable {
+        let draft:SleepCutoffAdjustmentDraft
+        let control:AmbientPlaybackControlIntent
+        let sceneKey:String
+        let requested:AmbientScene
+        let configuredSource:AmbientScene?
+        let configuredLayer:AmbientScene?
+        let actualLayer:AmbientScene?
+        let primary:ObjectIdentifier
+        let secondary:ObjectIdentifier?
+        let output:AmbientOutputIdentity?
+        let volume:Double
+        let blend:Double
+    }
+    private func adjustmentSettings()->SleepCutoffAdjustmentSettings {
+        let defaults=UserDefaults.standard
+        return SleepCutoffAdjustmentSettings(fadeSeconds:sleepFadeSeconds,
+            dimEnabled:(defaults.object(forKey:"sleep.autoDim") as? Bool) ?? true,
+            dimLead:(defaults.object(forKey:"sleep.dimLead") as? Int) ?? 10,
+            baseDim:(defaults.object(forKey:"appearance.sleepDim") as? Double) ?? 0.24,
+            finalDim:(defaults.object(forKey:"sleep.dimFinal") as? Double) ?? 0.78,
+            quietLead:sleepNightWindowMinutes,manualQuiet:defaults.bool(forKey:"sleep.quietWindow"),
+            automaticQuiet:isSleepNightWindowVisible,restoredAutomaticQuiet:hasRestoredCurrentSleepWindow)
+    }
+    private func cutoffAdjustmentRequest(delta:Int,at now:Date)->SleepCutoffAdjustmentRequest? {
+        let defaults=UserDefaults.standard
+        guard defaults.string(forKey:"workspace.mode")==FocusWorkspaceMode.sleep.rawValue,
+              sleepCompletedAt==nil,isPlaying,!isAwaitingResume,let requestedScene,
+              let player,player.isPlaying,retiringPlayer==nil,retiringLayer==nil,
+              let draft=SleepCutoffAdjustmentDraft(timer:sleepTimer,revision:sleepScheduleRevision,
+                    settings:adjustmentSettings(),delta:delta,at:now) else {return nil}
+        return SleepCutoffAdjustmentRequest(draft:draft,control:playbackControlIntent,
+            sceneKey:defaults.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue,
+            requested:requestedScene,configuredSource:overrideScene,configuredLayer:layerScene,
+            actualLayer:playingLayerScene,primary:ObjectIdentifier(player),secondary:layerPlayer.map{ObjectIdentifier($0)},
+            output:playbackOutput,volume:volume,blend:blendFraction)
+    }
+    func sleepCutoffAdjustmentRequests(at now:Date = .now)->[SleepCutoffAdjustmentRequest] {
+        SleepCutoffAdjustmentDraft.deltas.compactMap {cutoffAdjustmentRequest(delta:$0,at:now)}
+    }
+    @discardableResult func adjustSleepCutoff(_ request:SleepCutoffAdjustmentRequest,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        // The real natural cutoff wins even against a stale request.
+        if sleepTimer.isExpired(at:now) {tickSleep(now:now)}
+        guard let current=cutoffAdjustmentRequest(delta:request.draft.delta,at:now),current==request,
+              let adjusted=request.draft.resolvedTimer(current:sleepTimer,currentRevision:sleepScheduleRevision,
+                                                       currentSettings:adjustmentSettings(),at:now) else {return false}
+        // No play/stop, gain command, resetting night state or separate clock.
+        // Both deadlines are strictly before all current wind-down boundaries.
+        sleepTimer=adjusted
+        sleepScheduleRevision &+= 1
+        refreshSleepNightWindow(at:now)
+        rescheduleSleepWake()
+        return true
+    }
+
     /// A long, steady sleep session needs only occasional reconciliation until
     /// the fading interval; the final second still follows the absolute deadline.
     private func nextSleepDelay() -> TimeInterval? {
@@ -1285,8 +1354,12 @@ extension AmbientSourcePresentation {
     /// Cancel only this still-current, not-yet-due schedule. Preserve the
     /// original playback/route/interruption intent; never start audio here.
     /// At the real deadline, natural completion must take precedence.
-    @discardableResult func cancelSleepTimerKeepingSound(expectedDeadline:Date,at now:Date = .now)->Bool {
-        switch SleepScheduleChoice.cancel(timer:sleepTimer,expectedDeadline:expectedDeadline,now:now) {
+    @discardableResult func cancelSleepTimerKeepingSound(expectedDeadline:Date,expectedRevision:UInt64,
+                                                         at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        if sleepTimer.isExpired(at:now) {tickSleep(now:now);return false}
+        switch SleepScheduleChoice.cancel(timer:sleepTimer,expectedDeadline:expectedDeadline,now:now,
+                                         currentRevision:sleepScheduleRevision,expectedRevision:expectedRevision) {
         case .unavailable:return false
         case .completeDue:
             tickSleep(now:now)
@@ -1300,7 +1373,9 @@ extension AmbientSourcePresentation {
     /// Preserve the existing entry point for callers without a rendered
     /// deadline; semantics still reconcile a due cutoff before cancellation.
     func cancelSleepTimer() {
-        if let deadline=sleepTimer.deadline {cancelSleepTimerKeepingSound(expectedDeadline:deadline)}
+        if let deadline=sleepTimer.deadline {
+            cancelSleepTimerKeepingSound(expectedDeadline:deadline,expectedRevision:sleepScheduleRevision)
+        }
     }
 
     private func clearSleepSchedule() {

@@ -63,7 +63,7 @@ for name in ('Debug','Release'):
     target_cfgs.append(config(name,'target',{
         'PRODUCT_NAME':'"$(TARGET_NAME)"',
         'PRODUCT_BUNDLE_IDENTIFIER':'com.focushaven.study',
-        'MARKETING_VERSION':'1.44.0','CURRENT_PROJECT_VERSION':'72',
+        'MARKETING_VERSION':'1.49.0','CURRENT_PROJECT_VERSION':'73',
         'TARGETED_DEVICE_FAMILY':q('1,2'),'SUPPORTED_PLATFORMS':q('iphoneos iphonesimulator'),
         'INFOPLIST_FILE':'App/Info.plist','GENERATE_INFOPLIST_FILE':'NO',
         'ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','CODE_SIGN_STYLE':'Automatic',
@@ -73,7 +73,7 @@ for name in ('Debug','Release'):
     widget_cfgs.append(config(name,'widget',{
         'PRODUCT_NAME':'"$(TARGET_NAME)"',
         'PRODUCT_BUNDLE_IDENTIFIER':'com.focushaven.study.widgets',
-        'MARKETING_VERSION':'1.44.0','CURRENT_PROJECT_VERSION':'72',
+        'MARKETING_VERSION':'1.49.0','CURRENT_PROJECT_VERSION':'73',
         'TARGETED_DEVICE_FAMILY':q('1,2'),'SUPPORTED_PLATFORMS':q('iphoneos iphonesimulator'),
         'INFOPLIST_FILE':'Widgets/Info.plist','GENERATE_INFOPLIST_FILE':'NO',
         'CODE_SIGN_STYLE':'Automatic','SKIP_INSTALL':'YES','APPLICATION_EXTENSION_API_ONLY':'YES',

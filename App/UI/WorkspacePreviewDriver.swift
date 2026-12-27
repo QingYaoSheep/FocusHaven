@@ -402,10 +402,11 @@ struct WorkspacePreviewFlags {
             do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
             activeAudio=sound.previewSleepControlAudio()
         }
+        let firstCutoffRevision=sound.sleepScheduleRevision
         guard let activeBefore=activeAudio,let firstCutoff=sound.sleepTimer.deadline,
               let oldTimed=ScenePresetCoordinator.windowRequest(rainFavorite,owner:.sleep,visual:.snow,sound:sound),
               let oldNature=ScenePresetCoordinator.natureRequest(rainFavorite,owner:.sleep,visual:.snow,sound:sound),
-              sound.cancelSleepTimerKeepingSound(expectedDeadline:firstCutoff),
+              sound.cancelSleepTimerKeepingSound(expectedDeadline:firstCutoff,expectedRevision:firstCutoffRevision),
               !sound.sleepTimer.isActive,sound.previewSleepControlAudio() != nil else {return false}
         sound.startSleepTimer(minutes:31,scene:.snow)
         let realSleep=sound.sleepTimer,realPlayback=sound.playbackControlIntent
@@ -1444,6 +1445,7 @@ struct WorkspacePreviewFlags {
                       store.session == focusBefore,sceneKey == sceneBefore else {
                     log.error("relative sleep start failed actual explicit cutoff");return
                 }
+                let relativeCutoffRevision=sound.sleepScheduleRevision
                 do {try await Task.sleep(for:.milliseconds(1000))} catch {return}
                 let relativeState=sound.sleepTimer
                 let freshActiveRelative=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:45)
@@ -1451,7 +1453,7 @@ struct WorkspacePreviewFlags {
                       !sound.startSleepTimer(relative:relative,scene:scene),
                       !sound.startSleepTimer(relative:freshActiveRelative,scene:scene),
                       sound.sleepTimer == relativeState,sound.previewSleepControlAudio() == relativeAudio,
-                      SleepControlActions.cancelOnly(sound,deadline:relativeDeadline),
+                      SleepControlActions.cancelOnly(sound,deadline:relativeDeadline,revision:relativeCutoffRevision),
                       !sound.sleepTimer.isActive,
                       !sound.startSleepTimer(relative:freshActiveRelative,scene:scene),
                       sound.previewSleepControlAudio() == relativeAudio,
@@ -1664,15 +1666,14 @@ struct WorkspacePreviewFlags {
                 let home=ProcessInfo.processInfo.arguments.contains("--night-window-home-token")
                 #if targetEnvironment(simulator)
                 let bridge=PureControlsCaptureBridge(argument:home ? "--night-window-home-token":"--night-window-token",directoryPrefix:"night-window-")
-                if home {
-                    // A preceding isolated short route may naturally finish
-                    // during this new fixture. Establish a real, sufficiently
-                    // long independent focus baseline BEFORE the night action.
-                    store.resetTimer()
-                    guard store.startProgram(.classic,intention:"安静阅读"),store.session.isRunning,
-                          let cutoff=store.session.deadline,cutoff.timeIntervalSinceNow>600 else {
-                        bridge?.fail("actual independent focus baseline unavailable",category:"NightWindowSmoke");return
-                    }
+                // The iPad original no-token fixture also inherits a
+                // preceding short real route. Give every isolated night case
+                // a real independent long focus interval before comparison.
+                store.resetTimer()
+                guard store.startProgram(.classic,intention:"安静阅读"),store.session.isRunning,
+                      let cutoff=store.session.deadline,cutoff.timeIntervalSinceNow>600 else {
+                    log.error("actual independent focus baseline unavailable")
+                    bridge?.fail("actual independent focus baseline unavailable",category:"NightWindowSmoke");return
                 }
                 #endif
                 let focusSnapshot = store.session
@@ -1696,7 +1697,8 @@ struct WorkspacePreviewFlags {
                 guard !Task.isCancelled else { return }
                 guard sound.isSleepNightWindowVisible && sound.hasPlaybackRequest && deadline != nil &&
                     deadline == sound.sleepTimer.deadline && focusSnapshot == store.session &&
-                    sceneSnapshot == sceneKey && sleepQuiet == manualQuiet && !manualQuiet else {
+                    sceneSnapshot == sceneKey && sleepQuiet == manualQuiet && !manualQuiet &&
+                    store.session.isRunning else {
                     let detail="black=\(sound.isSleepNightWindowVisible) requested=\(sound.hasPlaybackRequest) hasDeadline=\(deadline != nil) deadlineSame=\(deadline==sound.sleepTimer.deadline) focusSame=\(focusSnapshot==store.session) focusRunning=\(store.session.isRunning) sceneSame=\(sceneSnapshot==sceneKey) manualSame=\(sleepQuiet==manualQuiet) manualQuiet=\(manualQuiet)"
                     log.error("night window failed to preserve playback, sleep deadline, focus or manual quiet: \(detail,privacy:.public)")
                     #if targetEnvironment(simulator)
@@ -1716,7 +1718,7 @@ struct WorkspacePreviewFlags {
                         sound.sleepTimer==originalSleep && sound.playbackControlIntent==originalPlayback &&
                         sound.previewSleepControlAudio()==audio && store.session==focusSnapshot &&
                         sceneKey==sceneSnapshot && sleepQuiet==manualQuiet && !manualQuiet && immersive == !home &&
-                        workspaceKey==FocusWorkspaceMode.sleep.rawValue && (!home || store.session.isRunning) &&
+                        workspaceKey==FocusWorkspaceMode.sleep.rawValue && store.session.isRunning &&
                         deadline.map({Date.now < $0}) == true
                     }
                     guard await bridge.wait(seconds:25,condition:{

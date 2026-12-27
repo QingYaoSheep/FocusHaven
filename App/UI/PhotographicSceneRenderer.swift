@@ -228,9 +228,19 @@ struct PhotographicSceneRenderer: View {
         // a previous mount's screenshots, even within the same process.
         guard await bridge.wait(seconds:25,condition:{self.standaloneNativePortrait()}),
               !bridge.received("portrait-ready"),bridge.publish("portrait-ready"),
-              await bridge.wait(seconds:120,condition:{bridge.received("portrait-pair-captured")}),
+              await bridge.wait(seconds:210,condition:{
+                  if bridge.received("failure") {return false}
+                  if bridge.received("portrait-retry-request"),!bridge.received("portrait-retry-ready") {
+                      guard !Task.isCancelled,standaloneNativePortrait(),
+                            bridge.publish("portrait-retry-ready") else {
+                          bridge.fail("standalone portrait retry lost actual original mount",category:category);return false
+                      }
+                  }
+                  return bridge.received("portrait-pair-captured")
+              }),
               !Task.isCancelled,standaloneNativePortrait() else {
-            bridge.fail("standalone native portrait mount or captured pair changed",category:category);return
+            let detail="cancelled=\(Task.isCancelled) native=\(standaloneNativePortrait()) ready=\(bridge.received("portrait-ready")) pair=\(bridge.received("portrait-pair-captured"))"
+            bridge.fail("standalone native portrait mount or captured pair changed: "+detail,category:category);return
         }
         Logger(subsystem:"com.focushaven.study",category:category)
             .notice("standalone native portrait photo weather acknowledged both same-PID actual frames")

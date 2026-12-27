@@ -343,7 +343,7 @@ struct Dashboard: View {
                         if pendingLiveActivityReturn != nil,!immersive {observeWorkspaceCoverDeparture()}
                     }
             } else {
-                ImmersiveView(store:store,sound:sound,presets:presets,onPrepareSleep:requestHomeward,onPrepareDestination:requestDestination)
+                ImmersiveView(store:store,sound:sound,presets:presets,coverIsPresented:$immersive,onPrepareSleep:requestHomeward,onPrepareDestination:requestDestination)
                     .onDisappear {
                         if (pendingHomeward != nil || pendingDestination != nil),!immersive {
                             homewardTrace("focus cover content disappeared")

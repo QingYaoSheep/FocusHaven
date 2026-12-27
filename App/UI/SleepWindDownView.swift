@@ -16,6 +16,13 @@ import OSLog
     private var steady:[UUID:Date]=[:]
     private var timelines:[UUID:SleepTimelineProjection]=[:]
     private var clocks:[UUID:ClockMount]=[:]
+    private var adjustmentMenus:[UUID:[Date]]=[:]
+    func observeAdjustmentMenu(id:UUID,targets:[Date]) {adjustmentMenus[id]=targets.isEmpty ? nil:targets}
+    func adjustmentMenuContains(_ target:Date)->Bool {adjustmentMenus.values.contains(where:{$0.contains(target)})}
+    func adjustmentTimelineMatches(projection:SleepTimelineProjection,periodicBranch:Bool)->Bool {
+        guard let deadline=projection.deadline,timelines.values.contains(projection) else {return false}
+        return dimMatches(deadline:deadline,periodicBranch:periodicBranch)
+    }
     func observeDim(id:UUID,deadline:Date?,periodicBranch:Bool) {
         if periodicBranch {periodic[id]=deadline}
         else {steady[id]=deadline}

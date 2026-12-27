@@ -51,6 +51,8 @@ struct ImmersiveView: View {
     @Bindable var store: StudyStore
     @Bindable var sound: AmbientSound
     let presets:ScenePresetStore
+    // Explicit owner is the actual parent full-screen presentation binding.
+    @Binding var coverIsPresented:Bool
     let onPrepareSleep:(FocusArrivalSnapshot)->Void
     let onPrepareDestination:(FocusDestinationNavigationIntent)->Void
     @State private var presetLibrary=false
@@ -58,7 +60,6 @@ struct ImmersiveView: View {
     // responsive row/panel and the current focus or audio session.
     @State private var quickTaskDraft:ImmersiveQuickTaskDraft?
     @AppStorage("workspace.mode") private var quickTaskWorkspaceKey=FocusWorkspaceMode.focus.rawValue
-    @Environment(\.isPresented) private var coverIsPresented
     // This previously lived inside the responsive dock. A rotation, plan
     // reflow or keyboard resize must not replace an in-progress draft.
     @State private var continuationRequest:FocusSession?
@@ -504,8 +505,16 @@ struct ImmersiveView: View {
     @MainActor private func verifyQuickTaskAdd(bridge:PureControlsCaptureBridge,originalCover:UIViewController) async ->Bool {
         let category="ImmersivePlanSmoke"
         let log=Logger(subsystem:"com.focushaven.study",category:category)
-        guard ownsVisibleQuickTask,quickTaskDraft==nil,sound.prepareMixerPreview(scene:scene) else {
-            bridge.fail("actual quick add owner or dual sound setup missing",category:category);return false
+        guard await bridge.wait(seconds:15,condition:{
+            ownsVisibleQuickTask && quickTaskDraft==nil &&
+                originalCover.viewIfLoaded?.window != nil && originalCover.presentedViewController==nil &&
+                originalCover.transitionCoordinator==nil
+        }) else {
+            let details="cover=\(coverIsPresented) active=\(scenePhase == .active) workspace=\(quickTaskWorkspaceKey) chrome=\(showChrome) plan=\(planPresentation.requested == true) preset=\(presetLibrary) continuation=\(continuationRequest != nil) gallery=\(showSceneGallery) draft=\(quickTaskDraft != nil) window=\(originalCover.viewIfLoaded?.window != nil) presented=\(originalCover.presentedViewController != nil)"
+            bridge.fail("actual quick add owner missing: "+details,category:category);return false
+        }
+        guard sound.prepareMixerPreview(scene:scene) else {
+            bridge.fail("actual distinct dual sound preparation missing",category:category);return false
         }
         // Explicit isolated DEBUG setup, never part of the user add action.
         // Both actual clocks and actual dual-player evidence must exist

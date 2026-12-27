@@ -254,6 +254,27 @@ enum RainVideoStorage {
 
 /// Native evidence for the real imported static image and actual prior /
 /// restored player. A weak baseline never retains a decoder or a file.
+/// Actual UIKit child lifetime, rather than a logical SwiftUI appearance
+/// callback which can be missed when the containing cabin is replaced.
+@MainActor struct LocalMovieRenderMount:UIViewRepresentable {
+    let report:(UUID,Bool)->Void
+    final class Probe:UIView {
+        let identity=UUID()
+        var report:((UUID,Bool)->Void)?
+        func observe() {report?(identity,window != nil && bounds.width>0 && bounds.height>0)}
+        override func didMoveToWindow() {super.didMoveToWindow();observe()}
+        override func layoutSubviews() {super.layoutSubviews();observe()}
+    }
+    func makeUIView(context:Context)->Probe {
+        let view=Probe();view.isUserInteractionEnabled=false;view.backgroundColor = .clear
+        view.report=report;return view
+    }
+    func updateUIView(_ uiView:Probe,context:Context) {uiView.report=report;uiView.observe()}
+    static func dismantleUIView(_ uiView:Probe,coordinator:()) {
+        uiView.report?(uiView.identity,false);uiView.report=nil
+    }
+}
+
 @MainActor final class LocalMovieStillSmoke {
     static let shared=LocalMovieStillSmoke()
     struct Mount:Equatable {
@@ -487,7 +508,6 @@ private struct LocalMovieStillKey:Hashable {
     @Environment(\.scenePhase) private var phase
     #if DEBUG
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
-    @State private var debugStillMountID=UUID()
     #endif
 
     init(identity:LocalMovieStillIdentity,url:URL,presentation:LocalMoviePresentation,
@@ -524,19 +544,13 @@ private struct LocalMovieStillKey:Hashable {
                                         nativeSize:frame.sourceSize,limit:frame.limit,actualTime:frame.actualTime,
                                         viewport:geometry.frame(in:.global),imageRect:actual.frame(in:.global),
                                         aperture:trainApertureEvidence)
-                                    Color.clear.onAppear {
-                                        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),authorized() {
-                                            LocalMovieStillSmoke.shared.mountStill(owner:debugStillMountID,value:proof)
+                                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                                        LocalMovieRenderMount {id,mounted in
+                                            if mounted,authorized() {
+                                                LocalMovieStillSmoke.shared.mountStill(owner:id,value:proof)
+                                            } else {LocalMovieStillSmoke.shared.removeStill(owner:id)}
                                         }
-                                    }.onChange(of:proof) {_,value in
-                                        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),authorized() {
-                                            LocalMovieStillSmoke.shared.updateStill(owner:debugStillMountID,value:value)
-                                        }
-                                    }.onDisappear {
-                                        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
-                                            LocalMovieStillSmoke.shared.removeStill(owner:debugStillMountID)
-                                        }
-                                    }
+                                    } else {Color.clear}
                                 }.allowsHitTesting(false).accessibilityHidden(true)
                             }
                             #endif

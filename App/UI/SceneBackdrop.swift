@@ -4,6 +4,38 @@ import UIKit
 import OSLog
 #endif
 
+#if DEBUG && targetEnvironment(simulator)
+/// Evidence only from the actual outgoing cached photo and transition
+/// subtree. A completed phase needs a mounted photo, constant actual
+/// scale of one, and real disappearance. No animation simulator.
+@MainActor final class SleepSceneTransitionSmoke {
+    static let shared=SleepSceneTransitionSmoke()
+    private var expectedFrom:AmbientScene?
+    private var expectedTo:AmbientScene?
+    private var mountedID:UUID?
+    private var sawPhoto=false
+    private var didRemove=false
+    private var invalidScale=false
+    func expect(from:AmbientScene,to:AmbientScene) {
+        expectedFrom=from;expectedTo=to;mountedID=nil;sawPhoto=false;didRemove=false;invalidScale=false
+    }
+    func photo(from:AmbientScene,to:AmbientScene) {
+        if from==expectedFrom,to==expectedTo {sawPhoto=true}
+    }
+    func mounted(id:UUID,from:AmbientScene,to:AmbientScene,scale:Double) {
+        guard from==expectedFrom,to==expectedTo else {return}
+        mountedID=id;invalidScale = invalidScale || scale != 1
+    }
+    func update(id:UUID,scale:Double) {
+        if mountedID==id {invalidScale = invalidScale || scale != 1}
+    }
+    func removed(id:UUID) {
+        if mountedID==id {didRemove=true}
+    }
+    var complete:Bool {mountedID != nil && sawPhoto && didRemove && !invalidScale}
+}
+#endif
+
 /// Offline cinematic scenes, original dynamic-weather fallback and user-authorized video.
 /// Respect system Reduce Motion, app visibility and energy-saving preferences.
 struct SceneBackdrop: View {
@@ -14,6 +46,9 @@ struct SceneBackdrop: View {
     // Explicit bedroom framing selects only the original offline snow film
     // or a matching still, not a new snow simulation or shared preference.
     var snowWindowExterior = false
+    // Sleep's actual exterior fades the old image in place, rather than
+    // advancing the window visually. Focus keeps its original motion.
+    var sleepingTransition=false
     @AppStorage("rain.useVideo") private var useRainVideo = false
     @AppStorage("rain.bundledVideo") private var bundledVideo = true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos = true
@@ -29,7 +64,9 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     #if DEBUG
     @State private var debugNightWasBlack = false
-    @State private var debugLocalQuietID=UUID()
+    #if targetEnvironment(simulator)
+    @State private var debugSleepTransitionID=UUID()
+    #endif
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
     #endif
     @State private var previousScene: AmbientScene?
@@ -65,9 +102,6 @@ struct SceneBackdrop: View {
                     if ProcessInfo.processInfo.arguments.contains("--still-scene-token") {
                         StillScenePreviewEvidence.shared.observeQuiet()
                     }
-                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
-                        LocalMovieStillSmoke.shared.observeQuiet(owner:debugLocalQuietID,mounted:true)
-                    }
                     if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),scene == .snow {
                         SnowBedroomSmoke.shared.observeQuiet()
                     }
@@ -92,9 +126,11 @@ struct SceneBackdrop: View {
                     #endif
                 }
                 #if DEBUG
-                .onDisappear {
+                .background {
                     if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
-                        LocalMovieStillSmoke.shared.observeQuiet(owner:debugLocalQuietID,mounted:false)
+                        LocalMovieRenderMount {id,mounted in
+                            LocalMovieStillSmoke.shared.observeQuiet(owner:id,mounted:mounted)
+                        }
                     }
                 }
                 #endif
@@ -191,6 +227,9 @@ struct SceneBackdrop: View {
         // at the landscape edge even though the outer clip stays fixed.
         .ignoresSafeArea(.all,edges:snowWindowExterior ? []:.all)
         .accessibilityHidden(true).allowsHitTesting(false)
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(WindDownVisualMount(part:.scene))
+        #endif
     }
     private var sceneVideoURL:URL? {
         if HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes),
@@ -251,6 +290,13 @@ struct SceneBackdrop: View {
                                 LinearGradient(colors:[.black.opacity(0.12), .clear, .black.opacity(0.26)],
                                                startPoint:.top,endPoint:.bottom)
                             }
+                            #if DEBUG && targetEnvironment(simulator)
+                            .onAppear {
+                                if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                                    SleepSceneTransitionSmoke.shared.photo(from:old,to:scene)
+                                }
+                            }
+                            #endif
                     } else {
                         Color.black.opacity(0.22)
                     }
@@ -260,6 +306,23 @@ struct SceneBackdrop: View {
                     .scaleEffect(transitionScale)
                     .opacity(transitionOpacity)
             }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+            #if DEBUG && targetEnvironment(simulator)
+            .onAppear {
+                if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    SleepSceneTransitionSmoke.shared.mounted(id:debugSleepTransitionID,from:old,to:scene,scale:transitionScale)
+                }
+            }
+            .onChange(of:transitionScale) {_,value in
+                if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    SleepSceneTransitionSmoke.shared.update(id:debugSleepTransitionID,scale:value)
+                }
+            }
+            .onDisappear {
+                if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    SleepSceneTransitionSmoke.shared.removed(id:debugSleepTransitionID)
+                }
+            }
+            #endif
         }
     }
     private func beginTransition(from old: AmbientScene) {
@@ -292,7 +355,7 @@ struct SceneBackdrop: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration:0.52)) {
                 transitionOpacity = 0
-                transitionScale = 1.018
+                transitionScale = MotionPolicy.sceneTransitionTargetScale(sleeping:sleepingTransition)
             }
             try? await Task.sleep(for:.milliseconds(560))
             guard !Task.isCancelled else { return }

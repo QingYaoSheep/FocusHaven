@@ -47,7 +47,7 @@ struct SleepTimerControl: View {
                 let title=sound.isAwaitingResume ? "仅取消定时（仍等待恢复）":
                     (sound.isPlaying ? "仅取消定时（继续环境音）":"仅取消定时")
                 Button(title,systemImage:"timer") {
-                    SleepControlActions.cancelOnly(sound,deadline:deadline)
+                    SleepControlActions.cancelOnly(sound,deadline:deadline,revision:observedRevision)
                 }
             }
             if displayedStop.action != .start {
@@ -193,6 +193,9 @@ struct SleepExactCutoffSheet:View {
 struct AmbientSourceControl: View {
     @Bindable var sound: AmbientSound
     let scene: AmbientScene
+    // Sleep fullscreen supplies a stable native sheet owner so the
+    // completion blackout never dismisses a user-opened mixer.
+    var onOpenMixer:(()->Void)?=nil
     @State private var mixerPresented=false
     private var presentation:AmbientSourcePresentation {sound.sourcePresentation(visual:scene)}
     #if DEBUG
@@ -211,7 +214,7 @@ struct AmbientSourceControl: View {
                 }
             }
             Divider()
-            Button("双层混音…",systemImage:"slider.horizontal.3") {mixerPresented=true}
+            Button("双层混音…",systemImage:"slider.horizontal.3") {openMixer()}
         } label: {
             Label(presentation.stage == .idle && presentation.secondary == nil && sound.overrideScene == nil
                     ? "音景 · 跟随":presentation.menuTitle,systemImage:"waveform")
@@ -233,15 +236,18 @@ struct AmbientSourceControl: View {
                             log.error("mixer source control could not prepare distinct silent sources");return
                         }
                         log.notice("mixer source control prepared distinct silent sources")
-                        mixerPresented=true
+                        openMixer()
                     }
                 }
                 #endif
             }
     }
+    private func openMixer() {
+        if let onOpenMixer {onOpenMixer()} else {mixerPresented=true}
+    }
 }
 
-private struct AmbientMixSheet:View {
+struct AmbientMixSheet:View {
     @Bindable var sound:AmbientSound
     let scene:AmbientScene
     @Environment(\.dismiss) private var dismiss
