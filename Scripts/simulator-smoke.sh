@@ -296,15 +296,16 @@ run_wind_down_case() {
      ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" active-accepted 20 ||
      ! wind_capture_phase "$dir" "$wind_pid" "$wind_token" curtain 105 ||
      ! wind_capture_phase "$dir" "$wind_pid" "$wind_token" dismissed 45 ||
-     ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" complete 20 ||
+     ! wind_wait_phase "$dir" "$wind_pid" "$wind_token" complete 125 ||
      ! capture_phase_receipts "$dir" "$wind_pid" "$wind_token" "$OUT/wind-down.receipts" \
        ready start ordinary-mounted active-ready active-ack active-accepted ordinary-unmounted \
-       curtain-ready curtain-ack ordinary-restored dismissed-ready dismissed-ack complete; then
+       curtain-ready curtain-ack ordinary-restored dismissed-ready dismissed-ack \
+       closed-natural-active closed-natural-curtain closed-natural-restored complete; then
     passed=false
   fi
   # Preserve the original real state log gate in addition to the handshake.
   # Query once after captures: no historic log marker can authorize a frame.
-  if ! bounded_host 40 xcrun simctl spawn "$device" log show --last 8m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "WindDownSmoke"' > "$OUT/wind-down.log" 2>&1; then
+  if ! bounded_host 40 xcrun simctl spawn "$device" log show --last 10m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "WindDownSmoke"' > "$OUT/wind-down.log" 2>&1; then
     passed=false
   fi
   cat "$OUT/wind-down.log"
@@ -847,6 +848,7 @@ batch_capture() {
   fi
   if [[ -n "$pure_controls_token" ]]; then
     local pure_name pure_target stress_target
+    local closed_target="$OUT/FocusHaven-$family-sleep-closed-eyes.png" closed_eyes_retried=false
     if [[ "$name" == immersive-clean ]]; then pure_name=focus-pure; else pure_name=sleep-pure; fi
     pure_target="$OUT/FocusHaven-$family-$pure_name.png"
     stress_target="$OUT/FocusHaven-$family-$pure_name-large.png"
@@ -862,6 +864,18 @@ batch_capture() {
            { wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-original-accepted 90 "Original sleep sanctuary" &&
              sleep_original_complete=true; }; } &&
          capture_snow_bedroom "$pure_folder" "$pid" "$pure_controls_token" "$target" &&
+         { [[ "$name" != sleep-sanctuary ]] ||
+           { wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" closed-eyes-ready 125 "Actual closed eyes" &&
+             { { bounded_host 45 xcrun simctl io "$device" screenshot "$closed_target" &&
+                 python3 Scripts/verify_simulator_shots.py "$closed_target" --single; } ||
+               { if [[ -s "$closed_target" ]]; then mv "$closed_target" "${closed_target%.png}-first-unverified.png"; fi
+                 closed_eyes_retried=true
+                 wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" closed-eyes-retry-request &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" closed-eyes-retry-ready 20 "Actual closed eyes retry" &&
+                 bounded_host 45 xcrun simctl io "$device" screenshot "$closed_target" &&
+                 python3 Scripts/verify_simulator_shots.py "$closed_target" --single; }; } &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" closed-eyes-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" closed-eyes-restored 35 "Actual closed eyes restore"; }; } &&
          wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" pure-ready 90 "Pure controls" &&
          bounded_host 45 xcrun simctl io "$device" screenshot "$pure_target" &&
          python3 Scripts/verify_simulator_shots.py "$pure_target" --single &&
@@ -874,6 +888,7 @@ batch_capture() {
         failures=$((failures+1))
         if [[ -s "$pure_target" ]]; then mv "$pure_target" "$OUT/$family-$pure_name-unverified.png"; fi
         if [[ -s "$stress_target" ]]; then mv "$stress_target" "${stress_target%.png}-unverified.png"; fi
+        if [[ "$name" == sleep-sanctuary && -s "$closed_target" ]]; then mv "$closed_target" "${closed_target%.png}-unverified.png"; fi
       fi
     else failures=$((failures+1)); fi
     if [[ "$name" == sleep-sanctuary && "$sleep_original_complete" != true && -s "$target" ]]; then
@@ -891,12 +906,13 @@ batch_capture() {
        bounded_host 45 xcrun simctl io "$device" screenshot "$early_target" &&
        python3 Scripts/verify_simulator_shots.py "$early_target" --single &&
        wind_send_phase "$editor_folder" "$pid" "$stopover_token" route-early-captured &&
-       wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-complete 25 "Actual route complete" &&
+       wind_wait_phase "$editor_folder" "$pid" "$stopover_token" route-complete 90 "Actual route and upcoming study complete" &&
        capture_phase_receipts "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-$name.receipts" \
          route-entered route-ticker route-departed route-waiting route-named-waiting route-cue-saved route-cue-mounted route-wait-mounted \
          route-editor-focused route-editor-inserted route-editor-landscape continuation-ready continuation-captured route-editor-portrait route-editor-cancelled \
          route-cue-cleared route-stop-started route-stop-clock route-named-glance route-glance route-cutoff-mounted captured route-stop-captured \
-         route-early-action route-early-confirmation route-early-started route-shortened-rail route-named-next route-early-captured route-complete; then
+         route-early-action route-early-confirmation route-early-started route-shortened-rail route-named-next route-early-captured \
+         route-adjust-next-mounted route-adjust-next-verified route-adjust-next-departed route-complete; then
       :
     else
       failures=$((failures+1))
@@ -1073,6 +1089,7 @@ batch_capture() {
   fi
   if [[ -n "$cabin_tone_token" ]]; then
     local cabin_container cabin_folder night_target="$OUT/FocusHaven-$family-$name-night.png"
+    local seat_target="$OUT/FocusHaven-$family-$name-seat-left.png"
     # Only after the original landscape photo (or portrait dynamic and still
     # restoration gate) may the same actual cabin use the original light control.
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
@@ -1084,16 +1101,26 @@ batch_capture() {
          bounded_host 45 xcrun simctl io "$device" screenshot "$night_target" &&
          python3 Scripts/verify_simulator_shots.py "$night_target" --single &&
          wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" night-captured &&
-         wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" complete 90 "Cabin lighting"; then
+         wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" seat-left-ready 110 "Cabin perspective" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$seat_target" &&
+         python3 Scripts/verify_simulator_shots.py "$seat_target" --single &&
+         wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" seat-left-captured &&
+         wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" complete 85 "Cabin perspective"; then
+        local lighting_phases=(base-captured night-ready night-captured)
         if [[ -n "$rain_landscape_token" ]]; then
-          if capture_phase_receipts "$cabin_folder" "$pid" "$cabin_tone_token" "$OUT/$family-$name-lighting.receipts" \
-            base-captured night-ready night-captured lighting-night-verified lighting-dim-verified lighting-restored complete; then
-            landscape_lighting_complete=true
-          else failures=$((failures+1)); fi
+          lighting_phases+=(lighting-night-verified lighting-dim-verified lighting-restored)
+        fi
+        lighting_phases+=(seat-left-ready seat-left-captured seat-left-verified seat-window-verified seat-original-restored complete)
+        if capture_phase_receipts "$cabin_folder" "$pid" "$cabin_tone_token" "$OUT/$family-$name-lighting.receipts" "${lighting_phases[@]}"; then
+          if [[ -n "$rain_landscape_token" ]]; then landscape_lighting_complete=true; fi
+        else
+          failures=$((failures+1))
+          if [[ -s "$seat_target" ]]; then mv "$seat_target" "${seat_target%.png}-unverified.png"; fi
         fi
       else
         failures=$((failures+1))
         if [[ -s "$night_target" ]]; then mv "$night_target" "$OUT/$family-$name-night-unverified.png"; fi
+        if [[ -s "$seat_target" ]]; then mv "$seat_target" "${seat_target%.png}-unverified.png"; fi
       fi
     else failures=$((failures+1)); fi
   fi
@@ -1219,6 +1246,10 @@ batch_capture() {
           snow-bedroom-still-accepted snow-bedroom-quiet-accepted snow-bedroom-complete)
       fi
       sleep_receipts+=(bedside-volume-active-requested bedside-volume-active-editor-task bedside-volume-active-mounted bedside-volume-active-zero bedside-volume-active-restored bedside-volume-active-accepted)
+      sleep_receipts+=(closed-eyes-ready closed-eyes-captured closed-eyes-accepted closed-eyes-restored)
+      if [[ "$closed_eyes_retried" == true ]]; then
+        sleep_receipts+=(closed-eyes-retry-request closed-eyes-retry-ready)
+      fi
       sleep_receipts+=(calm-sleep-readout pure-ready pure-captured)
       if [[ "$family" == iPhone ]]; then
         sleep_receipts+=(toolbar-stress-layout stress-ready stress-captured sleep-stress-accepted)
@@ -1232,7 +1263,7 @@ batch_capture() {
         failures=$((failures+1))
         local rejected
         for rejected in "$target" "$OUT/FocusHaven-$family-sleep-pure.png" "$OUT/FocusHaven-$family-sleep-pure-large.png" \
-          "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
+          "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png"; do
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
         done

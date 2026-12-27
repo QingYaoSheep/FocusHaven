@@ -101,6 +101,27 @@ struct FocusStopoverAdvanceIntent: Equatable {
     }
 }
 
+/// The next unstarted study, never the running/paused study or current stop.
+/// A rendered explicit minute choice owns exactly this session snapshot.
+struct FocusNextStudyAdjustmentIntent:Equatable {
+    private let original:FocusSession
+    let station:Int
+    let minutes:Int
+    let choices:[Int]
+    init?(session:FocusSession,at now:Date = .now) {
+        guard let next=session.upcomingStudyForAdjustment(at:now) else {return nil}
+        original=session;station=next.station;minutes=next.minutes
+        let candidates=[max(1,next.minutes-10),max(1,next.minutes-5),
+                        min(180,next.minutes+5),min(180,next.minutes+10)]
+        choices=Array(Set(candidates.filter{$0 != next.minutes})).sorted()
+    }
+    func permits(current:FocusSession,minutes:Int,at now:Date)->Bool {
+        guard current==original,choices.contains(minutes),
+              let next=current.upcomingStudyForAdjustment(at:now) else {return false}
+        return next.station==station && next.minutes==self.minutes
+    }
+}
+
 /// Only a live interval or a genuine paused interval is controllable
 /// from the quiet fullscreen toolbar. A ready/waiting/finished station
 /// never acquires a hidden departure or repeat action.
@@ -637,6 +658,25 @@ struct FocusSession: Codable, Equatable {
         }
         startedAt = now
     }
+    func upcomingStudyForAdjustment(at now:Date)->FocusRoutePlan.Segment? {
+        guard now.timeIntervalSinceReferenceDate.isFinite,mode == .countdown,
+              let route=activeRoute,route.isValid,let current=route.current,
+              let next=route.next,!next.isStop else {return nil}
+        if finishedCountdown {
+            guard !isRunning,elapsed==duration else {return nil}
+        } else {
+            guard current.isStop,(isRunning || elapsed>0),
+                  elapsedAt(now).isFinite,elapsedAt(now)>=0,elapsedAt(now)<duration else {return nil}
+        }
+        return next
+    }
+    @discardableResult mutating func adjustNextStudy(ifUnchanged request:FocusNextStudyAdjustmentIntent,
+                                                     minutes:Int,at now:Date)->Bool {
+        guard request.permits(current:self,minutes:minutes,at:now),
+              var route=activeRoute,route.replaceUpcomingStudy(station:request.station,minutes:minutes) else {return false}
+        activeRoute=route
+        return true
+    }
     func canEndStopoverEarly(at now:Date)->Bool {
         guard now.timeIntervalSinceReferenceDate.isFinite,mode == .countdown,
               let route=activeRoute,route.isValid,route.current?.isStop == true,
@@ -1034,6 +1074,22 @@ struct TrainCabinTone:Equatable {
         }
         return RGB(red:channel(red,factors.red),green:channel(green,factors.green),blue:channel(blue,factors.blue))
     }
+}
+
+/// A local visual preference for the original train interior only. Never
+/// mirrors the exterior film, changes the actual window aperture or moves UI.
+enum TrainSeatPerspective:String,CaseIterable {
+    case rightSeat, leftSeat, windowFirst
+    init(stored:String) {self=Self(rawValue:stored) ?? .rightSeat}
+    var title:String {
+        switch self {
+        case .rightSeat:return "右侧座椅"
+        case .leftSeat:return "左侧座椅"
+        case .windowFirst:return "窗景优先"
+        }
+    }
+    var foregroundScale:Double {self == .leftSeat ? -1 : 1}
+    var showsSeat:Bool {self != .windowFirst}
 }
 
 enum TrainJourneyPolicy {

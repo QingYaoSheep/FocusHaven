@@ -998,9 +998,11 @@ struct WorkspacePreviewFlags {
         }
         let focus=store.session,sleep=sound.sleepTimer,playback=sound.playbackControlIntent
         let audio=sound.previewSleepControlAudio()
-        let phases=["landscape-first-frame","landscape-poster-removed","landscape-safe-stage"]+
-            (train ? ["landscape-train-exterior","landscape-train-aperture","landscape-train-safe-rail",
-                      "landscape-train-summary","landscape-train-rail","landscape-train-route"]:[])
+        var phases:[String]=["landscape-first-frame","landscape-poster-removed","landscape-safe-stage"]
+        if train {
+            phases.append(contentsOf:["landscape-train-exterior","landscape-train-aperture","landscape-train-safe-rail",
+                                     "landscape-train-summary","landscape-train-rail","landscape-train-route"])
+        }
         @MainActor func stateValid()->Bool {
             workspaceKey==FocusWorkspaceMode.focus.rawValue && !immersive &&
                 sceneKey==AmbientScene.rain.rawValue && !focusQuiet && !focusStill && !useRainVideo && !useBilibili &&
@@ -1044,6 +1046,7 @@ struct WorkspacePreviewFlags {
         guard await bridge.wait(seconds:240,condition:{bridge.received("base-captured")}),
               defaults.string(forKey:"appearance.rainLighting")=="overcast",
               defaults.double(forKey:"appearance.sceneDim")==0.05,
+              TrainSeatPerspective(stored:defaults.string(forKey:"appearance.trainSeatPerspective") ?? "") == .rightSeat,
               await bridge.wait(seconds:25,condition:{probe.captureBaseline(tone:originalTone,landscape:landscape)}),
               let aperture=probe.mounted?.aperture,let audio=sound.previewSleepControlAudio(),
               store.session.isRunning,sound.sleepTimer.isActive,!focusQuiet,!focusStill else {
@@ -1062,6 +1065,7 @@ struct WorkspacePreviewFlags {
         defer {
             defaults.set("overcast",forKey:"appearance.rainLighting")
             defaults.set(0.05,forKey:"appearance.sceneDim")
+            defaults.set(TrainSeatPerspective.rightSeat.rawValue,forKey:"appearance.trainSeatPerspective")
         }
         // The original Picker and dim control use these exact AppStorage
         // keys. No alternate preview material, media grade or clock.
@@ -1095,6 +1099,28 @@ struct WorkspacePreviewFlags {
         }
         log.notice("cabin original lighting restored with same aperture and real focus sleep dual audio")
         if landscape {guard bridge.publish("lighting-restored") else {return}}
+        // Use the same explicit Picker preference and the original visible
+        // cabin. The photo/decode or native player, aperture, clocks, rail
+        // and dual natural audio must survive all three interior positions.
+        defaults.set(TrainSeatPerspective.leftSeat.rawValue,forKey:"appearance.trainSeatPerspective")
+        guard await bridge.wait(seconds:25,condition:{probe.matches(tone:originalTone,aperture:aperture,landscape:landscape,perspective:.leftSeat)}),
+              unchanged(),bridge.publish("seat-left-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("seat-left-captured")}),
+              probe.matches(tone:originalTone,aperture:aperture,landscape:landscape,perspective:.leftSeat),
+              unchanged(),bridge.publish("seat-left-verified") else {
+            bridge.fail("actual left cabin foreground, original aperture/media or independent state changed",category:category);return
+        }
+        defaults.set(TrainSeatPerspective.windowFirst.rawValue,forKey:"appearance.trainSeatPerspective")
+        guard await bridge.wait(seconds:25,condition:{probe.matches(tone:originalTone,aperture:aperture,landscape:landscape,perspective:.windowFirst)}),
+              unchanged(),bridge.publish("seat-window-verified") else {
+            bridge.fail("actual seat-free cabin did not retain original exterior and states",category:category);return
+        }
+        defaults.set(TrainSeatPerspective.rightSeat.rawValue,forKey:"appearance.trainSeatPerspective")
+        guard await bridge.wait(seconds:25,condition:{probe.matches(tone:originalTone,aperture:aperture,landscape:landscape)}),
+              unchanged(),bridge.publish("seat-original-restored") else {
+            bridge.fail("original seat perspective did not restore its native geometry and states",category:category);return
+        }
+        log.notice("actual alternate cabin foreground and seat-free window restored original single exterior and independent focus sleep audio")
         _=bridge.publish("complete")
     }
     #endif
@@ -1175,9 +1201,90 @@ struct WorkspacePreviewFlags {
               sound.isPlaying==originalPlaying,sceneKey==originalScene,
               sound.volume==originalVolume,sound.blendFraction==originalBlend,
               store.session.completedFocusSessions==oldCount,store.arrivalSnapshot==nil else {return}
+        // First preserve every original shortened-stop capture and proof.
+        // The next isolated real route exercises only the native adjustment
+        // menu, with its own actual linked task, dual players and sleep cutoff.
+        guard await verifyUpcomingStudyAdjustment(bridge:bridge) else {return}
         _=bridge.publish("route-complete")
         #endif
     }
+
+    #if targetEnvironment(simulator)
+    private func verifyUpcomingStudyAdjustment(bridge:PureControlsCaptureBridge) async ->Bool {
+        let category="MultiRouteSmoke"
+        @MainActor func fail(_ reason:String)->Bool {bridge.fail(reason,category:category);return false}
+        guard sound.prepareMixerPreview(scene:scene),
+              let plan=FocusRoutePlan(goal:"分站复习",studyMinutes:[1,2,3],stopMinutes:4,
+                                      stationNames:["基础题","错题","总结"]) else {
+            return fail("next study fixture could not prepare actual distinct audio and route")
+        }
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:scene)
+        guard await bridge.wait(seconds:12,condition:{sound.previewSleepControlAudio() != nil}),
+              let audio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive else {
+            return fail("next study actual dual players or independent sleep cutoff absent")
+        }
+        let originalSleep=sound.sleepTimer,originalScene=sceneKey
+        store.resetTimer()
+        let task=StudyTask(title:"分站复习练习")
+        store.addTask(task);store.selectTask(task.id)
+        guard store.startRoute(plan,at:Date.now.addingTimeInterval(-57)),
+              let firstCutoff=store.session.deadline,
+              await bridge.wait(seconds:18,condition:{
+                  store.session.finishedCountdown && store.session.activeRoute?.segmentIndex==0
+              }),
+              store.session.history?.last?.end==firstCutoff,
+              store.session.history?.last?.taskID==task.id,
+              store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)),
+              store.session.isRunning,!store.session.isStudyPhase else {
+            return fail("next study original study did not naturally complete and enter real stop")
+        }
+        let before=store.session
+        let previousHistory=before.history,originalCount=before.completedFocusSessions,originalTask=store.selectedTask
+        let originalReceipt=store.arrivalSnapshot,originalIntention=store.focusIntention
+        let probe=UpcomingStudyMenuEvidence.shared
+        guard let displayed=FocusNextStudyAdjustmentIntent(session:before),
+              displayed.station==2,displayed.minutes==2,displayed.choices.contains(7),
+              await bridge.wait(seconds:20,condition:{probe.mounted(displayed)}),
+              bridge.publish("route-adjust-next-mounted"),
+              probe.choose(displayed,minutes:7) else {
+            return fail("actual upcoming study menu or its explicit duration action rejected")
+        }
+        let edited=store.session
+        guard let route=edited.activeRoute,route.plan.studyMinutes==[1,7,3],
+              route.plan.stationNames==plan.stationNames,route.plan.goal==plan.goal,
+              route.plan.stopMinutes==plan.stopMinutes,route.plan.totalMinutes==plan.totalMinutes+5,
+              route.segmentIndex==before.activeRoute?.segmentIndex,route.current==before.activeRoute?.current,
+              edited.isRunning,!edited.isStudyPhase,edited.deadline==before.deadline,
+              edited.startedAt==before.startedAt,edited.elapsed==before.elapsed,
+              edited.history==previousHistory,edited.completedFocusSessions==originalCount,
+              edited.selectedTaskID==task.id,store.selectedTask==originalTask,
+              store.lastRoutePlan==plan,store.focusIntention==originalIntention,
+              store.arrivalSnapshot==originalReceipt,sound.sleepTimer==originalSleep,
+              sound.previewSleepControlAudio()==audio,sceneKey==originalScene,
+              !store.adjustUpcomingStudy(displayed,minutes:12),store.session==edited,
+              let revised=FocusNextStudyAdjustmentIntent(session:edited),revised.minutes==7,
+              await bridge.wait(seconds:15,condition:{probe.mounted(revised)}),
+              bridge.publish("route-adjust-next-verified") else {
+            return fail("next study edit mutated original stop/history/task/audio or accepted a stale request")
+        }
+        // A separate explicit early departure proves the edited next study
+        // is used only when that new real interval actually begins.
+        guard let advance=FocusStopoverAdvanceIntent(session:edited),
+              store.endStopoverEarly(ifUnchanged:advance,confirmed:true),
+              store.session.isRunning,store.session.isStudyPhase,
+              store.session.activeRoute?.segmentIndex==2,
+              store.session.activeRoute?.current?.minutes==7,
+              let started=store.session.startedAt,store.session.deadline==started.addingTimeInterval(420),
+              store.session.history==previousHistory,store.session.selectedTaskID==task.id,
+              store.session.completedFocusSessions==originalCount,store.arrivalSnapshot==nil,
+              store.lastRoutePlan==plan,sound.sleepTimer==originalSleep,
+              sound.previewSleepControlAudio()==audio,sceneKey==originalScene else {
+            return fail("explicit next study did not receive exactly the revised real deadline")
+        }
+        return bridge.publish("route-adjust-next-departed")
+    }
+    #endif
 
     func run() {
         #if targetEnvironment(simulator)
@@ -1666,6 +1773,7 @@ struct WorkspacePreviewFlags {
                         // original route/decode/geometry screenshot.
                         UserDefaults.standard.set("overcast",forKey:"appearance.rainLighting")
                         UserDefaults.standard.set(0.05,forKey:"appearance.sceneDim")
+                        UserDefaults.standard.set(TrainSeatPerspective.rightSeat.rawValue,forKey:"appearance.trainSeatPerspective")
                         guard sound.prepareMixerPreview(scene:scene) else {
                             log.error("cabin tone real independent audio fixture setup failed");return
                         }

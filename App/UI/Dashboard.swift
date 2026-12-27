@@ -993,6 +993,10 @@ struct Dashboard: View {
                                 pulseAt:store.completionPulseAt,onPrimary:{store.performPrimaryControl($0)},
                                 onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
                                 onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
+                                onAdjustUpcomingStudy:{request,minutes in
+                                    guard workspace == .focus,!immersive,continuationRequest==nil else {return false}
+                                    return store.adjustUpcomingStudy(request,minutes:minutes)
+                                },
                                 onEditContinuation:requestContinuation,short:short,
                                 resetPreviewDeadline:resetProtectionPreviewDeadline)
         }

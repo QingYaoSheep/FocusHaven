@@ -542,6 +542,26 @@ import OSLog
     func configureRules(longBreak: Int, rounds: Int, autoAdvance: Bool) {
         session.configurePomodoro(longBreak: longBreak, rounds: rounds, autoAdvance: autoAdvance)
     }
+    @discardableResult func adjustUpcomingStudy(_ request:FocusNextStudyAdjustmentIntent,minutes:Int,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        let before=session
+        var next=before
+        guard next.adjustNextStudy(ifUnchanged:request,minutes:minutes,at:now) else {return false}
+        // A waiting completed leg keeps its real receipt, but binds it to
+        // this exact newly adjusted route. In-flight stop deadline, history,
+        // active task and the saved departure template are untouched.
+        if let receipt=arrivalSnapshot {
+            guard let retained=receipt.afterUpcomingStudyAdjustment(before:before,after:next,
+                request:request,minutes:minutes,at:now) else {return false}
+            arrivalSnapshot=retained
+        }
+        session=next
+        // Same absolute deadline: existing worker reuses it, and there is
+        // no cancellation, reschedule, reset, or audio action here.
+        return true
+    }
+
     @discardableResult func endStopoverEarly(ifUnchanged request:FocusStopoverAdvanceIntent,confirmed:Bool,at now:Date = .now)->Bool {
         tick(now:now)
         var next=session

@@ -5,6 +5,28 @@ import OSLog
 #endif
 
 #if DEBUG
+#if targetEnvironment(simulator)
+/// The existing route fixture invokes the same action captured by the actual
+/// fullscreen Menu. It cannot substitute a model-only mutation for mounting.
+@MainActor final class UpcomingStudyMenuEvidence {
+    static let shared=UpcomingStudyMenuEvidence()
+    private var owner:UUID?
+    private var request:FocusNextStudyAdjustmentIntent?
+    private var action:((Int)->Bool)?
+    func observe(id:UUID,request:FocusNextStudyAdjustmentIntent,action:@escaping(Int)->Bool) {
+        owner=id;self.request=request;self.action=action
+    }
+    func remove(id:UUID) {
+        guard owner==id else {return}
+        owner=nil;request=nil;action=nil
+    }
+    func mounted(_ expected:FocusNextStudyAdjustmentIntent)->Bool {request==expected && action != nil}
+    func choose(_ expected:FocusNextStudyAdjustmentIntent,minutes:Int)->Bool {
+        guard mounted(expected) else {return false}
+        return action?(minutes) == true
+    }
+}
+#endif
 /// Only observe the actual rendered Pause for the pre-existing completion
 /// case. The fixture must not substitute its model for a mounted button.
 @MainActor final class CompletionPrimaryControlEvidence {
@@ -47,6 +69,7 @@ struct WindowlineFocusHero: View {
     let onReset: (FocusResetIntent,Bool)->Bool
     let onSkipRest: (FocusRestSkipIntent) -> Bool
     let onAdvanceStop:(FocusStopoverAdvanceIntent,Bool)->Bool
+    let onAdjustUpcomingStudy:(FocusNextStudyAdjustmentIntent,Int)->Bool
     let onEditContinuation:(FocusSession)->Void
     var short=false
     var resetPreviewDeadline:Date?=nil
@@ -60,7 +83,7 @@ struct WindowlineFocusHero: View {
                                    clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
-                                   onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline)
+                                   onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline)
         }
         .padding(.horizontal,short ? 4:(wide ? 24:10))
         .padding(.vertical,short ? 2:(wide ? 24:12))
@@ -449,15 +472,19 @@ struct WindowlineFocusActions:View {
     let onReset:(FocusResetIntent,Bool)->Bool
     let onSkipRest:(FocusRestSkipIntent)->Bool
     let onAdvanceStop:(FocusStopoverAdvanceIntent,Bool)->Bool
+    let onAdjustUpcomingStudy:(FocusNextStudyAdjustmentIntent,Int)->Bool
     let onEditContinuation:(FocusSession)->Void
     var onContinuationMounted:((FocusSession)->Void)?=nil
+    var previewUpcomingStudyMount=false
     var resetPreviewDeadline:Date?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
     @State private var pendingEarlyStop:FocusStopoverAdvanceIntent?
     @State private var earlyStopRejected=false
+    @State private var upcomingStudyRejected=false
     #if DEBUG
+    @State private var upcomingStudyMenuID=UUID()
     @State private var didPreviewResetProtection=false
     @State private var didPreviewEarlyStop=false
     #endif
@@ -480,6 +507,13 @@ struct WindowlineFocusActions:View {
             }
             if session.canEditContinuationCue {
                 continuationAction
+            }
+            if let request=FocusNextStudyAdjustmentIntent(session:session) {
+                upcomingStudyMenu(request)
+            }
+            if upcomingStudyRejected {
+                Text("当前旅途已变化，未调整下一站。").font(.caption2)
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             if resetRejected {
                 Text("当前旅途已变化，未重置。")
@@ -512,6 +546,41 @@ struct WindowlineFocusActions:View {
             }
         }
         #endif
+    }
+
+    private func upcomingStudyMenu(_ request:FocusNextStudyAdjustmentIntent)->some View {
+        Menu {
+            Section("第\(request.station)站 · 当前\(request.minutes)分钟") {
+                ForEach(request.choices,id:\.self) {minutes in
+                    Button("改为 \(minutes) 分钟") {
+                        _=applyUpcomingStudy(request,minutes:minutes)
+                    }
+                }
+            }
+        } label: {
+            Label("调整下一站时长",systemImage:"clock.arrow.circlepath")
+                .font(.caption.weight(.medium)).frame(minHeight:44)
+        }.tint(accent)
+            .accessibilityValue("第\(request.station)站，\(request.minutes)分钟")
+            .accessibilityHint("仅改变当前旅途未开始的下一站计划时间；保留所有实际记录，不结束停靠、不启动计时")
+            #if DEBUG && targetEnvironment(simulator)
+            .onChange(of:request,initial:true) {_,value in
+                if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
+                    UpcomingStudyMenuEvidence.shared.observe(id:upcomingStudyMenuID,request:value) {minutes in
+                        applyUpcomingStudy(value,minutes:minutes)
+                    }
+                }
+            }
+            .onDisappear {
+                UpcomingStudyMenuEvidence.shared.remove(id:upcomingStudyMenuID)
+            }
+            #endif
+    }
+
+    private func applyUpcomingStudy(_ request:FocusNextStudyAdjustmentIntent,minutes:Int)->Bool {
+        let accepted=onAdjustUpcomingStudy(request,minutes)
+        upcomingStudyRejected = !accepted
+        return accepted
     }
 
     private var continuationAction:some View {

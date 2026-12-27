@@ -114,6 +114,19 @@ struct SleepGainRampPlan:Equatable {
     }
 }
 
+/// An ephemeral full-screen readout preference, not a timer or an audio
+/// command. The real completion curtain always takes visual priority.
+enum SleepClosedEyesPolicy {
+    static func canEnter(timer:SleepTimerState,at now:Date,hasStopAction:Bool)->Bool {
+        guard hasStopAction,timer.isActive,now.timeIntervalSinceReferenceDate.isFinite,
+              let deadline=timer.deadline,deadline.timeIntervalSinceReferenceDate.isFinite else {return false}
+        return now<deadline
+    }
+    static func showsReadout(closedEyes:Bool,curtainVisible:Bool)->Bool {
+        !closedEyes && !curtainVisible
+    }
+}
+
 /// The pure night toolbar offers one stop, never a hidden audio start.
 struct SleepPureStopIntent: Equatable {
     private let revision:UInt64

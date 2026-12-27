@@ -9,7 +9,7 @@ def required_batch_shots(family=None):
     required = {
         f"FocusHaven-{family}{suffix}.png"
         for family in ("iPhone", "iPad")
-        for suffix in ("", "-immersive", "-immersive-clean", "-focus-pure", "-utility-plan", "-sleep-home", "-sleep-sanctuary", "-sleep-pure", "-multi-route", "-night-window-immersive")
+        for suffix in ("", "-immersive", "-immersive-clean", "-focus-pure", "-utility-plan", "-sleep-home", "-sleep-sanctuary", "-sleep-pure", "-sleep-closed-eyes", "-multi-route", "-night-window-immersive")
     }
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"
@@ -24,7 +24,7 @@ def required_batch_shots(family=None):
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
             "rain-landscape", "rain-portrait", "rain-portrait-second",
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
-            "train-landscape-night", "train-portrait-night",
+            "train-landscape-night", "train-portrait-night", "train-landscape-seat-left", "train-portrait-seat-left",
             "local-movie-fit", "local-movie-train", "local-movie-still", "local-movie-still-second",
         )
     }
@@ -45,9 +45,9 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-focus-pure","-sleep-pure","-sleep-closed-eyes","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
@@ -186,6 +186,25 @@ def verify_cabin_material(original, night, orientation):
         print(f"train-{orientation}-night cabin {left:.3f}–{right:.3f}: luma {before:.2f}→{after:.2f}")
 
 
+def verify_cabin_perspective(original, alternate, orientation):
+    # Extreme lower sidewalls lie outside the original centered aperture
+    # (at most 86% of width). A central ticking digit or a new exterior
+    # video frame cannot by itself pass these two separate foreground checks.
+    # Actual same-PID receipts separately verify the unchanged native aperture,
+    # decoder/photo identity, correct seat choice and both independent clocks.
+    if original.size != alternate.size:
+        raise ValueError(f"train-{orientation}-seat-left: expected same native viewport")
+    w,h=original.size
+    red,green,blue=ImageChops.difference(original,alternate).split()
+    maximum=ImageChops.lighter(ImageChops.lighter(red,green),blue)
+    for left,right in ((.01,.025),(.975,.99)):
+        roi=maximum.crop((int(w*left),int(h*.56),int(w*right),int(h*.74)))
+        changed=sum(roi.histogram()[8:])/(roi.width*roi.height)
+        if changed<.10:
+            raise ValueError(f"train-{orientation}-seat-left: expected alternate foreground on both sides")
+        print(f"train-{orientation}-seat-left foreground {left:.3f}–{right:.3f}: {changed:.1%} materially changed pixels")
+
+
 def verify_snow_bedroom(original, dynamic, still, second):
     # The actual tall-phone room uses the revised 1.28:1 upper aperture.
     # The real native-player/geometry receipt proves the active decoder;
@@ -274,6 +293,8 @@ def verify(directory: Path, *, batch=False, family=None):
             stem=f"FocusHaven-iPhone-train-{orientation}"
             with Image.open(captures[f"{stem}.png"]) as original, Image.open(captures[f"{stem}-night.png"]) as night:
                 verify_cabin_material(original.convert("RGB"),night.convert("RGB"),orientation)
+            with Image.open(captures[f"{stem}.png"]) as original, Image.open(captures[f"{stem}-seat-left.png"]) as alternate:
+                verify_cabin_perspective(original.convert("RGB"),alternate.convert("RGB"),orientation)
         prefix="FocusHaven-iPhone-"
         with Image.open(captures[prefix+"sleep-sanctuary.png"]) as original, \
              Image.open(captures[prefix+"sleep-bedroom.png"]) as dynamic, \

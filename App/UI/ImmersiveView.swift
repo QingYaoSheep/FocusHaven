@@ -967,6 +967,12 @@ struct ImmersiveView: View {
             WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
                 onPrimary:{store.performPrimaryControl($0)},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
                 onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
+                onAdjustUpcomingStudy:{request,minutes in
+                    guard coverIsPresented,actionWindow.foreground,
+                          quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,showChrome,
+                          !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil else {return false}
+                    return store.adjustUpcomingStudy(request,minutes:minutes)
+                },
                 onEditContinuation:requestContinuation,
                 onContinuationMounted:{ displayed in
                     #if DEBUG
@@ -985,7 +991,7 @@ struct ImmersiveView: View {
                     }
                     #endif
                     #endif
-                })
+                },previewUpcomingStudyMount:true)
             HStack(spacing:8) {
                 Button {_ = sound.performPlaybackControl(displayedPlayback,scene:scene)} label: {
                     Image(systemName:displayedPlayback.action == .cancelResume ? "speaker.badge.exclamationmark" :

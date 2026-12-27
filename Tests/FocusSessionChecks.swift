@@ -643,6 +643,13 @@ import Foundation
     }
 
     static func checkTrainJourney(at base:Date) {
+        assertEqual(TrainSeatPerspective(stored:"invalid-future-value"),.rightSeat,"invalid cabin setting preserves original default")
+        assertEqual(TrainSeatPerspective(stored:"rightSeat").foregroundScale,1,"original right seat composition")
+        assertEqual(TrainSeatPerspective(stored:"leftSeat").foregroundScale,-1,"mirror the foreground without reflecting exterior")
+        assertEqual(TrainSeatPerspective.windowFirst.foregroundScale,1,"seat-free window keeps original molding")
+        assertEqual(TrainSeatPerspective.rightSeat.showsSeat,true,"original cabin seat")
+        assertEqual(TrainSeatPerspective.leftSeat.showsSeat,true,"alternate cabin seat")
+        assertEqual(TrainSeatPerspective.windowFirst.showsSeat,false,"seat-free cabin only omits the static seat")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"default offline rain train cabin")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"user can return to original scene")
         assertEqual(SnowBedroomPolicy.enabled(sceneKey:"snow",sleep:true,selected:false,quiet:false),false,"original snow by default")
@@ -1145,6 +1152,87 @@ import Foundation
         assertEqual(session.history?.reduce(0){$0+$1.end.timeIntervalSince($1.start)},180,"only original genuine study duration")
     }
 
+    static func checkUpcomingStudyAdjustment(at base:Date) throws {
+        let plan=FocusRoutePlan(goal:"分站复习",studyMinutes:[1,2,3],stopMinutes:4,
+                                stationNames:["基础题","错题","总结"])!
+        let linkedTask=StudyTask(title:"练习")
+        var routeSession=FocusSession()
+        routeSession.selectTask(linkedTask.id,at:base)
+        assertEqual(routeSession.startRoute(plan,at:base),true,"linked real named route")
+        assertEqual(FocusNextStudyAdjustmentIntent(session:routeSession,at:base),nil,"active study cannot adjust its successor")
+        let firstEnd=base.addingTimeInterval(60)
+        assertEqual(routeSession.reconcile(at:firstEnd),true,"first actual study expires")
+        assertEqual(FocusNextStudyAdjustmentIntent(session:routeSession,at:firstEnd),nil,"waiting next leg is real stop, not immediate study")
+        routeSession.start(at:firstEnd)
+        let editTime=base.addingTimeInterval(70)
+        let before=routeSession
+        let displayed=FocusNextStudyAdjustmentIntent(session:routeSession,at:editTime)!
+        assertEqual(displayed.station,2,"only next unstarted study")
+        assertEqual(displayed.choices,[1,7,12],"bounded explicit minute choices")
+        assertEqual(routeSession.adjustNextStudy(ifUnchanged:displayed,minutes:181,at:editTime),false,"invalid choice rejected")
+        assertEqual(routeSession,before,"invalid edit preserves exact running stop")
+        assertEqual(routeSession.adjustNextStudy(ifUnchanged:displayed,minutes:7,at:editTime),true,"next study changed while stop stays live")
+        let changed=routeSession
+        assertEqual(changed.activeRoute?.plan.studyMinutes,[1,7,3],"only next duration changes")
+        assertEqual(changed.activeRoute?.plan.stationNames,plan.stationNames,"private station names retained")
+        assertEqual(changed.activeRoute?.plan.totalMinutes,plan.totalMinutes+5,"planned total reflects edited future leg")
+        assertEqual(changed.activeRoute?.current,before.activeRoute?.current,"current stop unchanged")
+        assertEqual(changed.deadline,before.deadline,"same active stop cutoff")
+        assertEqual(changed.startedAt,before.startedAt,"no clock restart")
+        assertEqual(changed.elapsed,before.elapsed,"no accrued elapsed rewrite")
+        assertEqual(changed.history,before.history,"real linked history unchanged")
+        assertEqual(changed.selectedTaskID,linkedTask.id,"task attribution unchanged")
+        assertEqual(changed.completedFocusSessions,before.completedFocusSessions,"no invented completion")
+        assertEqual(routeSession.adjustNextStudy(ifUnchanged:displayed,minutes:12,at:editTime),false,"old menu cannot overwrite revised plan")
+        assertEqual(FocusRoutePresentation(session:changed).glance?.next?.plannedMinutes,7,"actual next station projection")
+        let replay=try JSONDecoder().decode(FocusSession.self,from:JSONEncoder().encode(changed))
+        assertEqual(replay,changed,"existing atomic encoded session retains next edit")
+        let checked=try StudyBackup.decode(StudyBackup(session:changed,tasks:[linkedTask],dailyGoalMinutes:120,at:editTime).encoded())
+        var frozen=changed
+        frozen.pause(at:editTime);frozen.clearContinuationCue()
+        assertEqual(checked.session,frozen,"backup freezes the original stop copy and retains edited upcoming study")
+        assertEqual(routeSession,changed,"export does not pause actual stop")
+        var pausedStop=changed
+        pausedStop.pause(at:editTime)
+        let pausedRequest=FocusNextStudyAdjustmentIntent(session:pausedStop,at:editTime)!
+        assertEqual(pausedStop.adjustNextStudy(ifUnchanged:pausedRequest,minutes:12,at:editTime),true,"paused stop permits explicit next study edit")
+        assertEqual(pausedStop.deadline,nil,"paused stop remains paused")
+        assertEqual(pausedStop.elapsed,10,"paused stop elapsed history unchanged")
+        assertEqual(pausedStop.history,changed.history,"paused stop never adds learning")
+        let actualStopEnd=changed.deadline!
+        let preEnd=FocusNextStudyAdjustmentIntent(session:changed,at:editTime)!
+        assertEqual(routeSession.adjustNextStudy(ifUnchanged:preEnd,minutes:12,at:actualStopEnd),false,"natural deadline cannot be overwritten by old running menu")
+        let stopRunning=routeSession
+        assertEqual(routeSession.reconcile(at:actualStopEnd),true,"real stop naturally completes")
+        let waiting=routeSession
+        let receipt=FocusArrivalSnapshot(before:stopRunning,after:waiting,at:actualStopEnd,intention:plan.goal,taskTitle:linkedTask.title)!
+        let waitingEdit=FocusNextStudyAdjustmentIntent(session:waiting,at:actualStopEnd)!
+        assertEqual(waitingEdit.minutes,7,"waiting uses revised actual next plan")
+        assertEqual(routeSession.adjustNextStudy(ifUnchanged:waitingEdit,minutes:12,at:actualStopEnd),true,"explicit waiting edit")
+        assertEqual(routeSession.finishedCountdown,true,"waiting does not auto-depart")
+        assertEqual(routeSession.startedAt,nil,"waiting has no running deadline")
+        let carried=receipt.afterUpcomingStudyAdjustment(before:waiting,after:routeSession,request:waitingEdit,minutes:12,at:actualStopEnd)!
+        assertEqual(carried.isCurrent(for:routeSession),true,"same nonterminal receipt rebinds only to exact authorized edit")
+        assertEqual(carried.completedAt,receipt.completedAt,"original actual completion date retained")
+        assertEqual(carried.durationSeconds,receipt.durationSeconds,"original stop duration retained")
+        assertEqual(carried.destination,receipt.destination,"original receipt goal retained")
+        assertEqual(carried.permitsHomeward(for:routeSession),false,"no forged terminal receipt")
+        assertEqual(receipt.afterUpcomingStudyAdjustment(before:waiting,after:routeSession,request:waitingEdit,minutes:17,at:actualStopEnd),nil,"cannot rebind receipt to different edit")
+        let depart=actualStopEnd.addingTimeInterval(5)
+        routeSession.start(at:depart)
+        assertEqual(routeSession.deadline,depart.addingTimeInterval(720),"new real study receives revised duration only on departure")
+        assertEqual(FocusNextStudyAdjustmentIntent(session:routeSession,at:depart),nil,"active next study no longer editable")
+        assertEqual(routeSession.history,before.history,"no stopover or menu event added learning time")
+        var zeroStops=FocusSession()
+        _=zeroStops.startRoute(FocusRoutePlan(goal:"",studyMinutes:[1,1],stopMinutes:0)!,at:base)
+        _=zeroStops.reconcile(at:firstEnd)
+        let direct=FocusNextStudyAdjustmentIntent(session:zeroStops,at:firstEnd)!
+        assertEqual(zeroStops.adjustNextStudy(ifUnchanged:direct,minutes:6,at:firstEnd),true,"waiting next study works without stopovers")
+        zeroStops.start(at:firstEnd)
+        _=zeroStops.reconcile(at:firstEnd.addingTimeInterval(360))
+        assertEqual(FocusNextStudyAdjustmentIntent(session:zeroStops,at:firstEnd.addingTimeInterval(360)),nil,"terminal route cannot be edited")
+    }
+
     static func checkShortenedStopover(at base:Date) throws {
         guard let plan=FocusRoutePlan(goal:"实际学习",studyMinutes:[1,2,1],stopMinutes:1) else {fatalError("route plan")}
         var session=FocusSession()
@@ -1580,6 +1668,7 @@ import Foundation
         checkNotificationRaces(at: base)
         checkRealArrivalReceipts(at: base)
         checkJourneyRoutePresentation(at: base)
+        try checkUpcomingStudyAdjustment(at:base)
         try checkShortenedStopover(at:base)
         try checkNamedRouteStages(at:base)
         try checkShortOnwardDeparture(at:base)
@@ -2255,6 +2344,17 @@ import Foundation
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:true,completedAt:midnight,dismissedAt:nil),true,"new completed event may display curtain")
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:true,completedAt:midnight,dismissedAt:midnight),false,"dismissed event never repeats")
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:false,completedAt:midnight,dismissedAt:nil),false,"curtain requires opt-in")
+        var eyesTimer=SleepTimerState()
+        assertEqual(SleepClosedEyesPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:false),false,"idle cannot hide a nonexistent active countdown")
+        eyesTimer.start(minutes:1,at:midnight)
+        assertEqual(SleepClosedEyesPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:true),true,"explicit actual active cutoff and safe stop")
+        assertEqual(SleepClosedEyesPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:false),false,"safe stop must remain available")
+        assertEqual(SleepClosedEyesPolicy.canEnter(timer:eyesTimer,at:midnight.addingTimeInterval(60),hasStopAction:true),false,"actual cutoff wins over stale hide action")
+        assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:false,curtainVisible:false),true,"ordinary existing timer remains")
+        assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:true,curtainVisible:false),false,"closed eyes removes readout")
+        assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:false,curtainVisible:true),false,"natural curtain has original priority")
+        assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:true,curtainVisible:true),false,"natural curtain also overrides hidden readout")
+        assertEqual(eyesTimer.deadline,midnight.addingTimeInterval(60),"readout policy does not alter original real cutoff")
         var nightWindow = SleepNightWindowState()
         let nightDeadline = midnight.addingTimeInterval(600)
         let nightBoundary = midnight.addingTimeInterval(480)

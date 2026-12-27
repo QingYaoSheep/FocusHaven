@@ -170,6 +170,7 @@ struct EnvironmentControlsView: View {
                 Toggle(isOn:$trainJourney) {
                     Label("列车窗景与竖直旅途",systemImage:"tram.fill").font(.subheadline.weight(.medium))
                 }.tint(scene.accent)
+                TrainSeatPerspectiveMenu(scene:scene,hasLocal:localVideoSelected)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(AmbientScene.allCases) { item in

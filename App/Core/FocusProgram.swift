@@ -416,7 +416,7 @@ struct FocusRoutePlanningSummary:Equatable {
 }
 
 struct FocusRouteState: Codable, Equatable {
-    let plan: FocusRoutePlan
+    private(set) var plan: FocusRoutePlan
     private(set) var segmentIndex = 0
     // Optional for legacy Codable snapshots. At most three prior actual
     // stop legs, with their real elapsed seconds (never learning history).
@@ -443,6 +443,24 @@ struct FocusRouteState: Codable, Equatable {
             parts.indices.contains(index) && index<segmentIndex && parts[index].isStop &&
                 seconds.isFinite && seconds>=0 && seconds<Double(parts[index].minutes*60)
         }
+    }
+    /// Preserve the active segment and every completed/other future leg.
+    /// The encoded plan shape is unchanged; only its one not-yet-started
+    /// study duration differs. Saved departure templates are separate.
+    mutating func replaceUpcomingStudy(station:Int,minutes:Int)->Bool {
+        guard isValid,let current,let next,!next.isStop,next.station==station,
+              (1...180).contains(minutes),minutes != next.minutes,
+              plan.studyMinutes.indices.contains(station-1) else {return false}
+        var durations=plan.studyMinutes
+        durations[station-1]=minutes
+        guard let changed=FocusRoutePlan(goal:plan.goal,studyMinutes:durations,
+                                         stopMinutes:plan.stopMinutes,stationNames:plan.stationNames),
+              changed.segments[segmentIndex]==current else {return false}
+        var replacement=self
+        replacement.plan=changed
+        guard replacement.isValid else {return false}
+        self=replacement
+        return true
     }
     func actualShortenedStop(at index:Int)->TimeInterval? {shortenedStopSeconds?[index]}
     var isLast: Bool { current != nil && next == nil }
@@ -797,7 +815,7 @@ struct FocusArrivalSnapshot: Equatable {
     // Identifies the resulting timer presentation, not a new persisted state.
     private let mode: TimerMode
     private let phase: FocusPhase
-    private let route: FocusRouteState?
+    private var route: FocusRouteState?
     private let elapsed: TimeInterval
     private let startedAt: Date?
     private let finished: Bool
@@ -858,6 +876,20 @@ struct FocusArrivalSnapshot: Equatable {
         session.mode == mode && session.phase == phase && session.activeRoute == route &&
         session.elapsed == elapsed && session.startedAt == startedAt &&
         session.finishedCountdown == finished && session.duration == resultingDuration
+    }
+
+    /// Carry the original nonterminal receipt over the exact authorized
+    /// next-study edit. No new completion or elapsed time is fabricated.
+    func afterUpcomingStudyAdjustment(before:FocusSession,after:FocusSession,
+                                      request:FocusNextStudyAdjustmentIntent,minutes:Int,at now:Date)->Self? {
+        guard (kind == .routeStudy || kind == .routeStop),isCurrent(for:before) else {return nil}
+        var exact=before
+        guard exact.adjustNextStudy(ifUnchanged:request,minutes:minutes,at:now),
+              exact==after else {return nil}
+        var unchangedReceipt=self
+        unchangedReceipt.route=after.activeRoute
+        guard unchangedReceipt.isCurrent(for:after) else {return nil}
+        return unchangedReceipt
     }
 
     /// Only a real terminal countdown/route can offer a voluntary handoff.

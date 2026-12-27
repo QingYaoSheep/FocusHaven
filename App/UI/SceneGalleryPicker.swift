@@ -128,6 +128,40 @@ struct VisualOnlyWindowMenu:View {
     }
 }
 
+/// One local train-interior choice shared by home and fullscreen gallery.
+struct TrainSeatPerspectiveMenu:View {
+    let scene:AmbientScene
+    let hasLocal:Bool
+    @AppStorage("appearance.trainJourney") private var trainJourney=true
+    @AppStorage("appearance.trainSeatPerspective") private var perspectiveKey=TrainSeatPerspective.rightSeat.rawValue
+    @AppStorage("rain.useVideo") private var localVideo=false
+    @AppStorage("rain.useBilibili") private var onlineVideo=false
+    @AppStorage("rain.localMoviePresentation") private var localPresentation=LocalMoviePresentation.complete.rawValue
+    var body:some View {
+        let available=TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:false,sceneKey:scene.rawValue,
+                                                            localVideo:localVideo,onlineVideo:onlineVideo) ||
+            TrainJourneyPolicy.framesLocalRain(enabled:trainJourney,quiet:false,sceneKey:scene.rawValue,
+                                                localVideo:localVideo,localFileExists:hasLocal,onlineVideo:onlineVideo,
+                                                presentation:LocalMoviePresentation(stored:localPresentation))
+        if available {
+            Menu {
+                Picker("车厢视角",selection:Binding(get:{TrainSeatPerspective(stored:perspectiveKey).rawValue},
+                                                     set:{perspectiveKey=TrainSeatPerspective(stored:$0).rawValue})) {
+                    ForEach(TrainSeatPerspective.allCases,id:\.rawValue) {choice in
+                        Text(choice.title).tag(choice.rawValue)
+                    }
+                }
+            } label: {
+                Label("车厢视角 · "+TrainSeatPerspective(stored:perspectiveKey).title,systemImage:"tram")
+                    .font(.caption.weight(.medium)).frame(minHeight:44)
+            }.tint(scene.accent)
+             .accessibilityLabel("车厢视角")
+             .accessibilityValue(TrainSeatPerspective(stored:perspectiveKey).title)
+             .accessibilityHint("仅更改车内座椅与窗框，不改变窗外画幅、声音或计时")
+        }
+    }
+}
+
 struct SceneGalleryPicker: View {
     let selected: AmbientScene
     let online: Bool
@@ -183,6 +217,7 @@ struct SceneGalleryPicker: View {
                             Label("列车窗景与竖直旅途",systemImage:"tram.fill")
                                 .font(.subheadline.weight(.medium))
                         }.tint(selected.accent)
+                        TrainSeatPerspectiveMenu(scene:selected,hasLocal:hasLocal)
                     }
                     HStack {
                         Text(still ? "当前场景 · 静态照片":"实拍场景 · 离线循环").font(.caption).foregroundStyle(.secondary)

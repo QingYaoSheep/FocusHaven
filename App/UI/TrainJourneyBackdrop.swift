@@ -21,6 +21,7 @@ extension EnvironmentValues {
     struct Mounted:Equatable {
         let tone:TrainCabinTone
         let aperture:TrainJourneyPolicy.Aperture
+        let perspective:TrainSeatPerspective
     }
     private var cabinID:UUID?
     private(set) var mounted:Mounted?
@@ -66,7 +67,7 @@ extension EnvironmentValues {
         return abs(Double(photoMount.size.width)-aperture.width)<1.5 && abs(Double(photoMount.size.height)-aperture.height)<1.5
     }
     func captureBaseline(tone:TrainCabinTone,landscape:Bool)->Bool {
-        guard let mounted,mounted.tone==tone,mounted.aperture.portrait != landscape else {return false}
+        guard let mounted,mounted.tone==tone,mounted.perspective == .rightSeat,mounted.aperture.portrait != landscape else {return false}
         if landscape {
             guard videoReady(aperture:mounted.aperture,light:tone.mood.rawValue),
                   let view=currentView,let player=currentPlayer,let layer=currentLayer else {return false}
@@ -77,8 +78,9 @@ extension EnvironmentValues {
         baselinePhotoID=photoID
         return true
     }
-    func matches(tone:TrainCabinTone,aperture:TrainJourneyPolicy.Aperture,landscape:Bool)->Bool {
-        guard mounted==Mounted(tone:tone,aperture:aperture) else {return false}
+    func matches(tone:TrainCabinTone,aperture:TrainJourneyPolicy.Aperture,landscape:Bool,
+                 perspective:TrainSeatPerspective = .rightSeat)->Bool {
+        guard mounted==Mounted(tone:tone,aperture:aperture,perspective:perspective) else {return false}
         if landscape {
             guard let baselineView,let baselinePlayer,let baselineLayer,
                   baselineView === currentView,baselinePlayer === currentPlayer,baselineLayer === currentLayer else {return false}
@@ -107,6 +109,7 @@ struct FocusJourneyBackdrop:View {
     var immersiveSurface=false
     var still=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
+    @AppStorage("appearance.trainSeatPerspective") private var seatPerspectiveKey=TrainSeatPerspective.rightSeat.rawValue
     @AppStorage("rain.useVideo") private var useLocal=false
     @AppStorage("rain.useBilibili") private var useOnline=false
     @AppStorage("rain.videoFilename") private var localFilename=""
@@ -126,17 +129,18 @@ struct FocusJourneyBackdrop:View {
         let localCabin=TrainJourneyPolicy.framesLocalRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                 localVideo:useLocal,localFileExists:localAvailable,onlineVideo:useOnline,presentation:localMovie)
         let tone=TrainCabinTone(rainLightKey:rainLightKey,sceneDim:sceneDim,imported:localAvailable)
+        let perspective=TrainSeatPerspective(stored:seatPerspectiveKey)
         return Group {
             if localAvailable {
                 // Keep the SAME local host and exterior view in either framing.
                 // A user switching from whole screen to the window updates
                 // only its actual native aperture, not its player identity.
-                TrainCabinBackdrop(immersiveSurface:immersiveSurface,enabled:localCabin,tone:tone) {
+                TrainCabinBackdrop(immersiveSurface:immersiveSurface,enabled:localCabin,tone:tone,perspective:perspective) {
                     SceneBackdrop(scene:scene,quiet:quiet,still:still)
                 }
             } else if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                                                     localVideo:useLocal,onlineVideo:useOnline) {
-                TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone) {SceneBackdrop(scene:scene,quiet:false,still:still)}
+                TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone,perspective:perspective) {SceneBackdrop(scene:scene,quiet:false,still:still)}
             } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
@@ -149,12 +153,13 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     let immersiveSurface:Bool
     let enabled:Bool
     let tone:TrainCabinTone
+    let perspective:TrainSeatPerspective
     let exterior:Exterior
     #if DEBUG
     @State private var debugCabinID=UUID()
     #endif
-    init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,@ViewBuilder exterior:()->Exterior) {
-        self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.exterior=exterior()
+    init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,@ViewBuilder exterior:()->Exterior) {
+        self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective;self.exterior=exterior()
     }
 
     var body:some View {
@@ -183,17 +188,23 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                     Canvas {ctx,canvas in
                         cabin(ctx,size:canvas,window:window,radius:radius,portrait:layout.portrait)
                     }
+                    // Reflect only the static interior: same centered aperture,
+                    // original rain/photo pixels and the same native media view.
+                    .scaleEffect(x:CGFloat(perspective.foregroundScale),y:1,anchor:.center)
+                    .transaction {$0.animation=nil}
+                    #if DEBUG
+                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective),initial:true) {_,value in
+                        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
+                            CabinToneSmoke.shared.observeCabin(id:debugCabinID,value:value)
+                        }
+                    }
+                    .onDisappear {
+                        if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {CabinToneSmoke.shared.removeCabin(id:debugCabinID)}
+                    }
+                    #endif
                 }
             }.frame(width:size.width,height:size.height).clipped()
             #if DEBUG
-            .onChange(of:layout.map {CabinToneSmoke.Mounted(tone:tone,aperture:$0)},initial:true) {_,value in
-                if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
-                    CabinToneSmoke.shared.observeCabin(id:debugCabinID,value:value)
-                }
-            }
-            .onDisappear {
-                if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {CabinToneSmoke.shared.removeCabin(id:debugCabinID)}
-            }
             .onChange(of:layout,initial:true) { _, value in
                 guard let value else {return}
                 let args=ProcessInfo.processInfo.arguments
@@ -348,7 +359,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                                   width:max(0.5,rim*0.08),height:max(0,window.height-radius*2))
         glass.fill(rounded(edgeReflection,rim*0.06),with:.linearGradient(Gradient(colors:[.clear,.white.opacity(0.10),.clear]),
             startPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.minY),endPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.maxY)))
-        seat(ctx,size:size,window:window,portrait:portrait)
+        if perspective.showsSeat {seat(ctx,size:size,window:window,portrait:portrait)}
     }
 
     /// A seat photographed from beside its left rear quarter: separate

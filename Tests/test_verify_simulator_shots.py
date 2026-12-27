@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
         if patterned:
             if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
@@ -40,6 +40,11 @@ class ScreenshotGateTests(unittest.TestCase):
             pigment=(70,76,80) if name.endswith("-night.png") else (105,111,118)
             for left,right in ((.01,.025),(.975,.99)):
                 draw.rectangle((int(w*left),int(h*.27),int(w*right),int(h*.40)),fill=pigment)
+        if patterned and name.endswith(("-train-landscape-seat-left.png","-train-portrait-seat-left.png")):
+            w,h=image.size
+            draw=ImageDraw.Draw(image)
+            for left,right in ((.01,.025),(.975,.99)):
+                draw.rectangle((int(w*left),int(h*.56),int(w*right),int(h*.74)),fill=(45,64,81))
         if patterned and name.endswith(("-local-movie-still.png","-local-movie-still-second.png")):
             # Synthetic static textured window regions, distinct timer
             # rectangles outside these regions. Native state is tested elsewhere.
@@ -242,6 +247,52 @@ class ScreenshotGateTests(unittest.TestCase):
         ImageDraw.Draw(image).rectangle((50,80,500,700),fill=(180,180,180))
         image.save(self.directory / "FocusHaven-iPhone-multi-route-editor-landscape.png")
         with self.assertRaisesRegex(ValueError,"landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_closed_eyes_rejected_for_each_device(self):
+        for family in ("iPhone","iPad"):
+            self.batch(family)
+            (self.directory/f"FocusHaven-{family}-sleep-closed-eyes.png").unlink()
+            with self.assertRaisesRegex(ValueError,"sleep-closed-eyes"):
+                self.validate(batch=True,family=family)
+            # The next iteration gets only its own real contract fixture.
+            for path in self.directory.glob("*.png"):
+                path.unlink()
+
+    def test_closed_eyes_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        target=self.directory/"FocusHaven-iPhone-sleep-closed-eyes.png"
+        with Image.open(target) as source:
+            wrong=source.rotate(90,expand=True)
+        wrong.save(target)
+        with self.assertRaisesRegex(ValueError,"expected actual portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_cabin_perspective_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-train-portrait-seat-left.png").unlink()
+        with self.assertRaisesRegex(ValueError,"train-portrait-seat-left"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_cabin_perspective_center_only_rejected(self):
+        self.batch("iPhone")
+        stem="FocusHaven-iPhone-train-portrait"
+        with Image.open(self.directory/f"{stem}.png") as source:
+            altered=source.convert("RGB")
+        ImageDraw.Draw(altered).rectangle((220,350,310,420),fill=(245,245,245))
+        altered.save(self.directory/f"{stem}-seat-left.png")
+        with self.assertRaisesRegex(ValueError,"alternate foreground"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_cabin_perspective_one_side_only_rejected(self):
+        self.batch("iPhone")
+        stem="FocusHaven-iPhone-train-landscape"
+        with Image.open(self.directory/f"{stem}.png") as source:
+            altered=source.convert("RGB")
+        w,h=altered.size
+        ImageDraw.Draw(altered).rectangle((int(w*.01),int(h*.56),int(w*.025),int(h*.74)),fill=(45,64,81))
+        altered.save(self.directory/f"{stem}-seat-left.png")
+        with self.assertRaisesRegex(ValueError,"alternate foreground"):
             self.validate(batch=True,family="iPhone")
 
     def test_missing_cabin_night_rejected(self):
