@@ -2879,9 +2879,9 @@ import Foundation
         assertEqual(timeReference.matches(at:referenceNow.addingTimeInterval(41),calendar:planningCalendar),false,"elapsed complete minute rejects old displayed reference")
         assertEqual(FocusArrivalTimeReference(selected:referenceNow,at:referenceNow,calendar:planningCalendar),nil,"past local target rejected")
         assertEqual(FocusArrivalTimeReference(selected:referenceNow.addingTimeInterval(14460),at:referenceNow,calendar:planningCalendar),nil,"beyond four hours not silently capped")
-        let midnight=planningCalendar.date(from:DateComponents(year:2026,month:12,day:27,hour:0,minute:0))!
-        assertEqual(FocusArrivalTimeReference(selected:midnight,at:midnight.addingTimeInterval(-120),calendar:planningCalendar),nil,"cross-day local target rejected")
-        assertEqual(FocusArrivalTimeReference.suggested(at:midnight.addingTimeInterval(-30),calendar:planningCalendar),nil,"no valid today reference near midnight")
+        let arrivalReferenceMidnight=planningCalendar.date(from:DateComponents(year:2026,month:12,day:27,hour:0,minute:0))!
+        assertEqual(FocusArrivalTimeReference(selected:arrivalReferenceMidnight,at:arrivalReferenceMidnight.addingTimeInterval(-120),calendar:planningCalendar),nil,"cross-day local target rejected")
+        assertEqual(FocusArrivalTimeReference.suggested(at:arrivalReferenceMidnight.addingTimeInterval(-30),calendar:planningCalendar),nil,"no valid today reference near midnight")
         var changedZone=planningCalendar;changedZone.timeZone=TimeZone(secondsFromGMT:3600)!
         assertEqual(timeReference.matches(at:referenceNow,calendar:changedZone),false,"timezone change revokes old local reference")
         var dstCalendar=Calendar(identifier:.gregorian);dstCalendar.timeZone=TimeZone(identifier:"America/New_York")!
