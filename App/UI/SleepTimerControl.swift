@@ -407,19 +407,7 @@ struct AmbientMixSheet:View {
                     }
                 } header: {Text(presentation.stageTitle)} footer: {Text("两种声音来自离线自然实录，不需要联网。")}
                 Section {
-                    let layout=dynamicType.isAccessibilitySize ?
-                        AnyLayout(VStackLayout(alignment:.leading,spacing:4)):
-                        AnyLayout(HStackLayout(spacing:8))
-                    layout {
-                        if let configuredLayer {
-                            Text(configuredPrimaryTitle+" "+(setting.primaryShare ?? "未知"))
-                            if !dynamicType.isAccessibilitySize {Spacer(minLength:4)}
-                            Text(configuredLayer.title+" "+(setting.secondaryShare ?? "未知"))
-                        } else {
-                            Text("仅选择主音景 · "+configuredPrimaryTitle)
-                        }
-                    }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        .accessibilityElement(children:.combine)
+                    configuredBlendSummary
                         #if DEBUG
                         .onChange(of:setting,initial:true) {_,actual in
                             if ProcessInfo.processInfo.arguments.contains("--preview-mixer") {renderedBlend=actual}
@@ -588,6 +576,31 @@ struct AmbientMixSheet:View {
         closeMixer()
     }
     #endif
+
+    /// Keep the configured blend row out of the large Form result builder.
+    /// Source and share labels are unchanged; individual strings have
+    /// concrete types before Text and adaptive layout construction.
+    private var configuredBlendSummary:some View {
+        let layout=dynamicType.isAccessibilitySize ?
+            AnyLayout(VStackLayout(alignment:.leading,spacing:4)):
+            AnyLayout(HStackLayout(spacing:8))
+        let primaryTitle:String=configuredPrimaryTitle
+        let primaryShare:String=setting.primaryShare ?? "未知"
+        let secondaryShare:String=setting.secondaryShare ?? "未知"
+        let primaryText:String=primaryTitle+" "+primaryShare
+        let singleText:String="仅选择主音景 · "+primaryTitle
+        return layout {
+            if let configuredLayer {
+                let secondaryText:String=configuredLayer.title+" "+secondaryShare
+                Text(primaryText)
+                if !dynamicType.isAccessibilitySize {Spacer(minLength:4)}
+                Text(secondaryText)
+            } else {
+                Text(singleText)
+            }
+        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .accessibilityElement(children:.combine)
+    }
 
     private var auditionMenu:some View {
         let selection=sound.mixerAuditionChoice(owner:auditionOwner)

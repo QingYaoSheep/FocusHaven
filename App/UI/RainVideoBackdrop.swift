@@ -398,7 +398,10 @@ enum RainVideoStorage {
     }
 }
 
+#endif
+
 /// Actual UIView bounds, not a prior SwiftUI GeometryReader proposal.
+/// Shared by the production mixer ownership gate and DEBUG fixture callers.
 /// The report updates both on real layout and when the captured action changes.
 @MainActor struct NativeControlMountProbe:UIViewRepresentable {
     var minimum:CGFloat=44
@@ -429,6 +432,7 @@ enum RainVideoStorage {
     }
 }
 
+#if DEBUG
 @MainActor final class LocalMovieStillSmoke {
     static let shared=LocalMovieStillSmoke()
     struct Mount:Equatable {
