@@ -213,7 +213,7 @@ struct TimerDurationEditor: View {
     @State private var renderedSmokeArrival:FocusArrivalTimeReference?
     @State private var renderedSmokeInvalidArrival=false
     @State private var didVerifySmoke=false
-    @Environment(\.scenePhase) private var smokePhase
+    @State private var smokeEditorMounts=Set<UUID>()
     private var smokeChoice:RoutineDurationSmokeChoice?
     private var smokeVerified:(@MainActor (RoutineDurationSmokeChoice)->Void)?
     func previewDepartureChoice(_ choice:RoutineDurationSmokeChoice?,
@@ -295,6 +295,13 @@ struct TimerDurationEditor: View {
                 }
         }
         #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if purpose == .departureDraft,smokeChoice != nil {
+                LocalMovieRenderMount {id,mounted in
+                    if mounted {smokeEditorMounts.insert(id)} else {smokeEditorMounts.remove(id)}
+                }
+            }
+        }
         .task {await verifyDepartureDurationEditor()}
         #endif
     }
@@ -311,15 +318,33 @@ struct TimerDurationEditor: View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    // Require the real active window, mounted child and completed UIKit
+    // presentation, rather than the possibly stale inherited scenePhase.
+    @MainActor private func actualDurationEditorOwner()->UIViewController? {
+        guard smokeEditorMounts.count==1,UIApplication.shared.applicationState == .active,
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                  .first(where:{$0.activationState == .foregroundActive}),
+              let root=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController,
+              let board=root.presentedViewController,let child=board.presentedViewController,
+              child.presentedViewController==nil,child.viewIfLoaded?.window != nil,
+              child.transitionCoordinator==nil,!child.isBeingDismissed,!child.isBeingPresented else {return nil}
+        return child
+    }
     @MainActor private func verifyDepartureDurationEditor() async {
         guard purpose == .departureDraft,let choice=smokeChoice,!didVerifySmoke,
               ProcessInfo.processInfo.arguments.contains("--departure-board-token") else {return}
         didVerifySmoke=true
+        var mountedOwner:UIViewController?
+        for _ in 0..<80 {
+            if let owner=actualDurationEditorOwner() {mountedOwner=owner;break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+        }
+        guard let mountedOwner else {return}
         if case .rejectArrivalTime(let date)=choice {
             guard saveArrival != nil else {return}
             prepareByTime=true;arrivalTime=date;planningNow = .now
             for _ in 0..<50 {
-                if arrivalReference==nil,renderedSmokeInvalidArrival,smokePhase == .active {
+                if arrivalReference==nil,renderedSmokeInvalidArrival,actualDurationEditorOwner()===mountedOwner {
                     smokeVerified?(choice);dismiss();return
                 }
                 do {try await Task.sleep(for:.milliseconds(100))} catch {return}
@@ -327,10 +352,10 @@ struct TimerDurationEditor: View {
             return
         }
         if case .applyArrivalTime(let date)=choice {
-            guard saveArrival != nil,smokePhase == .active else {return}
+            guard saveArrival != nil,actualDurationEditorOwner()===mountedOwner else {return}
             prepareByTime=true;arrivalTime=date;planningNow = .now
             for _ in 0..<50 {
-                if let reference=arrivalReference,renderedSmokeArrival==reference,smokePhase == .active {
+                if let reference=arrivalReference,renderedSmokeArrival==reference,actualDurationEditorOwner()===mountedOwner {
                     if reference.matches(at:.now) {
                         smokeVerified?(choice)
                         applySelection()
@@ -347,18 +372,18 @@ struct TimerDurationEditor: View {
         guard let target=choice.target,range.contains(target) else {return}
         let initial=minutes
         for _ in 0..<50 {
-            if renderedSmokeMinutes==initial && smokePhase == .active {break}
+            if renderedSmokeMinutes==initial && actualDurationEditorOwner()===mountedOwner {break}
             do {try await Task.sleep(for:.milliseconds(100))} catch {return}
         }
-        guard renderedSmokeMinutes==initial,smokePhase == .active else {return}
+        guard renderedSmokeMinutes==initial,actualDurationEditorOwner()===mountedOwner else {return}
         // The same state bound to the real Slider and Stepper, then wait
         // for the actual value Text in the presented editor to update.
         minutes=target
         for _ in 0..<50 {
-            if renderedSmokeMinutes==target && smokePhase == .active {break}
+            if renderedSmokeMinutes==target && actualDurationEditorOwner()===mountedOwner {break}
             do {try await Task.sleep(for:.milliseconds(100))} catch {return}
         }
-        guard renderedSmokeMinutes==target,smokePhase == .active else {return}
+        guard renderedSmokeMinutes==target,actualDurationEditorOwner()===mountedOwner else {return}
         smokeVerified?(choice)
         switch choice {
         case .apply:applyMinutes()

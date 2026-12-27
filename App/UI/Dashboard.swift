@@ -147,8 +147,11 @@ struct Dashboard: View {
     // The original modal request belongs to the stable home surface rather
     // than a hero moved between the vertical and side-dock layouts.
     @State private var continuationRequest:FocusSession?
+    @State private var remainingRouteRequest:RouteRemainingRequest?
     // This is only a pending user navigation choice, not an audio or timer state.
     @State private var pendingHomeward:FocusArrivalSnapshot?
+    @State private var pendingArrivalRest:ArrivalRestPreparation?
+    @State private var arrivalRestPreparation:ArrivalRestPreparation?
     @State private var pendingDestination:FocusDestinationNavigationIntent?
     // Only a short-lived system-surface navigation choice; no business state.
     @State private var pendingLiveActivityReturn:FocusShortcutRequest?
@@ -231,13 +234,15 @@ struct Dashboard: View {
             // can itself cover the Dashboard; its reserved callback and real
             // scene background/state checks handle that separately.
             if localMoviePickerID==nil {cancelLocalMovieImport()}
+            arrivalRestPreparation=nil
         }
         .onChange(of: workspaceKey) { _, _ in
             utility=nil
-            if workspace != .focus {continuationRequest=nil;invalidateQuickTimerEditors()}
+            if workspace != .focus {continuationRequest=nil;remainingRouteRequest=nil;invalidateQuickTimerEditors()}
             if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
             if workspace != .focus {pendingDestination=nil}
             if workspace != .sleep,pendingLiveActivityReturn != nil {pendingLiveActivityReturn=nil}
+            if workspace != .sleep {arrivalRestPreparation=nil}
         }
         // A shared scene/media choice can change and then return to the same
         // value while a resolver waits. Invalidate that actual editor once;
@@ -256,14 +261,26 @@ struct Dashboard: View {
             // Read shared defaults, not the rendering closure's old values.
             // Unrelated timer or audio preference changes are not a conflict.
             reconcileLocalMovieImport()
+            reconcileArrivalRestPreparation()
         }
+        .onChange(of:sound.arrivalRestAudioSnapshot(visual:scene)) {_,_ in reconcileArrivalRestPreparation()}
+        .onChange(of:sleepMinutes) {_,_ in reconcileArrivalRestPreparation()}
+        .onChange(of:utility) {_,item in if item != nil {arrivalRestPreparation=nil}}
+        .onChange(of:presetLibrary) {_,shown in if shown {arrivalRestPreparation=nil}}
         .onChange(of:immersive) {_,covered in
-            if covered {continuationRequest=nil;invalidateQuickTimerEditors();pendingDestination=nil}
+            if covered {
+                continuationRequest=nil;remainingRouteRequest=nil;invalidateQuickTimerEditors();pendingDestination=nil
+                arrivalRestPreparation=nil
+                if pendingArrivalRest != nil {cancelPendingHomeward(reason:"another cover")}
+            }
         }
+        .onChange(of:quietWindow) {_,quiet in if quiet {remainingRouteRequest=nil}}
         .onChange(of:store.arrivalSnapshot) {_,receipt in
             if let pending=pendingDestination,!pending.matches(current:store.session,arrival:receipt) {pendingDestination=nil}
+            reconcileArrivalRestPreparation()
         }
         .onChange(of:store.session) {_,current in
+            reconcileArrivalRestPreparation()
             if let pending=pendingDestination,!pending.matches(current:current,arrival:store.arrivalSnapshot) {pendingDestination=nil}
             if let pending=pendingTimerConfiguration,
                !pending.context.matches(current:current,arrival:store.arrivalSnapshot) {
@@ -278,6 +295,8 @@ struct Dashboard: View {
             if phase == .background || UIApplication.shared.applicationState == .background {
                 cancelLocalMovieImport()
                 invalidateQuickTimerEditors()
+                remainingRouteRequest=nil
+                arrivalRestPreparation=nil
                 pendingDestination=nil
             }
             if phase == .active {
@@ -312,6 +331,10 @@ struct Dashboard: View {
         .alert("视频背景", isPresented: Binding(get: { videoImportError != nil }, set: { if !$0 { videoImportError = nil } })) {
             Button("好", role: .cancel) { videoImportError = nil }
         } message: { Text(videoImportError ?? "") }
+        .sheet(item:$remainingRouteRequest) {request in
+            RouteRemainingSheet(request:request,accent:scene.accent,current:{store.session})
+                .presentationDetents([.large])
+        }
         .sheet(isPresented:$presetLibrary) {ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:workspace)}
         .sheet(isPresented:Binding(get:{continuationRequest != nil},set:{if !$0 {continuationRequest=nil}})) {
             if let request=continuationRequest {
@@ -347,7 +370,9 @@ struct Dashboard: View {
                         if pendingLiveActivityReturn != nil,!immersive {observeWorkspaceCoverDeparture()}
                     }
             } else {
-                ImmersiveView(store:store,sound:sound,presets:presets,coverIsPresented:$immersive,onPrepareSleep:requestHomeward,onPrepareDestination:requestDestination)
+                ImmersiveView(store:store,sound:sound,presets:presets,coverIsPresented:$immersive,
+                    onPrepareSleep:requestHomeward,onPrepareDestination:requestDestination,
+                    availableArrivalRestChoices:{arrivalRestChoices},onPrepareArrivalRest:requestArrivalRest)
                     .onDisappear {
                         if (pendingHomeward != nil || pendingDestination != nil),!immersive {
                             homewardTrace("focus cover content disappeared")
@@ -473,7 +498,7 @@ struct Dashboard: View {
     }
 
     private var homewardEditorOpen:Bool {
-        settings || presetLibrary || focusRoutine || editedTask != nil ||
+        settings || presetLibrary || focusRoutine || editedTask != nil || remainingRouteRequest != nil ||
         customDurationPanel || showBilibiliPicker || showVideoImporter || pendingLocalMovieAction != nil || pendingTimerConfiguration != nil
     }
     private func homewardTrace(_ message:String) {
@@ -486,6 +511,7 @@ struct Dashboard: View {
     private func cancelPendingHomeward(reason:String = "newer intent") {
         if pendingHomeward != nil {homewardTrace("homeward cancelled: "+reason)}
         pendingHomeward=nil
+        pendingArrivalRest=nil
         #if DEBUG
         homewardSmokeBaseline=nil
         #endif
@@ -528,6 +554,89 @@ struct Dashboard: View {
         case .showSleepWorkspace:
             showSleepPreparation()
         }
+    }
+
+    /// Only explicit local steady sound and the original terminal receipt
+    /// may prepare a one-time rest. The saved default is never assigned.
+    // A retained view must not navigate a different foreground window. The
+    // narrow one-time shortcut is offered only with one real active presenter.
+    private var arrivalRestPresenter:UIViewController? {
+        let roots=UIApplication.shared.connectedScenes.compactMap{$0 as? UIWindowScene}
+            .filter{$0.activationState == .foregroundActive}
+            .compactMap{$0.windows.first(where:{$0.isKeyWindow})?.rootViewController}
+            .filter{$0.viewIfLoaded?.window != nil}
+        return roots.count==1 ? roots.first:nil
+    }
+    private func actualArrivalRestWorkspace(_ expected:FocusWorkspaceMode)->Bool {
+        (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus)==expected
+    }
+    private var arrivalRestChoices:[ArrivalRestRequest] {
+        guard workspace == .focus,actualArrivalRestWorkspace(.focus),arrivalRestPresenter != nil,
+              let arrival=store.arrivalSnapshot,
+              let audio=sound.arrivalRestAudioSnapshot(visual:scene) else {return []}
+        return FocusArrivalRestIntent.choices.compactMap {minutes in
+            FocusArrivalRestIntent(receipt:arrival,session:store.session,minutes:minutes,sceneKey:scene.rawValue,
+                defaultMinutes:sleepMinutes,timer:sound.sleepTimer,revision:sound.sleepScheduleRevision,
+                playback:sound.playbackControlIntent,builtIn:!useRainVideo && !useBilibili)
+                .map {ArrivalRestRequest(intent:$0,audio:audio)}
+        }
+    }
+
+    private func arrivalRestMatches(_ request:ArrivalRestRequest)->Bool {
+        let defaults=UserDefaults.standard
+        let actualDefault=defaults.object(forKey:"sleep.durationMinutes") as? Int ?? 30
+        return actualDefault==sleepMinutes && sound.arrivalRestAudioSnapshot(visual:scene)==request.audio &&
+            request.intent.matches(current:store.session,arrival:store.arrivalSnapshot,sceneKey:scene.rawValue,
+                defaultMinutes:actualDefault,timer:sound.sleepTimer,revision:sound.sleepScheduleRevision,
+                playback:sound.playbackControlIntent,builtIn:!useRainVideo && !useBilibili)
+    }
+    private func reconcileArrivalRestPreparation() {
+        if let pending=pendingArrivalRest,
+           (!arrivalRestMatches(pending.request) || !actualArrivalRestWorkspace(.focus)) {
+            cancelPendingHomeward(reason:"rest preparation changed")
+        }
+        if let prepared=arrivalRestPreparation,!arrivalRestMatches(prepared.request) {arrivalRestPreparation=nil}
+    }
+
+    private func requestArrivalRest(_ request:ArrivalRestRequest) {
+        guard !hasPendingCoverNavigation,!destinationEditorOpen,workspace == .focus,actualArrivalRestWorkspace(.focus),
+              UIApplication.shared.applicationState == .active,arrivalRestMatches(request),
+              let root=arrivalRestPresenter else {return}
+        let decision=FocusHomewardNavigation.decision(requested:request.intent.receipt,current:store.arrivalSnapshot,
+            session:store.session,workspace:workspace,coverPresented:immersive,
+            foreground:true,awaitingDismissal:false)
+        let preparation=ArrivalRestPreparation(request:request)
+        switch decision {
+        case .unavailable:return
+        case .dismissFocusCover:
+            guard root.presentedViewController?.viewIfLoaded?.window != nil else {return}
+            pendingArrivalRest=preparation
+            pendingHomeward=request.intent.receipt
+            immersive=false
+        case .showSleepWorkspace:
+            guard root.presentedViewController==nil else {return}
+            arrivalRestPreparation=preparation
+            showSleepPreparation()
+        }
+    }
+
+    private var visibleArrivalRest:ArrivalRestPreparation? {
+        guard workspace == .sleep,actualArrivalRestWorkspace(.sleep),!immersive,utility==nil,!presetLibrary,
+              let prepared=arrivalRestPreparation,arrivalRestMatches(prepared.request) else {return nil}
+        return prepared
+    }
+    private func cancelArrivalRest(_ prepared:ArrivalRestPreparation) {
+        guard arrivalRestPreparation==prepared else {return}
+        arrivalRestPreparation=nil
+    }
+    private func startArrivalRest(_ prepared:ArrivalRestPreparation) {
+        guard visibleArrivalRest==prepared,UIApplication.shared.applicationState == .active,
+              !destinationEditorOpen,let root=arrivalRestPresenter,root.presentedViewController==nil,
+              let draft=prepared.request.intent.startDraft(at:.now) else {return}
+        // The ordinary explicit Start alone can install the original timer
+        // or request sound; the one-time preparation has no such authority.
+        arrivalRestPreparation=nil
+        _=sound.startSleepTimer(relative:draft,scene:scene)
     }
 
     /// UIKit is consulted only after the cover content disappears or the
@@ -583,6 +692,21 @@ struct Dashboard: View {
         guard decision == .showSleepWorkspace else {
             homewardTrace("homeward dismissal rejected: cover=\(immersive) active=\(active) editor=\(homewardEditorOpen) workspace=\(workspace.rawValue) receiptCurrent=\(store.arrivalSnapshot == receipt)")
             cancelPendingHomeward(reason:"dismissal revalidation");return
+        }
+        if let preparation=pendingArrivalRest {
+            guard actualArrivalRestWorkspace(.focus),arrivalRestMatches(preparation.request),
+                  let root=arrivalRestPresenter else {
+                cancelPendingHomeward(reason:"rest preparation changed during dismissal");return
+            }
+            if let covered=root.presentedViewController {
+                if covered.transitionCoordinator != nil || root.transitionCoordinator != nil {observeWorkspaceCoverDeparture()}
+                else {cancelPendingHomeward(reason:"rest presenter not clear")}
+                return
+            }
+            pendingArrivalRest=nil;pendingHomeward=nil
+            arrivalRestPreparation=preparation
+            showSleepPreparation()
+            return
         }
         pendingHomeward=nil
         #if DEBUG
@@ -680,6 +804,108 @@ struct Dashboard: View {
               fade:sound.sleepFadeSeconds,nightLead:sound.sleepNightWindowMinutes,
               sleepQuiet:sleepQuiet,focusQuiet:focusQuiet)
     }
+    #if targetEnvironment(simulator)
+    @MainActor private func verifyArrivalRestAfterHomeward(bridge:PureControlsCaptureBridge) async->Bool {
+        let category="HomewardSmoke",probe=ArrivalRestNativeSmoke.shared
+        let focus=store.session,arrival=store.arrivalSnapshot,tasks=store.tasks,intention=store.focusIntention
+        let originalScene=sceneKey,originalDefault=sleepMinutes
+        let defaults=UserDefaults.standard
+        let domain=Bundle.main.bundleIdentifier ?? ""
+        let savedDefault=defaults.persistentDomain(forName:domain)?["sleep.durationMinutes"] as? Int
+        @MainActor func fail(_ reason:String)->Bool {bridge.fail(reason,category:category);return false}
+        @MainActor func focusSame()->Bool {
+            store.session==focus && store.arrivalSnapshot==arrival && store.tasks==tasks &&
+                store.focusIntention==intention && sceneKey==originalScene && sleepMinutes==originalDefault &&
+                (defaults.persistentDomain(forName:domain)?["sleep.durationMinutes"] as? Int)==savedDefault
+        }
+        @MainActor func presenterClear()->Bool {
+            guard let root=homewardPresenter,root.viewIfLoaded?.window != nil else {return false}
+            return root.presentedViewController==nil && !immersive
+        }
+        @MainActor func enterOriginalCover() async->Bool {
+            guard presenterClear(),focusSame() else {return false}
+            workspaceKey=FocusWorkspaceMode.focus.rawValue
+            guard await bridge.wait(seconds:25,condition:{workspace == .focus && presenterClear() && focusSame()}) else {return false}
+            immersive=true
+            guard let arrival else {return false}
+            return await bridge.wait(seconds:40,condition:{
+                guard let root=homewardPresenter,let cover=root.presentedViewController else {return false}
+                return immersive && workspace == .focus && cover.viewIfLoaded?.window != nil &&
+                    cover.presentedViewController==nil && probe.canChoose(receipt:arrival,session:focus) && focusSame()
+            })
+        }
+        @MainActor func ready(_ minutes:Int)->ArrivalRestPreparation? {
+            guard workspace == .sleep,presenterClear(),pendingArrivalRest==nil,pendingHomeward==nil,
+                  let prepared=visibleArrivalRest,prepared.minutes==minutes,
+                  probe.ready(prepared),focusSame() else {return nil}
+            return prepared
+        }
+        guard let arrival,arrival.permitsHomeward(for:focus),
+              bridge.received("homeward-complete"),
+              await bridge.wait(seconds:100,condition:{bridge.received("rest-proceed")}),
+              presenterClear(),focusSame() else {return fail("arrival rest original proof or host continuation missing")}
+        // The original active Homeward proof is already complete. This
+        // separate fixture explicitly clears it before testing genuine idle.
+        sound.stop()
+        guard sound.previewSleepControlStopped(),
+              let idle=sound.arrivalRestAudioSnapshot(visual:scene),bridge.publish("rest-idle-original"),
+              await enterOriginalCover(),bridge.publish("rest-idle-menu-mounted"),
+              probe.choose(minutes:5,receipt:arrival,session:focus),
+              await bridge.wait(seconds:35,condition:{ready(5) != nil}),
+              let first=ready(5),let staleStart=probe.startAction(first),
+              sound.arrivalRestAudioSnapshot(visual:scene)==idle,sound.previewSleepControlStopped(),
+              bridge.publish("rest-idle-prepared"),probe.cancel(first),
+              await bridge.wait(seconds:25,condition:{visibleArrivalRest==nil && probe.defaultRestored(minutes:originalDefault)}),
+              presenterClear(),workspace == .sleep,focusSame(),
+              sound.arrivalRestAudioSnapshot(visual:scene)==idle,sound.previewSleepControlStopped(),
+              bridge.publish("rest-idle-cancelled") else {
+            return fail("actual native idle rest selection or cancellation changed focus, default, source or playback")
+        }
+        // A distinct actual untimed pair is prepared by the ordinary
+        // simulator mixer helper, not by the one-time preparation.
+        guard sound.prepareMixerPreview(scene:scene) else {return fail("rest dual mixer setup unavailable")}
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.toggle(scene:scene)
+        guard await bridge.wait(seconds:20,condition:{
+            sound.previewSleepControlAudio() != nil && sound.arrivalRestAudioSnapshot(visual:scene) != nil
+        }),let audio=sound.previewSleepControlAudio(),
+              let originalAudio=sound.arrivalRestAudioSnapshot(visual:scene),
+              !sound.sleepTimer.isActive,focusSame(),
+              bridge.publish("rest-dual-original"),await enterOriginalCover(),
+              bridge.publish("rest-dual-menu-mounted"),
+              probe.choose(minutes:10,receipt:arrival,session:focus),
+              await bridge.wait(seconds:35,condition:{ready(10) != nil}),
+              let prepared=ready(10),let start=probe.startAction(prepared),
+              sound.previewSleepControlAudio()==audio,sound.arrivalRestAudioSnapshot(visual:scene)==originalAudio else {
+            return fail("actual native rest preparation did not preserve original untimed dual players")
+        }
+        // A delayed Start from the cancelled five-minute preparation must
+        // not consume the new UUID or start/stop either original player.
+        staleStart()
+        guard ready(10)==prepared,sound.previewSleepControlAudio()==audio,
+              sound.arrivalRestAudioSnapshot(visual:scene)==originalAudio,
+              bridge.publish("rest-stale-start-rejected"),bridge.publish("rest-ready"),
+              await bridge.wait(seconds:120,condition:{bridge.received("rest-captured")}),
+              ready(10)==prepared,sound.previewSleepControlAudio()==audio,
+              sound.arrivalRestAudioSnapshot(visual:scene)==originalAudio else {
+            return fail("actual original short-rest capture, identity or stale Start protection missing")
+        }
+        let revision=sound.sleepScheduleRevision,lower=Date.now
+        start()
+        let upper=Date.now
+        guard let deadline=sound.sleepTimer.deadline,sound.sleepTimer.duration==600,
+              deadline>=lower.addingTimeInterval(600),deadline<=upper.addingTimeInterval(600),
+              sound.sleepScheduleRevision==revision &+ 1,sound.previewSleepControlAudio()==audio,
+              visibleArrivalRest==nil,focusSame(),presenterClear(),
+              await bridge.wait(seconds:25,condition:{probe.controlsAbsent && sound.sleepTimer.deadline==deadline &&
+                  sound.previewSleepControlAudio()==audio && focusSame()}),
+              bridge.publish("rest-started"),bridge.publish("rest-complete") else {
+            return fail("actual explicit primary Start failed exact single cutoff, dual player identity or terminal receipt")
+        }
+        return true
+    }
+    #endif
+
     private func verifyHomewardSleepMounted() {
         guard let before=homewardSmokeBaseline else {return}
         let log=Logger(subsystem:"com.focushaven.study",category:"HomewardSmoke")
@@ -704,6 +930,10 @@ struct Dashboard: View {
             guard await bridge.wait(seconds:120,condition:{bridge.received("homeward-captured")}),
                   unchanged(),bridge.publish("homeward-complete") else {
                 bridge.fail("actual homeward screenshot not acknowledged in original unchanged sleep state",category:"HomewardSmoke");return
+            }
+            if ArrivalRestNativeSmoke.requested {
+                homewardSmokeBaseline=nil
+                _=await verifyArrivalRestAfterHomeward(bridge:bridge)
             }
         }
         #else
@@ -807,6 +1037,7 @@ struct Dashboard: View {
             return
         }
         if pendingHomeward != nil {cancelPendingHomeward()}
+        arrivalRestPreparation=nil
         pendingDestination=nil
         pendingLiveActivityReturn=nil
         store.tick()
@@ -914,7 +1145,8 @@ struct Dashboard: View {
                 #endif
         } else {
             SleepStudioView(sound:sound,scene:scene,elaborate:elaborateMotion,
-                compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true},short:short)
+                compact:!wide,quiet:quietWindow,onPresets:{presetLibrary=true},short:short,
+                arrivalRest:visibleArrivalRest,onStartArrivalRest:startArrivalRest,onCancelArrivalRest:cancelArrivalRest)
                 .onAppear {
                     #if DEBUG
                     verifyHomewardSleepMounted()
@@ -1043,8 +1275,17 @@ struct Dashboard: View {
                                 },
                                 onEditContinuation:requestContinuation,short:short,
                                 resetPreviewDeadline:resetProtectionPreviewDeadline,departurePulse:store.departurePulse,
-                                departureOwnerVisible:workspace == .focus && !immersive && !destinationEditorOpen)
+                                departureOwnerVisible:workspace == .focus && !immersive && !destinationEditorOpen,
+                                onOpenRemaining:requestRemainingRoute,arrivalRestChoices:arrivalRestChoices,
+                                onPrepareArrivalRest:requestArrivalRest)
         }
+    }
+
+    private func requestRemainingRoute(_ displayed:FocusSession) {
+        guard workspace == .focus,!immersive,!quietWindow,scenePhase == .active,
+              !destinationEditorOpen,displayed==store.session,
+              let snapshot=FocusRouteRemainingSnapshot(session:store.session,at:.now) else {return}
+        remainingRouteRequest=RouteRemainingRequest(snapshot:snapshot)
     }
 
     private func requestContinuation(_ request:FocusSession) {

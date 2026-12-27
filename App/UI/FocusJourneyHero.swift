@@ -10,24 +10,24 @@ import OSLog
 /// fullscreen Menu. It cannot substitute a model-only mutation for mounting.
 @MainActor final class UpcomingStudyMenuEvidence {
     static let shared=UpcomingStudyMenuEvidence()
-    private var owner:UUID?
-    private var request:FocusNextStudyAdjustmentIntent?
-    private var action:(@MainActor (Int)->Bool)?
-    func observe(id:UUID,request:FocusNextStudyAdjustmentIntent,action:@escaping @MainActor (Int)->Bool) {
-        owner=id;self.request=request;self.action=action
+    private struct Mount {
+        let request:FocusNextStudyAdjustmentIntent
+        let action:@MainActor (Int)->Bool
     }
-    func update(id:UUID,request:FocusNextStudyAdjustmentIntent,action:@escaping @MainActor (Int)->Bool) {
-        guard owner==id else {return}
-        self.request=request;self.action=action
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,request:FocusNextStudyAdjustmentIntent,mounted:Bool,
+                 action:@escaping @MainActor (Int)->Bool) {
+        mounts[id]=mounted ? Mount(request:request,action:action):nil
     }
-    func remove(id:UUID) {
-        guard owner==id else {return}
-        owner=nil;request=nil;action=nil
+    func mounted(_ expected:FocusNextStudyAdjustmentIntent)->Bool {
+        mounts.count==1 && mounts.values.first?.request==expected
     }
-    func mounted(_ expected:FocusNextStudyAdjustmentIntent)->Bool {request==expected && action != nil}
     func choose(_ expected:FocusNextStudyAdjustmentIntent,minutes:Int)->Bool {
-        guard mounted(expected) else {return false}
-        return action?(minutes) == true
+        guard mounted(expected),expected.choices.contains(minutes),let action=mounts.values.first?.action else {return false}
+        return action(minutes)
+    }
+    func diagnostics(_ expected:FocusNextStudyAdjustmentIntent)->String {
+        "nativeMenus=\(mounts.count) matching=\(mounts.values.filter{$0.request==expected}.count)"
     }
 }
 #endif
@@ -50,6 +50,256 @@ import OSLog
 enum JourneyClockStyle {
     static func font(size:CGFloat,compact:Bool)->Font {
         .system(size:size,weight:compact ? .medium:.regular,design:.rounded)
+    }
+}
+
+/// The rendered menu request has no timer or media ownership of its own.
+/// A fresh accepted preparation gets a new identity so an old Start cannot
+/// consume a later identical choice after the user cancels or leaves.
+struct ArrivalRestRequest:Equatable {
+    let intent:FocusArrivalRestIntent
+    let audio:AmbientSound.ArrivalRestAudioSnapshot
+}
+struct ArrivalRestPreparation:Equatable {
+    let id=UUID()
+    let request:ArrivalRestRequest
+    var minutes:Int {request.intent.minutes}
+}
+
+#if DEBUG && targetEnvironment(simulator)
+/// Same actual mounted menu, idle readout, cancel and Start controls used by
+/// production. The driver never writes the rendered preparation value.
+@MainActor final class ArrivalRestNativeSmoke {
+    static let shared=ArrivalRestNativeSmoke()
+    private struct MenuEntry {
+        let choices:[ArrivalRestRequest]
+        let action:@MainActor (ArrivalRestRequest)->Void
+    }
+    private struct Control {
+        let preparation:ArrivalRestPreparation
+        let action:@MainActor ()->Void
+    }
+    private var menus:[UUID:MenuEntry]=[:]
+    private var clocks:[UUID:Int]=[:]
+    private var cancels:[UUID:Control]=[:]
+    private var starts:[UUID:Control]=[:]
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--preview-arrival-rest")}
+    func menu(id:UUID,choices:[ArrivalRestRequest],mounted:Bool,
+              action:@escaping @MainActor (ArrivalRestRequest)->Void) {
+        menus[id]=mounted ? MenuEntry(choices:choices,action:action):nil
+    }
+    func canChoose(receipt:FocusArrivalSnapshot,session:FocusSession)->Bool {
+        guard menus.count==1,let entry=menus.values.first else {return false}
+        return entry.choices.map{$0.intent.minutes}==FocusArrivalRestIntent.choices &&
+            entry.choices.allSatisfy{$0.intent.receipt==receipt && $0.intent.session==session}
+    }
+    func choose(minutes:Int,receipt:FocusArrivalSnapshot,session:FocusSession)->Bool {
+        guard canChoose(receipt:receipt,session:session),let entry=menus.values.first,
+              let request=entry.choices.first(where:{$0.intent.minutes==minutes}) else {return false}
+        entry.action(request);return true
+    }
+    func clock(id:UUID,seconds:Int?) {clocks[id]=seconds}
+    func cancelControl(id:UUID,preparation:ArrivalRestPreparation,mounted:Bool,action:@escaping @MainActor ()->Void) {
+        cancels[id]=mounted ? Control(preparation:preparation,action:action):nil
+    }
+    func startControl(id:UUID,preparation:ArrivalRestPreparation,mounted:Bool,action:@escaping @MainActor ()->Void) {
+        starts[id]=mounted ? Control(preparation:preparation,action:action):nil
+    }
+    func ready(_ preparation:ArrivalRestPreparation)->Bool {
+        clocks.count==1 && clocks.values.first==preparation.minutes*60 &&
+            cancels.count==1 && cancels.values.first?.preparation==preparation &&
+            starts.count==1 && starts.values.first?.preparation==preparation
+    }
+    func startAction(_ preparation:ArrivalRestPreparation)->(@MainActor ()->Void)? {
+        guard ready(preparation) else {return nil}
+        return starts.values.first?.action
+    }
+    func cancel(_ preparation:ArrivalRestPreparation)->Bool {
+        guard ready(preparation),let action=cancels.values.first?.action else {return false}
+        action();return true
+    }
+    func defaultRestored(minutes:Int)->Bool {
+        clocks.count==1 && clocks.values.first==minutes*60 && cancels.isEmpty && starts.isEmpty
+    }
+    var controlsAbsent:Bool {cancels.isEmpty && starts.isEmpty}
+}
+#endif
+
+/// The exact user-requested view snapshot belongs to the stable presentation
+/// owner, not the TimelineView or a responsive ViewThatFits alternative.
+struct RouteRemainingRequest:Identifiable {
+    let id=UUID()
+    let snapshot:FocusRouteRemainingSnapshot
+}
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor final class RouteRemainingNativeSmoke {
+    static let shared=RouteRemainingNativeSmoke()
+    private struct Entry {let session:FocusSession;let action:@MainActor ()->Void}
+    private struct Close {let request:RouteRemainingRequest;let action:@MainActor ()->Void}
+    private var entries:[UUID:Entry]=[:]
+    private var summaries:[UUID:RouteRemainingRequest]=[:]
+    private var rows:[UUID:(requestID:UUID,legID:Int)]=[:]
+    private var closes:[UUID:Close]=[:]
+    func entry(id:UUID,session:FocusSession,mounted:Bool,action:@escaping @MainActor ()->Void) {
+        entries[id]=mounted ? Entry(session:session,action:action):nil
+    }
+    func canOpen(_ session:FocusSession)->Bool {
+        entries.count==1 && entries.values.first?.session==session
+    }
+    func open(_ session:FocusSession)->Bool {
+        guard canOpen(session),let action=entries.values.first?.action else {return false}
+        action();return true
+    }
+    func summary(id:UUID,request:RouteRemainingRequest,mounted:Bool) {summaries[id]=mounted ? request:nil}
+    func row(id:UUID,requestID:UUID,legID:Int,mounted:Bool) {
+        rows[id]=mounted ? (requestID,legID):nil
+    }
+    func closeControl(id:UUID,request:RouteRemainingRequest,mounted:Bool,action:@escaping @MainActor ()->Void) {
+        closes[id]=mounted ? Close(request:request,action:action):nil
+    }
+    var mountedSnapshot:RouteRemainingRequest? {
+        guard summaries.count==1,let request=summaries.values.first,closes.count==1,
+              closes.values.first?.request.id==request.id,
+              rows.count==request.snapshot.legs.count,
+              rows.values.allSatisfy({$0.requestID==request.id}),
+              Set(rows.values.map{$0.legID})==Set(request.snapshot.legs.map{$0.id}) else {return nil}
+        return request
+    }
+    func close(_ request:RouteRemainingRequest)->Bool {
+        guard mountedSnapshot?.id==request.id,let action=closes.values.first?.action else {return false}
+        action();return true
+    }
+    var absent:Bool {summaries.isEmpty && rows.isEmpty && closes.isEmpty}
+}
+#endif
+
+/// Calm, static journey ticket. The timestamp is explicit; an old snapshot
+/// never masquerades as a second live countdown or an updated estimate.
+struct RouteRemainingSheet:View {
+    let request:RouteRemainingRequest
+    let accent:Color
+    let current:@MainActor ()->FocusSession
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    private var snapshot:FocusRouteRemainingSnapshot {request.snapshot}
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:18) {
+                    summary
+                    Divider().overlay(.white.opacity(0.1))
+                    Text("沿途站点").font(.headline)
+                    VStack(alignment:.leading,spacing:13) {
+                        ForEach(snapshot.legs) {leg in row(leg)}
+                    }
+                    Text("已完成的学习站仅列原计划；提前停靠另标实际时长。每一段结束仍须手动续程，停靠不计学习。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                }.padding(22).frame(maxWidth:560)
+                    .frame(maxWidth:.infinity)
+            }.scrollIndicators(.hidden)
+            .navigationTitle("看看余程")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.confirmationAction) {
+                    Button {dismiss()} label: {
+                        Text("完成").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                    }
+                        .accessibilityLabel("关闭余程快照")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
+                                GeometryReader {geometry in
+                                    LocalMovieRenderMount {id,mounted in
+                                        RouteRemainingNativeSmoke.shared.closeControl(id:id,request:request,
+                                            mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,action:{dismiss()})
+                                    }
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
+                }
+            }
+        }
+    }
+
+    private var summary:some View {
+        VStack(alignment:.leading,spacing:9) {
+            Text(snapshot.goal.isEmpty ? "本次旅途":snapshot.goal)
+                .font(.system(.title,design:.rounded).weight(.medium)).accessibilityAddTraits(.isHeader)
+            Text(snapshot.phase.title).font(.caption.weight(.medium)).foregroundStyle(accent)
+            Text("查看于 "+snapshot.reference.formatted(.dateTime.month().day().hour().minute().second())+" · 非实时")
+                .font(.caption).foregroundStyle(.secondary)
+            if !snapshot.matches(current:current()) {
+                Label("旅途已有变化，关闭后可重新查看。",systemImage:"info.circle")
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }
+            Text("当前段剩余 "+FocusRouteRemainingSnapshot.duration(snapshot.currentRemaining))
+                .font(.subheadline.weight(.medium))
+            let layout=dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:8)):
+                AnyLayout(HStackLayout(alignment:.top,spacing:18))
+            layout {
+                timeValue("余下学习",seconds:snapshot.studyRemaining)
+                timeValue("余下停靠",seconds:snapshot.stopRemaining)
+            }
+            if let label=snapshot.conditionalArrivalLabel() {
+                Text(label).font(.caption.weight(.medium)).foregroundStyle(accent)
+                    .fixedSize(horizontal:false,vertical:true)
+            } else if snapshot.phase == .paused || snapshot.phase == .waiting {
+                Text("继续时刻尚不确定，不显示绝对抵达时间。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
+                    LocalMovieRenderMount {id,mounted in
+                        RouteRemainingNativeSmoke.shared.summary(id:id,request:request,mounted:mounted)
+                    }
+                }
+            }
+            #endif
+    }
+
+    private func timeValue(_ title:String,seconds:TimeInterval)->some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(FocusRouteRemainingSnapshot.duration(seconds))
+                .font(.system(.title3,design:.rounded).weight(.medium)).monospacedDigit()
+                .fixedSize(horizontal:false,vertical:true)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private func row(_ leg:FocusRoutePresentation.Leg)->some View {
+        let current=leg.id==snapshot.currentIndex && leg.state == .current
+        let title=leg.state == .current ? (snapshot.phase == .paused ? "暂停":"正在进行"):leg.state.accessibleTitle
+        return HStack(alignment:.top,spacing:12) {
+            Image(systemName:leg.state == .completed ? "checkmark.circle.fill":
+                  (leg.state == .shortened ? "clock.badge.checkmark":(current ? "tram.fill":
+                    (leg.kind == .stop ? "cup.and.saucer":"circle"))))
+                .foregroundStyle(current ? accent:Color.secondary)
+                .frame(width:24,height:26).accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:4) {
+                Text(leg.fullTitle).font(.subheadline.weight(current ? .semibold:.regular))
+                Text(title+" · "+leg.plannedLabel).font(.caption).foregroundStyle(.secondary)
+                if let actual=leg.shortenedSeconds {
+                    Text("实际停靠 "+TimerAccessibilityText.duration(seconds:Int(actual.rounded(.down))))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:0)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
+                    LocalMovieRenderMount {id,mounted in
+                        RouteRemainingNativeSmoke.shared.row(id:id,requestID:request.id,legID:leg.id,mounted:mounted)
+                    }
+                }
+            }
+            #endif
+            .accessibilityElement(children:.combine)
     }
 }
 
@@ -79,6 +329,9 @@ struct WindowlineFocusHero: View {
     var resetPreviewDeadline:Date?=nil
     var departurePulse:FocusDeparturePulse?=nil
     var departureOwnerVisible=true
+    var onOpenRemaining:(@MainActor (FocusSession)->Void)?=nil
+    var arrivalRestChoices:[ArrivalRestRequest]=[]
+    var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
 
     var body: some View {
         VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
@@ -87,7 +340,9 @@ struct WindowlineFocusHero: View {
                                    completion:completion,arrival:arrival,sleepActive:sleepActive,
                                    onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
                                    clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false,
-                                   departurePulse:departurePulse,departureOwnerVisible:departureOwnerVisible)
+                                   departurePulse:departurePulse,departureOwnerVisible:departureOwnerVisible,
+                                   onOpenRemaining:onOpenRemaining,arrivalRestChoices:arrivalRestChoices,
+                                   onPrepareArrivalRest:onPrepareArrivalRest)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
                                    onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline)
@@ -124,6 +379,9 @@ struct WindowlineFocusReadout: View {
     var windowGlance=false
     var departurePulse:FocusDeparturePulse?=nil
     var departureOwnerVisible=true
+    var onOpenRemaining:(@MainActor (FocusSession)->Void)?=nil
+    var arrivalRestChoices:[ArrivalRestRequest]=[]
+    var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -138,6 +396,12 @@ struct WindowlineFocusReadout: View {
         if quiet || session.activeRoute != nil {return .journey}
         if !contextVisible && style == .orbit {return .minimal}
         return style
+    }
+
+    private func remainingAction(at now:Date)->(@MainActor ()->Void)? {
+        guard contextVisible,!quiet,!windowGlance,readoutVisible,
+              let action=onOpenRemaining,FocusRouteRemainingSnapshot.canOpen(session:session,at:now) else {return nil}
+        return {action(session)}
     }
 
     private var refreshesClock:Bool {
@@ -238,9 +502,12 @@ struct WindowlineFocusReadout: View {
                 clock(seconds:session.displaySeconds(at:now),progress:progress)
                 switch effectiveStyle {
                 case .journey:
+                    let open=remainingAction(at:now)
                     JourneyRoute(journey:journey,accent:accent,compact:tight || clockSize < 94,
                                  showsHeader:false,trackWidth:clockSize >= 94 ? 480:340,
-                                 elaborate:readoutMotion,showsHorizontalRail:!sideRail)
+                                 elaborate:readoutMotion,showsHorizontalRail:!sideRail,
+                                 openRemaining:open,
+                                 remainingSession:open != nil ? session:nil,immersiveRemainingEvidence:immersiveSurface)
                         .frame(maxWidth:.infinity,alignment:.center)
                 case .line:
                     if session.mode != .stopwatch {
@@ -458,7 +725,35 @@ struct WindowlineFocusReadout: View {
     }
 
     /// A quiet secondary action only after a genuine terminal arrival.
-    private func homewardAction(_ result:FocusArrivalSnapshot)->some View {
+    @ViewBuilder private func homewardAction(_ result:FocusArrivalSnapshot)->some View {
+        if let prepare=onPrepareArrivalRest,!arrivalRestChoices.isEmpty {
+            Menu {
+                Button(FocusHomewardNavigation.title(sleepActive:false),systemImage:"moon.stars") {onPrepareSleep(result)}
+                Section("到站歇一会儿 · 仅本次") {
+                    ForEach(arrivalRestChoices,id:\.intent.minutes) {request in
+                        Button("准备 \(request.intent.minutes) 分钟") {prepare(request)}
+                    }
+                }
+            } label: {
+                Label(FocusHomewardNavigation.title(sleepActive:false),systemImage:"moon.stars")
+                    .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.78))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal,10).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityHint("选择本次短休只准备时长，仍须进入助眠后明确开始")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if immersiveSurface,readoutVisible,contextVisible,ArrivalRestNativeSmoke.requested {
+                        GeometryReader {geometry in
+                            LocalMovieRenderMount {id,mounted in
+                                ArrivalRestNativeSmoke.shared.menu(id:id,choices:arrivalRestChoices,
+                                    mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,action:prepare)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        } else {
         Button {onPrepareSleep(result)} label: {
             Label(FocusHomewardNavigation.title(sleepActive:sleepActive),systemImage:"moon.stars")
                 .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.78))
@@ -486,6 +781,7 @@ struct WindowlineFocusReadout: View {
                 }
                 #endif
             }
+        }
     }
 
     private func clock(seconds:Int,progress:Double) -> some View {
@@ -549,7 +845,6 @@ struct WindowlineFocusActions:View {
     @State private var earlyStopRejected=false
     @State private var upcomingStudyRejected=false
     #if DEBUG
-    @State private var upcomingStudyMenuID=UUID()
     @State private var didPreviewResetProtection=false
     @State private var didPreviewEarlyStop=false
     #endif
@@ -629,22 +924,17 @@ struct WindowlineFocusActions:View {
             .accessibilityValue("第\(request.station)站，\(request.minutes)分钟")
             .accessibilityHint("仅改变当前旅途未开始的下一站计划时间；保留所有实际记录，不结束停靠、不启动计时")
             #if DEBUG && targetEnvironment(simulator)
-            .onAppear {
+            .background {
                 if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
-                    UpcomingStudyMenuEvidence.shared.observe(id:upcomingStudyMenuID,request:request) {minutes in
-                        applyUpcomingStudy(request,minutes:minutes)
-                    }
+                    GeometryReader {geometry in
+                        LocalMovieRenderMount {id,mounted in
+                            UpcomingStudyMenuEvidence.shared.observe(id:id,request:request,
+                                mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44) {minutes in
+                                applyUpcomingStudy(request,minutes:minutes)
+                            }
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
                 }
-            }
-            .onChange(of:request) {_,value in
-                if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
-                    UpcomingStudyMenuEvidence.shared.update(id:upcomingStudyMenuID,request:value) {minutes in
-                        applyUpcomingStudy(value,minutes:minutes)
-                    }
-                }
-            }
-            .onDisappear {
-                UpcomingStudyMenuEvidence.shared.remove(id:upcomingStudyMenuID)
             }
             #endif
     }

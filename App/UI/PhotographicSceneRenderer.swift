@@ -78,7 +78,8 @@ struct PhotographicSceneRenderer: View {
     @State private var debugCabinPhotoID=UUID()
     private var tracksCabinPhoto:Bool {
         let args=ProcessInfo.processInfo.arguments
-        return args.contains("--cabin-tone-token") || (trainGlanceExterior && args.contains("--preview-window-glance"))
+        return args.contains("--cabin-tone-token") ||
+            (trainGlanceExterior && (args.contains("--preview-window-glance") || args.contains("--preview-route-ticket")))
     }
     @Environment(\.snowBedroomAperture) private var snowBedroomAperture
     @State private var debugSnowPhotoID=UUID()

@@ -77,6 +77,7 @@ struct FocusRoutineSheet:View {
     @State private var customSmokeChoice:RoutineDurationSmokeChoice?
     @State private var customSmokeVerified:RoutineDurationSmokeChoice?
     @State private var customSmokeDismissed=false
+    @State private var customSmokeApplyDetails="not-attempted"
     @State private var routeNameSmokeAction:RouteNameSmokeAction?
     @State private var routeNameSmokeDismissed=false
     #endif
@@ -605,18 +606,33 @@ struct FocusRoutineSheet:View {
 
         // Open the same real native editor and edit its actual value Text.
         // Neither a local Apply nor a later Cancel can depart or save a ticket.
-        guard let custom=FocusSingleDeparture(minutes:35) else {return}
+        @MainActor func actualDurationBoard()->UIViewController? {
+            guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                    .first(where:{$0.activationState == .foregroundActive}),
+                  let root=scene.windows.first(where:{$0.isKeyWindow})?.rootViewController,
+                  let board=root.presentedViewController,board.presentedViewController==nil,
+                  board.viewIfLoaded?.window != nil,board.transitionCoordinator==nil,
+                  !board.isBeingDismissed,!board.isBeingPresented else {return nil}
+            return board
+        }
+        guard let custom=FocusSingleDeparture(minutes:35),
+              await bridge.wait(seconds:15,condition:{actualDurationBoard() != nil && unchanged()}),
+              let originalDurationBoard=actualDurationBoard() else {
+            bridge.fail("actual original board presenter not ready before custom duration",category:category);return
+        }
         customSmokeChoice = .apply(35)
-        customSmokeDismissed=false;customSmokeVerified=nil
+        customSmokeDismissed=false;customSmokeVerified=nil;customSmokeApplyDetails="not-attempted"
         requestSingleDuration()
         guard singleDurationRequest?.minutes==25,
               await bridge.wait(seconds:20,condition:{
                   singleDurationRequest==nil && customSmokeDismissed && customSmokeVerified == .apply(35) &&
+                      actualDurationBoard()===originalDurationBoard &&
                       boardRenderedPlan == .single(custom) && boardRenderedActionMinutes==35 &&
                       departureDraft?.destination == .single(custom) && intention==originalDraft.intention &&
                       departureDraft?.taskSelection==originalDraft.taskSelection && unchanged()
               }) else {
-            bridge.fail("actual custom duration editor or 35-minute local board did not update",category:category);return
+            let details="requestMinutes=\(singleDurationRequest?.minutes ?? -1) dismissed=\(customSmokeDismissed) editorVerified=\(customSmokeVerified == .apply(35)) boardSame=\(actualDurationBoard()===originalDurationBoard) renderedPlan=\(boardRenderedPlan == .single(custom)) renderedMinutes=\(boardRenderedActionMinutes ?? -1) actualDraft=\(departureDraft?.destination == .single(custom)) originalGoal=\(intention==originalDraft.intention) originalTask=\(departureDraft?.taskSelection==originalDraft.taskSelection) unchanged=\(unchanged()) apply=\(customSmokeApplyDetails)"
+            bridge.fail("actual custom duration editor or 35-minute local board did not update: "+details,category:category);return
         }
         customSmokeChoice = .cancelAfterEdit(40)
         customSmokeDismissed=false;customSmokeVerified=nil
@@ -624,6 +640,7 @@ struct FocusRoutineSheet:View {
         guard singleDurationRequest?.minutes==35,
               await bridge.wait(seconds:20,condition:{
                   singleDurationRequest==nil && customSmokeDismissed && customSmokeVerified == .cancelAfterEdit(40) &&
+                      actualDurationBoard()===originalDurationBoard &&
                       boardRenderedPlan == .single(custom) && boardRenderedActionMinutes==35 &&
                       departureDraft?.destination == .single(custom) && unchanged()
               }) else {
@@ -641,7 +658,8 @@ struct FocusRoutineSheet:View {
         customSmokeChoice=wallChoice;customSmokeDismissed=false;customSmokeVerified=nil
         requestSingleDuration()
         guard await bridge.wait(seconds:25,condition:{
-            guard singleDurationRequest==nil,customSmokeDismissed,customSmokeVerified==wallChoice,unchanged(),
+            guard singleDurationRequest==nil,customSmokeDismissed,customSmokeVerified==wallChoice,
+                  actualDurationBoard()===originalDurationBoard,unchanged(),
                   departureDraft?.taskSelection==originalDraft.taskSelection,
                   intention==originalDraft.intention else {return false}
             if let suggested {
@@ -837,6 +855,11 @@ struct FocusRoutineSheet:View {
 
     @discardableResult private func applySinglePlan(_ plan:FocusSingleDeparture,request:RoutineSingleDurationRequest)->Bool {
         let now=Date.now
+        #if DEBUG && targetEnvironment(simulator)
+        if customSmokeChoice != nil {
+            customSmokeApplyDetails="owner=\(routineOwnerIsCurrent()) request=\(singleDurationRequest?.id==request.id) focus=\(request.session==store.session) receipt=\(request.arrival==store.arrivalSnapshot) originalDraft=\(request.originalDraft==departureDraft) future=\(request.session.deadline.map{now<$0} ?? true) planValid=\(plan.permits(at:now))"
+        }
+        #endif
         guard routineOwnerIsCurrent(),singleDurationRequest?.id==request.id,
               request.session==store.session,request.arrival==store.arrivalSnapshot,
               request.originalDraft==departureDraft,

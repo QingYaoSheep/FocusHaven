@@ -18,13 +18,17 @@ import OSLog
     private var sawPhoto=false
     private var invalidScale=false
     private var eligibility="not-observed"
-    private var surfaces:[UUID:AmbientScene]=[:]
-    func surface(id:UUID,scene:AmbientScene,mounted:Bool) {
-        if mounted {surfaces[id]=scene} else {surfaces[id]=nil}
+    private struct Surface {let owner:UUID;let scene:AmbientScene}
+    private var surfaces:[UUID:Surface]=[:]
+    // The native probe itself is in the conditional exterior's background.
+    // A representable can be re-created by a new video/photo branch even
+    // while the outer SceneBackdrop state and outgoing fade are retained.
+    func surface(id:UUID,owner:UUID,scene:AmbientScene,mounted:Bool) {
+        if mounted {surfaces[id]=Surface(owner:owner,scene:scene)} else {surfaces[id]=nil}
     }
     func owner(for scene:AmbientScene)->UUID? {
-        guard surfaces.count==1,let value=surfaces.first,value.value==scene else {return nil}
-        return value.key
+        guard surfaces.count==1,let value=surfaces.values.first,value.scene==scene else {return nil}
+        return value.owner
     }
     func expect(from:AmbientScene,to:AmbientScene) {
         expectedFrom=from;expectedTo=to;rootIDs.removeAll();photoIDs.removeAll()
@@ -44,7 +48,7 @@ import OSLog
     }
     var complete:Bool {sawRoot && sawPhoto && rootIDs.isEmpty && photoIDs.isEmpty && !invalidScale}
     var diagnostics:String {
-        "sawRoot=\(sawRoot) sawPhoto=\(sawPhoto) rootCount=\(rootIDs.count) photoCount=\(photoIDs.count) invalidScale=\(invalidScale) actualSceneOwners=\(surfaces.values.map{$0.rawValue}) policy=\(eligibility)"
+        "sawRoot=\(sawRoot) sawPhoto=\(sawPhoto) rootCount=\(rootIDs.count) photoCount=\(photoIDs.count) invalidScale=\(invalidScale) actualSceneOwners=\(surfaces.values.map{$0.scene.rawValue}) nativeMounts=\(surfaces.count) logicalOwners=\(Set(surfaces.values.map{$0.owner}).count) policy=\(eligibility)"
     }
 }
 #endif
@@ -77,6 +81,7 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     #if DEBUG
     @State private var debugNightWasBlack = false
+    @State private var debugSleepSceneOwner=UUID()
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
     #endif
     @State private var previousScene: AmbientScene?
@@ -209,7 +214,7 @@ struct SceneBackdrop: View {
         .background {
             if sleepingTransition,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
                 LocalMovieRenderMount {id,mounted in
-                    SleepSceneTransitionSmoke.shared.surface(id:id,scene:scene,mounted:mounted)
+                    SleepSceneTransitionSmoke.shared.surface(id:id,owner:debugSleepSceneOwner,scene:scene,mounted:mounted)
                 }
             }
         }

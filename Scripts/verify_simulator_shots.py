@@ -17,7 +17,7 @@ def required_batch_shots(family=None):
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
             "focus-pure-large", "focus-window-glance-landscape", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
-            "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep", "multi-route-shortened",
+            "batch-completion-final", "homeward", "arrival-rest", "sleep-lights-out", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
             "multi-route-editor-landscape", "immersive-plan-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
@@ -47,9 +47,19 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-focus-pure","-focus-window-glance","-sleep-pure","-sleep-closed-eyes","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-focus-pure","-focus-window-glance","-sleep-pure","-sleep-closed-eyes","-sleep-lights-out","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
-    if path.stem.endswith("wind-down-curtain"):
+    if path.stem.endswith("sleep-lights-out"):
+        # Actual toolbar and music summary are permitted only at the
+        # top/bottom. No scenery, timer, or decorative content in the centre.
+        middle=ImageStat.Stat(im.crop((int(w*.03),int(h*.20),int(w*.97),int(h*.80))))
+        if max(middle.mean)>=4 or max(middle.stddev)>=6:
+            raise ValueError(f"{path.name}: expected black lights-out background")
+        for top,bottom in ((.025,.20),(.80,.965)):
+            controls=ImageStat.Stat(im.crop((int(w*.06),int(h*top),int(w*.94),int(h*bottom))))
+            if max(controls.stddev)<=6:
+                raise ValueError(f"{path.name}: missing lights-out visible controls or music summary")
+    elif path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
             raise ValueError(f"{path.name}: expected intentionally dark completion curtain")
     else:

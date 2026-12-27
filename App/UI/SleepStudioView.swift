@@ -1,7 +1,7 @@
 import SwiftUI
+import UIKit
 #if DEBUG
 import OSLog
-import UIKit
 #endif
 
 #if DEBUG && targetEnvironment(simulator)
@@ -29,6 +29,9 @@ struct SleepStudioView:View {
     let quiet:Bool
     let onPresets:()->Void
     var short=false
+    var arrivalRest:ArrivalRestPreparation?=nil
+    var onStartArrivalRest:((ArrivalRestPreparation)->Void)?=nil
+    var onCancelArrivalRest:((ArrivalRestPreparation)->Void)?=nil
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
     @AppStorage("appearance.sleepDim") private var sleepDim=0.24
@@ -38,7 +41,7 @@ struct SleepStudioView:View {
             Text(sound.sleepTimer.isActive ? "静夜旅程":(sound.sleepCompletedAt != nil ? "下一次夜旅":"准备入夜"))
                 .font(short ? .caption.weight(.semibold):.system(.title2,design:.rounded).weight(.medium))
                 .foregroundStyle(scene.accent).accessibilityAddTraits(.isHeader)
-            SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
+            SleepClockFace(sound:sound,minutes:arrivalRest?.minutes ?? SleepRoutine.clampedMinutes(minutes),scene:scene,
                            breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,
                            quiet:quiet,diameter:short ? 152:(compact ? 226:338),windowline:true)
                 .frame(maxWidth:.infinity)
@@ -47,7 +50,8 @@ struct SleepStudioView:View {
                     .font(.caption.weight(.medium)).buttonStyle(.glass).tint(scene.accent)
             }
             SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,
-                                 showsOptions:false,showsDurationGlance:true)
+                                 showsOptions:false,showsDurationGlance:true,arrivalRest:arrivalRest,
+                                 onStartArrivalRest:onStartArrivalRest,onCancelArrivalRest:onCancelArrivalRest)
                 .frame(maxWidth:340)
         }.padding(.vertical,short ? 2:16).frame(maxWidth:700)
     }
@@ -184,8 +188,14 @@ struct SleepClockFace:View {
                         if ProcessInfo.processInfo.arguments.contains("--sleep-preparation-token") {
                             SleepPreparationSmoke.shared.clock(id:preparationClockID,seconds:value)
                         }
+                        if ArrivalRestNativeSmoke.requested {
+                            ArrivalRestNativeSmoke.shared.clock(id:preparationClockID,seconds:value)
+                        }
                     }
-                    .onDisappear {SleepPreparationSmoke.shared.clock(id:preparationClockID,seconds:nil)}
+                    .onDisappear {
+                        SleepPreparationSmoke.shared.clock(id:preparationClockID,seconds:nil)
+                        ArrivalRestNativeSmoke.shared.clock(id:preparationClockID,seconds:nil)
+                    }
                     #endif
                     .font(JourneyClockStyle.font(size:diameter*(windowline ? 0.33:0.22),compact:!windowline))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
@@ -731,6 +741,9 @@ struct SleepSessionControls:View {
     var showsOptions=true
     var showsPrimary=true
     var showsDurationGlance=false
+    var arrivalRest:ArrivalRestPreparation?=nil
+    var onStartArrivalRest:((ArrivalRestPreparation)->Void)?=nil
+    var onCancelArrivalRest:((ArrivalRestPreparation)->Void)?=nil
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -743,7 +756,35 @@ struct SleepSessionControls:View {
         let relativeStart=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
         VStack(spacing:11) {
             if !wasActive && (showsOptions || showsDurationGlance) {
-                SleepDurationPreparationControl(sound:sound,scene:scene,minutes:$minutes,expanded:showsOptions)
+                if let arrivalRest,let onCancelArrivalRest {
+                    let arrangement=dynamicType.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing:4)):AnyLayout(HStackLayout(spacing:7))
+                    arrangement {
+                        VStack(alignment:.leading,spacing:3) {
+                            Label("本次短休 \(arrivalRest.minutes) 分钟",systemImage:"moon.stars")
+                                .font(.subheadline.weight(.medium))
+                            Text("不修改默认时长 · 尚未开始").font(.caption2).foregroundStyle(.secondary)
+                        }.fixedSize(horizontal:false,vertical:true)
+                        Button {onCancelArrivalRest(arrivalRest)} label: {
+                            Image(systemName:"xmark").frame(width:44,height:44).contentShape(Rectangle())
+                        }.buttonStyle(.glass).accessibilityLabel("取消本次短休准备")
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if ArrivalRestNativeSmoke.requested {
+                                    GeometryReader {geometry in
+                                        LocalMovieRenderMount {id,mounted in
+                                            ArrivalRestNativeSmoke.shared.cancelControl(id:id,preparation:arrivalRest,
+                                                mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,
+                                                action:{onCancelArrivalRest(arrivalRest)})
+                                        }
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                    }
+                } else {
+                    SleepDurationPreparationControl(sound:sound,scene:scene,minutes:$minutes,expanded:showsOptions)
+                }
             }
             if showsOptions {
             let arrangement = dynamicType.isAccessibilitySize
@@ -778,6 +819,7 @@ struct SleepSessionControls:View {
                 layout {
                     Button {
                         if wasActive {SleepControlActions.stopNow(sound,intent:displayedStop)}
+                        else if let arrivalRest {onStartArrivalRest?(arrivalRest)}
                         else {_=sound.startSleepTimer(relative:relativeStart,scene:scene)}
                     } label: {
                         FocusMomentLabel(title:presentation.primaryTitle,
@@ -785,6 +827,19 @@ struct SleepSessionControls:View {
                             .font(.headline).frame(maxWidth:.infinity,minHeight:44).padding(.vertical,8)
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                         .accessibilityHint(presentation.primaryHint)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if !wasActive,let arrivalRest,let onStartArrivalRest,ArrivalRestNativeSmoke.requested {
+                                GeometryReader {geometry in
+                                    LocalMovieRenderMount {id,mounted in
+                                        ArrivalRestNativeSmoke.shared.startControl(id:id,preparation:arrivalRest,
+                                            mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,
+                                            action:{onStartArrivalRest(arrivalRest)})
+                                    }
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
                     // Undated ambient audio must remain immediately stoppable,
                     // even after the user deliberately removes its cutoff.
                     if !wasActive && displayedStop.action != .start {
@@ -864,7 +919,7 @@ private struct SnowBedroomConditionalEvidence:ViewModifier {
 /// its TimelineView, original backdrop and stable music presenter. A hidden
 /// preference by itself cannot satisfy the native test.
 @MainActor private final class ClosedEyesVisualSmoke {
-    enum Part:Hashable {case clock,periodic,scene,musicOwner,restore,stop}
+    enum Part:Hashable {case clock,periodic,scene,musicOwner,restore,stop,lightsOut,exit}
     static let shared=ClosedEyesVisualSmoke()
     private var mounted:[Part:Set<UUID>]=[:]
     private var notices:[UUID:SleepClosedEyesAudioNotice]=[:]
@@ -1120,6 +1175,8 @@ struct SleepImmersiveView:View {
     // Only this open full-screen presentation remembers the user's choice.
     // The original quiet/still/chrome settings and both clocks are untouched.
     @State private var closedEyes=false
+    @State private var lightsOut=false
+    @Environment(\.isPresented) private var sleepCoverPresented
     @State private var nightDetails=false
     #if DEBUG && targetEnvironment(simulator)
     @State private var previewMasterVolumeDismissed=false
@@ -1134,7 +1191,7 @@ struct SleepImmersiveView:View {
     private var scene:AmbientScene {AmbientScene(rawValue:sceneKey) ?? .rain}
     private var elaborate:Bool {!quiet && MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,lowPower:lowPower)}
     private var canCloseEyes:Bool {
-        !curtainVisible && !presetLibrary && !mixerLibrary && masterVolumeRequest==nil &&
+        !lightsOut && !curtainVisible && !presetLibrary && !mixerLibrary && masterVolumeRequest==nil &&
             SleepClosedEyesPolicy.canEnter(timer:sound.sleepTimer,at:.now,hasStopAction:sound.pureStopIntent != nil)
     }
     @discardableResult private func requestClosedEyes()->Bool {
@@ -1146,13 +1203,47 @@ struct SleepImmersiveView:View {
         guard !curtainVisible else {return}
         closedEyes=false
     }
+    private var lightsOutOwnerActive:Bool {
+        guard sleepCoverPresented,UIApplication.shared.applicationState == .active,
+              (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .sleep else {return false}
+        let windows=UIApplication.shared.connectedScenes.compactMap{$0 as? UIWindowScene}
+            .filter{$0.activationState == .foregroundActive}
+            .compactMap{$0.windows.first(where:{$0.isKeyWindow})}
+        guard windows.count==1,let window=windows.first,
+              let cover=window.rootViewController?.presentedViewController else {return false}
+        return cover.viewIfLoaded?.window===window && !cover.isBeingDismissed
+    }
+    private var lightsOutIntent:SleepPureStopIntent? {
+        guard !lightsOut,let intent=sound.pureStopIntent,
+              SleepLightsOutPolicy.canEnter(timer:sound.sleepTimer,at:.now,hasStopAction:true,
+                ownerActive:lightsOutOwnerActive,
+                blocked:curtainVisible || presetLibrary || mixerLibrary || masterVolumeRequest != nil) else {return nil}
+        return intent
+    }
+    @discardableResult private func requestLightsOut(_ displayed:SleepPureStopIntent)->Bool {
+        guard lightsOutIntent==displayed else {return false}
+        lightsOut=true
+        return true
+    }
+    private func restoreLightsOut() {
+        guard lightsOut,!curtainVisible,lightsOutOwnerActive else {return}
+        // Preserve the prior ordinary/pure/closed-eye layout and every
+        // manual/automatic window preference. Never request playback.
+        lightsOut=false
+    }
+    @ViewBuilder private var lightsOutMenuAction:some View {
+        if let intent=lightsOutIntent {
+            Button("今夜熄灯 · 暂时黑屏",systemImage:"moon.fill") {_=requestLightsOut(intent)}
+                .accessibilityHint("隐藏背景与倒计时，保留声音、真实停声时刻和音乐摘要")
+        }
+    }
     private var closedEyesAudioNotice:SleepClosedEyesAudioNotice? {
-        SleepClosedEyesAudioNotice.resolve(closedEyes:closedEyes,curtainVisible:curtainVisible,
+        SleepClosedEyesAudioNotice.resolve(closedEyes:closedEyes || lightsOut,curtainVisible:curtainVisible,
                                           output:sound.outputPresentation)
     }
     private func dismissCompletionCurtain() {
         // This is the user's explicit restoration after a real completion.
-        closedEyes=false
+        closedEyes=false;lightsOut=false
         sound.dismissSleepCurtain()
     }
     var body:some View {
@@ -1177,7 +1268,7 @@ struct SleepImmersiveView:View {
                 geometry.frame(in:.global).minX-geometry.safeAreaInsets.leading+CGFloat($0.x+$0.width)
             }
             ZStack {
-                if !curtainVisible {
+                if SleepLightsOutPolicy.showsScene(lightsOut:lightsOut,curtainVisible:curtainVisible) {
                     SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still,composition:room)
                         .transition(.identity)
                         #if DEBUG && targetEnvironment(simulator)
@@ -1187,6 +1278,11 @@ struct SleepImmersiveView:View {
                         WindowlineSceneScrim(sleeping:true)
                         SleepDimmingLayer(sound:sound)
                     }
+                } else if lightsOut && !curtainVisible {
+                    Color.black.ignoresSafeArea().transition(.identity).accessibilityHidden(true)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .modifier(ClosedEyesVisualMount(part:.lightsOut))
+                        #endif
                 }
                 // Keep the presenter owner alive, rather than dismiss an
                 // explicitly opened MusicKit panel or pending authorization.
@@ -1194,7 +1290,7 @@ struct SleepImmersiveView:View {
                 VStack(spacing:short ? 5:10) {
                     if !curtainVisible {
                         sleepToolbar
-                        if SleepClosedEyesPolicy.showsReadout(closedEyes:closedEyes,curtainVisible:curtainVisible) {
+                        if SleepLightsOutPolicy.showsReadout(lightsOut:lightsOut,closedEyes:closedEyes,curtainVisible:curtainVisible) {
                             sleepContent(size:size,wideAndShort:horizontal && short,room:room,roomBottom:roomBottom,roomRight:roomRight)
                                 .frame(maxWidth:.infinity,maxHeight:.infinity)
                                 .transition(.identity)
@@ -1214,7 +1310,7 @@ struct SleepImmersiveView:View {
                             Spacer(minLength:0).accessibilityHidden(true)
                         }
                     }
-                    NowPlayingBar(immersive:true,quiet:quiet,summaryOnly:!chrome || closedEyes,showsBar:!curtainVisible)
+                    NowPlayingBar(immersive:true,quiet:quiet || lightsOut,summaryOnly:!chrome || closedEyes || lightsOut,showsBar:!curtainVisible)
                         .frame(maxWidth:curtainVisible ? 0:500)
                         #if DEBUG && targetEnvironment(simulator)
                         .modifier(ClosedEyesVisualMount(part:.musicOwner))
@@ -1248,6 +1344,7 @@ struct SleepImmersiveView:View {
             // transition. Other ordinary controls keep existing animations.
             .animation(nil,value:curtainVisible)
             .animation(nil,value:closedEyes)
+            .animation(nil,value:lightsOut)
             #if DEBUG && targetEnvironment(simulator)
             .task {await runWindDownCapture()}
             .task {await runPureSleepCapture()}
@@ -1359,7 +1456,67 @@ struct SleepImmersiveView:View {
         // separate real one-minute night checks the closed-eye expiry.
         guard await verifyClosedEyesNaturalExpiry(bridge:bridge,previousDeadline:deadline,
                                                   originalFocus:originalFocus,originalMusicOwner:originalMusicOwner) else {return}
+        guard await verifyLightsOutNaturalExpiry(bridge:bridge,originalFocus:originalFocus,originalMusicOwner:originalMusicOwner) else {return}
         _ = bridge.publish("complete")
+    }
+
+    @MainActor private func verifyLightsOutNaturalExpiry(bridge:WindDownCaptureBridge,originalFocus:FocusSession,
+                                                         originalMusicOwner:UUID) async->Bool {
+        let probe=ClosedEyesVisualSmoke.shared,visual=WindDownVisualSmoke.shared
+        let originalScene=sceneKey,originalQuiet=manualQuiet,originalStill=still,originalBedroom=snowBedroom
+        let originalChrome=chrome,originalDetails=nightDetails,originalVolume=sound.volume,originalBlend=sound.blendFraction
+        let source=sound.overrideScene,layer=sound.layerScene,fade=sound.sleepFadeSeconds,lead=sound.sleepNightWindowMinutes
+        @MainActor func unchanged()->Bool {
+            focusSnapshot()==originalFocus && sceneKey==originalScene && manualQuiet==originalQuiet &&
+                still==originalStill && snowBedroom==originalBedroom && chrome==originalChrome &&
+                nightDetails==originalDetails && sound.volume==originalVolume && sound.blendFraction==originalBlend &&
+                sound.overrideScene==source && sound.layerScene==layer && sound.sleepFadeSeconds==fade &&
+                sound.sleepNightWindowMinutes==lead && blankOnComplete && visual.musicOwner==originalMusicOwner
+        }
+        guard !lightsOut,!closedEyes,!curtainVisible,unchanged(),let previous=sound.sleepCompletedAt,
+              sound.previewWindDownCompleted(deadline:previous),sound.dismissedSleepCurtainAt==previous,
+              sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:1),scene:scene),
+              let deadline=sound.sleepTimer.deadline,deadline>previous,
+              await bridge.wait(seconds:15,condition:{
+                  visual.ordinaryMounted && probe.single(.clock) != nil && probe.single(.periodic) != nil &&
+                      sound.previewSleepControlAudio() != nil
+              }),let audio=sound.previewSleepControlAudio(),let stop=lightsOutIntent,requestLightsOut(stop) else {
+            bridge.fail("actual independent lights-out natural cutoff or original active stage missing");return false
+        }
+        let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision
+        guard await bridge.wait(seconds:15,condition:{
+                  lightsOut && !curtainVisible && probe.single(.lightsOut) != nil && probe.absent(.scene) &&
+                      probe.absent(.clock) && probe.absent(.periodic) && probe.single(.restore) != nil &&
+                      probe.single(.stop) != nil && probe.single(.exit) != nil
+              }),unchanged(),sound.sleepTimer==timer,sound.sleepScheduleRevision==revision,
+              sound.previewSleepControlAudio()==audio,bridge.publish("lights-out-natural-active") else {
+            bridge.fail("actual lights-out stage failed to retain original deadline or two audio players");return false
+        }
+        guard await bridge.wait(seconds:80,condition:{
+                  lightsOut && curtainVisible && windDownCurtainMounted && visual.ordinaryRemoved &&
+                      probe.absent(.lightsOut) && probe.absent(.scene) && probe.absent(.clock) &&
+                      probe.absent(.periodic) && probe.absent(.restore) && probe.absent(.stop) &&
+                      sound.previewWindDownCompleted(deadline:deadline)
+              }),unchanged() else {
+            bridge.fail("natural cutoff did not supersede the actual temporary blackout");return false
+        }
+        let dismissed=sound.dismissedSleepCurtainAt
+        restoreLightsOut()
+        guard lightsOut,curtainVisible,!sound.performPureStop(stop),sound.dismissedSleepCurtainAt==dismissed,
+              sound.previewWindDownCompleted(deadline:deadline),unchanged(),
+              bridge.publish("lights-out-natural-curtain") else {
+            bridge.fail("old restore or Stop changed the real completed natural curtain");return false
+        }
+        dismissCompletionCurtain()
+        guard await bridge.wait(seconds:25,condition:{
+                  !lightsOut && !closedEyes && !curtainVisible && !windDownCurtainMounted && visual.ordinaryMounted &&
+                      probe.single(.scene) != nil && probe.single(.clock) != nil && probe.absent(.periodic) &&
+                      probe.absent(.lightsOut) && probe.absent(.restore) && probe.absent(.stop)
+              }),unchanged(),sound.dismissedSleepCurtainAt==deadline,sound.previewWindDownCompleted(deadline:deadline),
+              bridge.publish("lights-out-natural-restored") else {
+            bridge.fail("explicit natural curtain dismissal did not restore original stopped stage");return false
+        }
+        return true
     }
 
     @MainActor private func verifyClosedEyesNaturalExpiry(bridge:WindDownCaptureBridge,previousDeadline:Date,
@@ -1437,8 +1594,29 @@ struct SleepImmersiveView:View {
             Button {dismiss()} label: {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出助眠全屏")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if lightsOut {
+                        Color.clear.modifier(ClosedEyesVisualMount(part:.exit)).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
         } center: {
-            if closedEyes {
+            if lightsOut {
+                let notice=closedEyesAudioNotice
+                Button {restoreLightsOut()} label: {
+                    VStack(spacing:2) {
+                        Label(sound.sleepCompletedAt != nil ? "已结束 · 恢复夜景":"恢复夜景",systemImage:"moon.stars")
+                            .font(.caption.weight(.medium)).multilineTextAlignment(.center)
+                        if let notice {ClosedEyesNoticeCaption(notice:notice)}
+                    }.frame(minHeight:44)
+                }.buttonStyle(.glass).tint(scene.accent)
+                    .accessibilityHint(notice.map{$0.accessibilityExplanation+"。恢复原画面，不开始声音"} ??
+                        "恢复原画面及之前的控件状态，不开始声音")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .modifier(ClosedEyesVisualMount(part:.restore))
+                    #endif
+            } else if closedEyes {
                 let notice=closedEyesAudioNotice
                 Button {restoreClosedEyes()} label: {
                     VStack(spacing:2) {
@@ -1450,7 +1628,8 @@ struct SleepImmersiveView:View {
                     }.frame(minHeight:44)
                 }.buttonStyle(.glass).tint(scene.accent)
                     .accessibilityHint(notice.map{$0.accessibilityExplanation+"。显示原助眠控件，不开始声音"} ??
-                        "显示原来的助眠计时和控件，不开始声音")
+                        "显示原来的助眠计时和控件，不开始声音；长按可选择今夜熄灯")
+                    .contextMenu {lightsOutMenuAction}
                     #if DEBUG && targetEnvironment(simulator)
                     .modifier(ClosedEyesVisualMount(part:.restore))
                     #endif
@@ -1468,13 +1647,13 @@ struct SleepImmersiveView:View {
             }
         } trailing: {
             HStack(spacing:5) {
-                if (closedEyes || !chrome),!curtainVisible,let intent=sound.pureStopIntent {
+                if (lightsOut || closedEyes || !chrome),!curtainVisible,let intent=sound.pureStopIntent {
                     pureSleepAction(intent)
                         #if DEBUG && targetEnvironment(simulator)
-                        .modifier(ClosedEyesVisualMount(part:.stop,enabled:closedEyes))
+                        .modifier(ClosedEyesVisualMount(part:.stop,enabled:closedEyes || lightsOut))
                         #endif
                 }
-                if !closedEyes {
+                if !closedEyes && !lightsOut {
                     if manualQuiet {
                         QuietWindowButton(enabled:$manualQuiet,accent:scene.accent)
                     }
@@ -1486,6 +1665,7 @@ struct SleepImmersiveView:View {
                     }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel(chrome ? "隐藏助眠控件":"显示助眠控件")
                     .accessibilityHint(canCloseEyes ? "长按可暂时闭眼并隐藏倒计时":"")
                     .contextMenu {
+                        lightsOutMenuAction
                         if canCloseEyes {
                             Button("暂时闭眼 · 隐藏倒计时",systemImage:"moon.zzz") {_=requestClosedEyes()}
                         }
@@ -1653,7 +1833,7 @@ struct SleepImmersiveView:View {
                 UserDefaults.standard.string(forKey:"scene.v1")==AmbientScene.ocean.rawValue && unchanged()
         }),
               bridge.publish("sleep-calm-scene-out") else {
-            bridge.fail("actual sleep outgoing cached photo did not fade at fixed scale or release: "+probe.diagnostics+" unchanged=\(unchanged()) sceneChanged=\(scene == .ocean)",category:category);return false
+            bridge.fail("actual sleep outgoing cached photo did not fade at fixed scale or release: "+probe.diagnostics+" sameLogicalOwner=\(probe.owner(for:.ocean)==sceneOwner) unchanged=\(unchanged()) sceneChanged=\(scene == .ocean)",category:category);return false
         }
         probe.expect(from:.ocean,to:original)
         selectSleepScene(original)
@@ -1662,7 +1842,7 @@ struct SleepImmersiveView:View {
                 UserDefaults.standard.string(forKey:"scene.v1")==original.rawValue && unchanged()
         }),
               bridge.publish("sleep-calm-scene-restored") else {
-            bridge.fail("actual sleep return cached photo did not fade at fixed scale or release: "+probe.diagnostics+" unchanged=\(unchanged()) sceneRestored=\(scene==original)",category:category);return false
+            bridge.fail("actual sleep return cached photo did not fade at fixed scale or release: "+probe.diagnostics+" sameLogicalOwner=\(probe.owner(for:original)==sceneOwner) unchanged=\(unchanged()) sceneRestored=\(scene==original)",category:category);return false
         }
         Logger(subsystem:"com.focushaven.study",category:category)
             .notice("actual sleep scene photographs faded in place and both outgoing layers were removed without restarting sound")
@@ -1881,6 +2061,76 @@ struct SleepImmersiveView:View {
         return true
     }
 
+    /// A real snow AV exterior established by the original bedroom fixture.
+    /// Explicit blackout unmounts it completely; restoration may create one
+    /// fresh player, while the actual two natural-sound players never change.
+    @MainActor private func verifyLightsOutCapture(bridge:PureControlsCaptureBridge,focus:FocusSession,
+                                                   timer:SleepTimerState,audio:AmbientSound.SleepControlAudioEvidence) async->Bool {
+        let category="SleepWorkspaceSmoke",probe=ClosedEyesVisualSmoke.shared,media=SnowBedroomSmoke.shared
+        let revision=sound.sleepScheduleRevision,originalScene=sceneKey,originalQuiet=manualQuiet,originalStill=still
+        let originalBedroom=snowBedroom,originalChrome=chrome,originalDetails=nightDetails
+        let originalDim=dim,originalBreathing=breathing,originalBlank=blankOnComplete
+        @MainActor func unchanged()->Bool {
+            focusSnapshot()==focus && sound.sleepTimer==timer && sound.sleepScheduleRevision==revision &&
+                sound.previewSleepControlAudio()==audio && sceneKey==originalScene && manualQuiet==originalQuiet &&
+                still==originalStill && snowBedroom==originalBedroom && chrome==originalChrome &&
+                nightDetails==originalDetails && dim==originalDim && breathing==originalBreathing &&
+                blankOnComplete==originalBlank && !curtainVisible
+        }
+        @MainActor func fail(_ reason:String)->Bool {bridge.fail(reason,category:category);return false}
+        guard !lightsOut,!closedEyes,unchanged(),
+              await bridge.wait(seconds:25,condition:{
+                  media.plainReady && probe.single(.scene) != nil && probe.single(.clock) != nil &&
+                      probe.single(.periodic) != nil && probe.single(.musicOwner) != nil
+              }),media.rememberOriginal(),let music=probe.single(.musicOwner),
+              let displayed=lightsOutIntent,requestLightsOut(displayed) else {
+            return fail("actual ordinary snow player or explicit lights-out owner unavailable")
+        }
+        @MainActor func darkReady()->Bool {
+            lightsOut && unchanged() && media.lightsOutUnloaded &&
+                probe.absent(.scene) && probe.absent(.clock) && probe.absent(.periodic) &&
+                probe.single(.restore) != nil && probe.single(.stop) != nil && probe.single(.exit) != nil &&
+                probe.single(.lightsOut) != nil && probe.single(.musicOwner)==music &&
+                !previewSleepDockMounted && previewMasterButtons.isEmpty
+        }
+        guard await bridge.wait(seconds:25,condition:{darkReady() && !closedEyes}),
+              bridge.publish("lights-out-ready"),
+              await bridge.wait(seconds:120,condition:{bridge.received("lights-out-captured")}),
+              darkReady(),!closedEyes,bridge.publish("lights-out-accepted") else {
+            return fail("actual full black branch, released exterior, safe controls, dual audio or capture missing")
+        }
+        restoreLightsOut()
+        guard await bridge.wait(seconds:35,condition:{
+                  !lightsOut && !closedEyes && media.lightsOutReplacementReady &&
+                      probe.single(.scene) != nil && probe.single(.clock) != nil && probe.single(.periodic) != nil &&
+                      probe.absent(.lightsOut) && probe.absent(.restore) && probe.absent(.exit) &&
+                      probe.single(.musicOwner)==music && previewSleepDockMounted
+              }),unchanged(),bridge.publish("lights-out-restored"),media.rememberOriginal(),
+              requestClosedEyes(),await bridge.wait(seconds:15,condition:{
+                  closedEyes && !lightsOut && media.plainReady && probe.absent(.clock) && probe.absent(.periodic)
+              }),let second=lightsOutIntent,requestLightsOut(second),
+              await bridge.wait(seconds:25,condition:{darkReady() && closedEyes}),
+              bridge.publish("lights-out-from-closed") else {
+            return fail("explicit ordinary restoration or subsequent closed-eye blackout lost actual scene or state")
+        }
+        restoreLightsOut()
+        guard await bridge.wait(seconds:35,condition:{
+                  !lightsOut && closedEyes && media.lightsOutReplacementReady &&
+                      probe.single(.scene) != nil && probe.absent(.clock) && probe.absent(.periodic) &&
+                      probe.single(.restore) != nil && probe.single(.stop) != nil &&
+                      probe.absent(.lightsOut) && probe.single(.musicOwner)==music
+              }),unchanged(),bridge.publish("lights-out-closed-restored") else {
+            return fail("explicit lights-out restoration did not retain the prior closed-eye layout")
+        }
+        restoreClosedEyes()
+        guard await bridge.wait(seconds:25,condition:{
+                  !closedEyes && !lightsOut && probe.single(.clock) != nil && probe.single(.periodic) != nil &&
+                      probe.absent(.restore) && probe.absent(.stop) && previewSleepDockMounted
+              }),unchanged(),probe.single(.musicOwner)==music,media.plainReady,
+              bridge.publish("lights-out-complete") else {return fail("original ordinary night did not return")}
+        return true
+    }
+
     @MainActor private func runPureSleepCapture() async {
         guard ProcessInfo.processInfo.arguments.contains("--preview-sleep-running"),
               let bridge=PureControlsCaptureBridge() else {return}
@@ -1959,6 +2209,10 @@ struct SleepImmersiveView:View {
         }
         guard await verifyClosedEyesCapture(bridge:bridge,focus:originalFocus,timer:originalSleep,audio:audio),
               unchangedPreferences(),sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio else {return}
+        if snowFixture {
+            guard await verifyLightsOutCapture(bridge:bridge,focus:originalFocus,timer:originalSleep,audio:audio),
+                  unchangedPreferences(),sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio else {return}
+        }
         chrome=false
         guard await bridge.wait(seconds:25,condition:{
             !chrome && pureSleepMounted && !previewSleepDockMounted && previewMasterButtons.isEmpty && bridge.received("calm-sleep-readout")
@@ -2040,6 +2294,7 @@ struct SleepImmersiveView:View {
 
     private var sleepSceneMenu:some View {
         Menu {
+            lightsOutMenuAction
             if canCloseEyes {
                 Button("暂时闭眼 · 隐藏倒计时",systemImage:"moon.zzz") {_=requestClosedEyes()}
                     .accessibilityHint("保留原窗景、声音和真实停声时刻")

@@ -679,6 +679,93 @@ struct FocusRoutePresentation:Equatable {
     }
 }
 
+/// A one-time, read-only receipt of the route still ahead. No additional
+/// time source, persistence, learning history or automatic continuation.
+struct FocusRouteRemainingSnapshot:Equatable {
+    enum Phase:Equatable {
+        case running,paused,waiting,arrived
+        var title:String {
+            switch self {
+            case .running:return "正在旅途"
+            case .paused:return "本段暂停"
+            case .waiting:return "等待手动续程"
+            case .arrived:return "已抵达"
+            }
+        }
+    }
+    let reference:Date
+    let phase:Phase
+    let goal:String
+    let legs:[FocusRoutePresentation.Leg]
+    let currentIndex:Int
+    let currentRemaining:TimeInterval
+    let studyRemaining:TimeInterval
+    let stopRemaining:TimeInterval
+    let conditionalArrival:Date?
+    private let original:FocusSession
+
+    private static func reading(session:FocusSession,at now:Date)
+        ->(route:FocusRouteState,phase:Phase,remaining:TimeInterval)? {
+        guard now.timeIntervalSinceReferenceDate.isFinite,session.mode == .countdown,
+              let route=session.activeRoute,route.isValid,let current=route.current,
+              session.duration==Double(current.minutes*60),session.elapsed.isFinite,session.elapsed>=0 else {return nil}
+        if session.finishedCountdown {
+            guard !session.isRunning,session.elapsed==session.duration else {return nil}
+            return (route,route.isLast ? .arrived:.waiting,0)
+        }
+        if let started=session.startedAt {
+            guard started.timeIntervalSinceReferenceDate.isFinite,started<=now,
+                  let deadline=session.deadline,deadline.timeIntervalSinceReferenceDate.isFinite,
+                  deadline>now,session.elapsed<session.duration else {return nil}
+            let remaining=deadline.timeIntervalSince(now)
+            guard remaining.isFinite,remaining>0,remaining<=session.duration else {return nil}
+            return (route,.running,remaining)
+        }
+        guard session.elapsed>0,session.elapsed<session.duration else {return nil}
+        return (route,.paused,session.duration-session.elapsed)
+    }
+
+    static func canOpen(session:FocusSession,at now:Date)->Bool {
+        reading(session:session,at:now) != nil
+    }
+
+    init?(session:FocusSession,at now:Date) {
+        guard let reading=Self.reading(session:session,at:now),
+              let current=reading.route.current else {return nil}
+        let route=reading.route
+        let future=route.plan.segments.dropFirst(route.segmentIndex+1)
+        let futureStudy=Double(future.filter{!$0.isStop}.reduce(0){$0+$1.minutes}*60)
+        let futureStop=Double(future.filter{$0.isStop}.reduce(0){$0+$1.minutes}*60)
+        reference=now;phase=reading.phase;goal=route.plan.goal
+        legs=FocusRoutePresentation(session:session).legs
+        currentIndex=route.segmentIndex;currentRemaining=reading.remaining
+        studyRemaining=futureStudy+(current.isStop ? 0:reading.remaining)
+        stopRemaining=futureStop+(current.isStop ? reading.remaining:0)
+        if reading.phase == .running,let deadline=session.deadline {
+            let arrival=deadline.addingTimeInterval(futureStudy+futureStop)
+            guard arrival.timeIntervalSinceReferenceDate.isFinite else {return nil}
+            conditionalArrival=arrival
+        } else {conditionalArrival=nil}
+        original=session
+    }
+
+    func matches(current:FocusSession)->Bool {current==original}
+    // Durations are bounded by the validated 2–4 station plan. Only the
+    // current fractional second rounds upward; no duration is guessed.
+    static func duration(_ seconds:TimeInterval)->String {
+        guard seconds.isFinite,seconds>=0,seconds<=Double((4*180+3*30)*60) else {return "未知"}
+        return TimerAccessibilityText.duration(seconds:Int(seconds.rounded(.up)))
+    }
+
+    func conditionalArrivalLabel(calendar:Calendar = .current)->String? {
+        guard let arrival=conditionalArrival else {return nil}
+        let time=calendar.isDate(arrival,inSameDayAs:reference) ?
+            arrival.formatted(.dateTime.hour().minute().second()):
+            arrival.formatted(.dateTime.month().day().hour().minute().second())
+        return "若余下每段结束即手动续程、不额外等待或暂停，条件最早 "+time+" 抵达。"
+    }
+}
+
 /// A calm visual/readout signal derived only from the actual timer and
 /// route state. Never changes the true phase, planned position or history.
 enum FocusJourneySignal:Equatable {
@@ -977,6 +1064,42 @@ struct FocusOnwardDepartureIntent:Equatable {
               Self(receipt:receipt,session:current,minutes:minutes,tasks:tasks)==self else {return false}
         return departure.permits(current:current,tickets:[],currentDraft:departure.draft,
                                  confirmed:false,at:now,tasks:tasks)
+    }
+}
+
+/// A one-time rest preparation is not another timer or a saved preference.
+/// Both the receipt and exact original idle/untimed playback request must
+/// survive the real navigation and the later explicit Start.
+struct FocusArrivalRestIntent:Equatable {
+    static let choices=[5,10,15]
+    let receipt:FocusArrivalSnapshot
+    let session:FocusSession
+    let minutes:Int
+    let sceneKey:String
+    let defaultMinutes:Int
+    private let timer:SleepTimerState
+    private let revision:UInt64
+    private let playback:AmbientPlaybackControlIntent
+
+    init?(receipt:FocusArrivalSnapshot,session:FocusSession,minutes:Int,sceneKey:String,
+          defaultMinutes:Int,timer:SleepTimerState,revision:UInt64,playback:AmbientPlaybackControlIntent,
+          builtIn:Bool) {
+        guard Self.choices.contains(minutes),receipt.permitsHomeward(for:session),
+              builtIn,!sceneKey.isEmpty,(1...180).contains(defaultMinutes),!timer.isActive,
+              !playback.includesSchedule,playback.action != .cancelResume else {return nil}
+        self.receipt=receipt;self.session=session;self.minutes=minutes
+        self.sceneKey=sceneKey;self.defaultMinutes=defaultMinutes
+        self.timer=timer;self.revision=revision;self.playback=playback
+    }
+    func matches(current:FocusSession,arrival:FocusArrivalSnapshot?,sceneKey:String,defaultMinutes:Int,
+                 timer:SleepTimerState,revision:UInt64,playback:AmbientPlaybackControlIntent,builtIn:Bool)->Bool {
+        guard let arrival,arrival==receipt,current==session else {return false}
+        return Self(receipt:arrival,session:current,minutes:minutes,sceneKey:sceneKey,
+            defaultMinutes:defaultMinutes,timer:timer,revision:revision,playback:playback,builtIn:builtIn)==self
+    }
+    func startDraft(at now:Date)->SleepRelativeStartDraft? {
+        guard now.timeIntervalSinceReferenceDate.isFinite,now>=receipt.completedAt else {return nil}
+        return SleepRelativeStartDraft(revision:revision,minutes:minutes)
     }
 }
 

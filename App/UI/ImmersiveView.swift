@@ -26,6 +26,7 @@ struct PreviewVisibleDockMount: ViewModifier {
     func updateTimeline(id:UUID,glance:Bool) {if timelines[id] != nil {timelines[id]=glance}}
     func disappearTimeline(id:UUID) {timelines[id]=nil}
     func singleTimeline(glance:Bool)->Bool {timelines.count==1 && timelines.values.first==glance}
+    var normalTimelineOwner:UUID? {singleTimeline(glance:false) ? timelines.keys.first:nil}
     func music(id:UUID,visible:Bool) {if visible {musicOwners.insert(id)} else {musicOwners.remove(id)}}
     var musicOwner:UUID? {musicOwners.count==1 ? musicOwners.first:nil}
 }
@@ -35,11 +36,13 @@ struct WindowGlanceTimelineMount:ViewModifier {
     @State private var id=UUID()
     func body(content:Content)->some View {
         content.onAppear {
-            if enabled,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+            let args=ProcessInfo.processInfo.arguments
+            if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") {
                 WindowGlanceNativeSmoke.shared.appearTimeline(id:id,glance:glance)
             }
         }.onChange(of:glance) {_,value in
-            if enabled,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+            let args=ProcessInfo.processInfo.arguments
+            if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") {
                 WindowGlanceNativeSmoke.shared.updateTimeline(id:id,glance:value)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.disappearTimeline(id:id)}
@@ -49,7 +52,8 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
     @State private var id=UUID()
     func body(content:Content)->some View {
         content.onAppear {
-            if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+            let args=ProcessInfo.processInfo.arguments
+            if args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") {
                 WindowGlanceNativeSmoke.shared.music(id:id,visible:true)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.music(id:id,visible:false)}
@@ -155,6 +159,8 @@ struct ImmersiveView: View {
     @Binding var coverIsPresented:Bool
     let onPrepareSleep:(FocusArrivalSnapshot)->Void
     let onPrepareDestination:(FocusDestinationNavigationIntent)->Void
+    var availableArrivalRestChoices:(@MainActor ()->[ArrivalRestRequest])?=nil
+    var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
     @State private var presetLibrary=false
     // Stable owner for the new task draft, independent of the plan's
     // responsive row/panel and the current focus or audio session.
@@ -164,6 +170,7 @@ struct ImmersiveView: View {
     // This previously lived inside the responsive dock. A rotation, plan
     // reflow or keyboard resize must not replace an in-progress draft.
     @State private var continuationRequest:FocusSession?
+    @State private var remainingRouteRequest:RouteRemainingRequest?
     // Fixed device idiom, never a changing orientation/size class. The
     // native phone full-screen editor supports true rotation; iPad keeps
     // the existing medium/large sheet for a short note.
@@ -336,13 +343,18 @@ struct ImmersiveView: View {
             }
         }
         .onChange(of:quickTaskWorkspaceKey) {_,value in
-            if value != FocusWorkspaceMode.focus.rawValue {quickTaskDraft=nil;windowGlanceRequested=false}
+            if value != FocusWorkspaceMode.focus.rawValue {quickTaskDraft=nil;windowGlanceRequested=false;remainingRouteRequest=nil}
         }
         .onChange(of:scenePhase) {_,value in
-            if value == .background {quickTaskDraft=nil}
+            if value == .background {quickTaskDraft=nil;remainingRouteRequest=nil}
         }
         .onChange(of:coverIsPresented) {_,value in
-            if !value {quickTaskDraft=nil;windowGlanceRequested=false}
+            if !value {quickTaskDraft=nil;windowGlanceRequested=false;remainingRouteRequest=nil}
+        }
+        .onChange(of:quiet) {_,enabled in if enabled {remainingRouteRequest=nil}}
+        .sheet(item:$remainingRouteRequest) {request in
+            RouteRemainingSheet(request:request,accent:scene.accent,current:{store.session})
+                .presentationDetents([.large])
         }
         .sheet(isPresented:$presetLibrary) {
             ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.focus)
@@ -1063,6 +1075,15 @@ struct ImmersiveView: View {
         #endif
     }
 
+    private func requestRemainingRoute(_ displayed:FocusSession) {
+        guard coverIsPresented,actionWindow.foreground,
+              quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,!quiet,
+              !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
+              remainingRouteRequest==nil,displayed==store.session,
+              let snapshot=FocusRouteRemainingSnapshot(session:store.session,at:.now) else {return}
+        remainingRouteRequest=RouteRemainingRequest(snapshot:snapshot)
+    }
+
     private func requestContinuation(_ request:FocusSession) {
         guard visibleChrome,quickTaskDraft==nil,continuationRequest == nil,request == store.session,
               request.canEditContinuationCue else {return}
@@ -1267,7 +1288,14 @@ struct ImmersiveView: View {
                 _=store.departAfterArrival(request)
             },windowGlance:windowGlance,departurePulse:store.departurePulse,
             departureOwnerVisible:coverIsPresented && actionWindow.foreground && !presetLibrary &&
-                continuationRequest==nil && !showSceneGallery && quickTaskDraft==nil)
+                continuationRequest==nil && !showSceneGallery && quickTaskDraft==nil && remainingRouteRequest==nil,
+            onOpenRemaining:requestRemainingRoute,arrivalRestChoices:availableArrivalRestChoices?() ?? [],
+            onPrepareArrivalRest:{request in
+                guard coverIsPresented,actionWindow.foreground,quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,
+                      visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
+                      remainingRouteRequest==nil else {return}
+                onPrepareArrivalRest?(request)
+            })
         .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion && !windowGlance))
     }
 

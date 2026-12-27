@@ -152,6 +152,16 @@ extension EnvironmentValues {
         quietSeen && surface?.quiet==true && surface?.opening==nil && foregroundID==nil &&
         photo==nil && layer==nil && player==nil && releasedOriginal
     }
+    // The temporary full-screen blackout is stronger than quiet framing:
+    // no actual bedroom/exterior owner, photo or AV exists at all.
+    var lightsOutUnloaded:Bool {
+        surfaceID==nil && surface==nil && foregroundID==nil && photoID==nil && photo==nil &&
+            view==nil && layer==nil && player==nil && expectedSize==nil && releasedOriginal
+    }
+    var lightsOutReplacementReady:Bool {
+        plainReady && releasedOriginal &&
+            (originalLayer==nil || originalLayer !== layer) && (originalPlayer==nil || originalPlayer !== player)
+    }
 }
 /// Actual mounted readout/primary-control geometry, in the same global
 /// coordinate space as the live aperture, never inferred from a PNG.

@@ -127,6 +127,20 @@ enum SleepClosedEyesPolicy {
     }
 }
 
+/// Ephemeral visual choice for this one presented night. The natural
+/// completion curtain retains precedence; neither this policy nor its
+/// restoration creates a timer, sound request, or a persistent preference.
+enum SleepLightsOutPolicy {
+    static func canEnter(timer:SleepTimerState,at now:Date,hasStopAction:Bool,
+                         ownerActive:Bool,blocked:Bool)->Bool {
+        ownerActive && !blocked && SleepClosedEyesPolicy.canEnter(timer:timer,at:now,hasStopAction:hasStopAction)
+    }
+    static func showsScene(lightsOut:Bool,curtainVisible:Bool)->Bool {!lightsOut && !curtainVisible}
+    static func showsReadout(lightsOut:Bool,closedEyes:Bool,curtainVisible:Bool)->Bool {
+        !lightsOut && SleepClosedEyesPolicy.showsReadout(closedEyes:closedEyes,curtainVisible:curtainVisible)
+    }
+}
+
 /// The pure night toolbar offers one stop, never a hidden audio start.
 struct SleepPureStopIntent: Equatable {
     private let revision:UInt64

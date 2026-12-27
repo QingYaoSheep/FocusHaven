@@ -239,13 +239,44 @@ struct JourneyRoute: View {
     var trackWidth: CGFloat = 340
     var elaborate=false
     var showsHorizontalRail=true
+    var openRemaining:(@MainActor ()->Void)?=nil
+    var remainingSession:FocusSession?=nil
+    var immersiveRemainingEvidence=false
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var presentation:FocusRoutePresentation {journey.routePresentation}
     private var momentTint:Color {FocusJourneyMomentStyle.tint(journey.signal,accent:accent)}
 
-    var body: some View {
+    var body:some View {
+        if let openRemaining {
+            Button {openRemaining()} label: {
+                routeContent.frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel("查看余程")
+                .accessibilityValue(accessibleProgress)
+                .accessibilityHint("打开当前真实行程的只读快照，不改变专注计时")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if immersiveRemainingEvidence,let remainingSession,
+                       ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
+                        GeometryReader {geometry in
+                            LocalMovieRenderMount {id,mounted in
+                                RouteRemainingNativeSmoke.shared.entry(id:id,session:remainingSession,
+                                    mounted:mounted && geometry.size.width>=44 && geometry.size.height>=44,action:openRemaining)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        } else {
+            routeContent.accessibilityElement(children:.ignore)
+                .accessibilityLabel(showsHeader ? journey.momentTitle+"，目的地："+journey.destination:"旅程进度")
+                .accessibilityValue(accessibleProgress)
+        }
+    }
+
+    private var routeContent:some View {
         VStack(spacing:compact ? 7:10) {
             if showsHeader {
                 HStack(alignment:.firstTextBaseline,spacing:8) {
@@ -307,16 +338,18 @@ struct JourneyRoute: View {
                 }
             }
             #endif
-            .accessibilityElement(children:.ignore)
-            .accessibilityLabel(showsHeader ? journey.momentTitle+"，目的地："+journey.destination:"旅程进度")
-            .accessibilityValue(accessibleProgress)
     }
 
     private func progressDetails(_ progress:Double)->some View {
         VStack(spacing:3) {
             let percent=progress.formatted(.percent.precision(.fractionLength(0)))
-            Text(presentation.hasShortenedStop ? "路线位置 "+percent+" · 提前停靠":percent)
-                .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(momentTint)
+            HStack(spacing:5) {
+                Text(presentation.hasShortenedStop ? "路线位置 "+percent+" · 提前停靠":percent)
+                    .monospacedDigit()
+                if openRemaining != nil {
+                    Label("余程",systemImage:"chevron.down").font(.caption2.weight(.medium))
+                }
+            }.font(.caption.weight(.semibold)).foregroundStyle(momentTint)
             if let endpoint=journey.endpoint {JourneyDeadlineLabel(endpoint:endpoint,accent:momentTint)}
         }
     }

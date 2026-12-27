@@ -360,6 +360,49 @@ extension AmbientSourcePresentation {
         }
     }
 
+    /// Read-only ownership evidence for a terminal rest preparation.
+    /// Only built-in, steady untimed playback or genuine silence qualifies.
+    /// A pending recovery, completed night curtain, external movie, or
+    /// in-flight crossfade stays on its original ordinary navigation path.
+    struct ArrivalRestAudioSnapshot:Equatable {
+        fileprivate let visual:AmbientScene
+        fileprivate let selection:AmbientSourceSelection
+        fileprivate let requested:AmbientScene?
+        fileprivate let configuredLayer:AmbientScene?
+        fileprivate let actualLayer:AmbientScene?
+        fileprivate let primary:ObjectIdentifier?
+        fileprivate let secondary:ObjectIdentifier?
+        fileprivate let output:AmbientOutputIdentity?
+        fileprivate let interruption:AmbientInterruptionState
+        fileprivate let volume:Double
+        fileprivate let blend:Double
+        fileprivate let fade:Int
+        fileprivate let nightLead:Int
+        fileprivate let gentle:Bool
+        fileprivate let control:AmbientPlaybackControlIntent
+    }
+
+    func arrivalRestAudioSnapshot(visual:AmbientScene)->ArrivalRestAudioSnapshot? {
+        let defaults=UserDefaults.standard
+        let actualVisual=AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? "") ?? .rain
+        guard actualVisual==visual,!defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              !sleepTimer.isActive,!isAwaitingResume,sleepCompletedAt==nil,!isSleepNightWindowVisible,
+              safetyStopNotice==nil,retiringPlayer==nil,retiringLayer==nil,
+              volume.isFinite,blendFraction.isFinite else {return nil}
+        if isPlaying {
+            guard player?.isPlaying==true,requestedScene==resolvedSource(visual:visual),
+                  playingLayerScene==distinctLayer(visual:visual),
+                  (playingLayerScene==nil ? layerPlayer==nil:layerPlayer?.isPlaying==true) else {return nil}
+        } else {
+            guard !hasPlaybackRequest,requestedScene==nil,player==nil,layerPlayer==nil else {return nil}
+        }
+        return ArrivalRestAudioSnapshot(visual:visual,selection:sourceSelection,requested:requestedScene,
+            configuredLayer:layerScene,actualLayer:playingLayerScene,primary:player.map{ObjectIdentifier($0)},
+            secondary:layerPlayer.map{ObjectIdentifier($0)},output:playbackOutput,interruption:interruption,
+            volume:volume,blend:blendFraction,fade:sleepFadeSeconds,nightLead:sleepNightWindowMinutes,
+            gentle:gentleSleepOnsetEnabled,control:playbackControlIntent)
+    }
+
     /// A local-only command, capturing source/route/cutoff identities and
     /// the actual terminal receipt, never a new audio request.
     struct SavedNatureSoundRequest:Equatable {

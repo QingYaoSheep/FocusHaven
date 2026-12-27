@@ -1246,11 +1246,15 @@ struct WorkspacePreviewFlags {
         let originalReceipt=store.arrivalSnapshot,originalIntention=store.focusIntention
         let probe=UpcomingStudyMenuEvidence.shared
         guard let displayed=FocusNextStudyAdjustmentIntent(session:before),
-              displayed.station==2,displayed.minutes==2,displayed.choices.contains(7),
-              await bridge.wait(seconds:20,condition:{probe.mounted(displayed)}),
-              bridge.publish("route-adjust-next-mounted"),
-              probe.choose(displayed,minutes:7) else {
-            return fail("actual upcoming study menu or its explicit duration action rejected")
+              displayed.station==2,displayed.minutes==2,displayed.choices.contains(7) else {
+            return fail("real upcoming study intent unavailable before native mount")
+        }
+        guard await bridge.wait(seconds:20,condition:{probe.mounted(displayed)}),
+              store.session==before,bridge.publish("route-adjust-next-mounted") else {
+            return fail("actual upcoming study menu not mounted with original stop: "+probe.diagnostics(displayed)+" focusSame=\(store.session==before)")
+        }
+        guard probe.choose(displayed,minutes:7) else {
+            return fail("actual mounted upcoming study action rejected: "+probe.diagnostics(displayed)+" focusSame=\(store.session==before) immersive=\(immersive) workspace=\(workspaceKey) foreground=\(UIApplication.shared.applicationState == .active)")
         }
         let edited=store.session
         guard let route=edited.activeRoute,route.plan.studyMinutes==[1,7,3],
@@ -1284,7 +1288,90 @@ struct WorkspacePreviewFlags {
               sound.previewSleepControlAudio()==audio,sceneKey==originalScene else {
             return fail("explicit next study did not receive exactly the revised real deadline")
         }
-        return bridge.publish("route-adjust-next-departed")
+        guard bridge.publish("route-adjust-next-departed") else {return false}
+        return await verifyActualRemainingRoute(bridge:bridge,originalSleep:originalSleep,originalAudio:audio)
+    }
+
+    /// After all original three-station edit/early-departure proofs. The
+    /// same real active study, shortened prior stop and revised future
+    /// plan belong to the actual native readout button and real sheet.
+    @MainActor private func verifyActualRemainingRoute(bridge:PureControlsCaptureBridge,originalSleep:SleepTimerState,
+                                                      originalAudio:AmbientSound.SleepControlAudioEvidence) async->Bool {
+        let category="MultiRouteSmoke"
+        let native=WindowGlanceNativeSmoke.shared,cabin=CabinToneSmoke.shared
+        let displayed=store.session,receipt=store.arrivalSnapshot,tasks=store.tasks,goal=store.focusIntention
+        let keys=["scene.v1","appearance.trainJourney","appearance.trainSeatPerspective","appearance.rainLighting",
+                  "appearance.sceneDim","appearance.photoScenes","appearance.hdScenes","rain.bundledVideo",
+                  "rain.useVideo","rain.useBilibili","focus.stillScene","focus.quietWindow"]
+        let defaults=UserDefaults.standard
+        let settings:[NSObject?]=keys.map{defaults.object(forKey:$0) as? NSObject}
+        let sleepRevision=sound.sleepScheduleRevision
+        @MainActor func unchanged()->Bool {
+            store.session==displayed && store.arrivalSnapshot==receipt && store.tasks==tasks &&
+                store.focusIntention==goal && store.session.selectedTaskID==displayed.selectedTaskID &&
+                sound.sleepTimer==originalSleep && sound.sleepScheduleRevision==sleepRevision &&
+                sound.previewSleepControlAudio()==originalAudio &&
+                keys.map{defaults.object(forKey:$0) as? NSObject}==settings &&
+                immersive && workspaceKey==FocusWorkspaceMode.focus.rawValue
+        }
+        @MainActor func realRoot()->UIViewController? {
+            guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}),
+                  scene.effectiveGeometry.interfaceOrientation.isPortrait,
+                  let window=scene.windows.first(where:{$0.isKeyWindow}) else {return nil}
+            return window.rootViewController
+        }
+        let evidence=RouteRemainingNativeSmoke.shared
+        guard ProcessInfo.processInfo.arguments.contains("--preview-route-ticket"),
+              displayed.isRunning,displayed.activeRoute?.segmentIndex==2,
+              displayed.activeRoute?.current?.minutes==7,let deadline=displayed.deadline,
+              await bridge.wait(seconds:35,condition:{
+                  guard let root=realRoot(),let cover=root.presentedViewController else {return false}
+                  return cover.presentedViewController==nil && cover.viewIfLoaded?.window != nil &&
+                      evidence.canOpen(displayed) && native.normalTimelineOwner != nil && native.musicOwner != nil &&
+                      cabin.mounted.map{$0.aperture.portrait}==true && unchanged()
+              }),let root=realRoot(),let cover=root.presentedViewController,
+              let mounted=cabin.mounted,let clockOwner=native.normalTimelineOwner,let musicOwner=native.musicOwner,
+              cabin.captureBaseline(tone:mounted.tone,landscape:false,perspective:mounted.perspective),
+              bridge.publish("route-ticket-entry"),evidence.open(displayed) else {
+            bridge.fail("actual route ticket 44pt entry, original real portrait cabin/readout or state missing",category:category);return false
+        }
+        @MainActor func exteriorSame()->Bool {
+            native.normalTimelineOwner==clockOwner && native.musicOwner==musicOwner &&
+                cabin.matches(tone:mounted.tone,aperture:mounted.aperture,landscape:false,perspective:mounted.perspective)
+        }
+        @MainActor func matches(_ request:RouteRemainingRequest)->Bool {
+            let snapshot=request.snapshot
+            guard let expected=FocusRouteRemainingSnapshot(session:displayed,at:snapshot.reference),
+                  expected==snapshot,snapshot.matches(current:displayed),
+                  snapshot.phase == .running,snapshot.currentIndex==2,
+                  snapshot.currentRemaining>0,snapshot.currentRemaining<=420,
+                  snapshot.studyRemaining==snapshot.currentRemaining+180,snapshot.stopRemaining==240,
+                  snapshot.conditionalArrival==deadline.addingTimeInterval(420),snapshot.legs.count==5,
+                  snapshot.legs[1].state == .shortened,snapshot.legs[1].shortenedSeconds==displayed.activeRoute?.actualShortenedStop(at:1),
+                  snapshot.legs[2].stationName=="错题",snapshot.legs[2].plannedMinutes==7,
+                  snapshot.legs[4].stationName=="总结",snapshot.legs[4].plannedMinutes==3 else {return false}
+            return true
+        }
+        @MainActor func sheetReady()->Bool {
+            guard let request=evidence.mountedSnapshot,let sheet=cover.presentedViewController else {return false}
+            return root.presentedViewController===cover && sheet.viewIfLoaded?.window != nil &&
+                matches(request) && unchanged() && exteriorSame()
+        }
+        guard await bridge.wait(seconds:35,condition:{sheetReady()}),
+              let request=evidence.mountedSnapshot,bridge.publish("route-ticket-ready"),
+              await bridge.wait(seconds:120,condition:{bridge.received("route-ticket-captured")}),
+              sheetReady(),evidence.mountedSnapshot?.id==request.id,bridge.publish("route-ticket-accepted"),
+              evidence.close(request),
+              await bridge.wait(seconds:25,condition:{
+                  evidence.absent && root.presentedViewController===cover && cover.presentedViewController==nil &&
+                      unchanged() && exteriorSame() && evidence.canOpen(displayed)
+              }),bridge.publish("route-ticket-restored") else {
+            bridge.fail("actual native remaining ticket, snapshot arithmetic, capture or exact unchanged original owner/state missing",category:category);return false
+        }
+        Logger(subsystem:"com.focushaven.study",category:category)
+            .notice("actual revised named remaining route ticket mounted, captured and closed; original focus sleep dual audio and portrait cabin unchanged")
+        return true
     }
     #endif
 

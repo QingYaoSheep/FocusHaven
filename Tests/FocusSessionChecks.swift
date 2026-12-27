@@ -1058,6 +1058,50 @@ import Foundation
         assertEqual(session.reconcile(at:end),true,"actual first countdown completes")
         let receipt=FocusArrivalSnapshot(before:running,after:session,at:end,intention:"复习第一章",taskTitle:task.title)!
         let terminal=session,history=terminal.history
+        do {
+            let timer=SleepTimerState(),revision:UInt64=19
+            let idle=AmbientPlaybackControlIntent(revision:revision,timer:timer,playing:false,awaitingResume:false)
+            let playing=AmbientPlaybackControlIntent(revision:revision,timer:timer,playing:true,awaitingResume:false)
+            let awaiting=AmbientPlaybackControlIntent(revision:revision,timer:timer,playing:false,awaitingResume:true)
+            func make(_ minutes:Int,_ audio:AmbientPlaybackControlIntent,builtIn:Bool=true,
+                      state:SleepTimerState=SleepTimerState())->FocusArrivalRestIntent? {
+                FocusArrivalRestIntent(receipt:receipt,session:terminal,minutes:minutes,sceneKey:"rain",
+                    defaultMinutes:30,timer:state,revision:revision,playback:audio,builtIn:builtIn)
+            }
+            for minutes in [5,10,15] {
+                assertEqual(make(minutes,idle) != nil,true,"actual terminal silence may prepare, not play")
+                assertEqual(make(minutes,playing) != nil,true,"actual terminal untimed sound may prepare")
+            }
+            assertEqual(make(4,idle),nil,"only explicit short choices")
+            assertEqual(make(10,awaiting),nil,"waiting audio stays with original homeward")
+            assertEqual(make(10,idle,builtIn:false),nil,"external media never offered")
+            var activeTimer=timer;activeTimer.start(minutes:30,at:end)
+            let active=AmbientPlaybackControlIntent(revision:revision,timer:activeTimer,playing:true,awaitingResume:false)
+            assertEqual(make(10,active,state:activeTimer),nil,"existing night keeps original navigation")
+            let preparation=make(10,playing)!
+            func matches(current:FocusSession?=nil,hasReceipt:Bool=true,scene:String="rain",
+                         defaultMinutes:Int=30,currentRevision:UInt64?=nil,
+                         audio:AmbientPlaybackControlIntent?=nil,builtIn:Bool=true)->Bool {
+                preparation.matches(current:current ?? terminal,arrival:hasReceipt ? receipt:nil,
+                    sceneKey:scene,defaultMinutes:defaultMinutes,timer:timer,
+                    revision:currentRevision ?? revision,playback:audio ?? playing,builtIn:builtIn)
+            }
+            assertEqual(matches(),true,"exact current preparation")
+            assertEqual(matches(hasReceipt:false),false,"missing current receipt")
+            var replaced=terminal;replaced.start(at:end)
+            assertEqual(matches(current:replaced),false,"fresh departure rejects the old rest")
+            assertEqual(matches(scene:"snow"),false,"changed visual rejects old rest")
+            assertEqual(matches(defaultMinutes:45),false,"changed saved default rejects old rest")
+            assertEqual(matches(currentRevision:revision+1),false,"new schedule revision")
+            assertEqual(matches(audio:idle),false,"different actual playback request")
+            assertEqual(matches(builtIn:false),false,"external media choice revoked")
+            assertEqual(preparation.startDraft(at:end.addingTimeInterval(-1)),nil,"cannot start before genuine arrival")
+            let relative=preparation.startDraft(at:end)!
+            assertEqual(relative.resolvedDeadline(currentRevision:revision,timer:timer,now:end),
+                        end.addingTimeInterval(600),"one existing relative timer only on explicit Start")
+            assertEqual(relative.resolvedDeadline(currentRevision:revision+1,timer:timer,now:end),nil,"stale Start rejected")
+            assertEqual(terminal.history,history,"preparation never changes study record")
+        }
         let request=FocusOnwardDepartureIntent(receipt:receipt,session:terminal,minutes:5,tasks:[task,other])!
         assertEqual(request.departure.draft.taskSelection,FocusDepartureTaskSelection(task:task),"same actual unfinished arrival task")
         assertEqual(request.departure.draft.intention,"复习第一章","actual explicit old intention")
@@ -1097,10 +1141,22 @@ import Foundation
         assertEqual(route.reconcile(at:end),true,"first actual intermediate station end")
         let waiting=FocusArrivalSnapshot(before:first,after:route,at:end,intention:nil,taskTitle:nil)!
         assertEqual(FocusOnwardDepartureIntent(receipt:waiting,session:route,minutes:5,tasks:[]),nil,"intermediate station cannot replace route")
+        do {
+            let timer=SleepTimerState()
+            let playback=AmbientPlaybackControlIntent(revision:0,timer:timer,playing:false,awaitingResume:false)
+            assertEqual(FocusArrivalRestIntent(receipt:waiting,session:route,minutes:5,sceneKey:"rain",defaultMinutes:30,
+                timer:timer,revision:0,playback:playback,builtIn:true),nil,"intermediate station cannot prepare terminal rest")
+        }
         route.start(at:end.addingTimeInterval(1))
         let last=route,lastEnd=end.addingTimeInterval(61)
         assertEqual(route.reconcile(at:lastEnd),true,"actual final station end")
         let arrived=FocusArrivalSnapshot(before:last,after:route,at:lastEnd,intention:nil,taskTitle:nil)!
+        do {
+            let timer=SleepTimerState()
+            let playback=AmbientPlaybackControlIntent(revision:0,timer:timer,playing:false,awaitingResume:false)
+            assertEqual(FocusArrivalRestIntent(receipt:arrived,session:route,minutes:15,sceneKey:"rain",defaultMinutes:30,
+                timer:timer,revision:0,playback:playback,builtIn:true) != nil,true,"actual final named station may prepare rest")
+        }
         let onward=FocusOnwardDepartureIntent(receipt:arrived,session:route,minutes:15,tasks:[])!
         assertEqual(onward.departure.draft.intention,plan.goal,"original named route goal, not last station name")
         assertEqual(onward.departure.draft.taskSelection,.unlinked,"actual original unlinked continuation")
@@ -2381,6 +2437,21 @@ import Foundation
         assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:false,curtainVisible:true),false,"natural curtain has original priority")
         assertEqual(SleepClosedEyesPolicy.showsReadout(closedEyes:true,curtainVisible:true),false,"natural curtain also overrides hidden readout")
         do {
+            assertEqual(SleepLightsOutPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:true,ownerActive:true,blocked:false),true,"real user-owned active night can turn out lights")
+            assertEqual(SleepLightsOutPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:true,ownerActive:false,blocked:false),false,"inactive or foreign owner cannot turn out lights")
+            assertEqual(SleepLightsOutPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:false,ownerActive:true,blocked:false),false,"real stop is necessary")
+            assertEqual(SleepLightsOutPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:true,ownerActive:true,blocked:true),false,"curtain or native editor owns presentation")
+            assertEqual(SleepLightsOutPolicy.canEnter(timer:eyesTimer,at:midnight.addingTimeInterval(60),hasStopAction:true,ownerActive:true,blocked:false),false,"true expiry takes priority")
+            for closed in [false,true] {
+                assertEqual(SleepLightsOutPolicy.showsScene(lightsOut:true,curtainVisible:false),false,"temporary blackout removes scene")
+                assertEqual(SleepLightsOutPolicy.showsReadout(lightsOut:true,closedEyes:closed,curtainVisible:false),false,"temporary blackout removes either readout")
+                assertEqual(SleepLightsOutPolicy.showsScene(lightsOut:false,curtainVisible:false),true,"explicit restore permits original scene")
+                assertEqual(SleepLightsOutPolicy.showsReadout(lightsOut:false,closedEyes:closed,curtainVisible:false),!closed,"restores exact prior closed-eye choice")
+                assertEqual(SleepLightsOutPolicy.showsScene(lightsOut:false,curtainVisible:true),false,"natural curtain supersedes restoration")
+                assertEqual(SleepLightsOutPolicy.showsReadout(lightsOut:false,closedEyes:closed,curtainVisible:true),false,"natural curtain supersedes any readout")
+            }
+        }
+        do {
             let pending=SleepClosedEyesAudioNotice.resolve(closedEyes:true,curtainVisible:false,output:.awaitingSystem)
             assertEqual(pending?.title,"环境音暂停 · 等待系统","actual pending recommendation only")
             assertEqual(pending?.accessibilityExplanation,AmbientOutputPresentation.awaitingSystem.title,"truthful accessible reason")
@@ -2812,6 +2883,67 @@ import Foundation
                 foreground:true,context:true,glance:false,accessibility:false),true,"normal visible departure is eligible")
             departureSession.pause(at:midnight.addingTimeInterval(1))
             assertEqual(departure.matches(departureSession),false,"old event not eligible after pause")
+        }
+        do {
+            let plan=FocusRoutePlan(goal:"真实余程",studyMinutes:[25,15,20],stopMinutes:5,
+                                    stationNames:["数学","英语","物理"])!
+            var route=FocusSession()
+            assertEqual(FocusRouteRemainingSnapshot(session:route,at:midnight)==nil,true,"single study never becomes route ticket")
+            assertEqual(route.startRoute(plan,at:midnight),true,"actual three-station departure")
+            let reference=midnight.addingTimeInterval(600)
+            guard let running=FocusRouteRemainingSnapshot(session:route,at:reference) else {fatalError("running remainder missing")}
+            assertEqual(running.currentRemaining,900,"real current cutoff remainder")
+            assertEqual(running.studyRemaining,3000,"remaining study excludes completed time")
+            assertEqual(running.stopRemaining,600,"future stop plan separate")
+            assertEqual(running.conditionalArrival,midnight.addingTimeInterval(4200),"conditional arrival from true cutoff plus future plan")
+            assertEqual(running.legs.map{$0.stationName},["数学","数学","英语","英语","物理"],"all named actual legs")
+            assertEqual(running.matches(current:route),true,"read-only snapshot leaves session unchanged")
+            assertEqual(FocusRouteRemainingSnapshot(session:route,at:midnight.addingTimeInterval(1500))==nil,true,"unreconciled due route never predicts")
+            route.pause(at:reference)
+            let paused=FocusRouteRemainingSnapshot(session:route,at:reference.addingTimeInterval(30))
+            assertEqual(paused?.phase,.paused,"actual paused route")
+            assertEqual(paused?.studyRemaining,3000,"paused remainder anchored to real elapsed")
+            assertEqual(paused?.conditionalArrival,nil,"paused cannot claim absolute arrival")
+            assertEqual(running.matches(current:route),false,"previous snapshot detects real changed state")
+            let resume=reference.addingTimeInterval(30)
+            route.start(at:resume)
+            let firstEnd=route.deadline!
+            assertEqual(route.advanceIfDue(at:firstEnd,inForeground:true),true,"real first station cutoff")
+            let waiting=FocusRouteRemainingSnapshot(session:route,at:firstEnd)
+            assertEqual(waiting?.phase,.waiting,"actual completed station waiting")
+            assertEqual(waiting?.currentRemaining,0,"no time on completed stage")
+            assertEqual(waiting?.studyRemaining,2100,"only future study")
+            assertEqual(waiting?.conditionalArrival,nil,"waiting cannot promise continuation")
+            route.start(at:firstEnd)
+            let stopNow=firstEnd.addingTimeInterval(60)
+            let edit=FocusNextStudyAdjustmentIntent(session:route,at:stopNow)!
+            assertEqual(route.adjustNextStudy(ifUnchanged:edit,minutes:20,at:stopNow),true,"actual future edit")
+            let advance=FocusStopoverAdvanceIntent(session:route,at:stopNow)!
+            assertEqual(route.endStopoverEarly(ifUnchanged:advance,confirmed:true,at:stopNow),true,"actual shortened stop")
+            let shortened=FocusRouteRemainingSnapshot(session:route,at:stopNow)
+            assertEqual(shortened?.studyRemaining,2400,"revised current and future study")
+            assertEqual(shortened?.stopRemaining,300,"past shortened stop excluded")
+            assertEqual(shortened?.legs[1].shortenedSeconds,60,"real actual shortened stop duration only")
+            assertEqual(shortened?.conditionalArrival,stopNow.addingTimeInterval(2700),"conditional revised endpoint")
+            let snapshotHistory=route.history
+            assertEqual(shortened?.matches(current:route),true,"projection read only")
+            assertEqual(route.history,snapshotHistory,"no new learning record")
+            let lastSecond=FocusRouteRemainingSnapshot(session:route,at:route.deadline!.addingTimeInterval(-0.1))
+            assertEqual(lastSecond?.currentRemaining.rounded(.up),1,"positive final fraction never displays zero")
+            assertEqual(FocusRouteRemainingSnapshot(session:route,at:Date(timeIntervalSinceReferenceDate:.nan))==nil,true,"invalid clock no snapshot")
+            let revisedEnd=route.deadline!
+            assertEqual(route.advanceIfDue(at:revisedEnd,inForeground:true),true,"real revised study cutoff")
+            route.start(at:revisedEnd)
+            let stopEnd=route.deadline!
+            assertEqual(route.advanceIfDue(at:stopEnd,inForeground:true),true,"real final scheduled stop cutoff")
+            route.start(at:stopEnd)
+            let lastEnd=route.deadline!
+            assertEqual(route.advanceIfDue(at:lastEnd,inForeground:true),true,"real final study cutoff")
+            let arrived=FocusRouteRemainingSnapshot(session:route,at:lastEnd)
+            assertEqual(arrived?.phase,.arrived,"actual arrived terminal projection")
+            assertEqual(arrived?.studyRemaining,0,"terminal has no remaining study")
+            assertEqual(arrived?.stopRemaining,0,"terminal has no remaining stop")
+            assertEqual(arrived?.conditionalArrival,nil,"terminal never predicts another trip")
         }
         var presentationGate=CompletionPresentationGate()
         let pulse=UUID(), secondPulse=UUID()

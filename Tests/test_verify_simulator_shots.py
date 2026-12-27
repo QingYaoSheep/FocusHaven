@@ -20,7 +20,11 @@ class ScreenshotGateTests(unittest.TestCase):
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
         image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
         if patterned:
-            if "-quiet-" in name or "night-window-immersive" in name:
+            if "sleep-lights-out" in name:
+                draw=ImageDraw.Draw(image)
+                draw.rectangle((110,45,490,105),fill=(150,150,150))
+                draw.rectangle((110,665,490,745),fill=(150,150,150))
+            elif "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
             else:
                 ImageDraw.Draw(image).rectangle((0, 0, 300, 800), fill=(160, 160, 160))
@@ -153,6 +157,68 @@ class ScreenshotGateTests(unittest.TestCase):
         self.batch("iPhone")
         self.fixture("FocusHaven-iPhone-multi-route-shortened.png")
         with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_remaining_route_ticket_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-multi-route-remaining.png").unlink()
+        with self.assertRaisesRegex(ValueError,"multi-route-remaining"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_remaining_route_ticket_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-multi-route-remaining.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_remaining_route_ticket_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-multi-route-remaining.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_lights_out_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-sleep-lights-out.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-lights-out"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_lights_out_blank_controls_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-sleep-lights-out.png")
+        with self.assertRaisesRegex(ValueError,"missing lights-out visible controls"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_lights_out_visible_center_rejected(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-sleep-lights-out.png"
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((180,220,420,500),fill=(100,105,110))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"black lights-out"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_arrival_rest_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-arrival-rest.png").unlink()
+        with self.assertRaisesRegex(ValueError,"arrival-rest"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_arrival_rest_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-arrival-rest.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_arrival_rest_orientation_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-arrival-rest.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
             self.validate(batch=True,family="iPhone")
 
     def test_missing_reset_protection_rejected(self):

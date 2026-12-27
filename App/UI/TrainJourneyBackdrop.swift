@@ -168,7 +168,8 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     @State private var debugCabinID=UUID()
     private var tracksActualCabin:Bool {
         let args=ProcessInfo.processInfo.arguments
-        return args.contains("--cabin-tone-token") || (immersiveSurface && args.contains("--preview-window-glance"))
+        return args.contains("--cabin-tone-token") ||
+            (immersiveSurface && (args.contains("--preview-window-glance") || args.contains("--preview-route-ticket")))
     }
     #endif
     init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,@ViewBuilder exterior:()->Exterior) {
