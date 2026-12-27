@@ -370,12 +370,13 @@ private struct LocalMovieStillKey:Hashable {
         if frame?.key==key {return}
         clear()
         let id=UUID();activeID=id
-        // A local QuickTime file can reference other media. Forbid every
-        // external reference, even aliases/remote URLs, not merely network
-        // inferred from the selected filename.
+        // A local QuickTime file can reference other media. The iOS SDK
+        // supports the reference-restrictions key, not the macOS alias
+        // option. Apple documents that restrictions also apply to any
+        // resolved alias reference. forbidAll permits only media in this
+        // container; never fall back to a less restrictive asset.
         let source=AVURLAsset(url:url,options:[
-            AVURLAssetReferenceRestrictionsKey:NSNumber(value:AVAssetReferenceRestrictions.forbidAll.rawValue),
-            AVURLAssetShouldSupportAliasDataReferencesKey:false
+            AVURLAssetReferenceRestrictionsKey:NSNumber(value:AVAssetReferenceRestrictions.forbidAll.rawValue)
         ])
         guard source.referenceRestrictions == .forbidAll else {clear();return}
         asset=source
