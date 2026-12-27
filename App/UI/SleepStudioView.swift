@@ -4,6 +4,21 @@ import OSLog
 import UIKit
 #endif
 
+#if DEBUG && targetEnvironment(simulator)
+/// Read actual mounted values from the real menu label and clock Text,
+/// never manufacture a preview counterpart or infer a screenshot from policy.
+@MainActor private final class SleepPreparationSmoke {
+    static let shared=SleepPreparationSmoke()
+    private var clocks:[UUID:Int]=[:]
+    private var menus:[UUID:Int]=[:]
+    func clock(id:UUID,seconds:Int?) {clocks[id]=seconds}
+    func menu(id:UUID,minutes:Int?) {menus[id]=minutes}
+    func matches(minutes:Int)->Bool {
+        clocks.values.contains(minutes*60) && menus.values.contains(minutes)
+    }
+}
+#endif
+
 /// Independent sleep workspace: an absolute audio cutoff plus a visual rest
 /// space. It never modifies the study timer or Apple Music playback.
 struct SleepStudioView:View {
@@ -20,14 +35,9 @@ struct SleepStudioView:View {
     @AppStorage("sleep.quietWindow") private var manualQuiet=false
     var body:some View {
         VStack(spacing:short ? 5:(compact ? 15:20)) {
-            Text(sound.sleepTimer.isActive ? "静夜旅程":"准备入夜")
-                .font(.caption.weight(.semibold)).tracking(2).foregroundStyle(scene.accent)
-                .accessibilityAddTraits(short ? .isHeader:[])
-            if !short {
-                Text("让声音陪你慢慢入夜")
-                    .font(.system(size:compact ? 24:30,weight:.medium,design:.rounded))
-                    .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-            }
+            Text(sound.sleepTimer.isActive ? "静夜旅程":(sound.sleepCompletedAt != nil ? "下一次夜旅":"准备入夜"))
+                .font(short ? .caption.weight(.semibold):.system(.title2,design:.rounded).weight(.medium))
+                .foregroundStyle(scene.accent).accessibilityAddTraits(.isHeader)
             SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
                            breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,
                            quiet:quiet,diameter:short ? 152:(compact ? 226:338),windowline:true)
@@ -36,7 +46,8 @@ struct SleepStudioView:View {
                 Button("本次恢复背景",systemImage:"photo") {sound.restoreSleepNightWindow()}
                     .font(.caption.weight(.medium)).buttonStyle(.glass).tint(scene.accent)
             }
-            SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,showsOptions:false)
+            SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,
+                                 showsOptions:false,showsDurationGlance:true)
                 .frame(maxWidth:340)
         }.padding(.vertical,short ? 2:16).frame(maxWidth:700)
     }
@@ -88,6 +99,9 @@ struct SleepClockFace:View {
     @Environment(\.dynamicTypeSize) private var dynamicType
     #if DEBUG
     @State private var dimStatusSmokeID=UUID()
+    #if targetEnvironment(simulator)
+    @State private var preparationClockID=UUID()
+    #endif
     #endif
     private var digitMotion:Bool {
         ReadoutRefreshPolicy.animatesReadout(elaborate:elaborate,quiet:quiet,pure:pure)
@@ -156,6 +170,15 @@ struct SleepClockFace:View {
                 Image(systemName:"moon.stars.fill").font(.system(size:25,weight:.light))
                     .foregroundStyle(scene.accent)
                 Text(SleepRoutine.label(seconds:seconds))
+                    #if DEBUG && targetEnvironment(simulator)
+                    .onChange(of:!sound.sleepTimer.isActive && sound.sleepCompletedAt == nil && readoutVisible
+                              ? SleepRoutine.displaySeconds(seconds):nil,initial:true) {_,value in
+                        if ProcessInfo.processInfo.arguments.contains("--sleep-preparation-token") {
+                            SleepPreparationSmoke.shared.clock(id:preparationClockID,seconds:value)
+                        }
+                    }
+                    .onDisappear {SleepPreparationSmoke.shared.clock(id:preparationClockID,seconds:nil)}
+                    #endif
                     .font(JourneyClockStyle.font(size:diameter*(windowline ? 0.33:0.22),compact:!windowline))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                     .contentTransition(digitMotion ? .numericText(countsDown:true):.identity)
@@ -427,6 +450,169 @@ private struct SleepCancellationControl:View {
     #endif
 }
 
+/// The existing relative duration becomes directly actionable on a quiet
+/// preparation screen. Editing chooses a draft only, never starts a timer or
+/// sound. Both surfaces use the same actual preset/custom/exact editor entry.
+private struct SleepDurationPreparationControl:View {
+    @Bindable var sound:AmbientSound
+    let scene:AmbientScene
+    @Binding var minutes:Int
+    let expanded:Bool
+    @State private var custom=false
+    @State private var exactPanel=false
+    @State private var customDraft=30
+    @State private var customRevision:UInt64?
+    @State private var exactRevision:UInt64?
+    @State private var rejected=false
+    @State private var exampleReference=Date.now
+    @Environment(\.scenePhase) private var scenePhase
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var preparationMenuID=UUID()
+    #endif
+
+    private func permittedRevision(_ revision:UInt64)->Bool {
+        SleepPreparedDurationChoice(revision:revision,minutes:SleepRoutine.clampedMinutes(minutes))
+            .resolvedMinutes(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer) != nil
+    }
+    @discardableResult private func choose(_ value:Int,revision:UInt64)->Bool {
+        guard let next=SleepPreparedDurationChoice(revision:revision,minutes:value)
+            .resolvedMinutes(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer) else {
+            rejected=true;return false
+        }
+        minutes=next
+        rejected=false
+        return true
+    }
+
+    var body:some View {
+        let observedRevision=sound.sleepScheduleRevision
+        let prepared=SleepRoutine.clampedMinutes(minutes)
+        VStack(alignment:expanded ? .leading:.center,spacing:6) {
+            Menu {
+                Picker("助眠时长",selection:Binding(get:{prepared},set:{value in
+                    _=choose(value,revision:observedRevision)
+                })) {
+                    ForEach(SleepRoutine.presets,id:\.self) {value in
+                        Text("\(value) 分钟").tag(value)
+                    }
+                    if !SleepRoutine.presets.contains(prepared) {Text("自定义 \(prepared) 分钟").tag(prepared)}
+                }
+                Button("自定义助眠时长…",systemImage:"slider.horizontal.3") {
+                    guard permittedRevision(observedRevision) else {rejected=true;return}
+                    customDraft=prepared;customRevision=observedRevision;rejected=false;custom=true
+                }
+                Button("按具体时刻停止…",systemImage:"clock") {
+                    guard permittedRevision(observedRevision) else {rejected=true;return}
+                    exactRevision=observedRevision;exactPanel=true
+                }
+            } label: {
+                HStack(spacing:8) {
+                    Label("\(prepared) 分钟后停声",systemImage:"timer")
+                        .font(.subheadline.weight(.medium))
+                    if expanded {Spacer(minLength:0)}
+                    Image(systemName:"chevron.down").font(.caption2)
+                }.frame(maxWidth:expanded ? .infinity:nil,minHeight:44)
+                #if DEBUG && targetEnvironment(simulator)
+                .onAppear {
+                    if !expanded,ProcessInfo.processInfo.arguments.contains("--sleep-preparation-token") {
+                        SleepPreparationSmoke.shared.menu(id:preparationMenuID,minutes:prepared)
+                    }
+                }
+                .onChange(of:prepared) {_,value in
+                    if !expanded,ProcessInfo.processInfo.arguments.contains("--sleep-preparation-token") {
+                        SleepPreparationSmoke.shared.menu(id:preparationMenuID,minutes:value)
+                    }
+                }
+                .onDisappear {SleepPreparationSmoke.shared.menu(id:preparationMenuID,minutes:nil)}
+                #endif
+            }.buttonStyle(.glass)
+                .accessibilityLabel("准备助眠时长或具体停止时刻")
+                .accessibilityValue("\(prepared) 分钟，尚未开始定时")
+                .accessibilityHint("选择时长不会开始；按具体时刻需明确开始助眠。")
+            if expanded,let example=SleepRelativePreparation(minutes:prepared,reference:exampleReference) {
+                Text(example.label()).font(.caption2).foregroundStyle(.secondary)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+            if rejected {
+                Text("当前声音或定时已变化，请重新选择。").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {await verifyPreparation()}
+        #endif
+        .onAppear {exampleReference = .now}
+        .onChange(of:minutes) {_,_ in exampleReference = .now}
+        .onChange(of:scenePhase) {_,phase in if phase == .active {exampleReference = .now}}
+        .sheet(isPresented:$exactPanel) {
+            SleepExactCutoffSheet(sound:sound,scene:scene,revision:exactRevision)
+        }
+        .sheet(isPresented:$custom) {
+            NavigationStack {
+                Form {
+                    Section("时长预览") {
+                        Text("\(customDraft) 分钟").font(.largeTitle).monospacedDigit()
+                        Slider(value:Binding(get:{Double(customDraft)},set:{customDraft=Int($0.rounded())}),
+                               in:1...180,step:1).tint(scene.accent)
+                        Stepper("精确调整",value:$customDraft,in:1...180)
+                        Text("仅准备时长，不开始计时或播放。").font(.caption).foregroundStyle(.secondary)
+                        if rejected || customRevision != sound.sleepScheduleRevision || sound.sleepTimer.isActive {
+                            Text("当前定时已变化，未修改时长。请关闭后重新打开。").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }.navigationTitle("自定义助眠时长").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement:.cancellationAction) {Button("取消") {custom=false}}
+                        ToolbarItem(placement:.confirmationAction) {
+                            Button("完成") {
+                                guard let customRevision,choose(customDraft,revision:customRevision) else {return}
+                                custom=false
+                            }.disabled(customRevision != sound.sleepScheduleRevision || sound.sleepTimer.isActive)
+                        }
+                    }
+            }.presentationDetents([.medium,.large])
+        }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyPreparation() async {
+        guard !expanded,let bridge=PureControlsCaptureBridge(argument:"--sleep-preparation-token",directoryPrefix:"sleep-preparation-") else {return}
+        let category="SleepPreparationSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        guard await bridge.wait(seconds:40,condition:{bridge.received("preparation-baseline")}),
+              !sound.sleepTimer.isActive,sound.sleepCompletedAt==nil,(1...180).contains(minutes) else {
+            bridge.fail("actual idle sleep preparation baseline unavailable",category:category);return
+        }
+        let original=minutes,revision=sound.sleepScheduleRevision,timer=sound.sleepTimer
+        let playback=sound.playbackControlIntent,originalAudio=sound.previewSleepControlAudio()
+        let probe=SleepPreparationSmoke.shared
+        @MainActor func unchanged()->Bool {
+            sound.sleepTimer==timer && sound.sleepScheduleRevision==revision &&
+                sound.playbackControlIntent==playback && sound.previewSleepControlAudio()==originalAudio &&
+                sound.sleepCompletedAt==nil
+        }
+        guard await bridge.wait(seconds:30,condition:{probe.matches(minutes:original) && unchanged()}),
+              bridge.publish("preparation-ready"),
+              await bridge.wait(seconds:120,condition:{bridge.received("preparation-captured")}),
+              probe.matches(minutes:original),unchanged() else {
+            bridge.fail("original actual ready menu and clock screenshot missing",category:category);return
+        }
+        let next=original == 45 ? 30:45
+        // Exactly the real selection callback used by the menu, not an
+        // assignment to the clock Text or a fake system audio notification.
+        guard choose(next,revision:revision),unchanged(),
+              await bridge.wait(seconds:25,condition:{probe.matches(minutes:next) && unchanged()}),
+              !choose(original,revision:revision &+ 1),minutes==next,unchanged(),
+              choose(original,revision:revision),
+              await bridge.wait(seconds:25,condition:{probe.matches(minutes:original) && unchanged()}) else {
+            bridge.fail("draft choice failed to update actual menu/clock or changed playback/timer",category:category);return
+        }
+        log.notice("actual preparation choice updated real ready menu and clock then restored without creating a cutoff or changing sound")
+        _=bridge.publish("preparation-restored")
+    }
+    #endif
+}
+
 /// Used by both the home sleep space and the full-screen sleep sanctuary.
 /// Preferences are local; changing the duration does not start or reset audio.
 struct SleepSessionControls:View {
@@ -436,13 +622,10 @@ struct SleepSessionControls:View {
     let elaborate:Bool
     var showsOptions=true
     var showsPrimary=true
+    var showsDurationGlance=false
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
-    @State private var custom=false
-    @State private var exactPanel=false
-    @State private var exampleReference=Date.now
     @Environment(\.dynamicTypeSize) private var dynamicType
-    @Environment(\.scenePhase) private var scenePhase
     var body:some View {
         // The visible action is fixed for this render. A stale Start cannot
         // change into Stop if a different window starts a schedule meanwhile.
@@ -451,36 +634,10 @@ struct SleepSessionControls:View {
         let wasActive=displayedStop.includesSchedule
         let relativeStart=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
         VStack(spacing:11) {
-            if showsOptions {
-            if !wasActive {
-                Menu {
-                    Picker("助眠时长",selection:$minutes) {
-                        ForEach(SleepRoutine.presets,id:\.self) {value in
-                            Text("\(value) 分钟").tag(value)
-                        }
-                        if !SleepRoutine.presets.contains(minutes) {
-                            Text("自定义 \(SleepRoutine.clampedMinutes(minutes)) 分钟").tag(minutes)
-                        }
-                    }
-                    Button("自定义助眠时长…",systemImage:"slider.horizontal.3") {custom=true}
-                    Button("按具体时刻停止…",systemImage:"clock") {exactPanel=true}
-                } label: {
-                    HStack(spacing:8) {
-                        Label("\(SleepRoutine.clampedMinutes(minutes)) 分钟后停声",systemImage:"timer")
-                            .font(.subheadline.weight(.medium))
-                        Spacer(minLength:0)
-                        Image(systemName:"chevron.down").font(.caption)
-                    }.frame(maxWidth:.infinity,minHeight:44)
-                }.buttonStyle(.glass)
-                    .accessibilityLabel("准备助眠时长或具体停止时刻")
-                    .accessibilityValue("\(SleepRoutine.clampedMinutes(minutes)) 分钟")
-                    .accessibilityHint("选择时长不会开始；按具体时刻需明确开始助眠。")
-                if let example=SleepRelativePreparation(minutes:minutes,reference:exampleReference) {
-                    Text(example.label()).font(.caption2).foregroundStyle(.secondary)
-                        .frame(maxWidth:.infinity,alignment:.leading)
-                        .fixedSize(horizontal:false,vertical:true)
-                }
+            if !wasActive && (showsOptions || showsDurationGlance) {
+                SleepDurationPreparationControl(sound:sound,scene:scene,minutes:$minutes,expanded:showsOptions)
             }
+            if showsOptions {
             let arrangement = dynamicType.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing:8)):AnyLayout(HStackLayout(spacing:3))
             arrangement {
@@ -533,23 +690,7 @@ struct SleepSessionControls:View {
                 }
             }
         }
-        .onAppear {if showsOptions {exampleReference = .now}}
-        .onChange(of:minutes) {_,_ in if showsOptions {exampleReference = .now}}
-        .onChange(of:scenePhase) {_,phase in if showsOptions && phase == .active {exampleReference = .now}}
-        .sheet(isPresented:$exactPanel) {SleepExactCutoffSheet(sound:sound,scene:scene)}
-        .sheet(isPresented:$custom) {
-            NavigationStack {
-                Form {
-                    Section("时长") {
-                        Text("\(SleepRoutine.clampedMinutes(minutes)) 分钟").font(.largeTitle).monospacedDigit()
-                        Slider(value:Binding(get:{Double(SleepRoutine.clampedMinutes(minutes))},set:{minutes=Int($0.rounded())}),
-                               in:1...180,step:1).tint(scene.accent)
-                        Stepper("精确调整",value:Binding(get:{SleepRoutine.clampedMinutes(minutes)},set:{minutes=$0}),in:1...180)
-                    }
-                }.navigationTitle("自定义助眠时长").navigationBarTitleDisplayMode(.inline)
-                    .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {custom=false}}}
-            }.presentationDetents([.medium])
-        }
+
     }
 }
 
@@ -1183,7 +1324,8 @@ struct SleepImmersiveView:View {
 
     private func sleepDockContents(bedroom:Bool)->some View {
         VStack(spacing:8) {
-            SleepSessionControls(sound:sound,scene:scene,compact:true,elaborate:elaborate,showsOptions:false)
+            SleepSessionControls(sound:sound,scene:scene,compact:true,elaborate:elaborate,
+                                 showsOptions:false,showsDurationGlance:true)
                 .frame(maxWidth:340)
                 #if DEBUG
                 .modifier(SnowBedroomConditionalEvidence(enabled:bedroom,part:.primary))

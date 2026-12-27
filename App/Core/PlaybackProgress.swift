@@ -25,6 +25,19 @@ struct PlaybackProgress: Equatable {
     }
 }
 
+/// Presentation only. System authorization always gates metadata, even if a
+/// previously observed queue still contains an entry. The pure summary gets
+/// priority over all interactive presentations.
+enum MusicBarPresentation: Equatable {
+    case summary, compactUnavailable, full
+
+    static func resolve(immersive: Bool, summaryOnly: Bool, authorized: Bool, hasEntry: Bool) -> Self {
+        if summaryOnly { return .summary }
+        if immersive && (!authorized || !hasEntry) { return .compactUnavailable }
+        return .full
+    }
+}
+
 /// UI scheduling only: never starts, pauses, changes or estimates any real
 /// focus, sleep or MusicKit clock. A covered presenter may keep its local
 /// editing state without running a second recurring display schedule.

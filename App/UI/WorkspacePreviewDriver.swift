@@ -1032,6 +1032,28 @@ struct WorkspacePreviewFlags {
             flags.didApplyInitialWorkspacePreview=true
             if showPlannerInPreview {openPlanner()}
             if ProcessInfo.processInfo.arguments.contains("--preview-sleep-workspace") {
+                #if targetEnvironment(simulator)
+                if let bridge=PureControlsCaptureBridge(argument:"--sleep-preparation-token",directoryPrefix:"sleep-preparation-") {
+                    // Real independent long focus, no fabricated time or
+                    // audio. The ready sleep screen must not affect it.
+                    store.resetTimer();store.setMode(.countdown)
+                    store.configure(focus:25,rest:5,countdown:25);store.toggleTimer()
+                    let focusBefore=store.session,sleepBefore=sound.sleepTimer
+                    let playback=sound.playbackControlIntent,source=sceneKey
+                    if focusBefore.isRunning,!sleepBefore.isActive,bridge.publish("preparation-baseline") {
+                        Task { @MainActor in
+                            guard await bridge.wait(seconds:240,condition:{bridge.received("preparation-restored")}),
+                                  store.session==focusBefore,sound.sleepTimer==sleepBefore,
+                                  sound.playbackControlIntent==playback,sceneKey==source else {
+                                bridge.fail("actual preparation changed independent focus sleep audio or scene",category:"SleepPreparationSmoke");return
+                            }
+                            Logger(subsystem:"com.focushaven.study",category:"SleepPreparationSmoke")
+                                .notice("actual sleep preparation preserved independent running focus real idle sleep audio and scene")
+                            _=bridge.publish("preparation-complete")
+                        }
+                    } else {bridge.fail("real independent focus preparation baseline missing",category:"SleepPreparationSmoke")}
+                }
+                #endif
                 workspaceKey=FocusWorkspaceMode.sleep.rawValue
             } else if ProcessInfo.processInfo.arguments.contains("--preview-immersive") {
                 workspaceKey=FocusWorkspaceMode.focus.rawValue
@@ -1170,7 +1192,7 @@ struct WorkspacePreviewFlags {
                         log.error("departure independent real dual audio missing");return
                     }
                     let actualSleep=sound.sleepTimer
-                    func audioUnchanged()->Bool {
+                    @MainActor func audioUnchanged()->Bool {
                         sound.sleepTimer==actualSleep && sound.previewSleepControlAudio()==actualAudio
                     }
                     store.resetTimer()
@@ -1467,6 +1489,13 @@ struct WorkspacePreviewFlags {
             Task { @MainActor in
                 try? await Task.sleep(for:.seconds(2))
                 guard !Task.isCancelled else {return}
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                    // Explicit clean preparation fixture (no user action or
+                    // persisted fake countdown). The board itself starts nothing.
+                    store.resetTimer()
+                }
+                #endif
                 focusRoutine=true
             }
         }

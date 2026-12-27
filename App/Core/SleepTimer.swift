@@ -172,6 +172,17 @@ struct SleepControlPresentation:Equatable {
     var timedStartTitle:String {intent.action == .start ? "开始助眠":"设置停声定时"}
 }
 
+/// Change only the existing preparation duration. A stale picker cannot
+/// edit the preparation after another request or a real cutoff has begun.
+struct SleepPreparedDurationChoice:Equatable {
+    let revision:UInt64
+    let minutes:Int
+    func resolvedMinutes(currentRevision:UInt64,timer:SleepTimerState)->Int? {
+        guard revision==currentRevision,!timer.isActive,(1...180).contains(minutes) else {return nil}
+        return minutes
+    }
+}
+
 /// A relative start is an explicit action tied to the schedule revision
 /// shown on the original button/menu or editor; it cannot replace a timer.
 struct SleepRelativeStartDraft: Equatable {
@@ -712,7 +723,7 @@ enum SleepNightJourneyStage: Equatable {
 
     var subtitle: String {
         switch self {
-        case .ready: "准备好时开始"
+        case .ready: "尚未开始定时"
         case .listening: "夜旅进行中 · 至环境音停止"
         case .dimming: "背景渐暗中"
         case .quiet: "静听中 · 至环境音停止"

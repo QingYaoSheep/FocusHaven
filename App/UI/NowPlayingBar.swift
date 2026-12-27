@@ -49,6 +49,7 @@ struct NowPlayingBar: View {
     @State private var expanded = false
     @State private var requestingAccess = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
@@ -59,6 +60,95 @@ struct NowPlayingBar: View {
     private var compact: Bool { horizontalSizeClass == .compact }
     private var coverSize: CGFloat { immersive ? 38 : (compact ? 44 : 52) }
     private var entry: MusicPlayer.Queue.Entry? { authorization == .authorized ? queue.currentEntry : nil }
+
+    private var presentation: MusicBarPresentation {
+        MusicBarPresentation.resolve(immersive: immersive, summaryOnly: summaryOnly,
+                                     authorized: authorization == .authorized, hasEntry: entry != nil)
+    }
+
+    private var unavailableTitle: String {
+        switch authorization {
+        case .authorized: return "Apple Music · 尚未播放歌曲"
+        case .notDetermined: return "Apple Music · 未连接"
+        case .denied: return "Apple Music · 未获授权"
+        case .restricted: return "Apple Music · 访问受限"
+        @unknown default: return "Apple Music · 访问不可用"
+        }
+    }
+
+    /// Only actual absent metadata takes this smaller, quiet presentation.
+    /// No cover, progress view, fabricated track or playback action is mounted.
+    private var unavailableImmersiveBar: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            HStack(spacing: 7) {
+                Image(systemName: "music.note").accessibilityHidden(true)
+                Text(unavailableTitle).fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.white.opacity(0.88))
+            .accessibilityElement(children: .combine)
+            if authorization == .authorized {
+                Button { expanded = true } label: {
+                    Text("打开").font(.caption.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.white)
+                .accessibilityLabel("打开 Apple Music 播放界面")
+            } else {
+                accessAction(compactPresentation: true)
+            }
+        }
+        .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 3)
+        .frame(maxWidth: 400)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    @ViewBuilder private func accessAction(compactPresentation: Bool) -> some View {
+        if authorization == .notDetermined {
+            let connect = Button {
+                guard !requestingAccess else { return }
+                requestingAccess = true
+                Task {
+                    authorization = await MusicAuthorization.request()
+                    requestingAccess = false
+                }
+            } label: {
+                if requestingAccess {
+                    ProgressView()
+                        .frame(minWidth: compactPresentation ? 44 : nil, minHeight: compactPresentation ? 44 : nil)
+                } else {
+                    Text("连接")
+                        .frame(minWidth: compactPresentation ? 44 : nil, minHeight: compactPresentation ? 44 : nil)
+                        .contentShape(Rectangle())
+                }
+            }
+            .disabled(requestingAccess)
+            .accessibilityLabel("连接 Apple Music")
+            .accessibilityValue(Text(requestingAccess ? "正在请求访问" : ""))
+            if compactPresentation {
+                connect.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(.white)
+            } else {
+                connect.buttonStyle(.glass)
+            }
+        } else if authorization == .denied {
+            let settings = Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+            } label: {
+                Text("设置")
+                    .frame(minWidth: compactPresentation ? 44 : nil, minHeight: compactPresentation ? 44 : nil)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("打开系统设置中的 Apple Music 访问")
+            if compactPresentation {
+                settings.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(.white)
+            } else {
+                settings.buttonStyle(.glass)
+            }
+        }
+    }
 
     // Keep the unauthorised state legible instead of applying disabled-button
     // contrast to an informational label. The real connect button is unchanged.
@@ -85,7 +175,7 @@ struct NowPlayingBar: View {
 
     var body: some View {
         Group {
-            if summaryOnly {
+            if presentation == .summary {
                 HStack(spacing:8) {
                     Image(systemName:"music.note").accessibilityHidden(true)
                     Text(entry?.title ?? (authorization == .authorized ? "尚未播放歌曲":"Apple Music 未连接"))
@@ -98,6 +188,8 @@ struct NowPlayingBar: View {
                     .padding(.horizontal,12).padding(.vertical,5)
                     .background(.black.opacity(0.42),in:Capsule())
                     .accessibilityElement(children:.combine)
+            } else if presentation == .compactUnavailable {
+                unavailableImmersiveBar
             } else {
                 VStack(spacing: 7) {
                     HStack(spacing: compact ? 10 : 13) {
@@ -122,21 +214,8 @@ struct NowPlayingBar: View {
                             Button { Task { await skip(previous: false) } } label: {
                                 Image(systemName: "forward.end.fill").frame(width: 38, height: 44)
                             }.buttonStyle(.plain).accessibilityLabel("下一首")
-                        } else if authorization == .notDetermined {
-                            Button {
-                                guard !requestingAccess else { return }
-                                requestingAccess = true
-                                Task {
-                                    authorization = await MusicAuthorization.request()
-                                    requestingAccess = false
-                                }
-                            } label: {
-                                if requestingAccess { ProgressView() } else { Text("连接") }
-                            }.buttonStyle(.glass).disabled(requestingAccess)
-                        } else if authorization == .denied {
-                            Button("设置") {
-                                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                            }.buttonStyle(.glass)
+                        } else {
+                            accessAction(compactPresentation: false)
                         }
                     }
                     if !immersive,!quiet, let entry, let duration = trackDuration(entry) {

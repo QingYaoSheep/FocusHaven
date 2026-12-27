@@ -240,13 +240,14 @@ struct JourneyRoute: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var presentation:FocusRoutePresentation {journey.routePresentation}
+    private var momentTint:Color {FocusJourneyMomentStyle.tint(journey.signal,accent:accent)}
 
     var body: some View {
         VStack(spacing:compact ? 7:10) {
             if showsHeader {
                 HStack(alignment:.firstTextBaseline,spacing:8) {
-                    Label(journey.statusTitle,systemImage:journey.statusSymbol)
-                        .font(.caption.weight(.semibold)).foregroundStyle(accent)
+                    Label(journey.momentTitle,systemImage:journey.statusSymbol)
+                        .font(.caption.weight(.semibold)).foregroundStyle(momentTint)
                     Spacer(minLength:8)
                     Text(journey.destination).font(.subheadline.weight(.medium))
                         .lineLimit(dynamicType.isAccessibilitySize ? nil:1).foregroundStyle(.white.opacity(0.94))
@@ -271,7 +272,8 @@ struct JourneyRoute: View {
                     // station. Compact windows show the real current / next
                     // stages; wide windows keep their whole itinerary.
                     Group {
-                        if compact || horizontalSizeClass == .compact || dynamicType.isAccessibilitySize {
+                        if compact || horizontalSizeClass == .compact || dynamicType.isAccessibilitySize ||
+                            journey.signal.prefersStationGlance {
                             itineraryGlance(glance)
                         } else {
                             ViewThatFits(in:.horizontal) {
@@ -300,7 +302,7 @@ struct JourneyRoute: View {
             }
             #endif
             .accessibilityElement(children:.ignore)
-            .accessibilityLabel(showsHeader ? journey.statusTitle+"，目的地："+journey.destination:"旅程进度")
+            .accessibilityLabel(showsHeader ? journey.momentTitle+"，目的地："+journey.destination:"旅程进度")
             .accessibilityValue(accessibleProgress)
     }
 
@@ -308,8 +310,8 @@ struct JourneyRoute: View {
         VStack(spacing:3) {
             let percent=progress.formatted(.percent.precision(.fractionLength(0)))
             Text(presentation.hasShortenedStop ? "路线位置 "+percent+" · 提前停靠":percent)
-                .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(accent)
-            if let endpoint=journey.endpoint {JourneyDeadlineLabel(endpoint:endpoint,accent:accent)}
+                .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(momentTint)
+            if let endpoint=journey.endpoint {JourneyDeadlineLabel(endpoint:endpoint,accent:momentTint)}
         }
     }
 
@@ -358,7 +360,7 @@ struct JourneyRoute: View {
                     .animation(FocusMomentMotion.change(enabled:elaborate),value:journey.statusSymbol)
                     .foregroundStyle(.black.opacity(0.86))
                     .frame(width:27,height:27)
-                    .background(accent,in:Circle())
+                    .background(momentTint,in:Circle())
                     .overlay {Circle().strokeBorder(.white.opacity(0.40),lineWidth:0.8)}
                     .position(x:inset+width*CGFloat(progress),y:y)
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -388,7 +390,7 @@ struct JourneyRoute: View {
             : AnyLayout(HStackLayout(alignment:.center,spacing:9))
         return layout {
             VStack(alignment:.leading,spacing:2) {
-                Text(glance.compactCurrentTitle).font(.footnote.weight(.semibold)).foregroundStyle(accent)
+                Text(glance.compactCurrentTitle).font(.footnote.weight(.semibold)).foregroundStyle(momentTint)
                 Text(glance.compactCurrentDetail).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.90))
             }.frame(maxWidth:.infinity,alignment:.leading)
             if let nextTitle=glance.compactNextTitle {
@@ -439,11 +441,11 @@ struct JourneyRoute: View {
                         .font(.system(size:leg.kind == .stop || done ? 9:6,weight:.semibold))
                     Text(leg.title).font(.caption2.weight(selected ? .semibold:.medium)).monospacedDigit()
                 }
-                .foregroundStyle(done || selected ? accent:.white.opacity(0.72))
+                .foregroundStyle(selected ? momentTint:(done ? accent:.white.opacity(0.72)))
                 .padding(.horizontal,compact ? 5:7).padding(.vertical,5)
-                .background(selected ? accent.opacity(0.12):Color.clear,in:Capsule())
+                .background(selected ? momentTint.opacity(0.12):Color.clear,in:Capsule())
                 .overlay {
-                    if selected {Capsule().strokeBorder(accent.opacity(0.34),lineWidth:1)}
+                    if selected {Capsule().strokeBorder(momentTint.opacity(0.34),lineWidth:1)}
                 }
                 .fixedSize(horizontal:true,vertical:false)
             }
@@ -493,7 +495,7 @@ struct VerticalJourneyRail:View {
                             .font(.system(size:13,weight:.semibold))
                             .foregroundStyle(.black.opacity(0.88))
                             .frame(width:26,height:26)
-                            .background(accent,in:Circle())
+                            .background(FocusJourneyMomentStyle.tint(journey.signal,accent:accent),in:Circle())
                             .overlay {Circle().strokeBorder(.white.opacity(0.45),lineWidth:0.8)}
                             .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
                             .animation(FocusMomentMotion.change(enabled:elaborate),value:journey.statusSymbol)

@@ -472,6 +472,30 @@ struct FocusRoutePresentation:Equatable {
     }
 }
 
+/// A calm visual/readout signal derived only from the actual timer and
+/// route state. Never changes the true phase, planned position or history.
+enum FocusJourneySignal:Equatable {
+    case normal,resting,waiting,paused,arrived
+    var prefersStationGlance:Bool {self == .resting || self == .waiting || self == .paused}
+
+    static func resolve(stage:FocusJourney.Stage,presentation:FocusRoutePresentation)->Self {
+        if stage == .arrived {return .arrived}
+        if presentation.isPaused || stage == .paused {return .paused}
+        if presentation.hasStations && presentation.isFinished {return .waiting}
+        if presentation.isRest {return presentation.isRunning ? .resting:.waiting}
+        return .normal
+    }
+
+    func title(_ original:String,hasStations:Bool,isRest:Bool,isFinished:Bool)->String {
+        // Explicit manual continuation is not the same as a moving train
+        // or a running rest. Preserve the existing actual terminal receipt.
+        if self == .waiting && hasStations && isFinished {
+            return isRest ? "停靠完成 · 待续程":"本站已完成 · 待续程"
+        }
+        return original
+    }
+}
+
 /// Read-only projection: the trip is the existing timer, not a second clock.
 struct FocusJourney: Equatable {
     enum Stage: String, Equatable {
@@ -491,6 +515,11 @@ struct FocusJourney: Equatable {
     let routePresentation:FocusRoutePresentation
     var statusTitle:String {routePresentation.statusTitle(stage:stage)}
     var statusSymbol:String {routePresentation.statusSymbol(stage:stage)}
+    var signal:FocusJourneySignal {.resolve(stage:stage,presentation:routePresentation)}
+    var momentTitle:String {
+        signal.title(statusTitle,hasStations:routePresentation.hasStations,
+                     isRest:routePresentation.isRest,isFinished:routePresentation.isFinished)
+    }
     init(session: FocusSession, intention: String?, taskTitle: String?, at now: Date) {
         routePresentation=FocusRoutePresentation(session:session)
         endpoint=JourneyEndpoint.focus(session)

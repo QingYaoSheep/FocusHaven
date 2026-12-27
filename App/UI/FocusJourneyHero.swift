@@ -95,8 +95,12 @@ struct WindowlineFocusReadout: View {
     private var readoutMotion:Bool {
         ReadoutRefreshPolicy.animatesReadout(elaborate:elaborate,quiet:quiet,pure:!contextVisible)
     }
+    // Actual rest/stopover digits are still a real deadline display, but
+    // no repeated rolling/blur during the quieter interval. Normal focus
+    // keeps its existing motion policy and one bounded phase transition.
+    private var digitMotion:Bool {readoutMotion && session.isStudyPhase}
     private var updateInterval:TimeInterval {
-        ReadoutRefreshPolicy.focusInterval(elaborate:elaborate,quiet:quiet,pure:!contextVisible)
+        ReadoutRefreshPolicy.focusInterval(elaborate:elaborate && session.isStudyPhase,quiet:quiet,pure:!contextVisible)
     }
 
     var body:some View {
@@ -116,10 +120,34 @@ struct WindowlineFocusReadout: View {
             }
             VStack(alignment:.center,spacing:tight ? 6:14) {
                 if (contextVisible && effectiveStyle != .minimal) || effectiveStyle == .journey {
-                    Label(journey.statusTitle,systemImage:journey.statusSymbol)
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(accent)
+                    Label(journey.momentTitle,systemImage:journey.statusSymbol)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(FocusJourneyMomentStyle.tint(journey.signal,accent:accent))
                         .contentTransition(readoutMotion ? .opacity:.identity)
-                        .animation(readoutMotion ? .easeOut(duration:0.22):nil,value:journey.statusTitle)
+                        .animation(readoutMotion ? .easeOut(duration:0.22):nil,value:journey.signal)
+                        #if DEBUG
+                        .onChange(of:journey.signal,initial:true) {_,signal in
+                            let args=ProcessInfo.processInfo.arguments
+                            if immersiveSurface,readoutVisible,
+                               signal == .waiting,journey.routePresentation.hasStations,
+                               journey.routePresentation.isFinished,journey.endpoint==nil,
+                               journey.momentTitle.contains("待续程"),args.contains("--preview-multi-route") {
+                                Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                                    .notice("actual completed intermediate station presents explicit waiting for continuation")
+                            }
+                            if immersiveSurface,readoutVisible,signal == .resting,
+                               journey.endpoint?.kind == .stopover,session.isRunning,
+                               !digitMotion,updateInterval==1,args.contains("--preview-multi-route") {
+                                Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
+                                    .notice("actual timed stopover presents calm one second clock with original cutoff")
+                            }
+                            if immersiveSurface,readoutVisible,signal == .paused,!session.isRunning,
+                               journey.endpoint==nil,args.contains("--pure-controls-token") {
+                                Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
+                                    .notice("actual paused journey presents distinct pause signal with no running cutoff")
+                            }
+                        }
+                        #endif
                     Text(arrival?.kind.isTerminal == true && arrival?.isCurrent(for:session) == true
                          ? (arrival?.destination ?? journey.destination):journey.destination)
                         .font(dynamicType.isAccessibilitySize
@@ -130,7 +158,8 @@ struct WindowlineFocusReadout: View {
                     // Compact JourneyRoute already owns the current and next
                     // station summaries. Keep only the actual goal above the
                     // time, avoiding a second copy of the station index.
-                    let compactRoute=tight || clockSize<94 || horizontalSizeClass == .compact || dynamicType.isAccessibilitySize
+                    let compactRoute=tight || clockSize<94 || horizontalSizeClass == .compact ||
+                        dynamicType.isAccessibilitySize || journey.signal.prefersStationGlance
                     if !tight,!(effectiveStyle == .journey && compactRoute),let route=session.activeRoute {
                         Text(route.stationLabel).font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.82))
@@ -259,15 +288,15 @@ struct WindowlineFocusReadout: View {
         let fontSize=max(28,orbit ? min(requested,ringSize*0.40):requested)
         return ZStack {
             if orbit {
-                FocusDial(progress:progress,accent:accent,active:session.isRunning,elaborate:readoutMotion)
+                FocusDial(progress:progress,accent:accent,active:session.isRunning,elaborate:digitMotion)
                     .frame(width:ringSize,height:ringSize)
                     .accessibilityHidden(true)
             }
             Text(time)
                 .font(JourneyClockStyle.font(size:fontSize,compact:tight || orbit))
                 .monospacedDigit()
-                .contentTransition(readoutMotion ? .numericText(countsDown:session.mode != .stopwatch):.identity)
-                .animation(readoutMotion ? .easeOut(duration:0.14):nil,value:time)
+                .contentTransition(digitMotion ? .numericText(countsDown:session.mode != .stopwatch):.identity)
+                .animation(digitMotion ? .easeOut(duration:0.14):nil,value:time)
                 // Numeric time must remain on one line even at the largest
                 // accessibility size or after a stopwatch passes an hour.
                 .lineLimit(1).minimumScaleFactor(dynamicType.isAccessibilitySize ? 0.22:(orbit ? 0.32:0.43))
@@ -395,7 +424,9 @@ struct WindowlineFocusActions:View {
                 .minimumScaleFactor(dynamicType.isAccessibilitySize ? 1:0.72)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth:.infinity,minHeight:50)
-        }.buttonStyle(.glassProminent).tint(accent).foregroundStyle(.black)
+        }.buttonStyle(.glassProminent)
+            .tint(FocusJourneyMomentStyle.tint(FocusJourney(session:session,intention:nil,taskTitle:nil,at:.now).signal,accent:accent))
+            .foregroundStyle(.black)
             .landscapeEvidence(.primary)
     }
 

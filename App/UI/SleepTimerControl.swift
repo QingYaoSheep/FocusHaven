@@ -146,9 +146,9 @@ struct SleepExactCutoffSheet:View {
     @State private var rejected=false
     @Environment(\.dismiss) private var dismiss
 
-    init(sound:AmbientSound,scene:AmbientScene) {
+    init(sound:AmbientSound,scene:AmbientScene,revision:UInt64?=nil) {
         self.sound=sound;self.scene=scene
-        _draft=State(initialValue:SleepExactCutoffDraft(revision:sound.sleepScheduleRevision,
+        _draft=State(initialValue:SleepExactCutoffDraft(revision:revision ?? sound.sleepScheduleRevision,
                                                         selected:SleepExactCutoffDraft.suggested(at:.now)))
     }
     var body:some View {

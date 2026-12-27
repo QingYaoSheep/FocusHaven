@@ -340,7 +340,15 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false sleep_original_complete=false
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false sleep_original_complete=false departure_token="" departure_folder="" preparation_token="" preparation_folder=""
+  if [[ "$name" == sleep-home ]]; then
+    if ! preparation_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --sleep-preparation-token "$preparation_token"
+  fi
+  if [[ "$name" == focus-routine ]]; then
+    if ! departure_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --departure-board-token "$departure_token"
+  fi
   if [[ "$name" == rain-portrait ]]; then
     if ! rain_portrait_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --standalone-rain-portrait-token "$rain_portrait_token"
@@ -562,6 +570,28 @@ batch_capture() {
   else
     sleep "$delay"
   fi
+  if [[ -n "$preparation_token" ]]; then
+    local preparation_container
+    if preparation_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      preparation_folder="$preparation_container/tmp/sleep-preparation-$preparation_token"
+      if ! wind_wait_phase "$preparation_folder" "$pid" "$preparation_token" preparation-ready 75 "Original sleep preparation"; then
+        failures=$((failures+1))
+        capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-preparation-diagnostic.log"
+        bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
+  fi
+  if [[ -n "$departure_token" ]]; then
+    local departure_container
+    if departure_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      departure_folder="$departure_container/tmp/departure-board-$departure_token"
+      if ! wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-ready 55 "Original departure board"; then
+        failures=$((failures+1))
+        capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-board-diagnostic.log"
+        bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
+  fi
   if [[ "$name" == immersive-clean && -n "$pure_controls_token" ]]; then
     # The normal picture must also be from the same actual mounted dock and
     # running session, not a still-settling ViewThatFits alternative.
@@ -583,6 +613,28 @@ batch_capture() {
     if [[ -n "${display:-}" ]] && ! bounded_host 45 xcrun simctl io "$device" screenshot --display="$display" "$target"; then rm -f "$target"; fi
   fi
   if [[ ! -s "$target" ]]; then failures=$((failures+1)); fi
+  if [[ -n "$preparation_token" ]]; then
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       wind_send_phase "$preparation_folder" "$pid" "$preparation_token" preparation-captured &&
+       wind_wait_phase "$preparation_folder" "$pid" "$preparation_token" preparation-complete 100 "Original sleep preparation"; then
+      :
+    else
+      failures=$((failures+1))
+      if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-preparation-unverified.png"; fi
+      capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-preparation-diagnostic.log"
+    fi
+  fi
+  if [[ -n "$departure_token" ]]; then
+    if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       wind_send_phase "$departure_folder" "$pid" "$departure_token" departure-captured &&
+       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 90 "Original departure board"; then
+      :
+    else
+      failures=$((failures+1))
+      if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-board-unverified.png"; fi
+      capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-board-diagnostic.log"
+    fi
+  fi
   if [[ -n "$pure_controls_token" ]]; then
     local pure_name pure_target stress_target
     if [[ "$name" == immersive-clean ]]; then pure_name=focus-pure; else pure_name=sleep-pure; fi
@@ -772,6 +824,12 @@ batch_capture() {
         fi
       elif ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$expected"; then failures=$((failures+1)); fi
     fi
+    if [[ "$category" == SleepPreparationSmoke ]]; then
+      if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" |
+           grep -F "actual preparation choice updated real ready menu and clock then restored without creating a cutoff or changing sound"; then
+        failures=$((failures+1))
+      fi
+    fi
     if [[ "$category" == RainOrientationSmoke && "$name" == train-portrait ]]; then
       for marker in "train window three-way chooser mounted actual quiet black scene" \
           "train still actual native photo aperture mounted without weather timeline" \
@@ -820,6 +878,7 @@ batch_capture() {
       if [[ "$name" == immersive-clean ]]; then
         pure_markers=("original focus screenshot acknowledged with live dock and same actual running session"
                       "pure focus actual hidden dock and mounted resume reflect exact real pause"
+                      "actual paused journey presents distinct pause signal with no running cutoff"
                       "actual pure running focus readout requests one second with continuous motion disabled"
                       "pure focus actual pause and resume kept independent sleep audio scene and restored normal dock")
       else
@@ -933,6 +992,9 @@ batch_capture() {
     if [[ "$category" == MultiRouteSmoke ]]; then
       for marker in "multi-route departed on real deadline" "multi-route deadline registered with foreground ticker" "multi-route waiting at first station; audio and sleep unchanged" \
           "waiting cue saved without changing real progress or audio" "actual waiting-route continuation cue control mounted" \
+          "actual completed intermediate station presents explicit waiting for continuation" \
+          "actual timed stopover presents calm one second clock with original cutoff" \
+          "compact journey glance mounted for actual stop and next study station" \
           "explicit continuation cleared the temporary cue"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then
           failures=$((failures+1))
@@ -952,11 +1014,8 @@ batch_capture() {
           if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
         done
       fi
-      # The portrait phone's actual stage must show the current stop and
-      # following study station without depending on a hidden horizontal list.
-      if [[ "$family" == iPhone ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "compact journey glance mounted for actual stop and next study station"); then
-        failures=$((failures+1))
-      fi
+      # Both device families use the real current/next glance while resting.
+      # Its same-PID proof is included above; planned rail proportions remain.
     fi
     if [[ "$category" == SleepWorkspaceSmoke ]] && ! (grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "actual sleep cutoff label mounted"); then
       if [[ -n "$pure_controls_token" && "$sleep_original_complete" == true ]]; then
@@ -1204,10 +1263,10 @@ while IFS=$'\t' read -r family device state model; do
   fi
   if [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
     # Capture clean immersive and the separate utility opened state.
-    batch_capture immersive-clean 6 FocusStageSmoke "clean immersive stage mounted" --preview-immersive --preview-clean-stage --preview-running -appearance.immersivePlan NO -focus.quietWindow NO \
+    batch_capture immersive-clean 6 FocusStageSmoke "clean immersive stage mounted" --preview-immersive --preview-clean-stage --preview-running -appearance.immersivePlan NO -appearance.immersiveDial journey -focus.quietWindow NO \
       -appearance.trainJourney YES -scene.v1 rain -rain.useVideo NO -rain.useBilibili NO -appearance.photoScenes YES -rain.bundledVideo YES
     batch_capture utility-plan 6 FocusStageSmoke "plan utility opened without changing timer or audio" --preview-planner --preview-utility-plan -workspace.mode focus -focus.quietWindow NO
-    batch_capture sleep-home 6 "" "" --preview-sleep-workspace
+    batch_capture sleep-home 6 SleepPreparationSmoke "actual sleep preparation preserved independent running focus real idle sleep audio and scene" --preview-sleep-workspace
     batch_capture sleep-sanctuary 8 SleepWorkspaceSmoke "sleep active focus untouched" --preview-sleep-immersive --preview-sleep-running
     batch_capture multi-route 12 MultiRouteSmoke "multi-route explicit stop started; study history unchanged" --preview-multi-route
     # The automatic night window must remove the scene on a real countdown
@@ -1228,7 +1287,7 @@ while IFS=$'\t' read -r family device state model; do
       batch_capture soundscapes 7 SoundscapeSmoke "preset applied without playback" --preview-soundscapes
       batch_capture mixer 7 MixerSmoke "mixer sheet verified playback and remains mounted" --preview-mixer \
         -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35
-      batch_capture focus-routine 6 "" "" --preview-focus-routine
+      batch_capture focus-routine 6 DepartureBoardSmoke "actual departure goal 25 minute selection and action remained together in the first safe viewport without starting time or audio" --preview-focus-routine
       # Actual deadline regression with short screen recording, never just a mock.
       completion_task_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
       if completion_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -scene.v1 rain --preview-immersive --preview-completion --completion-task-token "$completion_task_token")"; then

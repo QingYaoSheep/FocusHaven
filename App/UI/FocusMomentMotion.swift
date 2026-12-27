@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// Only the current semantic moment changes tone. Previously completed
+/// track fills retain the scene's normal accent and the actual proportions.
+enum FocusJourneyMomentStyle {
+    static func tint(_ signal:FocusJourneySignal,accent:Color)->Color {
+        switch signal {
+        case .resting:return Color(red:0.94,green:0.78,blue:0.55)
+        case .waiting:return Color(red:0.98,green:0.85,blue:0.66)
+        case .paused:return Color(red:0.76,green:0.83,blue:0.88)
+        case .normal,.arrived:return accent
+        }
+    }
+}
+
 /// State feedback only; no recurring animations, delays to user actions or
 /// decorative playback clocks. The platform glass button supplies press motion.
 enum FocusMomentMotion {
