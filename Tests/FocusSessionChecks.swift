@@ -1208,7 +1208,7 @@ import Foundation
         assertEqual(destination(timer,arrival:nil,cover:false,after:true),false,"lost receipt rejects stale destination")
         assertEqual(destination(timer,arrival:arrived,workspace:.sleep),false,"newer workspace rejects stale destination")
         assertEqual(destination(timer,arrival:arrived,foreground:false),false,"background rejects destination")
-        assertEqual(destination(timer,arrival:arrived,editor:true,cover:false,after:true),false,"newer editor blocks destination")
+        assertEqual(destination(timer,arrival:arrived,cover:false,after:true,editor:true),false,"newer editor blocks destination")
         var changed=timer
         changed.selectTask(UUID(),at:base.addingTimeInterval(101))
         assertEqual(destination(changed,arrival:arrived,cover:false,after:true),false,"new task selection makes old exact navigation stale")
