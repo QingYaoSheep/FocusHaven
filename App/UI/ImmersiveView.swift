@@ -1360,8 +1360,13 @@ struct ImmersiveView: View {
                     guard ordinaryReady(landscape),readingLampActive==displayed,readingLampAvailable,
                           !showSceneGallery,lampProbe.absent,galleryCleared() else {return false}
                     showSceneGallery=true
-                    guard await bridge.wait(seconds:25,condition:{showSceneGallery && lampProbe.ready(on:displayed)}),
-                          readingLampActive==displayed,unchanged(),lampProbe.choose(on:displayed),
+                    guard await bridge.wait(seconds:25,condition:{
+                        showSceneGallery && lampProbe.ready(on:displayed) &&
+                            WindowSourceStatusSmoke.shared.matches(.bundledAdaptive)
+                    }),
+                          readingLampActive==displayed,unchanged(),
+                          (displayed || bridge.publish(landscape ? "source-rain-landscape":"source-rain-portrait")),
+                          lampProbe.choose(on:displayed),
                           await bridge.wait(seconds:30,condition:{
                               !showSceneGallery && lampProbe.absent && galleryCleared() && ordinaryReady(landscape) &&
                                   readingLampActive == !displayed && native.musicOwner==musicOwner &&
@@ -1432,8 +1437,13 @@ struct ImmersiveView: View {
                     guard ordinaryReady(landscape,expectedStill:expectedStill),rainGlassActive==displayed,
                           rainGlassAvailable,!showSceneGallery,glassProbe.absent,galleryCleared(),glassMedia(displayed) else {return false}
                     showSceneGallery=true
-                    guard await bridge.wait(seconds:25,condition:{showSceneGallery && glassProbe.ready(on:displayed)}),
+                    guard await bridge.wait(seconds:25,condition:{
+                        showSceneGallery && glassProbe.ready(on:displayed) &&
+                            WindowSourceStatusSmoke.shared.matches(expectedStill ? .stillPhoto:.bundledAdaptive,
+                                videoSuppressed:expectedStill ? false:nil)
+                    }),
                           rainGlassActive==displayed,unchanged(expectedStill:expectedStill),
+                          (!expectedStill || displayed || bridge.publish("source-rain-static-portrait")),
                           glassProbe.choose(on:displayed),
                           await bridge.wait(seconds:30,condition:{
                               !showSceneGallery && glassProbe.absent && galleryCleared() &&

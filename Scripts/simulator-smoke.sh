@@ -1211,6 +1211,7 @@ batch_capture() {
     local breathing_target="$OUT/FocusHaven-$family-sleep-breathing.png"
     local lights_target="$OUT/FocusHaven-$family-sleep-lights-out.png"
     local untimed_target="$OUT/FocusHaven-$family-sleep-untimed.png"
+    local ordinary_night_target="$OUT/FocusHaven-$family-sleep-ordinary-untimed.png"
     local glance_portrait="$OUT/FocusHaven-$family-focus-window-glance.png" glance_portrait_retried=false
     local glance_landscape="$OUT/FocusHaven-$family-focus-window-glance-landscape.png" glance_landscape_retried=false
     local lamp_portrait="$OUT/FocusHaven-$family-focus-window-glance-lamp.png"
@@ -1300,7 +1301,15 @@ batch_capture() {
              bounded_host 45 xcrun simctl io "$device" screenshot "$untimed_target" &&
              python3 Scripts/verify_simulator_shots.py "$untimed_target" --single &&
              wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-captured &&
-             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-complete 170 "Actual untimed stop, restore, and later real cutoff"; }; } &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-complete 170 "Actual untimed stop, restore, and later real cutoff" &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" ordinary-night-untimed-ready 85 "Actual ordinary no-cutoff readout and original playing pair" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$ordinary_night_target" &&
+             python3 Scripts/verify_simulator_shots.py "$ordinary_night_target" --single &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" ordinary-night-untimed-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" ordinary-night-untimed-accepted 30 "Actual ordinary no-cutoff capture" &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" ordinary-night-idle-restored 45 "Actual ordinary stop restored numeric preparation" &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" ordinary-night-held 80 "Actual held no-cutoff readout" &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" ordinary-night-complete 45 "Actual held cancel restored idle preparation"; }; } &&
          wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" complete "$pure_complete_budget" "Pure controls"; then
         if [[ "$name" == sleep-sanctuary ]]; then sleep_pure_phase_complete=true; fi
         if [[ "$name" == immersive-clean ]]; then focus_pure_phase_complete=true; fi
@@ -1312,6 +1321,7 @@ batch_capture() {
         if [[ "$name" == sleep-sanctuary && -s "$breathing_target" ]]; then mv "$breathing_target" "${breathing_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$lights_target" ]]; then mv "$lights_target" "${lights_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$untimed_target" ]]; then mv "$untimed_target" "${untimed_target%.png}-unverified.png"; fi
+        if [[ "$name" == sleep-sanctuary && -s "$ordinary_night_target" ]]; then mv "$ordinary_night_target" "${ordinary_night_target%.png}-unverified.png"; fi
         if [[ "$name" == immersive-clean ]]; then
           if [[ -s "$glance_portrait" ]]; then mv "$glance_portrait" "${glance_portrait%.png}-unverified.png"; fi
           if [[ -s "$glance_landscape" ]]; then mv "$glance_landscape" "${glance_landscape%.png}-unverified.png"; fi
@@ -1415,7 +1425,7 @@ batch_capture() {
            wind_send_phase "$movie_folder" "$pid" "$local_movie_token" local-still-captured &&
            wind_wait_phase "$movie_folder" "$pid" "$local_movie_token" local-still-complete 90 "Actual own static cabin" &&
            capture_phase_receipts "$movie_folder" "$pid" "$local_movie_token" "$OUT/$family-local-movie-still.receipts" \
-             captured local-cabin-captured local-inspection-ready local-inspection-captured local-inspection-accepted
+             captured local-cabin-captured local-source-status local-inspection-ready local-inspection-captured local-inspection-accepted
              local-inspection-revoked local-inspection-complete local-still-fit-verified local-still-ready local-still-captured local-still-quiet-verified local-still-complete; then
           :
         else
@@ -1690,7 +1700,7 @@ batch_capture() {
       # with no cutoff/audio changes, then independent real running focus.
       if [[ "$preparation_phase_complete" != true ]] ||
          ! capture_phase_receipts "$preparation_folder" "$pid" "$preparation_token" "$OUT/$family-$name.receipts" \
-           preparation-baseline preparation-ready preparation-captured preparation-restored preparation-complete; then
+           preparation-baseline preparation-ready preparation-captured preparation-stale-values-rejected preparation-restored preparation-complete; then
         failures=$((failures+1))
         if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-preparation-unverified.png"; fi
       fi
@@ -1712,7 +1722,8 @@ batch_capture() {
         focus_receipts+=(glance-portrait-retry-request glance-portrait-retry-ready)
       fi
       if [[ "$family" == iPhone ]]; then
-        focus_receipts+=(lamp-portrait-on lamp-portrait-ready lamp-portrait-captured lamp-portrait-accepted lamp-portrait-restored
+        focus_receipts+=(source-rain-portrait source-rain-static-portrait source-rain-landscape
+          lamp-portrait-on lamp-portrait-ready lamp-portrait-captured lamp-portrait-accepted lamp-portrait-restored
           glass-portrait-off-ready glass-portrait-off-captured glass-portrait-off-accepted glass-portrait-selected
           glass-portrait-on-ready glass-portrait-on-captured glass-portrait-on-accepted glass-portrait-restored
           glance-landscape-ready glance-landscape-captured glance-landscape-accepted glance-landscape-restored
@@ -1784,7 +1795,9 @@ batch_capture() {
         closed-exception-safety-stop closed-exception-restored)
       if [[ "$family" == iPhone ]]; then
         sleep_receipts+=(untimed-original untimed-idle untimed-playing untimed-captured untimed-accepted
-          untimed-stopped untimed-restored untimed-real-cutoff-restored untimed-complete)
+          untimed-stopped untimed-restored untimed-real-cutoff-restored untimed-complete
+          ordinary-night-current-prepared-start ordinary-night-untimed-ready ordinary-night-untimed-captured ordinary-night-untimed-accepted
+          ordinary-night-idle-restored ordinary-night-held ordinary-night-complete)
       fi
       sleep_receipts+=(complete)
       if [[ "$sleep_original_complete" != true || "$sleep_pure_phase_complete" != true ]] ||
@@ -1792,7 +1805,7 @@ batch_capture() {
         failures=$((failures+1))
         local rejected
         for rejected in "$target" "$OUT/FocusHaven-$family-sleep-pure.png" "$OUT/FocusHaven-$family-sleep-pure-large.png" \
-          "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-lights-out.png" "$OUT/FocusHaven-$family-sleep-untimed.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
+          "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-lights-out.png" "$OUT/FocusHaven-$family-sleep-untimed.png" "$OUT/FocusHaven-$family-sleep-ordinary-untimed.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain.png" "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape-clear.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape.png" "$breathing_target"; do

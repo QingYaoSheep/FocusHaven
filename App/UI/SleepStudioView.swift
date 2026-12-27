@@ -114,7 +114,8 @@ struct SleepStudioView:View {
                 .foregroundStyle(scene.accent).accessibilityAddTraits(.isHeader)
             SleepClockFace(sound:sound,minutes:arrivalRest?.minutes ?? SleepRoutine.clampedMinutes(minutes),scene:scene,
                            breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,
-                           quiet:quiet,diameter:short ? 152:(compact ? 226:338),windowline:true)
+                           quiet:quiet,diameter:short ? 152:(compact ? 226:338),windowline:true,
+                           allowsUntimedStatus:arrivalRest==nil)
                 .frame(maxWidth:.infinity)
             if sound.isSleepNightWindowVisible && !manualQuiet {
                 Button("本次恢复背景",systemImage:"photo") {sound.restoreSleepNightWindow()}
@@ -169,6 +170,7 @@ struct SleepClockFace:View {
     var pure=false
     var closedEyesEvidence=false
     var breathingVisible=true
+    var allowsUntimedStatus=true
     @AppStorage("appearance.sleepDim") private var baseDim=0.24
     @AppStorage("sleep.dimFinal") private var finalDim=0.78
     @AppStorage("sleep.autoDim") private var autoDim=true
@@ -185,9 +187,13 @@ struct SleepClockFace:View {
     private var digitMotion:Bool {
         ReadoutRefreshPolicy.animatesReadout(elaborate:elaborate,quiet:quiet,pure:pure)
     }
+    private var ordinaryReadout:SleepOrdinaryReadout {
+        .resolve(active:sound.sleepTimer.isActive,completed:sound.sleepCompletedAt != nil,
+                 allowsStatus:allowsUntimedStatus,playing:sound.isPlaying,awaitingResume:sound.isAwaitingResume)
+    }
     var body:some View {
         ZStack {
-            if !quiet && !pure && readoutVisible && phase == .active && breathingVisible &&
+            if ordinaryReadout == .numeric && !quiet && !pure && readoutVisible && phase == .active && breathingVisible &&
                 (!windowline || breathing) {
                 RestOrbit(accent:scene.accent,enabled:breathing,elaborate:elaborate,
                           diameter:diameter,quiet:quiet,pure:pure,nativeEvidence:closedEyesEvidence)
@@ -258,6 +264,20 @@ struct SleepClockFace:View {
             VStack(spacing:7) {
                 Image(systemName:"moon.stars.fill").font(.system(size:25,weight:.light))
                     .foregroundStyle(scene.accent)
+                if let title=ordinaryReadout.title {
+                    Text(title)
+                        .font(.system(size:diameter*0.20,weight:.medium,design:.rounded))
+                        .lineLimit(2).minimumScaleFactor(0.75).multilineTextAlignment(.center)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if closedEyesEvidence,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    OrdinarySleepReadoutSmoke.shared.observe(id:id,view:view,mode:ordinaryReadout)
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
+                } else {
                 Text(SleepRoutine.label(seconds:seconds))
                     #if DEBUG && targetEnvironment(simulator)
                     .onChange(of:!sound.sleepTimer.isActive && sound.sleepCompletedAt == nil && readoutVisible
@@ -291,6 +311,16 @@ struct SleepClockFace:View {
                         }
                     }
                     #endif
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if closedEyesEvidence,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                OrdinarySleepReadoutSmoke.shared.observe(id:id,view:view,mode:.numeric)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+                }
                 // Very short landscape windows have room for one secondary
                 // line. Keep interruption status there; the spoken value still
                 // includes both status and the absolute cutoff.
@@ -316,8 +346,8 @@ struct SleepClockFace:View {
             .frame(minHeight:diameter-24)
             .accessibilityElement(children:.ignore)
             .accessibilityLabel("助眠计时器")
-            .accessibilityValue([TimerAccessibilityText.duration(seconds:SleepRoutine.displaySeconds(seconds)),status,
-                                 endpoint?.label(relativeTo:.now)].compactMap{$0}.joined(separator:"，"))
+            .accessibilityValue([ordinaryReadout.title ?? TimerAccessibilityText.duration(seconds:SleepRoutine.displaySeconds(seconds)),
+                                 status,endpoint?.label(relativeTo:.now)].compactMap{$0}.joined(separator:"，"))
     }
 }
 
@@ -398,6 +428,20 @@ private struct RestOrbit:View {
 /// Both menu and studio use the same two explicit actions. The immediate
 /// stop is always available without a confirmation or new playback request.
 @MainActor enum SleepControlActions {
+    // Read the actual existing shared preference at the moment of action,
+    // not the stale binding captured by an older window or menu.
+    static var actualPreparedMinutes:Int {
+        SleepRoutine.clampedMinutes(UserDefaults.standard.object(forKey:"sleep.durationMinutes") as? Int ?? 30)
+    }
+    static func permitsPreparation(_ displayed:SleepDisplayedPreparation,sound:AmbientSound)->Bool {
+        displayed.permits(currentRevision:sound.sleepScheduleRevision,currentMinutes:actualPreparedMinutes,
+                          timer:sound.sleepTimer)
+    }
+    @discardableResult static func startPrepared(_ sound:AmbientSound,displayed:SleepDisplayedPreparation,scene:AmbientScene)->Bool {
+        guard let draft=displayed.relativeDraft(currentRevision:sound.sleepScheduleRevision,
+                                               currentMinutes:actualPreparedMinutes,timer:sound.sleepTimer) else {return false}
+        return sound.startSleepTimer(relative:draft,scene:scene)
+    }
     @discardableResult static func stopNow(_ sound:AmbientSound,intent:AmbientPlaybackControlIntent)->Bool {
         // A Stop/Cancel Recovery is always bound to the previous rendered
         // request; no fresh snapshot, no unconditional clear and no Play.
@@ -708,7 +752,7 @@ private struct SleepDurationPreparationControl:View {
     @State private var custom=false
     @State private var exactPanel=false
     @State private var customDraft=30
-    @State private var customRevision:UInt64?
+    @State private var customPreparation:SleepDisplayedPreparation?
     @State private var exactRevision:UInt64?
     @State private var rejected=false
     @State private var exampleReference=Date.now
@@ -717,13 +761,14 @@ private struct SleepDurationPreparationControl:View {
     @State private var preparationMenuID=UUID()
     #endif
 
-    private func permittedRevision(_ revision:UInt64)->Bool {
-        SleepPreparedDurationChoice(revision:revision,minutes:SleepRoutine.clampedMinutes(minutes))
-            .resolvedMinutes(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer) != nil
+    private var customPreparationCurrent:Bool {
+        guard let customPreparation else {return false}
+        return SleepControlActions.permitsPreparation(customPreparation,sound:sound)
     }
-    @discardableResult private func choose(_ value:Int,revision:UInt64)->Bool {
-        guard let next=SleepPreparedDurationChoice(revision:revision,minutes:value)
-            .resolvedMinutes(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer) else {
+    @discardableResult private func choose(_ value:Int,displayed:SleepDisplayedPreparation)->Bool {
+        guard SleepControlActions.permitsPreparation(displayed,sound:sound),
+              let next=SleepPreparedDurationChoice(revision:displayed.revision,minutes:value)
+                .resolvedMinutes(currentRevision:sound.sleepScheduleRevision,timer:sound.sleepTimer) else {
             rejected=true;return false
         }
         minutes=next
@@ -734,10 +779,11 @@ private struct SleepDurationPreparationControl:View {
     var body:some View {
         let observedRevision=sound.sleepScheduleRevision
         let prepared=SleepRoutine.clampedMinutes(minutes)
+        let displayed=SleepDisplayedPreparation(revision:observedRevision,minutes:prepared)
         VStack(alignment:expanded ? .leading:.center,spacing:6) {
             Menu {
                 Picker("助眠时长",selection:Binding(get:{prepared},set:{value in
-                    _=choose(value,revision:observedRevision)
+                    _=choose(value,displayed:displayed)
                 })) {
                     ForEach(SleepRoutine.presets,id:\.self) {value in
                         Text("\(value) 分钟").tag(value)
@@ -745,11 +791,11 @@ private struct SleepDurationPreparationControl:View {
                     if !SleepRoutine.presets.contains(prepared) {Text("自定义 \(prepared) 分钟").tag(prepared)}
                 }
                 Button("自定义助眠时长…",systemImage:"slider.horizontal.3") {
-                    guard permittedRevision(observedRevision) else {rejected=true;return}
-                    customDraft=prepared;customRevision=observedRevision;rejected=false;custom=true
+                    guard SleepControlActions.permitsPreparation(displayed,sound:sound) else {rejected=true;return}
+                    customDraft=prepared;customPreparation=displayed;rejected=false;custom=true
                 }
                 Button("按具体时刻停止…",systemImage:"clock") {
-                    guard permittedRevision(observedRevision) else {rejected=true;return}
+                    guard SleepControlActions.permitsPreparation(displayed,sound:sound) else {rejected=true;return}
                     exactRevision=observedRevision;exactPanel=true
                 }
             } label: {
@@ -782,7 +828,7 @@ private struct SleepDurationPreparationControl:View {
                     .fixedSize(horizontal:false,vertical:true)
             }
             if rejected {
-                Text("当前声音或定时已变化，请重新选择。").font(.caption2).foregroundStyle(.secondary)
+                Text("当前准备、声音或定时已变化，请重新选择。").font(.caption2).foregroundStyle(.secondary)
             }
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -803,8 +849,8 @@ private struct SleepDurationPreparationControl:View {
                                in:1...180,step:1).tint(scene.accent)
                         Stepper("精确调整",value:$customDraft,in:1...180)
                         Text("仅准备时长，不开始计时或播放。").font(.caption).foregroundStyle(.secondary)
-                        if rejected || customRevision != sound.sleepScheduleRevision || sound.sleepTimer.isActive {
-                            Text("当前定时已变化，未修改时长。请关闭后重新打开。").font(.caption).foregroundStyle(.secondary)
+                        if rejected || !customPreparationCurrent {
+                            Text("当前准备或定时已变化，未修改时长。请关闭后重新打开。").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }.navigationTitle("自定义助眠时长").navigationBarTitleDisplayMode(.inline)
@@ -812,9 +858,9 @@ private struct SleepDurationPreparationControl:View {
                         ToolbarItem(placement:.cancellationAction) {Button("取消") {custom=false}}
                         ToolbarItem(placement:.confirmationAction) {
                             Button("完成") {
-                                guard let customRevision,choose(customDraft,revision:customRevision) else {return}
+                                guard let customPreparation,choose(customDraft,displayed:customPreparation) else {return}
                                 custom=false
-                            }.disabled(customRevision != sound.sleepScheduleRevision || sound.sleepTimer.isActive)
+                            }.disabled(!customPreparationCurrent)
                         }
                     }
             }.presentationDetents([.medium,.large])
@@ -845,12 +891,20 @@ private struct SleepDurationPreparationControl:View {
             bridge.fail("original actual ready menu and clock screenshot missing",category:category);return
         }
         let next=original == 45 ? 30:45
+        let oldChoice=SleepDisplayedPreparation(revision:revision,minutes:original)
+        let nextChoice=SleepDisplayedPreparation(revision:revision,minutes:next)
         // Exactly the real selection callback used by the menu, not an
         // assignment to the clock Text or a fake system audio notification.
-        guard choose(next,revision:revision),unchanged(),
+        // The revision deliberately remains unchanged: obsolete minutes,
+        // not a newer timer, must now veto both old displayed actions.
+        guard choose(next,displayed:oldChoice),unchanged(),
               await bridge.wait(seconds:25,condition:{probe.matches(minutes:next) && unchanged()}),
-              !choose(original,revision:revision &+ 1),minutes==next,unchanged(),
-              choose(original,revision:revision),
+              !choose(original,displayed:SleepDisplayedPreparation(revision:revision &+ 1,minutes:next)),
+              !choose(original,displayed:oldChoice),
+              !SleepControlActions.startPrepared(sound,displayed:oldChoice,scene:scene),
+              minutes==next,SleepControlActions.actualPreparedMinutes==next,unchanged(),
+              bridge.publish("preparation-stale-values-rejected"),
+              choose(original,displayed:nextChoice),
               await bridge.wait(seconds:25,condition:{probe.matches(minutes:original) && unchanged()}) else {
             bridge.fail("draft choice failed to update actual menu/clock or changed playback/timer",category:category);return
         }
@@ -876,6 +930,7 @@ struct SleepSessionControls:View {
     var onStartArrivalRest:((ArrivalRestPreparation)->Void)?=nil
     var onCancelArrivalRest:((ArrivalRestPreparation)->Void)?=nil
     var nativeBreathingEvidence=false
+    var nativeOrdinaryEvidence=false
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -912,7 +967,7 @@ struct SleepSessionControls:View {
         let displayedStop=sound.playbackControlIntent
         let presentation=SleepControlPresentation(intent:displayedStop,completed:sound.sleepCompletedAt != nil)
         let wasActive=displayedStop.includesSchedule
-        let relativeStart=SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
+        let displayedPreparation=SleepDisplayedPreparation(revision:sound.sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
         VStack(spacing:11) {
             if !wasActive && (showsOptions || showsDurationGlance) {
                 if let arrivalRest,let onCancelArrivalRest {
@@ -968,7 +1023,7 @@ struct SleepSessionControls:View {
                     Button {
                         if wasActive {SleepControlActions.stopNow(sound,intent:displayedStop)}
                         else if let arrivalRest {onStartArrivalRest?(arrivalRest)}
-                        else {_=sound.startSleepTimer(relative:relativeStart,scene:scene)}
+                        else {_=SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)}
                     } label: {
                         FocusMomentLabel(title:presentation.primaryTitle,
                             symbol:wasActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
@@ -976,6 +1031,15 @@ struct SleepSessionControls:View {
                     }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
                         .accessibilityHint(presentation.primaryHint)
                         #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if !wasActive,arrivalRest==nil,nativeOrdinaryEvidence,
+                               ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                                NativeControlMountProbe {id,view in
+                                    OrdinarySleepReadoutSmoke.shared.start(id:id,view:view,displayed:displayedPreparation,
+                                        action:{SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)})
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .background {
                             if !wasActive,let arrivalRest,let onStartArrivalRest,ArrivalRestNativeSmoke.requested {
                                 NativeControlMountProbe {id,view in
@@ -995,6 +1059,16 @@ struct SleepSessionControls:View {
                         }.buttonStyle(.glass)
                             .accessibilityLabel(presentation.stopTitle)
                             .accessibilityHint("停止静屿环境音，不影响 Apple Music 或专注计时")
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if nativeOrdinaryEvidence,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                                    NativeControlMountProbe {id,view in
+                                        OrdinarySleepReadoutSmoke.shared.stop(id:id,view:view,intent:displayedStop,
+                                            action:{SleepControlActions.stopNow(sound,intent:displayedStop)})
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
                     }
                 }
             }
@@ -1089,6 +1163,67 @@ private struct SnowBedroomConditionalEvidence:ViewModifier {
         return action()
     }
     var absent:Bool {entries.isEmpty}
+}
+/// Native evidence attaches to the actual numeric or textual Text, not
+/// the outer stage's intended policy. Weak entries cannot retain old UI.
+@MainActor private final class OrdinarySleepReadoutSmoke {
+    static let shared=OrdinarySleepReadoutSmoke()
+    private struct Entry {weak var view:UIView?;let mode:SleepOrdinaryReadout}
+    private var entries:[UUID:Entry]=[:]
+    private struct StopEntry {
+        weak var view:UIView?
+        let intent:AmbientPlaybackControlIntent
+        let action:@MainActor ()->Bool
+    }
+    private var stops:[UUID:StopEntry]=[:]
+    private struct StartEntry {
+        weak var view:UIView?
+        let displayed:SleepDisplayedPreparation
+        let action:@MainActor ()->Bool
+    }
+    private var starts:[UUID:StartEntry]=[:]
+    func start(id:UUID,view:UIView?,displayed:SleepDisplayedPreparation,action:@escaping @MainActor ()->Bool) {
+        if let view {starts[id]=StartEntry(view:view,displayed:displayed,action:action)} else {starts[id]=nil}
+    }
+    private func startEntry(_ displayed:SleepDisplayedPreparation)->StartEntry? {
+        let live=starts.values.filter {item in
+            guard let view=item.view,let window=view.window else {return false}
+            return window.isKeyWindow && !window.isHidden &&
+                window.windowScene?.activationState == .foregroundActive &&
+                view.bounds.width>=44 && view.bounds.height>=44
+        }
+        guard live.count==1,let first=live.first,first.displayed==displayed else {return nil}
+        return first
+    }
+    func hasStart(_ displayed:SleepDisplayedPreparation)->Bool {startEntry(displayed) != nil}
+    func chooseStart(_ displayed:SleepDisplayedPreparation)->Bool {startEntry(displayed)?.action() ?? false}
+    func stop(id:UUID,view:UIView?,intent:AmbientPlaybackControlIntent,action:@escaping @MainActor ()->Bool) {
+        if let view {stops[id]=StopEntry(view:view,intent:intent,action:action)} else {stops[id]=nil}
+    }
+    private func stopEntry(_ intent:AmbientPlaybackControlIntent)->StopEntry? {
+        let live=stops.values.filter {item in
+            guard let view=item.view,let window=view.window else {return false}
+            return window.isKeyWindow && !window.isHidden &&
+                window.windowScene?.activationState == .foregroundActive &&
+                view.bounds.width>=44 && view.bounds.height>=44
+        }
+        guard live.count==1,let first=live.first,first.intent==intent else {return nil}
+        return first
+    }
+    func hasStop(_ intent:AmbientPlaybackControlIntent)->Bool {stopEntry(intent) != nil}
+    func chooseStop(_ intent:AmbientPlaybackControlIntent)->Bool {stopEntry(intent)?.action() ?? false}
+    func observe(id:UUID,view:UIView?,mode:SleepOrdinaryReadout) {
+        if let view {entries[id]=Entry(view:view,mode:mode)} else {entries[id]=nil}
+    }
+    func shows(_ mode:SleepOrdinaryReadout)->Bool {
+        let live=entries.values.filter {item in
+            guard let view=item.view,let window=view.window else {return false}
+            return window.isKeyWindow && !window.isHidden &&
+                window.windowScene?.activationState == .foregroundActive &&
+                view.bounds.width>0 && view.bounds.height>0
+        }
+        return live.count==1 && live.first?.mode==mode
+    }
 }
 @MainActor private final class ClosedEyesVisualSmoke {
     enum Part:Hashable {case clock,periodic,scene,musicOwner,restore,stop,lightsOut,exit,untimedEntry,untimedRestore,untimedExit}
@@ -2630,6 +2765,63 @@ struct SleepImmersiveView:View {
               sound.previewSleepControlStopped(),visualUnchanged(),bridge.publish("untimed-complete") else {return fail("new-real-timer-or-stop")}
         Logger(subsystem:"com.focushaven.study",category:category)
             .notice("actual untimed sitting kept the original movie, two clocks and music owner; explicit sound actions and a later real cutoff restored ordinary controls")
+        // Only after the original explicit untimed-sitting contract completed.
+        // Use the original real Start, Cancel-only and Stop handlers under
+        // ordinary visible controls, no new timer or fake operating-system event.
+        let face=OrdinarySleepReadoutSmoke.shared
+        @MainActor func ordinaryFace(_ mode:SleepOrdinaryReadout,periodic:Bool)->Bool {
+            normalReady() && face.shows(mode) &&
+                (periodic ? probe.single(.periodic) != nil:probe.absent(.periodic))
+        }
+        let actualDisplayed=SleepDisplayedPreparation(revision:sound.sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
+        let freshStartLower=Date.now
+        guard await bridge.wait(seconds:20,condition:{
+                  ordinaryFace(.numeric,periodic:false) && face.hasStart(actualDisplayed)
+              }),
+              sound.previewSleepControlStopped(),
+              face.chooseStart(actualDisplayed),
+              let realCutoff=sound.sleepTimer.deadline,
+              abs(sound.sleepTimer.duration-Double(actualDisplayed.minutes*60))<0.01,
+              realCutoff>=freshStartLower.addingTimeInterval(Double(actualDisplayed.minutes*60)),
+              realCutoff<=Date.now.addingTimeInterval(Double(actualDisplayed.minutes*60)),
+              bridge.publish("ordinary-night-current-prepared-start"),
+              await bridge.wait(seconds:20,condition:{ordinaryFace(.numeric,periodic:true) && sound.previewSleepControlAudio() != nil}),
+              let pair=sound.previewSleepControlAudio(),sound.sleepTimer.deadline==realCutoff,
+              SleepControlActions.cancelOnly(sound,deadline:realCutoff,revision:sound.sleepScheduleRevision),
+              await bridge.wait(seconds:20,condition:{
+                  ordinaryFace(.untimed,periodic:false) && face.hasStop(sound.playbackControlIntent)
+              }),
+              sound.sleepTimer==originalTimer,sound.previewSleepControlAudio()==pair,
+              sound.sleepCompletedAt==nil,bridge.publish("ordinary-night-untimed-ready") else {return fail("ordinary-cancel-only")}
+        let plainStop=sound.playbackControlIntent
+        guard plainStop.action == .stop,!plainStop.includesSchedule,
+              await bridge.wait(seconds:120,condition:{bridge.received("ordinary-night-untimed-captured")}),
+              ordinaryFace(.untimed,periodic:false),sound.sleepTimer==originalTimer,
+              sound.previewSleepControlAudio()==pair,sound.playbackControlIntent==plainStop,
+              sound.sleepCompletedAt==nil,bridge.publish("ordinary-night-untimed-accepted"),
+              face.chooseStop(plainStop),
+              await bridge.wait(seconds:20,condition:{ordinaryFace(.numeric,periodic:false)}),
+              sound.previewSleepControlStopped(),sound.sleepTimer==originalTimer,
+              bridge.publish("ordinary-night-idle-restored") else {return fail("ordinary-capture-or-stop")}
+        // A genuine common recovery hold while timed, then cancel only, must
+        // present a waiting request, never a fake countdown or resumed AV.
+        guard sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:30),scene:scene),
+              let heldCutoff=sound.sleepTimer.deadline,
+              await bridge.wait(seconds:20,condition:{ordinaryFace(.numeric,periodic:true) && sound.previewSleepControlAudio() != nil}),
+              sound.previewClosedEyesHold(),sound.previewVisualOnlyAwaitingWithoutPlayers,
+              sound.sleepTimer.deadline==heldCutoff,ordinaryFace(.numeric,periodic:true),
+              SleepControlActions.cancelOnly(sound,deadline:heldCutoff,revision:sound.sleepScheduleRevision),
+              await bridge.wait(seconds:20,condition:{
+                  ordinaryFace(.awaiting,periodic:false) && face.hasStop(sound.playbackControlIntent)
+              }),
+              sound.previewVisualOnlyAwaitingWithoutPlayers,sound.sleepTimer==originalTimer,
+              sound.sleepCompletedAt==nil,bridge.publish("ordinary-night-held"),
+              face.chooseStop(sound.playbackControlIntent),
+              await bridge.wait(seconds:20,condition:{ordinaryFace(.numeric,periodic:false)}),
+              sound.previewSleepControlStopped(),sound.sleepTimer==originalTimer,
+              bridge.publish("ordinary-night-complete") else {return fail("ordinary-held-or-restore")}
+        Logger(subsystem:"com.focushaven.study",category:category)
+            .notice("actual ordinary no-cutoff playing and held readouts removed numeric face without changing original clocks or dual sources, explicit Stop restored real idle preparation")
         return true
     }
 
@@ -3078,7 +3270,7 @@ struct SleepImmersiveView:View {
     private func sleepDockContents(bedroom:Bool)->some View {
         VStack(spacing:8) {
             SleepSessionControls(sound:sound,scene:scene,compact:true,elaborate:elaborate,
-                                 showsOptions:false,showsDurationGlance:true)
+                                 showsOptions:false,showsDurationGlance:true,nativeOrdinaryEvidence:true)
                 .frame(maxWidth:340)
                 #if DEBUG
                 .modifier(SnowBedroomConditionalEvidence(enabled:bedroom,part:.primary))

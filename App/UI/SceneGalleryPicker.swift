@@ -162,6 +162,55 @@ struct TrainSeatPerspectiveMenu:View {
     }
 }
 
+/// The same single source strip is used in the ordinary utility and in
+/// the immersive gallery. It describes selection, not actual media readiness.
+struct WindowSourceStatusLine:View {
+    let source:WindowSourcePresentation
+    var localFraming:String?=nil
+    var automaticQuiet=false
+    private var label:String {
+        let title=source.kind == .quiet && automaticQuiet ? "夜旅静听 · 不渲染窗景":source.title
+        return title+(source.kind == .local ? (localFraming.map{" · "+$0} ?? ""):"")
+    }
+    var body:some View {
+        Label(label,systemImage:source.kind == .quiet ? "headphones":"viewfinder")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal:false,vertical:true)
+            .accessibilityLabel("窗景来源与画面状态")
+            .accessibilityValue(label)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
+                    ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                    NativeControlMountProbe(minimum:1) {id,view in
+                        WindowSourceStatusSmoke.shared.observe(id:id,view:view,source:source)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor final class WindowSourceStatusSmoke {
+    static let shared=WindowSourceStatusSmoke()
+    private struct Entry {weak var view:UIView?;let source:WindowSourcePresentation}
+    private var entries:[UUID:Entry]=[:]
+    func observe(id:UUID,view:UIView?,source:WindowSourcePresentation) {
+        if let view {entries[id]=Entry(view:view,source:source)} else {entries[id]=nil}
+    }
+    func matches(_ kind:WindowSourcePresentation.Kind,videoSuppressed:Bool?=nil)->Bool {
+        let live=entries.values.filter {item in
+            guard let view=item.view,let window=view.window else {return false}
+            return window.isKeyWindow && !window.isHidden &&
+                window.windowScene?.activationState == .foregroundActive && view.bounds.width>0 && view.bounds.height>0
+        }
+        guard live.count==1,let value=live.first?.source,value.kind==kind,value.unavailable == .none else {return false}
+        return videoSuppressed==nil || value.videoSuppressed==videoSuppressed
+    }
+}
+#endif
+
 struct SceneGalleryPicker: View {
     let selected: AmbientScene
     let online: Bool
@@ -187,6 +236,14 @@ struct SceneGalleryPicker: View {
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
     @AppStorage("appearance.hdScenes") private var hdScenes=true
+    @AppStorage("appearance.photoScenes") private var sourcePhotos=true
+    @AppStorage("rain.bundledVideo") private var sourceBundledRain=true
+    @AppStorage("appearance.liveSceneVideos") private var sourceLiveVideos=true
+    @AppStorage("appearance.economyRendering") private var sourceEconomy=false
+    @Environment(\.scenePhase) private var sourcePhase
+    @Environment(\.accessibilityReduceMotion) private var sourceReduceMotion
+    @State private var sourceLowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var sourceThermal=ProcessInfo.processInfo.thermalState
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
     @AppStorage("rain.useVideo") private var selectedLocalMovie=false
     @AppStorage("rain.useBilibili") private var selectedOnlineMovie=false
@@ -204,11 +261,20 @@ struct SceneGalleryPicker: View {
                 }
             })
     }
+    private var sourceStatus:WindowSourcePresentation {
+        .resolve(sceneKey:selected.rawValue,quiet:quiet,still:still,localSelected:selectedLocalMovie,
+                 localAvailable:hasLocal,onlineSelected:selectedOnlineMovie,onlineAvailable:hasBilibili,
+                 photos:sourcePhotos,bundledRain:sourceBundledRain,liveVideos:sourceLiveVideos,snowBedroom:false,
+                 nativeVideoAllowed:BackgroundRenderBudget.videoAllowed(active:sourcePhase == .active,
+                    reduceMotion:sourceReduceMotion,economy:sourceEconomy,lowPower:sourceLowPower,
+                    thermalPressure:sourceThermal == .serious || sourceThermal == .critical))
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     WindowSceneModePicker(quiet:$quiet,still:$still,accent:selected.accent)
+                    WindowSourceStatusLine(source:sourceStatus,localFraming:localMoviePresentation.title(cabinAvailable:showsTrainChoice && trainJourney))
                     if selected == .rain && hasLocal && selectedLocalMovie && !selectedOnlineMovie && inspectionPairRaw.isEmpty &&
                         !quiet && !still {
                         LocalMovieInspectionEntry(workspace:showsTrainChoice ? .focus:.sleep,eligible:true,accent:selected.accent)
@@ -294,7 +360,6 @@ struct SceneGalleryPicker: View {
                         }
                     }
                     HStack {
-                        Text(still ? "当前场景 · 静态照片":"实拍场景 · 离线循环").font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         Button {hdScenes.toggle()} label: {
                             Label(hdScenes ? "高清已开启":"标准画质",systemImage:hdScenes ? "4k.tv.fill":"tv")
@@ -358,5 +423,11 @@ struct SceneGalleryPicker: View {
                 .navigationTitle("沉浸场景").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
         }.frame(idealWidth:460,idealHeight:550)
+        .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) {_ in
+            sourceLowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .onReceive(NotificationCenter.default.publisher(for:ProcessInfo.thermalStateDidChangeNotification)) {_ in
+            sourceThermal=ProcessInfo.processInfo.thermalState
+        }
     }
 }

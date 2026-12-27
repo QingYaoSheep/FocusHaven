@@ -1433,6 +1433,59 @@ struct WindowScenePreference: Equatable {
     }
 }
 
+/// A read-only description of the selected visual and definite policy limits,
+/// never a claim that AV/Web has loaded a frame. No path or URL enters this model.
+struct WindowSourcePresentation:Equatable {
+    enum Kind:Equatable {case quiet,stillPhoto,stillLocal,bundledAdaptive,bundledFilm,photo,native,local,online}
+    enum Unavailable:Equatable {case none,local,online}
+    let kind:Kind
+    let unavailable:Unavailable
+    let videoSuppressed:Bool
+    static func resolve(sceneKey:String,quiet:Bool,still:Bool,localSelected:Bool,localAvailable:Bool,
+                        onlineSelected:Bool,onlineAvailable:Bool,photos:Bool,bundledRain:Bool,
+                        liveVideos:Bool,snowBedroom:Bool,nativeVideoAllowed:Bool)->Self {
+        if quiet {return Self(kind:.quiet,unavailable:.none,videoSuppressed:false)}
+        let rain=sceneKey=="rain"
+        let local=rain && localSelected && !onlineSelected && localAvailable
+        let online=rain && onlineSelected && onlineAvailable
+        let missing:Unavailable = rain && onlineSelected && !onlineAvailable ? .online:
+            rain && localSelected && !onlineSelected && !localAvailable ? .local:.none
+        if still {
+            return Self(kind:local ? .stillLocal:.stillPhoto,unavailable:missing,videoSuppressed:false)
+        }
+        if online {return Self(kind:.online,unavailable:.none,videoSuppressed:false)}
+        let kind:Kind
+        if local {kind = .local}
+        else if rain && photos && bundledRain && !onlineSelected {kind = .bundledAdaptive}
+        else if sceneKey=="snow" && snowBedroom || (!rain && photos && liveVideos) {kind = .bundledFilm}
+        else if photos {kind = .photo}
+        else {kind = .native}
+        let requestsVideo=kind == .local || kind == .bundledAdaptive || kind == .bundledFilm
+        return Self(kind:kind,unavailable:missing,videoSuppressed:requestsVideo && !nativeVideoAllowed)
+    }
+    var title:String {
+        let name:String
+        switch kind {
+        case .quiet:name="静听 · 不渲染窗景"
+        case .stillPhoto:name="静景 · 内置照片"
+        case .stillLocal:name="静景 · 本地影片单帧（不可用时内置照片）"
+        case .bundledAdaptive:name="已选 · 自适应离线雨林（实拍／摄影天气）"
+        case .bundledFilm:name="已选 · 内置实拍循环（离线）"
+        case .photo:name="已选 · 内置摄影底图（离线）"
+        case .native:name="已选 · 原生绘制（离线）"
+        case .local:name="已选 · 本地影片"
+        case .online:name="已选 · B 站官方播放器（联网）"
+        }
+        let missing:String
+        switch unavailable {
+        case .none:missing=""
+        case .local:missing=" · 本地选择不可用"
+        case .online:missing=" · 联网选择不可用"
+        }
+        return name+missing+(videoSuppressed ? " · 视频暂不启用":"")
+    }
+}
+
 /// Thermal and energy pressure are runtime conditions, never persisted
 /// as a change to the user's chosen scene or video quality.
 enum BackgroundRenderBudget {

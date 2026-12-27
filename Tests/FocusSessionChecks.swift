@@ -1010,6 +1010,13 @@ import Foundation
         assertEqual(SleepNightJourneyStage.fading.readoutStatus(quiet:true,output:.silent,master:positiveMaster,remaining:10),"静听 · 环境音未播放","active cutoff with no output is not a playing fade")
         assertEqual(SleepNightJourneyStage.fading.readoutStatus(quiet:false,output:playingOutput,master:positiveMaster,remaining:0),"到点 · 等待状态同步","due unsynchronized cutoff never described as still fading or completed")
         assertEqual(SleepNightJourneyStage.ready.readoutStatus(quiet:false,output:playingOutput,master:zeroMaster,remaining:30),"播放中 · 音量0% · 无定时","zero volume untimed playback remains an actual request")
+        assertEqual(SleepOrdinaryReadout.resolve(active:false,completed:false,allowsStatus:true,playing:true,awaitingResume:false),.untimed,"an actual undated playing request does not display a countdown")
+        assertEqual(SleepOrdinaryReadout.resolve(active:false,completed:false,allowsStatus:true,playing:false,awaitingResume:true),.awaiting,"undated held sound does not imply playback or countdown")
+        assertEqual(SleepOrdinaryReadout.resolve(active:false,completed:false,allowsStatus:true,playing:false,awaitingResume:false),.numeric,"silent preparation retains its actual chosen minutes")
+        assertEqual(SleepOrdinaryReadout.resolve(active:true,completed:false,allowsStatus:true,playing:true,awaitingResume:false),.numeric,"active real cutoff retains numeric stage")
+        assertEqual(SleepOrdinaryReadout.resolve(active:true,completed:false,allowsStatus:true,playing:false,awaitingResume:true),.numeric,"held active cutoff retains truthful timer")
+        assertEqual(SleepOrdinaryReadout.resolve(active:false,completed:true,allowsStatus:true,playing:false,awaitingResume:true),.numeric,"real completion keeps original zero face")
+        assertEqual(SleepOrdinaryReadout.resolve(active:false,completed:false,allowsStatus:false,playing:true,awaitingResume:false),.numeric,"explicit one-off short rest draft retains its numeric preparation")
         assertEqual(SleepNightJourneyStage.ready.readoutStatus(quiet:false,output:.silent,master:zeroMaster,remaining:30),"尚未开始定时","silent zero configuration does not start a request")
         assertEqual(SleepNightJourneyStage.ready.readoutStatus(quiet:false,output:.awaitingSystem,master:zeroMaster,remaining:30),"等待系统建议 · 音量0% · 无定时","pending zero remains pending without claiming playback")
         assertEqual(SleepNightJourneyStage.resolve(active:true,completed:false,remaining:0,quiet:false,dimming:false,fadeSeconds:30),.listening,"due state not a continuing fade")
@@ -3140,6 +3147,34 @@ import Foundation
         assertEqual(BackgroundRenderBudget.videoAllowed(active:true,reduceMotion:false,economy:false,lowPower:false,thermalPressure:true),false,"thermal pressure decoder released")
         // These are selection/policy statements only, never fake first-frame
         // readiness. Every decoder prohibition must follow the existing gate.
+        func sourceStrip(_ scene:String="rain",quiet:Bool=false,still:Bool=false,local:Bool=false,
+                         localAvailable:Bool=false,online:Bool=false,onlineAvailable:Bool=false,
+                         photos:Bool=true,bundledRain:Bool=true,live:Bool=true,bedroom:Bool=false,
+                         allowed:Bool=true)->WindowSourcePresentation {
+            WindowSourcePresentation.resolve(sceneKey:scene,quiet:quiet,still:still,localSelected:local,
+                localAvailable:localAvailable,onlineSelected:online,onlineAvailable:onlineAvailable,
+                photos:photos,bundledRain:bundledRain,liveVideos:live,snowBedroom:bedroom,nativeVideoAllowed:allowed)
+        }
+        assertEqual(sourceStrip().kind,.bundledAdaptive,"actual adaptive rain selection not a guarantee of native video")
+        assertEqual(sourceStrip(allowed:false).videoSuppressed,true,"known native video budget explicitly prohibits selected decoder")
+        assertEqual(sourceStrip(photos:false).kind,.native,"original native rain choice never labelled film")
+        assertEqual(sourceStrip(bundledRain:false).kind,.photo,"original rain photo selection")
+        assertEqual(sourceStrip("ocean").kind,.bundledFilm,"built-in film choice is offline and not a mounted-frame claim")
+        assertEqual(sourceStrip("ocean",live:false).kind,.photo,"built-in photo choice")
+        assertEqual(sourceStrip("ocean",photos:false).kind,.native,"non-rain native renderer not a film")
+        assertEqual(sourceStrip("snow",photos:false,live:false,bedroom:true).kind,.bundledFilm,"existing bedroom explicit snow movie choice")
+        assertEqual(sourceStrip(local:true,localAvailable:true).kind,.local,"authorized existing local selection")
+        assertEqual(sourceStrip(local:true,localAvailable:true,allowed:false).videoSuppressed,true,"local selection remains while native decoder prohibited")
+        assertEqual(sourceStrip(local:true).unavailable,.local,"missing owned copy is never labelled selected local playback")
+        assertEqual(sourceStrip(local:true).kind,.bundledAdaptive,"missing local copy follows existing rain fallback")
+        assertEqual(sourceStrip(local:true,localAvailable:true,online:true,onlineAvailable:true,allowed:false).kind,.online,"valid explicit official online choice takes precedence")
+        assertEqual(sourceStrip(online:true,onlineAvailable:true,allowed:false).videoSuppressed,false,"native budget never claims whether Web player fetched or played")
+        assertEqual(sourceStrip(online:true).unavailable,.online,"invalid external reference is labelled unavailable")
+        assertEqual(sourceStrip(online:true).kind,.photo,"existing online-invalid photo fallback cannot claim a video")
+        assertEqual(sourceStrip(quiet:true,still:true,local:true,localAvailable:true,online:true,onlineAvailable:true).kind,.quiet,"quiet takes precedence without media disclosure")
+        assertEqual(sourceStrip(still:true,local:true,localAvailable:true,allowed:false).kind,.stillLocal,"authorized own still is conditional real frame, not continuous playback")
+        assertEqual(sourceStrip(still:true,online:true,onlineAvailable:true).kind,.stillPhoto,"static selection never implies online loading")
+        assertEqual(sourceStrip("snow",local:true,localAvailable:true,online:true,onlineAvailable:true).kind,.bundledFilm,"unused rain external settings don't label other scenes")
         let selectedVideo="已选 · 本地视频"
         let blockedVideo=selectedVideo+" · 视频暂不启用"
         for active in [false,true] {
@@ -3896,6 +3931,17 @@ import Foundation
         assertEqual(SleepControlPresentation(intent:displayedStop,completed:false).stopTitle,"停止环境音与定时","active menu stop names both effects")
         assertEqual(SleepControlPresentation(intent:displayedCancel,completed:false).stopTitle,"结束定时与等待恢复","scheduled waiting menu says both cancelled")
         assertEqual(unscheduledAudioStop.permits(currentRevision:8,timer:pureSleep,playing:true,awaitingResume:false,at:base),false,"old untimed stop cannot cancel a newly attached actual cutoff")
+        let displayedNightPreparation=SleepDisplayedPreparation(revision:12,minutes:30)
+        let preparationInactive=SleepTimerState()
+        assertEqual(displayedNightPreparation.permits(currentRevision:12,currentMinutes:30,timer:preparationInactive),true,"same ordinary idle duration can be edited")
+        assertEqual(displayedNightPreparation.permits(currentRevision:12,currentMinutes:45,timer:preparationInactive),false,"same revision but new shared duration rejects stale menu")
+        assertEqual(displayedNightPreparation.relativeDraft(currentRevision:12,currentMinutes:45,timer:preparationInactive),nil,"same revision but new duration rejects stale start")
+        assertEqual(displayedNightPreparation.relativeDraft(currentRevision:12,currentMinutes:30,timer:preparationInactive),
+                    SleepRelativeStartDraft(revision:12,minutes:30),"fresh ordinary default uses original true relative draft")
+        assertEqual(displayedNightPreparation.permits(currentRevision:13,currentMinutes:30,timer:preparationInactive),false,"changed real request still rejects old preparation")
+        var activePreparationCheck=SleepTimerState();activePreparationCheck.start(minutes:30,at:Date(timeIntervalSinceReferenceDate:0))
+        assertEqual(displayedNightPreparation.relativeDraft(currentRevision:12,currentMinutes:30,timer:activePreparationCheck),nil,"real active cutoff cannot be replaced")
+        assertEqual(SleepDisplayedPreparation(revision:12,minutes:0).permits(currentRevision:12,currentMinutes:0,timer:preparationInactive),false,"invalid default never admitted")
         let preparedDuration=SleepPreparedDurationChoice(revision:12,minutes:45)
         assertEqual(preparedDuration.resolvedMinutes(currentRevision:12,timer:idleAudio),45,"prepare existing duration only while idle")
         assertEqual(preparedDuration.resolvedMinutes(currentRevision:13,timer:idleAudio),nil,"stale preparation picker cannot update newer request")

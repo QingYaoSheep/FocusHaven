@@ -284,6 +284,21 @@ struct SleepPreparedDurationChoice:Equatable {
     }
 }
 
+/// Ordinary next-duration control captures the displayed default as well
+/// as the existing real schedule revision. Other explicit one-off or
+/// absolute-time actions do not refer to this preference.
+struct SleepDisplayedPreparation:Equatable {
+    let revision:UInt64
+    let minutes:Int
+    func permits(currentRevision:UInt64,currentMinutes:Int,timer:SleepTimerState)->Bool {
+        !timer.isActive && revision==currentRevision && (1...180).contains(minutes) && minutes==currentMinutes
+    }
+    func relativeDraft(currentRevision:UInt64,currentMinutes:Int,timer:SleepTimerState)->SleepRelativeStartDraft? {
+        guard permits(currentRevision:currentRevision,currentMinutes:currentMinutes,timer:timer) else {return nil}
+        return SleepRelativeStartDraft(revision:revision,minutes:minutes)
+    }
+}
+
 /// A relative start is an explicit action tied to the schedule revision
 /// shown on the original button/menu or editor; it cannot replace a timer.
 struct SleepRelativeStartDraft: Equatable {
@@ -1053,6 +1068,20 @@ struct SleepTimelineProjection:Equatable {
 }
 
 /// A low-motion summary of the actual sleep session, not a second countdown.
+/// Ordinary readout only: an undated real request is not a countdown.
+/// Explicit short-rest preparation and actual completion retain their old face.
+enum SleepOrdinaryReadout:Equatable {
+    case numeric,untimed,awaiting
+    static func resolve(active:Bool,completed:Bool,allowsStatus:Bool,playing:Bool,awaitingResume:Bool)->Self {
+        guard !active,!completed,allowsStatus else {return .numeric}
+        if awaitingResume {return .awaiting}
+        return playing ? .untimed:.numeric
+    }
+    var title:String? {
+        switch self {case .numeric:nil;case .untimed:"不定时";case .awaiting:"等待恢复"}
+    }
+}
+
 enum SleepNightJourneyStage: Equatable {
     case ready, listening, dimming, quiet, fading, finished
 

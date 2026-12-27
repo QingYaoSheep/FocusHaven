@@ -106,26 +106,16 @@ struct EnvironmentControlsView: View {
     private var bilibiliReference: BilibiliVideoReference? { BilibiliVideoReference(bilibiliURL) }
     private var showingBilibili: Bool { scene == .rain && useBilibili && bilibiliReference != nil }
     private var localVideoSelected:Bool {useRainVideo && RainVideoStorage.url(for:rainVideoFilename) != nil}
-    private var rainSelectionTitle:String {
-        if showingBilibili {return "B 站视频 · 联网"}
-        if localVideoSelected {
-            return "本地视频 · "+localMoviePresentation.title(cabinAvailable:showsTrainChoice && trainJourney)
-        }
-        if !photoScenes {return "原生绘制 · 离线"}
-        if bundledVideo {return "自适应动态雨林 · 离线"}
-        return hdScenes ? "高清雾林 · 实时降雨":"阴雨摄影 · 实时天气"
-    }
-    private var rainRequestsNativeVideo:Bool {
-        // The adaptive selection may use the native portrait photo/weather
-        // rather than video at its actual window size. This is only a
-        // selected mode, not an assertion that a decoder is mounted.
-        !showingBilibili && (localVideoSelected || photoScenes && bundledVideo && !useBilibili)
-    }
-    private func selectionTitle(_ title:String,requestsNativeVideo:Bool)->String {
-        BackgroundRenderBudget.nativeVideoSelectionTitle(title,requestsNativeVideo:requestsNativeVideo,
-            active:!immersive && scenePhase == .active && (showsTrainChoice || sound.sleepCompletedAt==nil),
-            reduceMotion:reduceMotion,economy:economy,lowPower:lowPower,
-            thermalPressure:thermalState == .serious || thermalState == .critical)
+    private var sourceStatus:WindowSourcePresentation {
+        .resolve(sceneKey:scene.rawValue,quiet:quietWindow,still:stillBinding.wrappedValue,
+                 localSelected:useRainVideo,localAvailable:!quietWindow && localVideoSelected,
+                 onlineSelected:useBilibili,onlineAvailable:!quietWindow && bilibiliReference != nil,
+                 photos:photoScenes,bundledRain:bundledVideo,liveVideos:liveSceneVideos,
+                 snowBedroom:!showsTrainChoice && snowBedroom,
+                 nativeVideoAllowed:BackgroundRenderBudget.videoAllowed(
+                    active:!immersive && scenePhase == .active && (showsTrainChoice || sound.sleepCompletedAt==nil),
+                    reduceMotion:reduceMotion,economy:economy,lowPower:lowPower,
+                    thermalPressure:thermalState == .serious || thermalState == .critical))
     }
 
     var body: some View {
@@ -153,6 +143,9 @@ struct EnvironmentControlsView: View {
                 }.buttonStyle(.glass).accessibilityLabel(displayedPlayback.action.label)
             }
             AmbientOutputStatusLine(readout:sound.outputReadout)
+            WindowSourceStatusLine(source:sourceStatus,
+                localFraming:localMoviePresentation.title(cabinAvailable:showsTrainChoice && trainJourney),
+                automaticQuiet:automaticSleepWindow)
             if scene == .rain && localVideoSelected && !showingBilibili && moviePairRaw.isEmpty &&
                 !quietWindow && !stillBinding.wrappedValue && !immersive && !importingVideo {
                 LocalMovieInspectionEntry(workspace:showsTrainChoice ? .focus:.sleep,eligible:true,accent:scene.accent)
@@ -162,8 +155,6 @@ struct EnvironmentControlsView: View {
             }
             if quietWindow {
                 HStack {
-                     Label(automaticSleepWindow ? "夜旅静听 · 无场景渲染":"纯音频 · 无场景渲染",systemImage:"headphones")
-                         .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     Menu {
                         ForEach(AmbientScene.allCases) { item in
@@ -203,8 +194,6 @@ struct EnvironmentControlsView: View {
                     .font(.caption2).foregroundStyle(.secondary)
             } else if scene == .rain {
                 HStack {
-                    Label(selectionTitle(rainSelectionTitle,requestsNativeVideo:rainRequestsNativeVideo),systemImage:"viewfinder")
-                        .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     if importingVideo { ProgressView().scaleEffect(0.8) }
                     Menu {
@@ -274,14 +263,8 @@ struct EnvironmentControlsView: View {
                         }.pickerStyle(.segmented).accessibilityLabel("摄影雨林光照")
                     }
                 }
-            } else if !showsTrainChoice && scene == .snow && snowBedroom {
-                Label(selectionTitle("窗外原雪夜实拍 · 离线",requestsNativeVideo:true),systemImage:"viewfinder")
-                    .font(.caption).foregroundStyle(scene.accent)
-            } else if photoScenes {
+            } else if photoScenes && (showsTrainChoice || scene != .snow || !snowBedroom) {
                 HStack {
-                    Label(selectionTitle(liveSceneVideos ? (HDScenePolicy.video(sceneKey:scene.rawValue,enabled:hdScenes) ? "原生 4K 实拍 · 离线":"真实动态实拍 · 离线") : "摄影底图 · 实时光影",
-                                         requestsNativeVideo:liveSceneVideos),systemImage:"viewfinder")
-                        .font(.caption).foregroundStyle(scene.accent)
                     Spacer()
                     Button(liveSceneVideos ? "切换实时光影" : "切换实拍",systemImage:"arrow.triangle.2.circlepath") {
                         liveSceneVideos.toggle()

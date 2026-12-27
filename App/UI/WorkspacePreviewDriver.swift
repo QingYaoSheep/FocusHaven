@@ -1798,7 +1798,9 @@ struct WorkspacePreviewFlags {
                             sound.isPlaying==playingBefore && FileManager.default.fileExists(atPath:source.path)
                     }
                     openAmbience()
-                    guard await bridge.wait(seconds:30,condition:{inspection.entryReady}),
+                    guard await bridge.wait(seconds:30,condition:{
+                        inspection.entryReady && WindowSourceStatusSmoke.shared.matches(.local)
+                    }),inspectionUnchanged(),bridge.publish("local-source-status"),
                           inspection.open(),await bridge.wait(seconds:35,condition:{inspection.actualDetail != nil}),
                           let detail=inspection.actualDetail,detail.format.orientation == .landscape,
                           stillProbe.inspectionMatches(detail.format),inspectionUnchanged(),

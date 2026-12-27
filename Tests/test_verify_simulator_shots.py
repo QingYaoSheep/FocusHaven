@@ -319,6 +319,27 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"actual local warm reading light"):
             self.validate(batch=True,family="iPhone")
 
+    def test_missing_ordinary_untimed_readout_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-sleep-ordinary-untimed.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-ordinary-untimed"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_ordinary_untimed_readout_rejected(self):
+        self.batch("iPhone")
+        self.fixture("FocusHaven-iPhone-sleep-ordinary-untimed.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_wrong_ordinary_untimed_orientation_rejected(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-sleep-ordinary-untimed.png"
+        with Image.open(path) as source:
+            rotated=source.transpose(Image.Transpose.ROTATE_90)
+        rotated.save(path)
+        with self.assertRaisesRegex(ValueError,"expected actual portrait screenshot"):
+            self.validate(batch=True,family="iPhone")
+
     def test_missing_untimed_rest_rejected(self):
         self.batch("iPhone")
         (self.directory / "FocusHaven-iPhone-sleep-untimed.png").unlink()
