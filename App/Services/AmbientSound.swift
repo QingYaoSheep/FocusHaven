@@ -221,6 +221,49 @@ extension AmbientSourcePresentation {
             configuredLayerKey:layerScene?.rawValue,requestedKey:requestedScene?.rawValue,
             playingLayerKey:playingLayerScene?.rawValue,playing:isPlaying,awaitingResume:isAwaitingResume)
     }
+    /// Process-local player identities additionally prevent a stale visual
+    /// action from pinning another pair of actual playback objects.
+    struct VisualOnlyWindowRequest:Equatable {
+        let intent:AmbientVisualOnlyIntent
+        fileprivate let primary:ObjectIdentifier?
+        fileprivate let secondary:ObjectIdentifier?
+    }
+
+    func visualOnlyWindowRequest(owner:FocusWorkspaceMode,visual:AmbientScene)->VisualOnlyWindowRequest? {
+        let defaults=UserDefaults.standard
+        let actualOwner=FocusWorkspaceMode(rawValue:defaults.string(forKey:"workspace.mode") ?? "") ?? .focus
+        let actualVisual=AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? "") ?? .rain
+        // Verify the actual high-level owner, not just a retained view's
+        // binding. A missing real player is not an actual playing request.
+        guard actualOwner==owner,actualVisual==visual,
+              !isPlaying || player?.isPlaying==true,
+              let intent=AmbientVisualOnlyIntent(ownerKey:owner.rawValue,visualKey:visual.rawValue,
+                independentKey:overrideScene?.rawValue,requestedKey:requestedScene?.rawValue,
+                configuredLayerKey:layerScene?.rawValue,actualLayerKey:playingLayerScene?.rawValue,
+                localSelected:defaults.bool(forKey:"rain.useVideo"),onlineSelected:defaults.bool(forKey:"rain.useBilibili"),
+                timer:sleepTimer,revision:sleepScheduleRevision,playing:isPlaying,awaitingResume:isAwaitingResume) else {return nil}
+        return VisualOnlyWindowRequest(intent:intent,primary:player.map{ObjectIdentifier($0)},
+                                       secondary:layerPlayer.map{ObjectIdentifier($0)})
+    }
+
+    /// Called only for the explicitly chosen built-in visual and current
+    /// displayed request. The caller then changes its existing scene binding
+    /// synchronously. Do NOT call changeScene or activate any audio here.
+    @discardableResult func preserveSoundForWindow(_ request:VisualOnlyWindowRequest,owner:FocusWorkspaceMode,
+                                                   visual:AmbientScene,target:AmbientScene,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tickSleep(now:now)
+        guard let current=visualOnlyWindowRequest(owner:owner,visual:visual),current==request,
+              request.intent.permits(current:current.intent,targetKey:target.rawValue,at:now),
+              let source=AmbientScene(rawValue:request.intent.sourceKey) else {return false}
+        // This is the user's explicit selection of the original source.
+        // Use the existing persisted preference; no new request/revision,
+        // interruption bookmark, layer, player or cutoff is changed.
+        sourceSelection.choose(source.rawValue)
+        UserDefaults.standard.set(source.rawValue,forKey:"ambient.independentSource")
+        return true
+    }
+
     func setSoundSource(_ source:AmbientScene?,visual scene:AmbientScene) {
         sourceSelection.choose(source?.rawValue)
         UserDefaults.standard.set(source?.rawValue,forKey:"ambient.independentSource")
@@ -813,23 +856,42 @@ extension AmbientSourcePresentation {
                 as? AVAudioSession.DeactivationContext else {return}
         switch context.source {
         case .app: return
-        case .system:
-            // The original deadline wins even if this event reaches us late.
-            tickSleep()
-            guard let requestedScene else {return}
-            if !interruption.isAwaitingResume {
-                if let player {
-                    interruptedPrimary=AmbientLoopBookmark(sceneKey:requestedScene.rawValue,seconds:player.currentTime)
-                }
-                if let playingLayerScene,let layerPlayer {
-                    interruptedSecondary=AmbientLoopBookmark(sceneKey:playingLayerScene.rawValue,seconds:layerPlayer.currentTime)
-                }
-            }
-            interruption.begin(wasRequested:true,output:playbackOutput)
-            if interruption.isAwaitingResume {releasePlayers()}
-        @unknown default: return
+        case .system:holdForSystemRecovery()
+        @unknown default:return
         }
     }
+
+    private func holdForSystemRecovery() {
+        // The original deadline wins even if this event reaches us late.
+        tickSleep()
+        guard let requestedScene else {return}
+        if !interruption.isAwaitingResume {
+            if let player {
+                interruptedPrimary=AmbientLoopBookmark(sceneKey:requestedScene.rawValue,seconds:player.currentTime)
+            }
+            if let playingLayerScene,let layerPlayer {
+                interruptedSecondary=AmbientLoopBookmark(sceneKey:playingLayerScene.rawValue,seconds:layerPlayer.currentTime)
+            }
+        }
+        interruption.begin(wasRequested:true,output:playbackOutput)
+        if interruption.isAwaitingResume {releasePlayers()}
+    }
+
+    #if DEBUG
+    /// Explicit isolated fixture input to the real production pause path.
+    /// No AVAudioSession notification, route or hardware recommendation is
+    /// manufactured. Never attempt a resumption in this test.
+    func previewHoldVisualOnlyRecovery()->Bool {
+        guard ProcessInfo.processInfo.arguments.contains("--preview-soundscapes"),
+              sleepTimer.isActive,isPlaying,player?.isPlaying==true,layerPlayer?.isPlaying==true else {return false}
+        holdForSystemRecovery()
+        return previewVisualOnlyAwaitingWithoutPlayers
+    }
+    var previewVisualOnlyAwaitingWithoutPlayers:Bool {
+        isAwaitingResume && hasPlaybackRequest && !isPlaying && player==nil && layerPlayer==nil &&
+            retiringPlayer==nil && retiringLayer==nil
+    }
+    #endif
 
     func handleAudioResumption(_ notification:Notification) {
         guard let context=notification.userInfo?[AVAudioSession.resumptionContextKey]

@@ -63,6 +63,19 @@ extension EnvironmentValues {
             controls.values.contains { rect in separated(rect) && content.insetBy(dx:-1,dy:-1).contains(rect) }
         }
     }
+    /// Snapshot only actual mounted geometry/AV identity for a rejected
+    /// native landscape capture; never supplies acceptance evidence.
+    func captureDiagnostic(landscape:Bool)->String {
+        let surfaceText=surface.map {
+            "viewport=\($0.viewportFrame) size=\($0.viewport) composition=\($0.composition) opening=\(String(describing:$0.opening)) quiet=\($0.quiet)"
+        } ?? "surface missing"
+        let identityText="foregroundSame=\(foregroundID != nil && foregroundID==surfaceID) originalView=\(originalView != nil && originalView===view) originalLayer=\(originalLayer != nil && originalLayer===layer) originalPlayer=\(originalPlayer != nil && originalPlayer===player)"
+        let layerText="expected=\(String(describing:expectedSize)) bounds=\(String(describing:layer?.bounds)) nativeWindow=\(view?.window != nil) layerReady=\(layer?.isReadyForDisplay == true) opacity=\(String(describing:layer?.opacity))"
+        let audioText="muted=\(player?.isMuted == true) gain=\(String(describing:player?.volume)) rate=\(String(describing:player?.rate)) photo=\(photo != nil)"
+        let mediaText=[identityText,layerText,audioText].joined(separator:"; ")
+        let layoutText="layoutReady=\(layoutReady(landscape:landscape)) readouts=\(Array(readouts.values)) controls=\(Array(controls.values)) content=\(Array(contentBounds.values))"
+        return "\(surfaceText); \(mediaText); \(layoutText); framedReady=\(framedReady)"
+    }
     private var surfaceID:UUID?
     private var surface:Mount?
     private var foregroundID:UUID?

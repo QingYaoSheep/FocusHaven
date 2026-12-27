@@ -84,6 +84,50 @@ struct SceneThumbnailTile: View {
     }
 }
 
+/// A separate, explicit choice in the existing scene picker. Normal scene
+/// tiles keep their original audio-following behavior.
+struct VisualOnlyWindowMenu:View {
+    @Bindable var sound:AmbientSound
+    @Binding var sceneKey:String
+    let owner:FocusWorkspaceMode
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var rejected=false
+
+    var body:some View {
+        let visual=AmbientScene(rawValue:sceneKey) ?? .rain
+        if let request=sound.visualOnlyWindowRequest(owner:owner,visual:visual),
+           let currentSource=AmbientScene(rawValue:request.intent.sourceKey) {
+            Menu {
+                Section(request.intent.awaitingResume ?
+                        "保留待恢复的\(currentSource.title)；直到恢复跟随背景":
+                        "保留\(currentSource.title)；直到恢复跟随背景") {
+                    ForEach(AmbientScene.allCases.filter{request.intent.allowsTarget($0.rawValue)}) {item in
+                        Button(item.title,systemImage:item.symbol) {
+                            let currentVisual=AmbientScene(rawValue:sceneKey) ?? .rain
+                            guard scenePhase == .active,
+                                  sound.preserveSoundForWindow(request,owner:owner,visual:currentVisual,target:item) else {
+                                rejected=true;return
+                            }
+                            // The same existing shared visual selection, not
+                            // a new media-choice or audio-following action.
+                            sceneKey=item.rawValue
+                            rejected=false
+                        }
+                    }
+                }
+            } label: {
+                Label("只换窗景 · 保持环境音",systemImage:"photo.on.rectangle")
+                    .font(.caption.weight(.medium)).frame(minHeight:44)
+            }
+            .accessibilityHint("原环境声音保持独立，直到在音景选择恢复跟随背景。不启动或恢复声音。")
+            if rejected {
+                Text("当前声音或场景已变化，请重新选择。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 struct SceneGalleryPicker: View {
     let selected: AmbientScene
     let online: Bool
@@ -98,6 +142,7 @@ struct SceneGalleryPicker: View {
     let localRain: ()->Void
     let bilibiliRain: ()->Void
     var showsTrainChoice=false
+    var visualOnlyMenu:VisualOnlyWindowMenu?=nil
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
@@ -132,6 +177,7 @@ struct SceneGalleryPicker: View {
                             }.buttonStyle(.glass)
                         }
                     } else {
+                    if let visualOnlyMenu {visualOnlyMenu}
                     if showsTrainChoice {
                         Toggle(isOn:$trainJourney) {
                             Label("列车窗景与竖直旅途",systemImage:"tram.fill")

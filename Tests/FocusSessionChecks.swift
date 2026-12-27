@@ -1529,6 +1529,154 @@ import Foundation
         assertEqual(settingsDraft.requiresTimerReset(comparedTo: settingsSession), false, "auto advance toggle preserves running timer")
         settingsDraft.longRest = 25
         assertEqual(settingsDraft.requiresTimerReset(comparedTo: settingsSession), true, "duration change requires reset")
+
+        // Opening settings is not a request to restore an old configuration.
+        var settingsOpened=FocusSession()
+        settingsOpened.changeMode(.countdown,at:base)
+        settingsOpened.configure(focus:25,rest:5,countdown:45,at:base)
+        let openedDraft=TimerSettingsDraft(session:settingsOpened)
+        let untouched=TimerSettingsSaveIntent(opened:settingsOpened,openedArrival:nil,edited:openedDraft)
+        var settingsLive=settingsOpened
+        settingsLive.configure(focus:25,rest:5,countdown:90,at:base)
+        settingsLive.start(at:base)
+        assertEqual(untouched.resolution(current:settingsLive,arrival:nil,at:base.addingTimeInterval(5)),.unchanged,"old untouched settings save cannot restore duration or reset actual running countdown")
+        var onlyRules=openedDraft
+        onlyRules.autoAdvance.toggle()
+        let ruleEdit=TimerSettingsSaveIntent(opened:settingsOpened,openedArrival:nil,edited:onlyRules)
+        var mergedRules=TimerSettingsDraft(session:settingsLive)
+        mergedRules.autoAdvance=onlyRules.autoAdvance
+        assertEqual(ruleEdit.resolution(current:settingsLive,arrival:nil,at:base.addingTimeInterval(5)),
+                    .apply(mergedRules,reset:false,requiresConfirmation:false),"only edited rule merges, unrelated changed running duration retained")
+        var staleDuration=openedDraft
+        staleDuration.countdown=60
+        let oldDurationEdit=TimerSettingsSaveIntent(opened:settingsOpened,openedArrival:nil,edited:staleDuration)
+        assertEqual(oldDurationEdit.resolution(current:settingsLive,arrival:nil,at:base.addingTimeInterval(5)),.stale,"different edited live duration cannot be overwritten")
+        var alreadyApplied=settingsOpened
+        alreadyApplied.configure(focus:25,rest:5,countdown:60,at:base)
+        alreadyApplied.start(at:base)
+        assertEqual(oldDurationEdit.resolution(current:alreadyApplied,arrival:nil,at:base.addingTimeInterval(5)),.unchanged,"already applied requested duration never resets a newer run")
+        var changedOtherField=settingsOpened
+        changedOtherField.configure(focus:50,rest:5,countdown:45,at:base)
+        assertEqual(staleDuration.mergingChanges(from:openedDraft,into:TimerSettingsDraft(session:changedOtherField))?.focus,50,"merging edits preserves other current settings")
+        assertEqual(oldDurationEdit.resolution(current:changedOtherField,arrival:nil,at:base),.stale,"destructive save still needs its exact original actual session")
+        let freshIdleSettings=TimerSettingsSaveIntent(opened:settingsOpened,openedArrival:nil,edited:staleDuration)
+        assertEqual(freshIdleSettings.resolution(current:settingsOpened,arrival:nil,at:base),
+                    .apply(staleDuration,reset:true,requiresConfirmation:false),"exact idle timing edit retains original direct apply")
+        var freshLiveDraft=TimerSettingsDraft(session:settingsLive)
+        freshLiveDraft.countdown=70
+        let exactActiveSettings=TimerSettingsSaveIntent(opened:settingsLive,openedArrival:nil,edited:freshLiveDraft)
+        assertEqual(exactActiveSettings.resolution(current:settingsLive,arrival:nil,at:base.addingTimeInterval(5)),
+                    .apply(freshLiveDraft,reset:true,requiresConfirmation:true),"exact live timing change requires explicit reset confirmation")
+        let actualSettingsDeadline=settingsLive.deadline!
+        assertEqual(exactActiveSettings.resolution(current:settingsLive,arrival:nil,at:actualSettingsDeadline),.stale,"real due interval supersedes old timing confirmation before reconcile")
+        var settingsArrived=settingsLive
+        _=settingsArrived.reconcile(at:actualSettingsDeadline)
+        let settingsReceipt=FocusArrivalSnapshot(before:settingsLive,after:settingsArrived,at:actualSettingsDeadline,intention:nil,taskTitle:nil)
+        assertEqual(exactActiveSettings.resolution(current:settingsArrived,arrival:settingsReceipt,at:actualSettingsDeadline),.stale,"old timing approval cannot erase genuine arrival")
+        let freshArrivalSettings=TimerSettingsSaveIntent(opened:settingsArrived,openedArrival:settingsReceipt,edited:freshLiveDraft)
+        assertEqual(freshArrivalSettings.resolution(current:settingsArrived,arrival:settingsReceipt,at:actualSettingsDeadline),
+                    .apply(freshLiveDraft,reset:true,requiresConfirmation:true),"deliberate fresh timing edit on actual arrival requires confirmation")
+        assertEqual(freshArrivalSettings.resolution(current:settingsArrived,arrival:nil,at:actualSettingsDeadline),.stale,"old arrival confirmation requires exact transient receipt too")
+        var pausedSettings=settingsLive
+        pausedSettings.pause(at:base.addingTimeInterval(5))
+        assertEqual(exactActiveSettings.resolution(current:pausedSettings,arrival:nil,at:base.addingTimeInterval(5)),.stale,"old active editor cannot reset a later paused state")
+        let actualPausedEdit=TimerSettingsSaveIntent(opened:pausedSettings,openedArrival:nil,edited:freshLiveDraft)
+        assertEqual(actualPausedEdit.resolution(current:pausedSettings,arrival:nil,at:base.addingTimeInterval(6)),
+                    .apply(freshLiveDraft,reset:true,requiresConfirmation:true),"current paused timing edit needs exact confirmation")
+        var settingsRoute=FocusSession()
+        _=settingsRoute.startRoute(FocusRoutePlan(goal:"测试旅途",studyMinutes:[1,2],stopMinutes:1)!,at:base)
+        _=settingsRoute.reconcile(at:base.addingTimeInterval(60))
+        var routeEditDraft=TimerSettingsDraft(session:settingsRoute)
+        routeEditDraft.focus=50
+        let routeSettingsEdit=TimerSettingsSaveIntent(opened:settingsRoute,openedArrival:nil,edited:routeEditDraft)
+        assertEqual(routeSettingsEdit.resolution(current:settingsRoute,arrival:nil,at:base.addingTimeInterval(61)),
+                    .apply(routeEditDraft,reset:true,requiresConfirmation:true),"unfinished waiting route protected")
+        var invalidSettings=openedDraft
+        invalidSettings.countdown=0
+        assertEqual(TimerSettingsSaveIntent(opened:settingsOpened,openedArrival:nil,edited:invalidSettings)
+            .resolution(current:settingsOpened,arrival:nil,at:base),.stale,"invalid edited duration rejected")
+
+        let idleQuick=TimerQuickConfigurationContext(session:settingsOpened,arrival:nil)
+        assertEqual(idleQuick.displayedMinutes,45,"custom editor captures original displayed minutes")
+        assertEqual(idleQuick.durationRange,1...240,"custom editor captures actual countdown range")
+        assertEqual(TimerQuickConfigurationIntent(context:idleQuick,change:.duration(0)),nil,"old custom cannot bypass original range")
+        assertEqual(TimerQuickConfigurationIntent(context:idleQuick,change:.duration(45)),nil,"same duration does not reset")
+        let oldIdleQuick=TimerQuickConfigurationIntent(context:idleQuick,change:.duration(60))!
+        assertEqual(oldIdleQuick.requiresConfirmation,false,"exact idle quick duration needs no destructive alert")
+        assertEqual(oldIdleQuick.permits(current:settingsOpened,arrival:nil,confirmed:false,at:base),true,"explicit current idle duration works")
+        assertEqual(oldIdleQuick.permits(current:settingsLive,arrival:nil,confirmed:true,at:base.addingTimeInterval(5)),false,"old editor cannot change a now active different timer")
+        assertEqual(TimerQuickConfigurationIntent(context:TimerQuickConfigurationContext(session:settingsLive,arrival:nil),change:.mode(.stopwatch)),nil,"running timer cannot offer mode edit")
+        let pausedQuick=TimerQuickConfigurationContext(session:pausedSettings,arrival:nil)
+        let pausedModeQuick=TimerQuickConfigurationIntent(context:pausedQuick,change:.mode(.stopwatch))!
+        let pausedDurationQuick=TimerQuickConfigurationIntent(context:pausedQuick,change:.duration(60))!
+        assertEqual(pausedModeQuick.requiresConfirmation,true,"actual paused mode change requires confirm")
+        assertEqual(pausedDurationQuick.permits(current:pausedSettings,arrival:nil,confirmed:false,at:base),false,"unconfirmed paused duration rejected")
+        assertEqual(pausedModeQuick.permits(current:pausedSettings,arrival:nil,confirmed:true,at:base),true,"proper exact paused mode confirmation can proceed")
+        var newerPause=pausedSettings
+        newerPause.start(at:base.addingTimeInterval(6))
+        newerPause.pause(at:base.addingTimeInterval(8))
+        assertEqual(pausedDurationQuick.permits(current:newerPause,arrival:nil,confirmed:true,at:base.addingTimeInterval(8)),false,"old custom approval cannot reset another pause")
+        assertEqual(pausedModeQuick.permits(current:newerPause,arrival:nil,confirmed:true,at:base.addingTimeInterval(8)),false,"old mode approval cannot reset another pause")
+        assertEqual(pausedDurationQuick.permits(current:settingsArrived,arrival:settingsReceipt,confirmed:true,at:actualSettingsDeadline),false,"real new arrival invalidates old duration")
+        let arrivedQuick=TimerQuickConfigurationIntent(context:TimerQuickConfigurationContext(session:settingsArrived,arrival:settingsReceipt),change:.duration(70))!
+        assertEqual(arrivedQuick.requiresConfirmation,true,"fresh explicit arrived edit cannot clear receipt without confirmation")
+        assertEqual(arrivedQuick.permits(current:settingsArrived,arrival:nil,confirmed:true,at:actualSettingsDeadline),false,"actual receipt identity also matches")
+        assertEqual(TimerQuickConfigurationIntent(context:TimerQuickConfigurationContext(session:settingsRoute,arrival:nil),change:.mode(.stopwatch)),nil,"multi-station route cannot change modes from ordinary quick editor")
+        var restQuick=FocusSession()
+        restQuick.configure(focus:1,rest:5,countdown:45,at:base)
+        restQuick.start(at:base)
+        _=restQuick.reconcile(at:base.addingTimeInterval(60))
+        let restContext=TimerQuickConfigurationContext(session:restQuick,arrival:nil)
+        assertEqual(restContext.durationRange,1...60,"native editor uses original rest range")
+        let oldRestDuration=TimerQuickConfigurationIntent(context:restContext,change:.duration(8))!
+        restQuick.start(at:base.addingTimeInterval(61))
+        _=restQuick.reconcile(at:base.addingTimeInterval(361))
+        assertEqual(oldRestDuration.permits(current:restQuick,arrival:nil,confirmed:true,at:base.addingTimeInterval(361)),false,"a custom rest duration cannot apply to subsequent focus phase")
+        // Explicitly changing only a built-in visual keeps the real
+        // requested source, and is never available for an absent request.
+        var visualOnlyTimer=SleepTimerState()
+        visualOnlyTimer.start(minutes:30,at:base)
+        let visualOnly=AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"rain",independentKey:nil,
+            requestedKey:"rain",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",
+            localSelected:false,onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false)!
+        assertEqual(visualOnly.sourceKey,"rain","preserve actual requested followed sound")
+        assertEqual(visualOnly.permits(current:visualOnly,targetKey:"snow",at:base),true,"explicit built-in visual-only target")
+        assertEqual(visualOnly.permits(current:visualOnly,targetKey:"rain",at:base),false,"same visual needs no source pin")
+        assertEqual(visualOnly.permits(current:visualOnly,targetKey:"snow",at:visualOnlyTimer.deadline!),false,"actual cutoff wins visual-only selection")
+        let pendingVisualOnly=AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"rain",independentKey:nil,
+            requestedKey:"rain",configuredLayerKey:"fireplace",actualLayerKey:nil,
+            localSelected:false,onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:false,awaitingResume:true)!
+        assertEqual(pendingVisualOnly.awaitingResume,true,"pending real request can preserve its source without pretending to play")
+        assertEqual(pendingVisualOnly.permits(current:pendingVisualOnly,targetKey:"snow",at:base),true,"explicit pending-source visual selection")
+        assertEqual(visualOnly.permits(current:pendingVisualOnly,targetKey:"snow",at:base),false,"old playing selection cannot act on newly pending context")
+        let revisedVisualOnly=AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"rain",independentKey:nil,
+            requestedKey:"rain",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",
+            localSelected:false,onlineSelected:false,timer:visualOnlyTimer,revision:6,playing:true,awaitingResume:false)!
+        assertEqual(visualOnly.permits(current:revisedVisualOnly,targetKey:"snow",at:base),false,"new actual audio request invalidates old visual-only choice")
+        let otherOwnerVisualOnly=AmbientVisualOnlyIntent(ownerKey:"sleep",visualKey:"rain",independentKey:nil,
+            requestedKey:"rain",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",
+            localSelected:false,onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false)!
+        assertEqual(visualOnly.permits(current:otherOwnerVisualOnly,targetKey:"snow",at:base),false,"old workspace choice cannot affect a different owner")
+        let otherSourceVisualOnly=AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"rain",independentKey:nil,
+            requestedKey:"window",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",
+            localSelected:false,onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false)!
+        assertEqual(otherSourceVisualOnly.sourceKey,"window","request never inferred from the visual")
+        assertEqual(visualOnly.permits(current:otherSourceVisualOnly,targetKey:"snow",at:base),false,"changed actual source rejects stale choice")
+        assertEqual(AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"rain",independentKey:"window",
+            requestedKey:"window",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",localSelected:false,
+            onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false),nil,"already independent source keeps existing normal visual behavior")
+        assertEqual(AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"rain",independentKey:nil,
+            requestedKey:"rain",configuredLayerKey:"fireplace",actualLayerKey:nil,localSelected:false,
+            onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:false,awaitingResume:false),nil,"timer alone or configured choice is not actual audio")
+        assertEqual(AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"rain",independentKey:nil,
+            requestedKey:"rain",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",localSelected:false,
+            onlineSelected:true,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false),nil,"official video current window excluded from visual-only promise")
+        let externalSelected=AmbientVisualOnlyIntent(ownerKey:"focus",visualKey:"snow",independentKey:nil,
+            requestedKey:"snow",configuredLayerKey:"fireplace",actualLayerKey:"fireplace",localSelected:true,
+            onlineSelected:false,timer:visualOnlyTimer,revision:5,playing:true,awaitingResume:false)!
+        assertEqual(externalSelected.allowsTarget("rain"),false,"never opens saved external movie through built-in visual-only action")
+        assertEqual(externalSelected.allowsTarget("window"),true,"known other local built-in visual remains available")
+
         var source = AmbientSourceSelection()
         assertEqual(source.resolvedKey(visualKey:"rain"),"rain","default sound follows scenery")
         source.choose("creek")

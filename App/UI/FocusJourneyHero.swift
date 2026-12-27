@@ -160,6 +160,11 @@ struct WindowlineFocusReadout: View {
                                journey.endpoint==nil,args.contains("--pure-controls-token") {
                                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
                                     .notice("actual paused journey presents distinct pause signal with no running cutoff")
+                                    #if targetEnvironment(simulator)
+                                    Task { @MainActor in
+                                        if let bridge=PureControlsCaptureBridge() {_=bridge.publish("focus-paused-readout")}
+                                    }
+                                    #endif
                             }
                         }
                         #endif
@@ -218,9 +223,24 @@ struct WindowlineFocusReadout: View {
         }
         #if DEBUG
         .onChange(of:immersiveSurface && refreshesClock,initial:true) { _, visibleRunning in
+            #if targetEnvironment(simulator)
+            if visibleRunning,session.mode == .countdown,session.countdownMinutes==37,
+               ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run") {
+                Task { @MainActor in
+                    if let bridge=PureControlsCaptureBridge(argument:"--ticket-token",directoryPrefix:"ticket-capture-") {
+                        _=bridge.publish("ticket-visible-clock")
+                    }
+                }
+            }
+            #endif
             if visibleRunning,ProcessInfo.processInfo.arguments.contains("--preview-clean-stage") {
                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
                     .notice("visible immersive focus readout using real running session")
+                    #if targetEnvironment(simulator)
+                    Task { @MainActor in
+                        if let bridge=PureControlsCaptureBridge() {_=bridge.publish("focus-visible-clock")}
+                    }
+                    #endif
             }
         }
         .onChange(of:immersiveSurface && refreshesClock && !contextVisible && !readoutMotion && updateInterval == 1,initial:true) { _, calmRunning in
@@ -231,7 +251,9 @@ struct WindowlineFocusReadout: View {
                 if let startedAt=session.startedAt {
                     let phase="calm-focus-\(startedAt.timeIntervalSinceReferenceDate)"
                     Task { @MainActor in
-                        if let bridge=PureControlsCaptureBridge() {_=bridge.publish(phase)}
+                        if let bridge=PureControlsCaptureBridge() {
+                            if bridge.publish(phase) {_=bridge.publish("focus-calm-readout")}
+                        }
                     }
                 }
                 #endif
@@ -241,6 +263,11 @@ struct WindowlineFocusReadout: View {
             if coveredRunning,ProcessInfo.processInfo.arguments.contains("--preview-clean-stage") {
                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
                     .notice("covered home focus readout has periodic schedule paused")
+                    #if targetEnvironment(simulator)
+                    Task { @MainActor in
+                        if let bridge=PureControlsCaptureBridge() {_=bridge.publish("focus-covered-clock")}
+                    }
+                    #endif
             }
         }
         #endif
@@ -602,6 +629,7 @@ private struct ContinuationEditorAnchor:UIViewRepresentable {
 struct FocusContinuationEditor:View {
     let request:FocusSession
     let onSave:(String?,FocusSession)->Bool
+    private let onClose:(()->Void)?
     @State private var draft:String
     @State private var rejected=false
     @Environment(\.dismiss) private var dismiss
@@ -614,8 +642,8 @@ struct FocusContinuationEditor:View {
     }
     #endif
 
-    init(request:FocusSession,onSave:@escaping (String?,FocusSession)->Bool) {
-        self.request=request;self.onSave=onSave
+    init(request:FocusSession,onSave:@escaping (String?,FocusSession)->Bool,onClose:(()->Void)?=nil) {
+        self.request=request;self.onSave=onSave;self.onClose=onClose
         _draft=State(initialValue:request.continuationCue ?? "")
     }
 
@@ -645,7 +673,7 @@ struct FocusContinuationEditor:View {
             }
             .navigationTitle("停靠书签").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) {Button("取消") {dismiss()}}
+                ToolbarItem(placement:.cancellationAction) {Button("取消") {closeEditor()}}
                 ToolbarItem(placement:.confirmationAction) {
                     Button("保存") {submit(draft)}
                         .disabled(rejected || draft.count>FocusSession.continuationCueLimit || FocusSession.cleanedContinuationCue(draft) == nil)
@@ -667,26 +695,15 @@ struct FocusContinuationEditor:View {
     @MainActor private func modalScene()->(UIWindowScene,UIWindow,UIViewController)? {
         guard let anchor=previewEditorMount.view,let window=anchor.window,
               let scene=window.windowScene,scene.activationState == .foregroundActive else {return nil}
-        // The mounted edit view's actual responder/controller ancestry can
-        // contain hosting or adaptation wrappers. Require the real presented
-        // controller containing this anchor, not some other active window.
-        var responder:UIResponder?=anchor
-        while let current=responder {
-            if let owner=current as? UIViewController {
-                var candidate:UIViewController?=owner
-                while let controller=candidate {
-                    if controller.presentingViewController != nil,
-                       controller.presentationController != nil,
-                       let view=controller.viewIfLoaded,view.window === window,
-                       anchor.isDescendant(of:view) {
-                        return (scene,window,controller)
-                    }
-                    candidate=controller.parent
-                }
-            }
-            responder=current.next
-        }
-        return nil
+        // Resolve the controller the window actually presents, not an
+        // inner navigation/SwiftUI adaptation wrapper with its own mask.
+        guard var top=window.rootViewController else {return nil}
+        while let next=top.presentedViewController {top=next}
+        guard top.presentingViewController != nil,
+              top.modalPresentationStyle == .fullScreen,
+              let view=top.viewIfLoaded,view.window === window,
+              anchor.isDescendant(of:view) else {return nil}
+        return (scene,window,top)
     }
     @MainActor private func focusedTextInput(_ view:UIView)->(any UITextInput)? {
         if view.isFirstResponder,let input=view as? any UITextInput {return input}
@@ -754,7 +771,8 @@ struct FocusContinuationEditor:View {
         // the original was lost. The per-launch latch remains outside it.
         guard !bridge.received("continuation-started"),bridge.publish("continuation-started"),
               let original=request.continuationCue,draft==original,
-              await bridge.wait(seconds:25,condition:{self.actualOrientation(landscape:false)}) else {
+              await bridge.wait(seconds:25,condition:{self.actualOrientation(landscape:false)}),
+              let originalController=modalScene()?.2 else {
             bridge.fail("original native portrait editor missing or recreated",category:category);return
         }
         previewFocused=true
@@ -777,9 +795,19 @@ struct FocusContinuationEditor:View {
             bridge.fail("real native insertion did not update the original draft binding",category:category);return
         }
         log.notice("actual continuation native text insertion matched draft binding")
-        requestOrientation(landscape:true)
-        guard await bridge.wait(seconds:30,condition:{self.actualOrientation(landscape:true)}),
+        // Dismiss the real software keyboard before asking the scene to
+        // rotate; keep the same actual presented editor and draft. Refocus
+        // and verify the native field in the new orientation afterwards.
+        previewFocused=false
+        _=modalScene()?.1.endEditing(true)
+        guard await bridge.wait(seconds:12,condition:{self.modalScene() != nil && self.modalInput()==nil}),
               draft==edited else {
+            bridge.fail("actual keyboard did not dismiss with original draft intact",category:category);return
+        }
+        requestOrientation(landscape:true)
+        guard await bridge.wait(seconds:30,condition:{
+            self.actualOrientation(landscape:true) && self.modalScene()?.2 === originalController
+        }),draft==edited else {
             bridge.fail("native landscape lost continuation modal or unsaved draft",category:category);return
         }
         // UIKit may move keyboard focus during adaptive presentation. If
@@ -792,19 +820,26 @@ struct FocusContinuationEditor:View {
         guard await bridge.wait(seconds:25,condition:{self.actualOrientation(landscape:true) && self.focusActualCue(expected:edited)}),
               draft==edited,bridge.publish("continuation-ready"),
               await bridge.wait(seconds:120,condition:{bridge.received("continuation-captured")}),
-              actualOrientation(landscape:true),modalText()==edited,draft==edited else {
+              actualOrientation(landscape:true),modalScene()?.2 === originalController,
+              modalText()==edited,draft==edited else {
             bridge.fail("landscape native editor capture did not retain unsaved focused draft",category:category);return
         }
         log.notice("actual continuation draft persisted in native landscape sheet")
         previewFocused=false
-        requestOrientation(landscape:false)
-        guard await bridge.wait(seconds:30,condition:{self.actualOrientation(landscape:false)}),
+        _=modalScene()?.1.endEditing(true)
+        guard await bridge.wait(seconds:12,condition:{self.modalScene() != nil && self.modalInput()==nil}),
               draft==edited else {
+            bridge.fail("actual landscape keyboard did not dismiss with original draft intact",category:category);return
+        }
+        requestOrientation(landscape:false)
+        guard await bridge.wait(seconds:30,condition:{
+            self.actualOrientation(landscape:false) && self.modalScene()?.2 === originalController
+        }),draft==edited else {
             bridge.fail("portrait return lost unsaved continuation draft",category:category);return
         }
         previewFocused=true
         guard await bridge.wait(seconds:25,condition:{self.actualOrientation(landscape:false) && self.focusActualCue(expected:edited)}),
-              draft==edited else {
+              modalScene()?.2 === originalController,draft==edited else {
             bridge.fail("portrait native field did not retain actual edited text",category:category);return
         }
         previewFocused=false
@@ -812,12 +847,16 @@ struct FocusContinuationEditor:View {
         // The exact real Cancel action, never Save, then the parent waits for
         // actual onDismiss and unchanged stored session before proceeding.
         onVerified()
-        dismiss()
+        closeEditor()
     }
     #endif
 
+    private func closeEditor() {
+        if let onClose {onClose()} else {dismiss()}
+    }
+
     private func submit(_ text:String?) {
-        if onSave(text,request) {dismiss()}
+        if onSave(text,request) {closeEditor()}
         else {rejected=true}
     }
 }
@@ -829,9 +868,9 @@ struct WindowlineFocusPreparation: View {
     let accent: Color
     let elaborate: Bool
     let onRoutine: () -> Void
-    let onMode: (TimerMode) -> Void
-    let onPreset: (Int) -> Void
-    let onCustom: () -> Void
+    let arrival:FocusArrivalSnapshot?
+    let onConfiguration:(TimerQuickConfigurationIntent)->Void
+    let onCustom:(TimerQuickConfigurationContext)->Void
     let onClearTask: () -> Void
     @Namespace private var presetSelection
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -875,19 +914,29 @@ struct WindowlineFocusPreparation: View {
         }
     }
 
+    private var configurationContext:TimerQuickConfigurationContext {
+        TimerQuickConfigurationContext(session:session,arrival:arrival)
+    }
+
     private var modePicker:some View {
-        Picker("计时模式",selection:Binding(get:{session.mode},set:onMode)) {
+        let displayed=configurationContext
+        return Picker("计时模式",selection:Binding(get:{displayed.session.mode},set:{mode in
+            if let intent=TimerQuickConfigurationIntent(context:displayed,change:.mode(mode)) {onConfiguration(intent)}
+        })) {
             ForEach(TimerMode.allCases) {mode in Text(mode.title).tag(mode)}
         }.disabled(session.isRunning)
             .accessibilityHint(session.isRunning ? "暂停计时后可切换模式":"")
     }
 
     private var accessiblePresetMenu:some View {
-        Menu {
+        let displayed=configurationContext
+        return Menu {
             ForEach(Array(Set(session.quickPresetMinutes+session.additionalPresetMinutes)).sorted(),id:\.self) { minutes in
-                Button("\(minutes) 分钟") {onPreset(minutes)}
+                Button("\(minutes) 分钟") {
+                    if let intent=TimerQuickConfigurationIntent(context:displayed,change:.duration(minutes)) {onConfiguration(intent)}
+                }
             }
-            Button("自定义分钟数…",systemImage:"slider.horizontal.3",action:onCustom)
+            Button("自定义分钟数…",systemImage:"slider.horizontal.3") {onCustom(displayed)}
         } label: {
             Label("\(Int(session.duration/60)) 分钟",systemImage:"timer")
                 .font(.body).frame(maxWidth:.infinity,minHeight:44)
@@ -896,10 +945,13 @@ struct WindowlineFocusPreparation: View {
     }
 
     private var presetRow: some View {
-        HStack(spacing:6) {
+        let displayed=configurationContext
+        return HStack(spacing:6) {
             ForEach(session.quickPresetMinutes,id:\.self) { minutes in
                 let selected = Int(session.duration/60) == minutes
-                Button {onPreset(minutes)} label: {
+                Button {
+                    if let intent=TimerQuickConfigurationIntent(context:displayed,change:.duration(minutes)) {onConfiguration(intent)}
+                } label: {
                     Text("\(minutes)m").font(.caption.monospacedDigit().weight(.medium))
                         .frame(maxWidth:.infinity,minHeight:44)
                         .foregroundStyle(selected ? accent:.white.opacity(0.75))
@@ -916,9 +968,11 @@ struct WindowlineFocusPreparation: View {
             }
             Menu {
                 ForEach(session.additionalPresetMinutes,id:\.self) { minutes in
-                    Button("\(minutes) 分钟") {onPreset(minutes)}
+                    Button("\(minutes) 分钟") {
+                    if let intent=TimerQuickConfigurationIntent(context:displayed,change:.duration(minutes)) {onConfiguration(intent)}
                 }
-                Button("自定义分钟数…",systemImage:"slider.horizontal.3",action:onCustom)
+                }
+                Button("自定义分钟数…",systemImage:"slider.horizontal.3") {onCustom(displayed)}
             } label: {
                 Image(systemName:"ellipsis").font(.caption.weight(.semibold))
                     .frame(width:44,height:44).background(.white.opacity(0.055),in:Capsule())

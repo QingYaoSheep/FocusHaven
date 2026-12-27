@@ -29,8 +29,10 @@ private enum WorkspaceUtility: String, CaseIterable, Identifiable {
     }
 }
 
-private enum PendingTimerConfiguration {
-    case mode(TimerMode), duration(Int)
+private struct CustomTimerDurationRequest {
+    let id=UUID()
+    let context:TimerQuickConfigurationContext
+    var mounted=false
 }
 
 private enum PendingLocalMovieAction {
@@ -134,8 +136,10 @@ struct Dashboard: View {
     #if DEBUG
     @State private var previewFlags=WorkspacePreviewFlags()
     #endif
-    @State private var pendingCustomMinutes: Int?
-    @State private var pendingTimerConfiguration: PendingTimerConfiguration?
+    @State private var customDurationRequest:CustomTimerDurationRequest?
+    @State private var pendingCustomConfiguration:TimerQuickConfigurationIntent?
+    @State private var pendingTimerConfiguration:TimerQuickConfigurationIntent?
+    @State private var quickTimerRejected=false
     @State private var immersive = false
     // The original modal request belongs to the stable home surface rather
     // than a hero moved between the vertical and side-dock layouts.
@@ -195,7 +199,11 @@ struct Dashboard: View {
             WorkspacePreviewDriver(store:store,sound:sound,presets:presets,shortcutBridge:shortcutBridge,
                 flags:$previewFlags,workspaceKey:$workspaceKey,immersive:$immersive,sceneKey:$sceneKey,
                 sleepQuiet:$sleepQuiet,focusQuiet:$focusQuiet,focusStill:$focusStill,focusDialKey:$focusDialKey,
-                focusRoutine:$focusRoutine,presetLibrary:$presetLibrary,customDurationPanel:$customDurationPanel,
+                focusRoutine:$focusRoutine,presetLibrary:$presetLibrary,
+                customDurationPanel:Binding(get:{customDurationPanel},set:{visible in
+                    if visible {requestCustomDuration(TimerQuickConfigurationContext(session:store.session,arrival:store.arrivalSnapshot))}
+                    else {invalidateQuickTimerEditors()}
+                }),
                 useRainVideo:$useRainVideo,useBilibili:$useBilibili,rainVideoFilename:$rainVideoFilename,
                 localMoviePresentationKey:$localMoviePresentationKey,
                 openPlanner:{utility = .plan},openAmbience:{selectUtility(.ambience)},openNight:{selectUtility(.night)},
@@ -218,7 +226,7 @@ struct Dashboard: View {
         }
         .onChange(of: workspaceKey) { _, _ in
             utility=nil
-            if workspace != .focus {continuationRequest=nil}
+            if workspace != .focus {continuationRequest=nil;invalidateQuickTimerEditors()}
             if workspace != .focus,pendingHomeward != nil {cancelPendingHomeward()}
             if workspace != .sleep,pendingLiveActivityReturn != nil {pendingLiveActivityReturn=nil}
         }
@@ -240,7 +248,15 @@ struct Dashboard: View {
             // Unrelated timer or audio preference changes are not a conflict.
             reconcileLocalMovieImport()
         }
-        .onChange(of:immersive) {_,covered in if covered {continuationRequest=nil}}
+        .onChange(of:immersive) {_,covered in
+            if covered {continuationRequest=nil;invalidateQuickTimerEditors()}
+        }
+        .onChange(of:store.session) {_,current in
+            if let pending=pendingTimerConfiguration,
+               !pending.context.matches(current:current,arrival:store.arrivalSnapshot) {
+                pendingTimerConfiguration=nil;quickTimerRejected=true
+            }
+        }
         .onChange(of: shortcutBridge.pending?.id) { _, _ in consumeShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPowerMotion = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -248,6 +264,7 @@ struct Dashboard: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background || UIApplication.shared.applicationState == .background {
                 cancelLocalMovieImport()
+                invalidateQuickTimerEditors()
             }
             if phase == .active {
                 store.tick(); sound.refresh(); store.refreshLiveActivity()
@@ -331,24 +348,36 @@ struct Dashboard: View {
             }
         }
         .sheet(isPresented: $settings) { TimerSettings(store: store).presentationDetents([.medium, .large]) }
-        .sheet(isPresented: $customDurationPanel, onDismiss: {
-            if let minutes = pendingCustomMinutes {
-                pendingCustomMinutes = nil
-                requestPreset(minutes)
-            }
-        }) {
-            if let range = store.session.allowedPresetMinutes {
-                TimerDurationEditor(minutes: Int(store.session.duration / 60), range: range) { pendingCustomMinutes = $0 }
-                    .presentationDetents([.medium])
+        .sheet(isPresented:$customDurationPanel,onDismiss:finishCustomDuration) {
+            if let request=customDurationRequest,let range=request.context.durationRange {
+                TimerDurationEditor(minutes:request.context.displayedMinutes,range:range) {minutes in
+                    guard customDurationPanel,customDurationRequest?.id==request.id,
+                          workspace == .focus,!immersive,scenePhase != .background else {return}
+                    // The minutes belong to this exact displayed mode and
+                    // phase, never to the state observed during dismissal.
+                    pendingCustomConfiguration=TimerQuickConfigurationIntent(context:request.context,change:.duration(minutes))
+                }
+                .onAppear {
+                    if customDurationRequest?.id==request.id {customDurationRequest?.mounted=true}
+                }
+                .presentationDetents([.medium])
             }
         }
-        .confirmationDialog("更改计时设置？", isPresented: Binding(get: { pendingTimerConfiguration != nil }, set: { if !$0 { pendingTimerConfiguration = nil } }),
-                            titleVisibility: .visible, presenting: pendingTimerConfiguration) { change in
-            Button("更改并重置", role: .destructive) {
-                applyTimerConfiguration(change); pendingTimerConfiguration = nil
+        .confirmationDialog("更改计时设置？",isPresented:Binding(get:{pendingTimerConfiguration != nil},
+            set:{if !$0 {pendingTimerConfiguration=nil}}),titleVisibility:.visible,
+            presenting:pendingTimerConfiguration) {intent in
+            Button("更改并重置",role:.destructive) {
+                applyTimerConfiguration(intent,confirmed:true)
+                pendingTimerConfiguration=nil
             }
-            Button("取消", role: .cancel) { pendingTimerConfiguration = nil }
-        } message: { _ in Text("当前暂停计时将重置，已经记录的专注时间不会丢失。") }
+            Button("取消",role:.cancel) {pendingTimerConfiguration=nil}
+        } message:{intent in
+            if intent.context.session.finishedCountdown || intent.context.arrival != nil {
+                Text("当前阶段已自然结束。更改会重置当前显示，已记录的真实专注时间保留。")
+            } else {
+                Text(FocusResetIntent(session:intent.context.session).message)
+            }
+        }
         .sheet(item: $editedTask) { task in
             TaskEditor(task: task, creating: creatingTask, save: { changed in
                 if creatingTask {
@@ -894,10 +923,15 @@ struct Dashboard: View {
     }
 
     private var focusPreparation:some View {
-        WindowlineFocusPreparation(session:store.session,task:store.selectedTask,accent:scene.accent,
-                                   elaborate:elaborateMotion,onRoutine:{focusRoutine=true},
-                                   onMode:requestMode,onPreset:requestPreset,
-                                   onCustom:{customDurationPanel=true},onClearTask:{store.selectTask(nil)})
+        VStack(alignment:.leading,spacing:5) {
+            WindowlineFocusPreparation(session:store.session,task:store.selectedTask,accent:scene.accent,
+                elaborate:elaborateMotion,onRoutine:{focusRoutine=true},arrival:store.arrivalSnapshot,
+                onConfiguration:requestTimerConfiguration,onCustom:requestCustomDuration,
+                onClearTask:{store.selectTask(nil)})
+            if quickTimerRejected {
+                Text("当前旅途已变化，未更改计时。").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private var environmentCard:some View {
@@ -1097,27 +1131,60 @@ struct Dashboard: View {
         }
     }
 
-    private func requestMode(_ mode: TimerMode) {
-        guard store.session.activeRoute == nil, !store.session.isRunning, store.session.mode != mode else { return }
-        requestTimerConfiguration(.mode(mode))
+    private var quickTimerOwnerIsCurrent:Bool {
+        workspace == .focus && !immersive && scenePhase == .active
     }
-    private func requestPreset(_ minutes: Int) {
-        guard store.session.acceptsPreset(minutes) else { return }
-        requestTimerConfiguration(.duration(minutes))
+
+    private func invalidateQuickTimerEditors() {
+        pendingTimerConfiguration=nil
+        pendingCustomConfiguration=nil
+        customDurationPanel=false
+        // Keep a mounted editor's identity until the actual dismissal
+        // callback; a request that never mounted has no callback to await.
+        if customDurationRequest?.mounted != true {customDurationRequest=nil}
     }
-    private func requestTimerConfiguration(_ change: PendingTimerConfiguration) {
-        if store.session.elapsed > 0, !store.session.finishedCountdown {
-            pendingTimerConfiguration = change
-        } else { applyTimerConfiguration(change) }
-    }
-    private func applyTimerConfiguration(_ change: PendingTimerConfiguration) {
-        guard !store.session.isRunning else { return }
-        withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) {
-            switch change {
-            case .mode(let mode): store.setMode(mode)
-            case .duration(let minutes): store.applyPreset(minutes: minutes)
-            }
+
+    private func requestCustomDuration(_ context:TimerQuickConfigurationContext) {
+        guard quickTimerOwnerIsCurrent,customDurationRequest==nil,pendingTimerConfiguration==nil else {return}
+        store.tick()
+        guard context.durationRange != nil,
+              context.matches(current:store.session,arrival:store.arrivalSnapshot) else {
+            quickTimerRejected=true;return
         }
+        quickTimerRejected=false
+        customDurationRequest=CustomTimerDurationRequest(context:context)
+        customDurationPanel=true
+    }
+
+    private func finishCustomDuration() {
+        guard !customDurationPanel else {return}
+        let submitted=pendingCustomConfiguration
+        let request=customDurationRequest
+        pendingCustomConfiguration=nil
+        customDurationRequest=nil
+        if let submitted,let request,submitted.context==request.context {
+            requestTimerConfiguration(submitted)
+        }
+    }
+
+    private func requestTimerConfiguration(_ intent:TimerQuickConfigurationIntent) {
+        guard quickTimerOwnerIsCurrent else {return}
+        let now=Date.now
+        store.tick(now:now)
+        guard intent.permits(current:store.session,arrival:store.arrivalSnapshot,confirmed:true,at:now) else {
+            quickTimerRejected=true;return
+        }
+        quickTimerRejected=false
+        if intent.requiresConfirmation {pendingTimerConfiguration=intent}
+        else {applyTimerConfiguration(intent,confirmed:false,at:now)}
+    }
+
+    private func applyTimerConfiguration(_ intent:TimerQuickConfigurationIntent,confirmed:Bool,at now:Date = .now) {
+        guard quickTimerOwnerIsCurrent else {return}
+        let success=withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0):nil) {
+            store.applyQuickTimerConfiguration(intent,confirmed:confirmed,at:now)
+        }
+        quickTimerRejected = !success
     }
 
 }

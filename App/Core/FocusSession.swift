@@ -205,6 +205,115 @@ struct TimerSettingsDraft: Equatable {
         countdown != session.countdownMinutes || longRest != session.rules.longBreakMinutes ||
         rounds != session.rules.roundsPerLongBreak
     }
+
+    private var valid:Bool {
+        (1...180).contains(focus) && (1...60).contains(rest) &&
+        (1...240).contains(countdown) && (1...120).contains(longRest) && (2...12).contains(rounds)
+    }
+
+    /// Apply only deliberate differences from the original editor. A
+    /// concurrent unrelated change stays; a conflicting edited field fails.
+    func mergingChanges(from original:Self,into current:Self)->Self? {
+        guard valid,original.valid,current.valid else {return nil}
+        func pick<T:Equatable>(_ baseline:T,_ edited:T,_ live:T)->T? {
+            if edited==baseline {return live}
+            guard live==baseline || live==edited else {return nil}
+            return edited
+        }
+        guard let newFocus=pick(original.focus,focus,current.focus),
+              let newRest=pick(original.rest,rest,current.rest),
+              let newCountdown=pick(original.countdown,countdown,current.countdown),
+              let newLongRest=pick(original.longRest,longRest,current.longRest),
+              let newRounds=pick(original.rounds,rounds,current.rounds),
+              let newAutoAdvance=pick(original.autoAdvance,autoAdvance,current.autoAdvance) else {return nil}
+        var result=current
+        result.focus=newFocus;result.rest=newRest;result.countdown=newCountdown
+        result.longRest=newLongRest;result.rounds=newRounds;result.autoAdvance=newAutoAdvance
+        return result
+    }
+}
+
+/// A settings editor owns a draft, not authority to reset a later journey.
+/// The active session and its transient actual receipt are captured at open;
+/// only a real timing reset requires their exact continued identity.
+struct TimerSettingsSaveIntent:Equatable {
+    enum Resolution:Equatable {
+        case unchanged,stale
+        case apply(TimerSettingsDraft,reset:Bool,requiresConfirmation:Bool)
+    }
+
+    let opened:FocusSession
+    let openedArrival:FocusArrivalSnapshot?
+    let edited:TimerSettingsDraft
+    var hasEdits:Bool {edited != TimerSettingsDraft(session:opened)}
+
+    func resolution(current:FocusSession,arrival:FocusArrivalSnapshot?,at now:Date)->Resolution {
+        if !hasEdits {return .unchanged}
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return .stale}
+        let currentDraft=TimerSettingsDraft(session:current)
+        guard let merged=edited.mergingChanges(from:TimerSettingsDraft(session:opened),into:currentDraft) else {
+            return .stale
+        }
+        if merged==currentDraft {return .unchanged}
+        let reset=merged.requiresTimerReset(comparedTo:current)
+        if reset {
+            // A due deadline, a new session or a new actual arrival must
+            // not be cleared by an editor or dialog from an earlier state.
+            guard current==opened,arrival==openedArrival,
+                  current.deadline.map({now<$0}) ?? true else {return .stale}
+        }
+        let originalProtection=FocusResetIntent(session:current,at:now)
+        let needsConfirmation=reset &&
+            (originalProtection.requiresConfirmation || current.finishedCountdown || arrival != nil)
+        return .apply(merged,reset:reset,requiresConfirmation:needsConfirmation)
+    }
+}
+
+/// The actual mode, duration range and receipt seen by the quick controls
+/// or custom editor. This value never owns a timer or a persistent setting.
+struct TimerQuickConfigurationContext:Equatable {
+    let session:FocusSession
+    let arrival:FocusArrivalSnapshot?
+
+    var durationRange:ClosedRange<Int>? {
+        guard !session.isRunning,session.activeRoute==nil else {return nil}
+        return session.allowedPresetMinutes
+    }
+    var displayedMinutes:Int {
+        let minutes=session.duration/60
+        return minutes.isFinite && minutes>=0 && minutes<=240 ? Int(minutes):0
+    }
+    func matches(current:FocusSession,arrival currentArrival:FocusArrivalSnapshot?)->Bool {
+        session==current && arrival==currentArrival
+    }
+}
+
+struct TimerQuickConfigurationIntent:Equatable {
+    enum Change:Equatable {case mode(TimerMode),duration(Int)}
+    let context:TimerQuickConfigurationContext
+    let change:Change
+
+    init?(context:TimerQuickConfigurationContext,change:Change) {
+        let session=context.session
+        guard !session.isRunning,session.activeRoute==nil else {return nil}
+        switch change {
+        case .mode(let mode):guard mode != session.mode else {return nil}
+        case .duration(let minutes):guard session.acceptsPreset(minutes) else {return nil}
+        }
+        self.context=context;self.change=change
+    }
+
+    var requiresConfirmation:Bool {
+        FocusResetIntent(session:context.session).requiresConfirmation ||
+            context.session.finishedCountdown || context.arrival != nil
+    }
+
+    func permits(current:FocusSession,arrival:FocusArrivalSnapshot?,confirmed:Bool,at now:Date)->Bool {
+        now.timeIntervalSinceReferenceDate.isFinite &&
+            context.matches(current:current,arrival:arrival) &&
+            (!requiresConfirmation || confirmed) &&
+            TimerQuickConfigurationIntent(context:context,change:change) != nil
+    }
 }
 
 struct FocusRecord: Codable, Equatable {

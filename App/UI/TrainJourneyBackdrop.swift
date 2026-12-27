@@ -201,6 +201,11 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 if immersiveSurface,args.contains("--preview-clean-stage") {
                     Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
                         .notice("clean immersive train cabin mounted")
+                        #if targetEnvironment(simulator)
+                        Task { @MainActor in
+                            if let bridge=PureControlsCaptureBridge() {_=bridge.publish("focus-clean-cabin")}
+                        }
+                        #endif
                 }
             }
             #endif

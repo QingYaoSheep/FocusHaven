@@ -459,13 +459,61 @@ import OSLog
         resetTimer()
         session.configure(focus: focus, rest: rest, countdown: countdown)
     }
-    func applyTimerSettings(_ draft: TimerSettingsDraft) {
-        guard draft != TimerSettingsDraft(session: session) else { return }
-        if draft.requiresTimerReset(comparedTo: session) {
-            configure(focus: draft.focus, rest: draft.rest, countdown: draft.countdown)
+    @discardableResult func applyTimerSettings(_ intent:TimerSettingsSaveIntent,confirmed:Bool,
+                                               at now:Date = .now)->Bool {
+        // Visual-only settings are independent. An untouched timer draft is
+        // not a request to restore old durations or change the current clock.
+        if !intent.hasEdits {return true}
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        switch intent.resolution(current:session,arrival:arrivalSnapshot,at:now) {
+        case .unchanged:return true
+        case .stale:return false
+        case .apply(let draft,let reset,let confirmation):
+            guard !confirmation || confirmed else {return false}
+            var next=session
+            if reset {
+                // Existing reset semantics, committed once at the same real
+                // instant. Keep all actual prior records and task identity.
+                next.configure(focus:draft.focus,rest:draft.rest,countdown:draft.countdown,at:now)
+            }
+            next.configurePomodoro(longBreak:draft.longRest,rounds:draft.rounds,autoAdvance:draft.autoAdvance)
+            publishTimerConfiguration(next,reset:reset)
+            return true
         }
-        configureRules(longBreak: draft.longRest, rounds: draft.rounds, autoAdvance: draft.autoAdvance)
     }
+
+    private func publishTimerConfiguration(_ next:FocusSession,reset:Bool) {
+        if reset {focusIntention=nil;clearCompletionPresentation()}
+        session=next
+        if reset {cancelTimerNotification()}
+    }
+
+    @discardableResult func applyQuickTimerConfiguration(_ intent:TimerQuickConfigurationIntent,
+                                                          confirmed:Bool,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        guard intent.permits(current:session,arrival:arrivalSnapshot,confirmed:confirmed,at:now) else {return false}
+        var next=session
+        switch intent.change {
+        case .mode(let mode):
+            next.changeMode(mode,at:now)
+        case .duration(let minutes):
+            if next.mode == .countdown {
+                next.configure(focus:next.focusMinutes,rest:next.breakMinutes,countdown:minutes,at:now)
+            } else if next.phase == .focus {
+                next.configure(focus:minutes,rest:next.breakMinutes,countdown:next.countdownMinutes,at:now)
+            } else if next.phase == .longRest {
+                next.reset(at:now)
+                next.configurePomodoro(longBreak:minutes,rounds:next.rules.roundsPerLongBreak,autoAdvance:next.rules.autoAdvance)
+            } else {
+                next.configure(focus:next.focusMinutes,rest:minutes,countdown:next.countdownMinutes,at:now)
+            }
+        }
+        publishTimerConfiguration(next,reset:true)
+        return true
+    }
+
     func configureRules(longBreak: Int, rounds: Int, autoAdvance: Bool) {
         session.configurePomodoro(longBreak: longBreak, rounds: rounds, autoAdvance: autoAdvance)
     }
@@ -492,21 +540,6 @@ import OSLog
         completionMessage = "已跳过休息，准备下一轮"
         cancelTimerNotification()
         return true
-    }
-    func applyPreset(minutes: Int) {
-        guard session.acceptsPreset(minutes) else { return }
-        var focus = session.focusMinutes
-        var rest = session.breakMinutes
-        var countdown = session.countdownMinutes
-        if session.mode == .countdown { countdown = minutes }
-        else if session.phase == .focus { focus = minutes }
-        else if session.phase == .longRest {
-            resetTimer()
-            configureRules(longBreak: minutes, rounds: session.rules.roundsPerLongBreak, autoAdvance: session.rules.autoAdvance)
-            return
-        }
-        else { rest = minutes }
-        configure(focus: focus, rest: rest, countdown: countdown)
     }
     private var notificationsAuthorized: Bool {
         guard let status = notificationStatus else { return false }

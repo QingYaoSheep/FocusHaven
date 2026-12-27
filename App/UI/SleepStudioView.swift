@@ -609,7 +609,9 @@ private struct SleepDurationPreparationControl:View {
             bridge.fail("draft choice failed to update actual menu/clock or changed playback/timer",category:category);return
         }
         log.notice("actual preparation choice updated real ready menu and clock then restored without creating a cutoff or changing sound")
-        _=bridge.publish("preparation-restored")
+        guard bridge.publish("preparation-restored") else {
+            bridge.fail("could not preserve actual restored preparation evidence",category:category);return
+        }
     }
     #endif
 }
@@ -803,6 +805,13 @@ struct SleepImmersiveView:View {
             let roomBottom=roomOpening.map {
                 geometry.frame(in:.global).minY-geometry.safeAreaInsets.top+CGFloat($0.y+$0.height)+min(18,CGFloat($0.width)*0.05)
             }
+            // Short landscape uses the same absolute opening plus safe
+            // insets as the actual bedroom surface. A fixed percentage of
+            // the inner content cannot ensure separation on asymmetric
+            // safe-area/window geometry.
+            let roomRight=roomOpening.map {
+                geometry.frame(in:.global).minX-geometry.safeAreaInsets.leading+CGFloat($0.x+$0.width)
+            }
             ZStack {
                 SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still,composition:room)
                 if !quiet {
@@ -811,7 +820,7 @@ struct SleepImmersiveView:View {
                 }
                 VStack(spacing:short ? 5:10) {
                     sleepToolbar
-                    sleepContent(size:size,wideAndShort:horizontal && short,room:room,roomBottom:roomBottom)
+                    sleepContent(size:size,wideAndShort:horizontal && short,room:room,roomBottom:roomBottom,roomRight:roomRight)
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
@@ -1032,6 +1041,7 @@ struct SleepImmersiveView:View {
               probe.framedReady,probe.layoutReady(landscape:false),unchanged(),snowBedroom,!still,!quiet else {return false}
         log.notice("bedroom snow actual original silent player and native window aperture progressed without replacing player")
         log.notice("bedroom portrait actual clock and primary control separated below native window")
+        guard bridge.publish("snow-bedroom-portrait-accepted") else {return false}
 
         // Rotate the actual UIWindowScene, never an edited screenshot.
         // The original native exterior/player stays the same on both axes.
@@ -1046,21 +1056,37 @@ struct SleepImmersiveView:View {
                 log.error("bedroom actual geometry request denied: \(error.localizedDescription,privacy:.public)")
             }
         }
+        @MainActor func rejectLandscape(_ reason:String) async -> Bool {
+            let actual=probe.captureDiagnostic(landscape:true)
+            let orientation=windowScene.effectiveGeometry.interfaceOrientation.rawValue
+            let state="orientation=\(orientation) bounds=\(windowScene.windows.map {$0.bounds}) unchanged=\(unchanged()) selected=\(snowBedroom) still=\(still) quiet=\(quiet) focusSame=\(focusSnapshot()==focus) sleepSame=\(sound.sleepTimer==sleep) audioSame=\(sound.previewSleepControlAudio()==audio)"
+            bridge.fail("bedroom landscape \(reason); \(state); \(actual)",category:category)
+            // Keep the real rejected stage mounted just for a bounded
+            // diagnostic capture. This acknowledgment cannot pass a gate.
+            _=await bridge.wait(seconds:22,condition:{bridge.received("snow-bedroom-diagnostic-captured")})
+            return false
+        }
         requestOrientation(true)
         guard await bridge.wait(seconds:35,condition:{
             windowScene.effectiveGeometry.interfaceOrientation.isLandscape &&
                 probe.framedReady && probe.layoutReady(landscape:true)
-        }),let landscapePosition=probe.position,unchanged(),
-              await bridge.wait(seconds:8,condition:{
-                  if let next=probe.position {return abs(next-landscapePosition)>0.06}
-                  return false
-              }),bridge.publish("snow-bedroom-landscape-ready"),
-              await bridge.wait(seconds:90,condition:{bridge.received("snow-bedroom-landscape-captured")}),
+        }) else {return await rejectLandscape("actual orientation/aperture/geometry not ready")}
+        guard let landscapePosition=probe.position,unchanged() else {
+            return await rejectLandscape("actual native player position or original independent state missing")
+        }
+        guard await bridge.wait(seconds:8,condition:{
+            if let next=probe.position {return abs(next-landscapePosition)>0.06}
+            return false
+        }),bridge.publish("snow-bedroom-landscape-ready") else {
+            return await rejectLandscape("original player did not demonstrably progress")
+        }
+        guard await bridge.wait(seconds:90,condition:{bridge.received("snow-bedroom-landscape-captured")}),
               windowScene.effectiveGeometry.interfaceOrientation.isLandscape,
               probe.framedReady,probe.layoutReady(landscape:true),unchanged() else {
-            bridge.fail("bedroom actual landscape aperture, separate controls or original player missing",category:category);return false
+            return await rejectLandscape("actual landscape capture acknowledgment or final unchanged state missing")
         }
         log.notice("bedroom landscape actual native window and separate clock and primary control kept original progressing player")
+        guard bridge.publish("snow-bedroom-landscape-accepted") else {return false}
         requestOrientation(false)
         guard await bridge.wait(seconds:35,condition:{
             windowScene.effectiveGeometry.interfaceOrientation.isPortrait &&
@@ -1077,11 +1103,13 @@ struct SleepImmersiveView:View {
               await bridge.wait(seconds:120,condition:{bridge.received("snow-bedroom-still-captured")}),
               probe.framedStillReady,probe.layoutReady(landscape:false),unchanged(),snowBedroom,still,!quiet else {return false}
         log.notice("bedroom snow native still photograph mounted without video or weather timeline")
+        guard bridge.publish("snow-bedroom-still-accepted") else {return false}
 
         // A real black-window branch removes both interior and exterior.
         manualQuiet=true
         guard await bridge.wait(seconds:25,condition:{probe.blackReady}),unchanged(),quiet else {return false}
         log.notice("bedroom snow quiet window removed the actual room and both media branches")
+        guard bridge.publish("snow-bedroom-quiet-accepted") else {return false}
         // Explicitly return to original snow while keeping both clocks and
         // original dual natural players (no scene or audio change command).
         toggleSnowBedroom();still=false;manualQuiet=false
@@ -1181,6 +1209,9 @@ struct SleepImmersiveView:View {
                 bridge.fail("sleep normal size did not preserve active stage",category:category);return
             }
             log.notice("pure sleep AX5 constrained toolbar screenshot acknowledged without changing real night deadline")
+            guard bridge.publish("sleep-stress-accepted") else {
+                bridge.fail("could not preserve actual sleep AX5 evidence",category:category);return
+            }
         }
         guard let intent=sound.pureStopIntent,
               sound.performPureStop(intent),sound.previewSleepControlStopped(),
@@ -1194,7 +1225,9 @@ struct SleepImmersiveView:View {
             bridge.fail("restoring night controls changed focus or restarted audio",category:category);return
         }
         log.notice("pure sleep actual stop released both players without false completion and retained focus restored normal dock")
-        _=bridge.publish("complete")
+        guard bridge.publish("sleep-stop-accepted"),bridge.publish("complete") else {
+            bridge.fail("could not preserve actual completed pure sleep evidence",category:category);return
+        }
     }
     #endif
 
@@ -1223,6 +1256,9 @@ struct SleepImmersiveView:View {
                 }
                 .accessibilityHint("只更改画面，不影响原有声音或计时")
             }
+            if !quiet {
+                VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.sleep)
+            }
             ForEach(AmbientScene.allCases) {item in
                 Button(item.title,systemImage:item.symbol) {sceneKey=item.rawValue;sound.changeScene(item)}
             }
@@ -1234,7 +1270,7 @@ struct SleepImmersiveView:View {
         }.accessibilityLabel("助眠场景与画面模式")
     }
 
-    @ViewBuilder private func sleepContent(size:CGSize,wideAndShort:Bool,room:SnowBedroomPolicy.Composition,roomBottom:CGFloat?)->some View {
+    @ViewBuilder private func sleepContent(size:CGSize,wideAndShort:Bool,room:SnowBedroomPolicy.Composition,roomBottom:CGFloat?,roomRight:CGFloat?)->some View {
         if room != .original && (!chrome || !nightDetails) {
             // The explicit bedroom's actual aperture gets the calm visual
             // priority. The clock/actions occupy a separate room surface.
@@ -1243,8 +1279,9 @@ struct SleepImmersiveView:View {
             GeometryReader {available in
                 let area=available.size
                 if room == .windowBeside {
+                    let left=max(0,min(area.width,(roomRight ?? available.frame(in:.global).minX)-available.frame(in:.global).minX))
                     HStack(spacing:12) {
-                        Color.clear.frame(width:area.width*0.49).accessibilityHidden(true)
+                        Color.clear.frame(width:left).accessibilityHidden(true)
                         VStack(spacing:4) {
                             sleepReadout(diameter:min(148,area.height*0.49,area.width*0.36),bedroom:true)
                             if chrome {sleepDock(maxHeight:max(74,area.height*0.48),bedroom:true)}

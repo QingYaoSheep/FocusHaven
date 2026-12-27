@@ -416,6 +416,45 @@ struct AmbientSourceSelection: Equatable {
 }
 
 
+/// A user's explicit, one-time visual-only selection pins the currently
+/// requested recording using the existing independent-source preference.
+/// No request, no followed source, or an external current rain window
+/// cannot offer the action. It never creates or resumes playback.
+struct AmbientVisualOnlyIntent:Equatable {
+    let ownerKey:String
+    let visualKey:String
+    let sourceKey:String
+    let configuredLayerKey:String?
+    let actualLayerKey:String?
+    let localSelected:Bool
+    let onlineSelected:Bool
+    let awaitingResume:Bool
+    private let cutoff:SleepTimerState
+    private let playback:AmbientPlaybackControlIntent
+
+    init?(ownerKey:String,visualKey:String,independentKey:String?,requestedKey:String?,
+          configuredLayerKey:String?,actualLayerKey:String?,localSelected:Bool,onlineSelected:Bool,
+          timer:SleepTimerState,revision:UInt64,playing:Bool,awaitingResume:Bool) {
+        guard independentKey==nil,(playing || awaitingResume),
+              !ownerKey.isEmpty,!visualKey.isEmpty,let requestedKey,!requestedKey.isEmpty,
+              !(visualKey=="rain" && onlineSelected) else {return nil}
+        self.ownerKey=ownerKey;self.visualKey=visualKey;sourceKey=requestedKey
+        self.configuredLayerKey=configuredLayerKey;self.actualLayerKey=actualLayerKey
+        self.localSelected=localSelected;self.onlineSelected=onlineSelected
+        self.awaitingResume=awaitingResume;cutoff=timer
+        playback=AmbientPlaybackControlIntent(revision:revision,timer:timer,playing:playing,awaitingResume:awaitingResume)
+    }
+
+    func allowsTarget(_ key:String)->Bool {
+        !key.isEmpty && key != visualKey && (key != "rain" || (!localSelected && !onlineSelected))
+    }
+
+    func permits(current:Self?,targetKey:String,at now:Date)->Bool {
+        current==self && now.timeIntervalSinceReferenceDate.isFinite && !cutoff.isExpired(at:now) &&
+            allowsTarget(targetKey)
+    }
+}
+
 /// A label describes the actual requested/playing recording, not merely
 /// the visual that happens to be on screen. Idle choices are explicitly
 /// prospective; an interrupted request is explicitly pending system recovery.

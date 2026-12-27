@@ -150,6 +150,9 @@ struct EnvironmentControlsView: View {
                 }.buttonStyle(.glass).accessibilityLabel(displayedPlayback.action.label)
             }
             AmbientOutputStatusLine(readout:sound.outputReadout)
+            if !quietWindow && !immersive {
+                VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:showsTrainChoice ? .focus:.sleep)
+            }
             if quietWindow {
                 HStack {
                      Label(automaticSleepWindow ? "夜旅静听 · 无场景渲染":"纯音频 · 无场景渲染",systemImage:"headphones")

@@ -5,11 +5,18 @@ import UserNotifications
 struct TimerSettings: View {
     var store: StudyStore
     @Environment(\.dismiss) private var dismiss
-    @State private var draft: TimerSettingsDraft
+    @State private var draft:TimerSettingsDraft
+    @State private var openedSession:FocusSession
+    @State private var openedArrival:FocusArrivalSnapshot?
+    @State private var pendingSave:TimerSettingsSaveIntent?
+    @State private var saveRejected=false
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
-    init(store: StudyStore) {
-        self.store = store
-        _draft = State(initialValue: TimerSettingsDraft(session: store.session))
+    init(store:StudyStore) {
+        self.store=store
+        _draft=State(initialValue:TimerSettingsDraft(session:store.session))
+        _openedSession=State(initialValue:store.session)
+        _openedArrival=State(initialValue:store.arrivalSnapshot)
     }
     @AppStorage("focus.dailyGoalMinutes") private var goalMinutes = 120
     @AppStorage("appearance.panelFrost") private var panelFrost = 0.42
@@ -93,20 +100,81 @@ struct TimerSettings: View {
                     NavigationLink("环境音来源与音质") { SoundCreditsView() }
                     NavigationLink("摄影背景来源与许可") { PhotoCreditsView() }
                 }
-                Section { Text(draft.requiresTimerReset(comparedTo: store.session) ? "更改计时时长或组轮数会重置当前计时。" : "未更改计时时长，保存不会重置当前计时。").font(.caption).foregroundStyle(.secondary) }
+                Section {
+                    Text(saveDescription).font(.caption).foregroundStyle(.secondary)
+                    if saveRejected {
+                        Text("当前旅途或设置已变化，未修改计时。")
+                            .font(.caption.weight(.medium)).foregroundStyle(.orange)
+                    }
+                }
             }.navigationTitle("计时设置")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") {
-                            store.applyTimerSettings(draft)
-                            dismiss()
-                        }
+                        Button("保存") {requestSave()}
                     }
                 }
-                .task { await store.refreshNotificationSettings() }
+                .task {await store.refreshNotificationSettings()}
+                .confirmationDialog("应用时长并重置当前计时？",
+                    isPresented:Binding(get:{pendingSave != nil},set:{if !$0 {pendingSave=nil}}),
+                    titleVisibility:.visible,presenting:pendingSave) {intent in
+                        Button("应用并重置",role:.destructive) {apply(intent,confirmed:true)}
+                        Button("取消",role:.cancel) {pendingSave=nil}
+                    } message:{intent in
+                        if !intent.opened.isRunning,
+                           intent.opened.finishedCountdown || intent.openedArrival != nil {
+                            Text("当前阶段已自然结束。应用将重置当前显示，已记录的真实专注时间仍保留；只修改本次选定的计时参数。")
+                        } else {
+                            Text(FocusResetIntent(session:intent.opened).message+" 修改只应用本次明确编辑的计时参数。")
+                        }
+                    }
+                .onChange(of:scenePhase) {_,value in
+                    if value == .background {pendingSave=nil}
+                }
         }
+    }
+
+    private var displayedIntent:TimerSettingsSaveIntent {
+        TimerSettingsSaveIntent(opened:openedSession,openedArrival:openedArrival,edited:draft)
+    }
+
+    private var saveDescription:String {
+        let intent=displayedIntent
+        if !intent.hasEdits {return "未修改计时参数，保存不会重置计时；外观等设置单独生效。"}
+        switch intent.resolution(current:store.session,arrival:store.arrivalSnapshot,at:.now) {
+        case .unchanged:return "已是本次选择的设置，不重置计时。"
+        case .stale:return "当前旅途或计时参数已变化，请重新打开设置后修改。"
+        case .apply(_,let reset,let confirmation):
+            if !reset {return "只修改所选衔接规则，保留当前真实计时。"}
+            return confirmation ? "应用前需确认重置当前计时；已实际记录的专注时间保留。":
+                "更改时长或组轮数会重置当前空闲计时。"
+        }
+    }
+
+    private func requestSave() {
+        let intent=displayedIntent
+        guard scenePhase == .active else {return}
+        if !intent.hasEdits {dismiss();return}
+        let now=Date.now
+        store.tick(now:now)
+        switch intent.resolution(current:store.session,arrival:store.arrivalSnapshot,at:now) {
+        case .stale:saveRejected=true
+        case .unchanged:apply(intent,confirmed:false,at:now)
+        case .apply(_,_,let confirmation):
+            saveRejected=false
+            if confirmation {pendingSave=intent}
+            else {apply(intent,confirmed:false,at:now)}
+        }
+    }
+
+    private func apply(_ intent:TimerSettingsSaveIntent,confirmed:Bool,at now:Date = .now) {
+        pendingSave=nil
+        guard scenePhase == .active,intent==displayedIntent,
+              store.applyTimerSettings(intent,confirmed:confirmed,at:now) else {
+            saveRejected=true;return
+        }
+        dismiss()
     }
 }
 

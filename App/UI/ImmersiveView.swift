@@ -131,10 +131,14 @@ struct ImmersiveView: View {
                onDismiss:continuationDidDismiss) {
             continuationEditor.presentationDetents([.medium,.large])
         }
-        .fullScreenCover(isPresented:Binding(get:{continuationUsesFullScreen && continuationRequest != nil},
-                                             set:{if !$0 && continuationUsesFullScreen {continuationRequest=nil}}),
-                         onDismiss:continuationDidDismiss) {
-            continuationEditor
+        .background {
+            if continuationUsesFullScreen {
+                PhoneContinuationPresentation(request:continuationRequest,onSave:{store.updateContinuationCue($0,ifUnchanged:$1)},
+                    onVerified:continuationEditorDidVerify,onDismiss:{
+                        continuationRequest=nil
+                        continuationDidDismiss()
+                    }).frame(width:0,height:0).accessibilityHidden(true)
+            }
         }
         .onAppear {
             if !revealed {
@@ -146,6 +150,11 @@ struct ImmersiveView: View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--preview-clean-stage"),!widePlanVisible,!compactPlanVisible {
                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke").notice("clean immersive stage mounted")
+                #if targetEnvironment(simulator)
+                Task { @MainActor in
+                    if let bridge=PureControlsCaptureBridge() {_=bridge.publish("focus-clean-stage")}
+                }
+                #endif
             }
             if ProcessInfo.processInfo.arguments.contains("--preview-scene-gallery"), !galleryPreviewStarted {
                 galleryPreviewStarted=true
@@ -267,7 +276,9 @@ struct ImmersiveView: View {
         // instance's evidence. The same real session must survive the host ack.
         guard await bridge.wait(seconds:60,condition:{
             showChrome && previewFocusDockMounted && store.session.isRunning &&
-                FocusPureControlIntent(session:store.session)?.action == .pause
+                FocusPureControlIntent(session:store.session)?.action == .pause &&
+                bridge.received("focus-clean-stage") && bridge.received("focus-clean-cabin") &&
+                bridge.received("focus-visible-clock") && bridge.received("focus-covered-clock")
         }) else {
             log.error("normal focus readiness: chrome=\(showChrome) docks=\(previewFocusDockIDs.count) running=\(store.session.isRunning)")
             bridge.fail("original actual focus dock or running Pause did not mount",category:category);return
@@ -285,6 +296,9 @@ struct ImmersiveView: View {
             bridge.fail("original focus screenshot did not preserve mounted dock and actual session",category:category);return
         }
         log.notice("original focus screenshot acknowledged with live dock and same actual running session")
+        guard bridge.publish("focus-original-accepted") else {
+            bridge.fail("could not preserve actual original focus evidence",category:category);return
+        }
         guard sound.prepareMixerPreview(scene:scene) else {
             bridge.fail("distinct original mixer fixture unavailable",category:category);return
         }
@@ -311,8 +325,10 @@ struct ImmersiveView: View {
         paused.pause(at:pausedAt)
         guard store.performPureControl(pause,at:pausedAt),store.session==paused,!paused.isRunning,
               !paused.finishedCountdown,paused.elapsed>0,unaffected(),
-              await bridge.wait(seconds:25,condition:{pureFocusMounted == .resume && !previewFocusDockMounted && !showChrome}),
-              bridge.publish("pure-ready") else {
+              await bridge.wait(seconds:25,condition:{
+                  pureFocusMounted == .resume && !previewFocusDockMounted && !showChrome &&
+                      bridge.received("focus-paused-readout")
+              }),bridge.publish("pure-ready") else {
             bridge.fail("actual hidden focus pause or resume action invalid",category:category);return
         }
         log.notice("pure focus actual hidden dock and mounted resume reflect exact real pause")
@@ -337,6 +353,9 @@ struct ImmersiveView: View {
                 bridge.fail("focus normal size did not preserve paused stage",category:category);return
             }
             log.notice("pure focus AX5 constrained toolbar screenshot acknowledged without changing real paused session")
+            guard bridge.publish("focus-stress-accepted") else {
+                bridge.fail("could not preserve actual focus AX5 evidence",category:category);return
+            }
         }
         guard let resume=FocusPureControlIntent(session:store.session),resume.action == .resume else {
             bridge.fail("actual pure focus resume intent absent",category:category);return
@@ -358,7 +377,9 @@ struct ImmersiveView: View {
             bridge.fail("restoring original focus controls changed state",category:category);return
         }
         log.notice("pure focus actual pause and resume kept independent sleep audio scene and restored normal dock")
-        _=bridge.publish("complete")
+        guard bridge.publish("focus-resume-accepted"),bridge.publish("complete") else {
+            bridge.fail("could not preserve actual restored focus evidence",category:category);return
+        }
     }
     #endif
 
@@ -369,6 +390,12 @@ struct ImmersiveView: View {
                 .previewResize(onVerified:{previewContinuationEditorVerified=true})
                 #endif
         }
+    }
+
+    private func continuationEditorDidVerify() {
+        #if DEBUG && targetEnvironment(simulator)
+        previewContinuationEditorVerified=true
+        #endif
     }
 
     private func continuationDidDismiss() {
@@ -430,7 +457,8 @@ struct ImmersiveView: View {
                     offlineRain:{photoScenes=true;bundledVideo=true;useBilibili=false;useRainVideo=false;selectScene(.rain)},
                     highQualityRain:{hdScenes=true;photoScenes=true;bundledVideo=false;useBilibili=false;useRainVideo=false;selectScene(.rain)},
                     localRain:{useBilibili=false;useRainVideo=true;selectScene(.rain)},
-                    bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)},showsTrainChoice:true)
+                    bilibiliRain:{useRainVideo=false;useBilibili=true;selectScene(.rain)},showsTrainChoice:true,
+                    visualOnlyMenu:VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.focus))
                     .presentationCompactAdaptation(.sheet)
                     .presentationDetents([.medium,.large])
             }
@@ -710,5 +738,118 @@ private struct ImmersivePlanPanel:View {
             .accessibilityLabel(task.title)
             .accessibilityValue(task.isDone ? "已完成":"未完成")
             .accessibilityHint(task.isDone ? "轻点撤销完成":"轻点标记完成")
+    }
+}
+
+
+/// A real full-window UIKit presentation for the phone's native draft
+/// editor. The previous nested SwiftUI cover exposed an inner adapted
+/// controller whose mask was not the scene's effective orientation mask.
+/// Hold one hosting controller and one original request until real dismissal.
+@MainActor private final class PhoneContinuationHost:UIHostingController<AnyView> {
+    override var supportedInterfaceOrientations:UIInterfaceOrientationMask {.allButUpsideDown}
+    override var shouldAutorotate:Bool {true}
+}
+
+@MainActor private final class PhoneContinuationPresenter:UIViewController {
+    private var request:FocusSession?
+    private var hosted:PhoneContinuationHost?
+    private var closing=false
+    private var onSave:((String?,FocusSession)->Bool)?
+    private var onVerified:(()->Void)?
+    private var onDismiss:(()->Void)?
+
+    override func loadView() {
+        view=UIView(frame:.zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled=false
+    }
+
+    override func viewDidAppear(_ animated:Bool) {
+        super.viewDidAppear(animated)
+        reconcile()
+    }
+
+    func update(request:FocusSession?,onSave:@escaping (String?,FocusSession)->Bool,
+                onVerified:@escaping ()->Void,onDismiss:@escaping ()->Void) {
+        self.request=request;self.onSave=onSave;self.onVerified=onVerified;self.onDismiss=onDismiss
+        // Avoid UIKit presentation while SwiftUI is updating this anchor.
+        // Reconcile the latest value, never a captured obsolete request.
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            self?.reconcile()
+        }
+    }
+
+    private func reconcile() {
+        if request==nil {
+            if hosted != nil {close()}
+            return
+        }
+        guard hosted==nil,!closing,let request,onSave != nil,
+              let anchor=viewIfLoaded,let window=anchor.window,
+              var presenter=window.rootViewController else {return}
+        while let next=presenter.presentedViewController {presenter=next}
+        guard let visible=presenter.viewIfLoaded,visible.window===window,
+              anchor.isDescendant(of:visible),!presenter.isBeingDismissed else {return}
+        if presenter.isBeingPresented,let transition=presenter.transitionCoordinator {
+            transition.animate(alongsideTransition:nil) { [weak self] _ in
+                Task { @MainActor in self?.reconcile() }
+            }
+            return
+        }
+        let editor=FocusContinuationEditor(request:request,onSave:{ [weak self] text,snapshot in
+            guard let self,self.request==snapshot,!self.closing,self.hosted != nil,
+                  let action=self.onSave else {return false}
+            return action(text,snapshot)
+        },onClose:{ [weak self] in self?.close() })
+        #if DEBUG && targetEnvironment(simulator)
+        let content=AnyView(editor.previewResize(onVerified:{ [weak self] in self?.onVerified?() }))
+        #else
+        let content=AnyView(editor)
+        #endif
+        let controller=PhoneContinuationHost(rootView:content)
+        controller.modalPresentationStyle = .fullScreen
+        // Match the existing Dashboard's explicit dark appearance; native
+        // UIKit presentation does not necessarily inherit SwiftUI's scheme.
+        controller.overrideUserInterfaceStyle = .dark
+        // Actual visible presentation, native form/keyboard, same request.
+        // No system orientation lock or forced change in the user build.
+        hosted=controller
+        presenter.present(controller,animated:true)
+    }
+
+    private func close() {
+        guard let controller=hosted,!closing else {return}
+        closing=true
+        controller.dismiss(animated:true) { [weak self,weak controller] in
+            Task { @MainActor in
+                guard let self,let controller,self.hosted===controller else {return}
+                self.hosted=nil;self.request=nil;self.closing=false
+                self.onDismiss?()
+            }
+        }
+    }
+
+    func abandon() {
+        request=nil;onSave=nil;onVerified=nil;onDismiss=nil
+        if hosted != nil {close()}
+    }
+}
+
+@MainActor private struct PhoneContinuationPresentation:UIViewControllerRepresentable {
+    let request:FocusSession?
+    let onSave:(String?,FocusSession)->Bool
+    let onVerified:()->Void
+    let onDismiss:()->Void
+
+    func makeUIViewController(context:Context)->PhoneContinuationPresenter {
+        PhoneContinuationPresenter()
+    }
+    func updateUIViewController(_ controller:PhoneContinuationPresenter,context:Context) {
+        controller.update(request:request,onSave:onSave,onVerified:onVerified,onDismiss:onDismiss)
+    }
+    static func dismantleUIViewController(_ controller:PhoneContinuationPresenter,coordinator:()) {
+        controller.abandon()
     }
 }

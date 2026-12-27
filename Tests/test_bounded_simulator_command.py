@@ -3,6 +3,7 @@
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -70,6 +71,72 @@ class BoundedHostTests(unittest.TestCase):
         result = self.run_code("print('must not run')", 0)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("must not run", result.stdout)
+
+
+class NativeReceiptHostTests(unittest.TestCase):
+    """Exercise the actual shell aggregator, not simulated iOS state."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = pathlib.Path(temporary.name)
+        self.output = self.directory / "accepted.receipts"
+        self.pid = "31415"
+        self.token = "deadbeef-1234-4321-9876-123456789abc"
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        start = script.index("capture_phase_receipts() {")
+        end = script.index("\nwind_send_phase() {", start)
+        self.function = script[start:end]
+        self.phases = ("ready", "captured", "complete")
+        for phase in self.phases:
+            self.receipt(phase)
+
+    def receipt(self, phase, *, pid=None, token=None):
+        (self.directory / phase).write_text(
+            f"{pid or self.pid} {token or self.token} {phase}\n"
+        )
+
+    def aggregate(self):
+        return subprocess.run(
+            ["bash", "-c", self.function + '\ncapture_phase_receipts "$@"',
+             "receipt-test", str(self.directory), self.pid, self.token,
+             str(self.output), *self.phases],
+            text=True, capture_output=True, timeout=6, check=False
+        )
+
+    def assert_rejected(self):
+        result = self.aggregate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.output.with_suffix(".receipts.tmp").exists())
+
+    def test_native_receipts_are_archived_verbatim_in_order(self):
+        result = self.aggregate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.output.read_bytes(),
+            b"".join((self.directory / phase).read_bytes() for phase in self.phases)
+        )
+
+    def test_missing_phase_invalidates_previous_accepted_receipts(self):
+        self.assertEqual(self.aggregate().returncode, 0)
+        (self.directory / "complete").unlink()
+        self.assert_rejected()
+
+    def test_wrong_pid_or_uuid_is_rejected(self):
+        for replacement in ({"pid": "31416"}, {"token": "other"}):
+            with self.subTest(replacement=replacement):
+                self.receipt("complete", **replacement)
+                self.assert_rejected()
+
+    def test_malformed_receipt_is_rejected_even_with_right_first_line(self):
+        with (self.directory / "complete").open("a") as stream:
+            stream.write("\n")
+        self.assert_rejected()
+
+    def test_failure_flag_overrules_complete_receipts(self):
+        self.receipt("failure")
+        self.assert_rejected()
 
 
 if __name__ == "__main__":

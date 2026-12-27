@@ -250,6 +250,82 @@ struct WorkspacePreviewFlags {
             log.error("explicit existing favorite changed the real cutoff or actual two sound players");return false
         }
         log.notice("explicit saved room application kept exact actual sleep cutoff both sound players and independent focus")
+
+        // Explicitly choose the original existing follow mode and a real
+        // distinct layer as test setup, then capture the actual new pair.
+        // This is not an automatic transition of the visual-only action.
+        sound.setSoundSource(nil,visual:.snow)
+        sound.setLayer(.fireplace)
+        var beforeVisualOnly=sound.previewSleepControlAudio()
+        for _ in 0..<25 {
+            guard beforeVisualOnly==nil else {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            beforeVisualOnly=sound.previewSleepControlAudio()
+        }
+        guard let before=beforeVisualOnly,sound.sleepTimer==sleep,
+              before.overrideSource==nil,before.source == .snow,before.layer == .fireplace,
+              let request=sound.visualOnlyWindowRequest(owner:.sleep,visual:.snow),
+              isCurrent(.sleep,.snow),protectedUnchanged() else {
+            log.error("visual-only fixture lacked genuine followed timed pair");return false
+        }
+        let actualPlayback=sound.playbackControlIntent
+        // A different actual workspace owner cannot consume the retained
+        // menu selection; no media choice or audio is changed.
+        workspaceKey=FocusWorkspaceMode.focus.rawValue
+        guard !sound.preserveSoundForWindow(request,owner:.sleep,visual:.snow,target:.window),
+              sound.previewSleepControlAudio()==before,sound.playbackControlIntent==actualPlayback,
+              protectedUnchanged() else {log.error("stale visual-only owner affected actual audio");return false}
+        workspaceKey=FocusWorkspaceMode.sleep.rawValue
+        guard sound.preserveSoundForWindow(request,owner:.sleep,visual:.snow,target:.window) else {
+            log.error("explicit current visual-only choice was not accepted");return false
+        }
+        // The same shared scene binding used by the actual menu callback.
+        sceneKey=AmbientScene.window.rawValue
+        guard let after=sound.previewSleepControlAudio(),
+              after.primary==before.primary,after.secondary==before.secondary,
+              after.source==before.source,after.layer==before.layer,
+              after.overrideSource == .snow,after.configuredLayer==before.configuredLayer,
+              after.volume==before.volume,after.blend==before.blend,
+              after.fade==before.fade,after.nightLead==before.nightLead,
+              sound.sleepTimer==sleep,sound.playbackControlIntent==actualPlayback,
+              sound.sourcePresentation(visual:.window).primaryKey==AmbientScene.snow.rawValue,
+              isCurrent(.sleep,.window),protectedUnchanged(),
+              !sound.preserveSoundForWindow(request,owner:.sleep,visual:.window,target:.creek) else {
+            log.error("visual-only changed either real player or allowed stale menu request");return false
+        }
+        log.notice("actual visual-only built-in scene change pinned original followed source; both player identities cutoff and independent focus unchanged; stale owner rejected")
+
+        // Explicitly restore the original 'follow background' behavior;
+        // this can legitimately switch the recording. Then exercise the
+        // real deactivation-hold code using an explicit fixture input, not
+        // an invented OS notification or recommendation.
+        sound.setSoundSource(nil,visual:.window)
+        var following=sound.previewSleepControlAudio()
+        for _ in 0..<25 {
+            guard following==nil else {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            following=sound.previewSleepControlAudio()
+        }
+        guard let followed=following,followed.source == .window,followed.overrideSource==nil,
+              sound.sleepTimer==sleep,sound.previewHoldVisualOnlyRecovery(),
+              sound.previewVisualOnlyAwaitingWithoutPlayers,sound.sleepTimer==sleep,
+              let pending=sound.visualOnlyWindowRequest(owner:.sleep,visual:.window) else {
+            log.error("actual fixture-only held request was not established");return false
+        }
+        let pendingPlayback=sound.playbackControlIntent
+        guard pending.intent.awaitingResume,
+              sound.preserveSoundForWindow(pending,owner:.sleep,visual:.window,target:.snow) else {
+            log.error("explicit visual-only pending source selection failed");return false
+        }
+        sceneKey=AmbientScene.snow.rawValue
+        let pendingProjection=sound.sourcePresentation(visual:.snow)
+        guard sound.previewVisualOnlyAwaitingWithoutPlayers,sound.playbackControlIntent==pendingPlayback,
+              sound.sleepTimer==sleep,sound.overrideScene == .window,
+              pendingProjection.stage == .awaitingResume,pendingProjection.primaryKey==AmbientScene.window.rawValue,
+              isCurrent(.sleep,.snow),protectedUnchanged() else {
+            log.error("visual-only attempted resumption or changed actual held cutoff");return false
+        }
+        log.notice("fixture-invoked real audio hold retained pending source and cutoff through visual-only change; no player or resumption created")
         return true
     }
 
@@ -272,7 +348,8 @@ struct WorkspacePreviewFlags {
         return false
     }
 
-    private func verifyTaskMutationsAtRealCutoff(originalDeadline:Date,originalPause:FocusPrimaryControlIntent) async {
+    private func verifyTaskMutationsAtRealCutoff(originalDeadline:Date,originalPause:FocusPrimaryControlIntent,
+                                                  originalSettingsSession:FocusSession) async {
         let log=Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
         // The earlier genuine arrival must still exist after the host's
         // strictly validated image; these tests never produce that original
@@ -296,6 +373,20 @@ struct WorkspacePreviewFlags {
             log.error("actual mounted original pause missing or stale pause replaced real captured arrival");return
         }
         log.notice("actual previously mounted normal pause rejected after captured natural arrival without clearing receipt or starting time")
+        let openedDraft=TimerSettingsDraft(session:originalSettingsSession)
+        let untouched=TimerSettingsSaveIntent(opened:originalSettingsSession,openedArrival:nil,edited:openedDraft)
+        var changedDuration=openedDraft
+        changedDuration.countdown=2
+        let olderSettingsEdit=TimerSettingsSaveIntent(opened:originalSettingsSession,openedArrival:nil,edited:changedDuration)
+        guard store.applyTimerSettings(untouched,confirmed:false),
+              !store.applyTimerSettings(olderSettingsEdit,confirmed:true),
+              store.session==originalArrivalSession,store.arrivalSnapshot==original,
+              store.completionMessage==originalMessage,store.completionPulseID==originalPulse,
+              store.completionPulseAt==originalPulseAt,sound.sleepTimer==originalSleep,
+              sound.playbackControlIntent==originalSound else {
+            log.error("old settings draft changed captured genuine arrival or independently silent audio");return
+        }
+        log.notice("actual captured natural arrival preserved across untouched old settings and stale timing confirmation")
         let originalSource=sound.overrideScene,originalLayer=sound.layerScene
         let originalVolume=sound.volume,originalBlend=sound.blendFraction
         var created:[UUID]=[]
@@ -401,6 +492,128 @@ struct WorkspacePreviewFlags {
             log.error("fresh explicit rest skip did not preserve original study and audio");return
         }
         log.notice("actual natural rest cutoff rejected stale skip and fresh explicit rest skip preserved study and sound")
+
+        // Open an actual 45-minute idle settings snapshot, then let a
+        // different real study begin. The old untouched or non-reset rule
+        // edit must not restore old timing, and a fresh destructive edit
+        // still requires approval and keeps the exact actual study record.
+        store.resetTimer()
+        store.setMode(.countdown)
+        store.configure(focus:25,rest:5,countdown:45)
+        store.configureRules(longBreak:15,rounds:4,autoAdvance:false)
+        let settingsOrigin=store.session,settingsOriginDraft=TimerSettingsDraft(session:store.session)
+        let settingsTask=makeTask("测试设置保护任务")
+        guard let settingsDeadline=begin(task:settingsTask,alreadyDue:false) else {return}
+        let runningSettings=store.session
+        let olderUntouched=TimerSettingsSaveIntent(opened:settingsOrigin,openedArrival:nil,edited:settingsOriginDraft)
+        guard store.applyTimerSettings(olderUntouched,confirmed:false),store.session==runningSettings,
+              store.session.deadline==settingsDeadline,soundUnchanged() else {
+            log.error("untouched old timer settings rolled back a different real running duration");return
+        }
+        var changedRule=settingsOriginDraft
+        changedRule.autoAdvance=true
+        let onlyRule=TimerSettingsSaveIntent(opened:settingsOrigin,openedArrival:nil,edited:changedRule)
+        guard store.applyTimerSettings(onlyRule,confirmed:false),
+              store.session.rules.autoAdvance,store.session.countdownMinutes==1,
+              store.session.startedAt==runningSettings.startedAt,store.session.deadline==settingsDeadline,
+              store.session.selectedTaskID==settingsTask.id,store.session.history==runningSettings.history,
+              store.arrivalSnapshot==nil,soundUnchanged() else {
+            log.error("edited auto-advance rule did not preserve current actual timing or prior history");return
+        }
+        let exactRunningSettings=store.session
+        var actualTimeEdit=TimerSettingsDraft(session:exactRunningSettings)
+        actualTimeEdit.countdown=2
+        let freshSettings=TimerSettingsSaveIntent(opened:exactRunningSettings,openedArrival:nil,edited:actualTimeEdit)
+        guard !store.applyTimerSettings(freshSettings,confirmed:false),
+              store.session==exactRunningSettings,soundUnchanged() else {
+            log.error("unconfirmed fresh timing edit reset an active session");return
+        }
+        let settingsApprovedAt=Date.now
+        guard store.applyTimerSettings(freshSettings,confirmed:true,at:settingsApprovedAt),
+              !store.session.isRunning,store.session.countdownMinutes==2,
+              store.session.selectedTaskID==settingsTask.id,store.arrivalSnapshot==nil,
+              let saved=store.session.history?.last,saved.taskID==settingsTask.id,
+              saved.start==runningSettings.startedAt,saved.end==settingsApprovedAt,saved.end>saved.start,
+              saved.end<settingsDeadline,soundUnchanged() else {
+            log.error("fresh confirmed timing edit did not retain exact actual task history and independent audio");return
+        }
+        log.notice("actual unchanged old settings and field-edited rule kept real cutoff; confirmed current timing reset retained real task record and both sounds")
+
+        // The custom duration has the original displayed mode/range, not
+        // a number to apply to a later mode on sheet dismissal.
+        let previousCustom=TimerQuickConfigurationContext(session:store.session,arrival:store.arrivalSnapshot)
+        guard previousCustom.displayedMinutes==2,previousCustom.durationRange==(1...240),
+              let oldCustom=TimerQuickConfigurationIntent(context:previousCustom,change:.duration(4)) else {
+            log.error("actual original custom duration context missing");return
+        }
+        store.setMode(.pomodoro)
+        let changedQuickMode=store.session
+        guard !store.applyQuickTimerConfiguration(oldCustom,confirmed:true),
+              store.session==changedQuickMode,soundUnchanged() else {
+            log.error("old custom countdown changed a different real mode");return
+        }
+        guard begin(task:settingsTask,alreadyDue:false) != nil,
+              store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)) else {return}
+        let firstQuickPause=store.session
+        let pausedContext=TimerQuickConfigurationContext(session:firstQuickPause,arrival:store.arrivalSnapshot)
+        guard !firstQuickPause.isRunning,firstQuickPause.elapsed>0,
+              let oldMode=TimerQuickConfigurationIntent(context:pausedContext,change:.mode(.stopwatch)),
+              let oldDuration=TimerQuickConfigurationIntent(context:pausedContext,change:.duration(3)),
+              !store.applyQuickTimerConfiguration(oldMode,confirmed:false),
+              !store.applyQuickTimerConfiguration(oldDuration,confirmed:false),
+              store.session==firstQuickPause,soundUnchanged(),
+              store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)) else {
+            log.error("actual paused quick edit changed without confirmation");return
+        }
+        do {try await Task.sleep(for:.milliseconds(350))} catch {return}
+        guard store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)) else {return}
+        let newerQuickPause=store.session
+        guard newerQuickPause != firstQuickPause,
+              !store.applyQuickTimerConfiguration(oldMode,confirmed:true),
+              !store.applyQuickTimerConfiguration(oldDuration,confirmed:true),
+              store.session==newerQuickPause,soundUnchanged(),
+              let freshQuick=TimerQuickConfigurationIntent(
+                context:TimerQuickConfigurationContext(session:newerQuickPause,arrival:store.arrivalSnapshot),change:.duration(3)),
+              store.applyQuickTimerConfiguration(freshQuick,confirmed:true),
+              !store.session.isRunning,store.session.countdownMinutes==3,
+              store.session.history==newerQuickPause.history,store.session.selectedTaskID==settingsTask.id,
+              soundUnchanged() else {
+            log.error("stale mode/custom altered newer pause or fresh exact edit lost records");return
+        }
+
+        // An actual near-deadline pause, then real continuation and natural
+        // arrival. Both old mode and custom-duration approvals must fail.
+        let nearNow=Date.now
+        var near=FocusSession()
+        near.changeMode(.countdown,at:nearNow)
+        near.configure(focus:25,rest:5,countdown:1,at:nearNow)
+        near.selectTask(settingsTask.id,at:nearNow)
+        near.start(at:nearNow.addingTimeInterval(-59))
+        near.pause(at:nearNow)
+        store.session=near
+        let nearContext=TimerQuickConfigurationContext(session:near,arrival:store.arrivalSnapshot)
+        guard let dueMode=TimerQuickConfigurationIntent(context:nearContext,change:.mode(.stopwatch)),
+              let dueCustom=TimerQuickConfigurationIntent(context:nearContext,change:.duration(4)),
+              store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)),
+              let quickDeadline=store.session.deadline else {return}
+        for _ in 0..<120 {
+            guard Date.now<quickDeadline else {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+        }
+        guard Date.now>=quickDeadline,!store.applyQuickTimerConfiguration(dueMode,confirmed:true),
+              let arrivedQuickReceipt=store.arrivalSnapshot,arrivedQuickReceipt.kind == .countdown,
+              arrivedQuickReceipt.completedAt==quickDeadline,arrivedQuickReceipt.isCurrent(for:store.session),
+              store.session.finishedCountdown,!store.session.isRunning,
+              let quickRecords=store.session.history,quickRecords.last?.end==quickDeadline,
+              abs(quickRecords.reduce(0){$0+$1.end.timeIntervalSince($1.start)}-60)<0.02,
+              soundUnchanged() else {
+            log.error("old mode approval erased actual natural arrival or records");return
+        }
+        let actualQuickArrival=store.session
+        guard !store.applyQuickTimerConfiguration(dueCustom,confirmed:true),
+              store.session==actualQuickArrival,store.arrivalSnapshot==arrivedQuickReceipt,
+              soundUnchanged() else {log.error("old custom approval erased actual arrival");return}
+        log.notice("actual stale mode and custom duration rejected changed mode newer pause and natural arrival; fresh confirmation preserved real records and sound")
 
         let early=makeTask("测试目标A")
         let unrelated=makeTask("测试次要目标")
@@ -1111,7 +1324,9 @@ struct WorkspacePreviewFlags {
                             }
                             Logger(subsystem:"com.focushaven.study",category:"SleepPreparationSmoke")
                                 .notice("actual sleep preparation preserved independent running focus real idle sleep audio and scene")
-                            _=bridge.publish("preparation-complete")
+                            guard bridge.publish("preparation-complete") else {
+                                bridge.fail("could not preserve actual independent preparation evidence",category:"SleepPreparationSmoke");return
+                            }
                         }
                     } else {bridge.fail("real independent focus preparation baseline missing",category:"SleepPreparationSmoke")}
                 }
@@ -1224,6 +1439,10 @@ struct WorkspacePreviewFlags {
             flags.didPrepareFocusTicketPreview = true
             let log = Logger(subsystem: "com.focushaven.study", category: "FocusTicketSmoke")
             log.notice("ticket debug hook entered")
+            #if targetEnvironment(simulator)
+            let ticketBridge=PureControlsCaptureBridge(argument:"--ticket-token",directoryPrefix:"ticket-capture-")
+            guard ticketBridge?.publish("ticket-entered") != false else {return}
+            #endif
             workspaceKey = FocusWorkspaceMode.focus.rawValue
             Task { @MainActor in
                 do { try await Task.sleep(for: .seconds(2)) }
@@ -1242,6 +1461,9 @@ struct WorkspacePreviewFlags {
                     return
                 }
                 log.notice("ticket saved without changing session or audio")
+                #if targetEnvironment(simulator)
+                guard ticketBridge?.publish("ticket-saved") != false else {return}
+                #endif
                 if ProcessInfo.processInfo.arguments.contains("--preview-focus-ticket-run") {
                     // Actual stale confirmation checks use the same Store
                     // action as the UI, with a genuinely paused focus session,
@@ -1343,6 +1565,9 @@ struct WorkspacePreviewFlags {
                         log.error("old confirmation replaced a different real paused session");return
                     }
                     log.notice("actual stale departure rejected changed or deleted ticket draft and newer pause without changing independent night")
+                    #if targetEnvironment(simulator)
+                    guard ticketBridge?.publish("ticket-stale-confirmation-verified") != false else {return}
+                    #endif
                     let nextDraft=FocusDepartureDraft(destination:draft.destination,intention:draft.intention,
                         withSound:draft.withSound,enterImmersive:draft.enterImmersive,taskSelection:.unlinked)
                     let fresh=FocusDepartureIntent(session:secondPause,draft:nextDraft)
@@ -1353,7 +1578,13 @@ struct WorkspacePreviewFlags {
                         log.error("fresh exact confirmed ticket departure rejected");return
                     }
                     log.notice("actual fresh exact confirmed ticket preserved original dual audio and sleep cutoff")
+                    #if targetEnvironment(simulator)
+                    guard ticketBridge?.publish("ticket-fresh-confirmation-verified") != false else {return}
+                    #endif
                     log.notice("actual task rename completion deletion rejected stale departure; new linked interval kept distinct real old and new records and next explicit unlink")
+                    #if targetEnvironment(simulator)
+                    guard ticketBridge?.publish("ticket-task-attribution-verified") != false else {return}
+                    #endif
                     // Restore the ticket preview's original silent state only
                     // after the real departure proof, then keep its old image
                     // and real deadline/goal checks unchanged.
@@ -1370,6 +1601,24 @@ struct WorkspacePreviewFlags {
                        sound.hasPlaybackRequest == playback && sound.sleepTimer.deadline == sleepDeadline {
                         log.notice("custom ticket started with real countdown and private goal")
                         immersive = true
+                        #if targetEnvironment(simulator)
+                        if let bridge=ticketBridge {
+                            let running=store.session,goal=store.focusIntention
+                            @MainActor func unchanged()->Bool {
+                                immersive && store.session==running && store.focusIntention==goal &&
+                                    store.session.isRunning && (store.session.deadline.map {$0>Date.now} ?? false) &&
+                                    sound.hasPlaybackRequest==playback && sound.sleepTimer.deadline==sleepDeadline &&
+                                    sound.previewSleepControlStopped()
+                            }
+                            guard bridge.publish("ticket-started"),
+                                  await bridge.wait(seconds:40,condition:{bridge.received("ticket-visible-clock") && unchanged()}),
+                                  bridge.publish("ticket-ready"),
+                                  await bridge.wait(seconds:100,condition:{bridge.received("ticket-captured")}),
+                                  unchanged(),bridge.publish("ticket-complete") else {
+                                bridge.fail("actual ticket mounted countdown capture changed original state",category:"FocusTicketSmoke");return
+                            }
+                        }
+                        #endif
                     } else { log.error("ticket did not install expected deadline, goal and independent audio state") }
                 } else { focusRoutine = true }
             }
@@ -1703,7 +1952,8 @@ struct WorkspacePreviewFlags {
                    ProcessInfo.processInfo.arguments.contains("--completion-task-token"),
                    let originalDeadline=demo.deadline {
                     if await waitForTaskBoundaryCapture() {
-                        await verifyTaskMutationsAtRealCutoff(originalDeadline:originalDeadline,originalPause:originalPause)
+                        await verifyTaskMutationsAtRealCutoff(originalDeadline:originalDeadline,originalPause:originalPause,
+                                                               originalSettingsSession:demo)
                     } else {
                         Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
                             .error("actual original completion capture acknowledgment missing")
