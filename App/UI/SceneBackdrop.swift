@@ -29,6 +29,7 @@ struct SceneBackdrop: View {
     @AppStorage("appearance.cinematicMotion") private var cinematicMotion = true
     #if DEBUG
     @State private var debugNightWasBlack = false
+    @State private var debugLocalQuietID=UUID()
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
     #endif
     @State private var previousScene: AmbientScene?
@@ -65,7 +66,7 @@ struct SceneBackdrop: View {
                         StillScenePreviewEvidence.shared.observeQuiet()
                     }
                     if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
-                        LocalMovieStillSmoke.shared.observeQuiet()
+                        LocalMovieStillSmoke.shared.observeQuiet(owner:debugLocalQuietID,mounted:true)
                     }
                     if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),scene == .snow {
                         SnowBedroomSmoke.shared.observeQuiet()
@@ -82,13 +83,21 @@ struct SceneBackdrop: View {
                         Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
                             .notice("night window scene render tree removed")
                         #if targetEnvironment(simulator)
-                        if animate,let bridge=PureControlsCaptureBridge(argument:"--night-window-token",directoryPrefix:"night-window-") {
+                        let home=ProcessInfo.processInfo.arguments.contains("--night-window-home-token")
+                        if animate,let bridge=PureControlsCaptureBridge(argument:home ? "--night-window-home-token":"--night-window-token",directoryPrefix:"night-window-") {
                             _=bridge.publish("night-black-mounted")
                         }
                         #endif
                     }
                     #endif
                 }
+                #if DEBUG
+                .onDisappear {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
+                        LocalMovieStillSmoke.shared.observeQuiet(owner:debugLocalQuietID,mounted:false)
+                    }
+                }
+                #endif
             } else if BackgroundRenderBudget.sceneMode(quiet:quiet,still:still) == .still {
                 // Explicitly selected local footage keeps its own real still
                 // image, never an AVPlayer, Web player or weather timeline.

@@ -65,6 +65,7 @@ struct WorkspacePreviewFlags {
     var didOpenNightTimeline = false
     var didPrepareResetProtection = false
     var didPrepareLocalMovieFit=false
+    var didPrepareStandardVideo=false
     var resetProtectionDeadline:Date?
 }
 
@@ -1072,6 +1073,41 @@ struct WorkspacePreviewFlags {
     }
 
     func run() {
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--standard-video-token"),!flags.didPrepareStandardVideo {
+            flags.didPrepareStandardVideo=true
+            Task { @MainActor in
+                let args=ProcessInfo.processInfo.arguments,category="StandardVideoSmoke"
+                guard let index=args.firstIndex(of:"--standard-video-file"),args.indices.contains(index+1),
+                      let bridge=PureControlsCaptureBridge(argument:"--standard-video-token",directoryPrefix:"standard-video-") else {return}
+                let filename=args[index+1],probe=StandardVideoCaptureSmoke.shared
+                guard ["window","snow","ocean","fireplace"].contains(sceneKey),
+                      filename==sceneKey+"-live-loop.mp4",
+                      await bridge.wait(seconds:60,condition:{
+                          immersive && workspaceKey==FocusWorkspaceMode.focus.rawValue && !focusQuiet && !focusStill &&
+                              probe.ready(filename:filename) != nil
+                      }),let original=probe.ready(filename:filename),bridge.publish("standard-native-ready") else {
+                    bridge.fail("actual requested standard video first frame not mounted",category:category);return
+                }
+                @MainActor func unchanged()->Bool {
+                    immersive && workspaceKey==FocusWorkspaceMode.focus.rawValue && !focusQuiet && !focusStill &&
+                        filename==sceneKey+"-live-loop.mp4" && probe.ready(filename:filename)==original
+                }
+                guard await bridge.wait(seconds:180,condition:{
+                    bridge.received("standard-captured") || bridge.received("standard-retry-request")
+                }) else {bridge.fail("actual standard video capture not acknowledged",category:category);return}
+                if bridge.received("standard-retry-request") {
+                    guard unchanged(),bridge.publish("standard-retry-ready"),
+                          await bridge.wait(seconds:70,condition:{bridge.received("standard-captured")}) else {
+                        bridge.fail("actual standard video lost original native player on host retry",category:category);return
+                    }
+                }
+                guard unchanged(),bridge.publish("standard-complete") else {
+                    bridge.fail("actual standard video source or native layer changed during capture",category:category);return
+                }
+            }
+        }
+        #endif
         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),!flags.didPrepareLocalMovieFit {
             flags.didPrepareLocalMovieFit=true
             workspaceKey=FocusWorkspaceMode.focus.rawValue
@@ -1315,14 +1351,15 @@ struct WorkspacePreviewFlags {
                     selection.wrappedValue = .quiet
                     guard await bridge.wait(seconds:25,condition:{stillProbe.blackReady}),focusQuiet,focusStill,unchanged(),
                           bridge.publish("local-still-quiet-verified") else {
-                        bridge.fail("actual quiet window did not remove local static image and video",category:"LocalMovieSmoke");return
+                        let details="\(stillProbe.diagnostics) quiet=\(focusQuiet) still=\(focusStill) unchanged=\(unchanged()) focusSame=\(store.session==focusBefore) sleepSame=\(sound.sleepTimer==sleepBefore) audioSame=\(sound.previewSleepControlAudio()==audioBefore)"
+                        bridge.fail("actual quiet window did not remove local static image and video: "+details,category:"LocalMovieSmoke");return
                     }
                     log.notice("actual quiet window removed own still image and video while preserving old local choice and independent states")
                     localMoviePresentationKey=LocalMoviePresentation.cabinComplete.rawValue
                     selection.wrappedValue = .dynamic
                     guard await bridge.wait(seconds:35,condition:{stillProbe.restoredDynamicReady}),
                           !focusStill,!focusQuiet,unchanged(),bridge.publish("local-still-complete") else {
-                        bridge.fail("actual same authorized local movie dynamic restoration failed",category:"LocalMovieSmoke");return
+                        bridge.fail("actual same authorized local movie dynamic restoration failed: "+stillProbe.diagnostics,category:"LocalMovieSmoke");return
                     }
                     log.notice("actual own local static-to-dynamic restoration kept exact focus sleep and both sound players and original local copy")
                     #endif
@@ -1623,12 +1660,25 @@ struct WorkspacePreviewFlags {
             Task { @MainActor in
                 try? await Task.sleep(for:.seconds(2))
                 guard !Task.isCancelled else { return }
+                let log = Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
+                let home=ProcessInfo.processInfo.arguments.contains("--night-window-home-token")
+                #if targetEnvironment(simulator)
+                let bridge=PureControlsCaptureBridge(argument:home ? "--night-window-home-token":"--night-window-token",directoryPrefix:"night-window-")
+                if home {
+                    // A preceding isolated short route may naturally finish
+                    // during this new fixture. Establish a real, sufficiently
+                    // long independent focus baseline BEFORE the night action.
+                    store.resetTimer()
+                    guard store.startProgram(.classic,intention:"安静阅读"),store.session.isRunning,
+                          let cutoff=store.session.deadline,cutoff.timeIntervalSinceNow>600 else {
+                        bridge?.fail("actual independent focus baseline unavailable",category:"NightWindowSmoke");return
+                    }
+                }
+                #endif
                 let focusSnapshot = store.session
                 let sceneSnapshot = sceneKey
                 let manualQuiet = sleepQuiet
-                let log = Logger(subsystem:"com.focushaven.study",category:"NightWindowSmoke")
                 #if targetEnvironment(simulator)
-                let bridge=PureControlsCaptureBridge(argument:"--night-window-token",directoryPrefix:"night-window-")
                 if let bridge {
                     // Establish an actual distinct pair in this isolated
                     // fixture only, before the original natural black window.
@@ -1636,7 +1686,7 @@ struct WorkspacePreviewFlags {
                         bridge.fail("night window actual dual source setup unavailable",category:"NightWindowSmoke");return
                     }
                     sound.volume=0.36;sound.blendFraction=0.35
-                } else if ProcessInfo.processInfo.arguments.contains("--night-window-token") {
+                } else if home || ProcessInfo.processInfo.arguments.contains("--night-window-token") {
                     log.error("night window capture bridge invalid");return
                 }
                 #endif
@@ -1647,7 +1697,11 @@ struct WorkspacePreviewFlags {
                 guard sound.isSleepNightWindowVisible && sound.hasPlaybackRequest && deadline != nil &&
                     deadline == sound.sleepTimer.deadline && focusSnapshot == store.session &&
                     sceneSnapshot == sceneKey && sleepQuiet == manualQuiet && !manualQuiet else {
-                    log.error("night window failed to preserve playback, sleep deadline, focus or manual quiet")
+                    let detail="black=\(sound.isSleepNightWindowVisible) requested=\(sound.hasPlaybackRequest) hasDeadline=\(deadline != nil) deadlineSame=\(deadline==sound.sleepTimer.deadline) focusSame=\(focusSnapshot==store.session) focusRunning=\(store.session.isRunning) sceneSame=\(sceneSnapshot==sceneKey) manualSame=\(sleepQuiet==manualQuiet) manualQuiet=\(manualQuiet)"
+                    log.error("night window failed to preserve playback, sleep deadline, focus or manual quiet: \(detail,privacy:.public)")
+                    #if targetEnvironment(simulator)
+                    bridge?.fail(detail,category:"NightWindowSmoke")
+                    #endif
                     return
                 }
                 log.notice("night window kept audio, deadlines and scene unchanged")
@@ -1661,7 +1715,8 @@ struct WorkspacePreviewFlags {
                     @MainActor func unchanged()->Bool {
                         sound.sleepTimer==originalSleep && sound.playbackControlIntent==originalPlayback &&
                         sound.previewSleepControlAudio()==audio && store.session==focusSnapshot &&
-                        sceneKey==sceneSnapshot && sleepQuiet==manualQuiet && !manualQuiet && immersive &&
+                        sceneKey==sceneSnapshot && sleepQuiet==manualQuiet && !manualQuiet && immersive == !home &&
+                        workspaceKey==FocusWorkspaceMode.sleep.rawValue && (!home || store.session.isRunning) &&
                         deadline.map({Date.now < $0}) == true
                     }
                     guard await bridge.wait(seconds:25,condition:{
@@ -1670,6 +1725,10 @@ struct WorkspacePreviewFlags {
                         await bridge.wait(seconds:120,condition:{bridge.received("night-black-captured")}),
                         unchanged(),sound.isSleepNightWindowVisible,bridge.publish("night-black-accepted") else {
                         bridge.fail("night black actual scene removal/state/capture not retained",category:"NightWindowSmoke");return
+                    }
+                    if home {
+                        guard bridge.publish("night-window-home-complete") else {return}
+                        return
                     }
                     // Invoke exactly the existing user restore action, only
                     // after the host has acknowledged the real black picture.

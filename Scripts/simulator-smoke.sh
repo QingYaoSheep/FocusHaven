@@ -392,6 +392,11 @@ batch_capture() {
   local target="$OUT/FocusHaven-$family-$name.png"
   local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false ticket_token="" ticket_folder="" ticket_phase_complete=false
   local quiet_sleep_token="" quiet_sleep_folder="" quiet_sleep_retried=false
+  local standard_video_token="" standard_video_folder="" standard_video_retried=false
+  if [[ "$category" == StandardVideoSmoke ]]; then
+    if ! standard_video_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --standard-video-token "$standard_video_token" --standard-video-file "${name#standard-}-live-loop.mp4" -focus.stillScene NO
+  fi
   if [[ "$name" == quiet-sleep ]]; then
     if ! quiet_sleep_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --quiet-sleep-token "$quiet_sleep_token"
@@ -425,7 +430,12 @@ batch_capture() {
         -appearance.liveSceneVideos YES -appearance.economyRendering NO -appearance.sleepDim 0.24
     fi
   fi
-  if [[ "$name" == night-window-immersive && "$family" == iPhone ]]; then
+  local night_window_home=false
+  if [[ "$name" == night-window-home ]]; then
+    night_window_home=true
+    if ! night_window_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --night-window-home-token "$night_window_token"
+  elif [[ "$name" == night-window-immersive && "$family" == iPhone ]]; then
     if ! night_window_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --night-window-token "$night_window_token"
   fi
@@ -457,7 +467,16 @@ batch_capture() {
     echo "Invalid launch PID for $name: $pid" >&2
     failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
   fi
-  if [[ -n "$quiet_sleep_token" ]]; then
+  if [[ -n "$standard_video_token" ]]; then
+    local standard_container
+    if standard_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+      standard_video_folder="$standard_container/tmp/standard-video-$standard_video_token"
+      if ! wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-native-ready 75 "Actual standard native video"; then
+        failures=$((failures+1)); capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+        bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+    else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
+  elif [[ -n "$quiet_sleep_token" ]]; then
     local quiet_container
     if quiet_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
       quiet_sleep_folder="$quiet_container/tmp/quiet-sleep-$quiet_sleep_token"
@@ -742,6 +761,12 @@ batch_capture() {
       else
         rm -f "$target"
       fi
+    elif [[ -n "$standard_video_token" ]]; then
+      if wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-retry-request &&
+         wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-retry-ready 20 "Actual standard video retry" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
+        standard_video_retried=true
+      else rm -f "$target"; fi
     elif [[ -n "$quiet_sleep_token" ]]; then
       if wind_send_phase "$quiet_sleep_folder" "$pid" "$quiet_sleep_token" quiet-retry-request &&
          wind_wait_phase "$quiet_sleep_folder" "$pid" "$quiet_sleep_token" quiet-retry-ready 20 "Actual quiet sleep retry" &&
@@ -993,7 +1018,42 @@ batch_capture() {
       fi
     else failures=$((failures+1)); fi
   fi
+  if [[ -n "$standard_video_token" ]]; then
+    local standard_receipts=(standard-native-ready standard-captured standard-complete)
+    if [[ "$standard_video_retried" == true ]]; then standard_receipts+=(standard-retry-request standard-retry-ready); fi
+    if ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
+       ! wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-captured ||
+       ! wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-complete 30 "Actual standard video" ||
+       ! capture_phase_receipts "$standard_video_folder" "$pid" "$standard_video_token" "$OUT/$family-$name.receipts" "${standard_receipts[@]}"; then
+      failures=$((failures+1))
+      if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+      capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+    fi
+    if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
+      echo "Standard video unified-log diagnostic unavailable; actual native full frame and same player capture receipts remain required."
+    fi
+    if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return
+  fi
   if [[ -n "$night_window_token" ]]; then
+    if [[ "$night_window_home" == true ]]; then
+      if ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
+         ! wind_send_phase "$night_window_folder" "$pid" "$night_window_token" night-black-captured ||
+         ! wind_wait_phase "$night_window_folder" "$pid" "$night_window_token" night-window-home-complete 30 "Actual night home black window" ||
+         ! capture_phase_receipts "$night_window_folder" "$pid" "$night_window_token" "$OUT/$family-$name.receipts" \
+           night-black-mounted night-black-ready night-black-captured night-black-accepted night-window-home-complete; then
+        failures=$((failures+1))
+        if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+        capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+      fi
+      if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
+        echo "Night home unified-log diagnostic unavailable; exact actual native receipts remain required."
+      fi
+      if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
+      bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+      return
+    fi
     local night_restored_target="$OUT/FocusHaven-iPhone-night-window-restored.png"
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
        wind_send_phase "$night_window_folder" "$pid" "$night_window_token" night-black-captured &&
@@ -1242,6 +1302,9 @@ batch_capture() {
       for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped" \
           "actual source presentation did not infer playback from an alternate visual argument" \
           "stopped source presentation identifies next selection without playback" \
+          "actual mixer configured balance distinct from real playing sources with both original players unchanged" \
+          "actual mixer pending mix settings remain prospective without resuming either player or changing cutoff" \
+          "actual mixer original configuration restored after read-only alternate presentation" \
           "actual mixer sheet mounted current source presentation for both recordings"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
@@ -1398,6 +1461,9 @@ while IFS=$'\t' read -r family device state model; do
     for marker in "mixer ambience utility mounted" "mixer source control prepared distinct silent sources" "mixer sheet mounted with distinct offline sources" "both layers playing" "both layers stopped" "generic output presentation matches actual route during playback" "generic output presentation cleared after playback stopped" "mixer sheet verified playback and remains mounted" \
         "actual source presentation did not infer playback from an alternate visual argument" \
         "stopped source presentation identifies next selection without playback" \
+        "actual mixer configured balance distinct from real playing sources with both original players unchanged" \
+        "actual mixer pending mix settings remain prospective without resuming either player or changing cutoff" \
+        "actual mixer original configuration restored after read-only alternate presentation" \
         "actual mixer sheet mounted current source presentation for both recordings"; do
       if ! grep -F "FocusHaven[$pid:" "$OUT/$family-mixer-smoke.log" | grep -F "$marker"; then
         echo "Two-layer mounted playback not verified: $marker"
@@ -1459,10 +1525,43 @@ while IFS=$'\t' read -r family device state model; do
     if [[ "$family" == iPhone && "${FOCUSHAVEN_SHOWCASE_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-motion-showcase); fi
     if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-scene-gallery); fi
     if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-immersive-plan); fi
+    plan_resize_token=""
+    if [[ "$family" == iPhone && "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
+      plan_resize_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+      immersive_args+=(--immersive-plan-resize-token "$plan_resize_token")
+    fi
     if [[ "$family" == iPhone && "${FOCUSHAVEN_COMPLETION_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-completion); fi
     if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${immersive_args[@]}")"; then
+      scene_pid="${launch##*: }"
       if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true || "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true || "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then sleep 8; else sleep 4; fi
-      if ! xcrun simctl io "$device" screenshot "$target"; then
+      if [[ -n "$plan_resize_token" ]]; then
+        plan_landscape="$OUT/FocusHaven-iPhone-immersive-plan-landscape.png"
+        if [[ "$scene_pid" =~ ^[0-9]+$ ]] &&
+           plan_container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+          plan_folder="$plan_container/tmp/immersive-plan-$plan_resize_token"
+          if wind_wait_phase "$plan_folder" "$scene_pid" "$plan_resize_token" plan-original-ready 45 "Actual original plan" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$target" &&
+             python3 Scripts/verify_simulator_shots.py "$target" --single &&
+             wind_send_phase "$plan_folder" "$scene_pid" "$plan_resize_token" plan-original-captured &&
+             wind_wait_phase "$plan_folder" "$scene_pid" "$plan_resize_token" plan-landscape-ready 80 "Actual landscape plan" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$plan_landscape" &&
+             python3 Scripts/verify_simulator_shots.py "$plan_landscape" --single &&
+             wind_send_phase "$plan_folder" "$scene_pid" "$plan_resize_token" plan-landscape-captured &&
+             wind_wait_phase "$plan_folder" "$scene_pid" "$plan_resize_token" plan-complete 220 "Actual returned portrait plan and quick task" &&
+             capture_phase_receipts "$plan_folder" "$scene_pid" "$plan_resize_token" "$OUT/$family-immersive-plan.receipts" \
+               plan-shared-checked plan-original-ready plan-original-captured plan-compact-choice \
+               plan-landscape-ready plan-landscape-captured plan-pure-restored plan-portrait-closed \
+               plan-task-active plan-task-cancel-typed plan-task-cancel-accepted plan-task-save-typed \
+               plan-task-save-accepted plan-task-complete plan-complete; then
+            :
+          else
+            failures=$((failures+1))
+            if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+            if [[ -s "$plan_landscape" ]]; then mv "$plan_landscape" "${plan_landscape%.png}-unverified.png"; fi
+            capture_rejected_phase_log ImmersivePlanSmoke "$scene_pid" "$OUT/$family-immersive-plan-diagnostic.log"
+          fi
+        else failures=$((failures+1)); fi
+      elif ! xcrun simctl io "$device" screenshot "$target"; then
         if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
       fi
       if [[ "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then
@@ -1471,9 +1570,18 @@ while IFS=$'\t' read -r family device state model; do
         if ! grep -F 'sleep active focus untouched' "$OUT/$family-sleep-workspace.log"; then failures=$((failures+1)); fi
       fi
       if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then
-        xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "ImmersivePlanSmoke"' > "$OUT/$family-immersive-plan.log" 2>&1 || true
-        cat "$OUT/$family-immersive-plan.log"
-        if ! grep -F 'plan shared task checked' "$OUT/$family-immersive-plan.log"; then failures=$((failures+1)); fi
+        if [[ -n "$plan_resize_token" ]]; then
+          # The original checkoff marker is still emitted at the real
+          # original guard; its exact same-launch receipt is now required.
+          if ! refresh_case_log ImmersivePlanSmoke "$scene_pid" "$OUT/$family-immersive-plan.log" 20; then
+            echo "Actual immersed plan unified-log diagnostic unavailable; strict native receipts remain mandatory."
+          fi
+          if [[ -f "$OUT/$family-immersive-plan.log" ]]; then cat "$OUT/$family-immersive-plan.log"; fi
+        else
+          xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "ImmersivePlanSmoke"' > "$OUT/$family-immersive-plan.log" 2>&1 || true
+          cat "$OUT/$family-immersive-plan.log"
+          if ! grep -F 'plan shared task checked' "$OUT/$family-immersive-plan.log"; then failures=$((failures+1)); fi
+        fi
       fi
       scene_pid="${launch##*: }"
       if [[ ! -s "$target" ]] || ! ps -p "$scene_pid" -o comm= | grep -F FocusHaven; then failures=$((failures+1)); fi

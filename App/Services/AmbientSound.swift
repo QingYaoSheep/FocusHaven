@@ -221,6 +221,11 @@ extension AmbientSourcePresentation {
             configuredLayerKey:layerScene?.rawValue,requestedKey:requestedScene?.rawValue,
             playingLayerKey:playingLayerScene?.rawValue,playing:isPlaying,awaitingResume:isAwaitingResume)
     }
+    func blendSetting(visual scene:AmbientScene)->AmbientBlendSetting {
+        AmbientBlendSetting(primaryKey:resolvedSource(visual:scene).rawValue,
+            configuredLayerKey:distinctLayer(visual:scene)?.rawValue,
+            blend:blendFraction,actual:sourcePresentation(visual:scene))
+    }
     /// Process-local player identities additionally prevent a stale visual
     /// action from pinning another pair of actual playback objects.
     struct VisualOnlyWindowRequest:Equatable {
@@ -537,7 +542,8 @@ extension AmbientSourcePresentation {
     func previewSleepNightWindow(scene:AmbientScene) {
         // Only the two-phase iPhone fixture needs time for real host capture
         // acknowledgments. Both choices remain inside their actual lead.
-        let handshake=ProcessInfo.processInfo.arguments.contains("--night-window-token")
+        let handshake=ProcessInfo.processInfo.arguments.contains("--night-window-token") ||
+            ProcessInfo.processInfo.arguments.contains("--night-window-home-token")
         sleepNightWindowMinutes = handshake ? 5:2
         startSleepTimer(minutes: 6, scene: scene)
         guard hasPlaybackRequest else { return }
@@ -759,6 +765,72 @@ extension AmbientSourcePresentation {
         if futureSourcesMatch {log.notice("stopped source presentation identifies next selection without playback")}
         else {log.error("stopped source presentation retained a stale current source")}
         return playing && stopped && displayMatches && displayCleared && currentSourcesMatch && futureSourcesMatch
+    }
+
+    /// Follow the original completed real mixer fixture with a separate
+    /// genuine dual request and an explicit real recovery hold. The only
+    /// differing visual argument is read-only input to the mounted labels;
+    /// never changes shared scene settings or plays a different recording.
+    func validateMixerSettingPreview(scene:AmbientScene,
+           verify:@MainActor (AmbientScene,AmbientSourcePresentation.Stage) async ->Bool) async ->Bool {
+        let log=Logger(subsystem:"com.focushaven.study",category:"MixerSmoke")
+        guard ProcessInfo.processInfo.arguments.contains("--preview-mixer"),
+              !hasPlaybackRequest,!sleepTimer.isActive,
+              player==nil,layerPlayer==nil,overrideScene==nil,
+              let secondary=distinctLayer(visual:scene) else {return false}
+        let primary=resolvedSource(visual:scene)
+        guard let alternate=AmbientScene.allCases.first(where:{$0 != primary && $0 != secondary}) else {return false}
+        let master=volume,blend=blendFraction,fade=sleepFadeSeconds,lead=sleepNightWindowMinutes
+        let selection=sourceSelection,configuredLayer=layerScene
+        startSleepTimer(minutes:30,scene:scene)
+        defer {if hasPlaybackRequest || sleepTimer.isActive {stop()}}
+        var evidence=previewSleepControlAudio()
+        for _ in 0..<25 {
+            if evidence != nil {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            evidence=previewSleepControlAudio()
+        }
+        let cutoff=sleepTimer,originalPlayback=playbackControlIntent
+        guard cutoff.isActive,let evidence,evidence.source==primary,evidence.layer==secondary,
+              blendSetting(visual:alternate).relation == .playingDifferent,
+              sourcePresentation(visual:alternate)==sourcePresentation(visual:scene) else {
+            log.error("actual mixer setting fixture requires genuine distinct original live sources");return false
+        }
+        @MainActor func configurationUnchanged()->Bool {
+            volume==master && blendFraction==blend && sleepFadeSeconds==fade && sleepNightWindowMinutes==lead &&
+            sourceSelection==selection && layerScene==configuredLayer
+        }
+        guard await verify(alternate,.playing),previewSleepControlAudio()==evidence,
+              sleepTimer==cutoff,playbackControlIntent==originalPlayback,
+              sourcePresentation(visual:alternate)==sourcePresentation(visual:scene),
+              configurationUnchanged() else {
+            log.error("mounted configured mixer row did not retain real alternate-argument and live player distinction");return false
+        }
+        log.notice("actual mixer configured balance distinct from real playing sources with both original players unchanged")
+
+        // A fixture invocation of the existing real deactivation hold, not
+        // a fake system notification or a hardware resumption claim.
+        holdForSystemRecovery()
+        let pendingPlayback=playbackControlIntent
+        guard previewVisualOnlyAwaitingWithoutPlayers,sleepTimer==cutoff,
+              sourcePresentation(visual:alternate).primaryKey==primary.rawValue,
+              blendSetting(visual:alternate).relation == .pending,
+              configurationUnchanged(),
+              await verify(alternate,.awaitingResume),
+              previewVisualOnlyAwaitingWithoutPlayers,sleepTimer==cutoff,playbackControlIntent==pendingPlayback,
+              configurationUnchanged() else {
+            log.error("mounted mixer pending settings lost original hold or actual cutoff");return false
+        }
+        log.notice("actual mixer pending mix settings remain prospective without resuming either player or changing cutoff")
+        stop()
+        guard !hasPlaybackRequest,!sleepTimer.isActive,player==nil,layerPlayer==nil,
+              configurationUnchanged(),await verify(scene,.idle),
+              !hasPlaybackRequest,!sleepTimer.isActive,player==nil,layerPlayer==nil,
+              configurationUnchanged() else {
+            log.error("original silent configured mixer row not restored");return false
+        }
+        log.notice("actual mixer original configuration restored after read-only alternate presentation")
+        return true
     }
     #endif
     @discardableResult func performPlaybackControl(_ intent: AmbientPlaybackControlIntent,

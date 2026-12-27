@@ -245,15 +245,29 @@ private struct AmbientMixSheet:View {
     @Bindable var sound:AmbientSound
     let scene:AmbientScene
     @Environment(\.dismiss) private var dismiss
-    private var presentation:AmbientSourcePresentation {sound.sourcePresentation(visual:scene)}
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    private var displayedVisual:AmbientScene {
+        #if DEBUG
+        return previewBlendVisual ?? scene
+        #else
+        return scene
+        #endif
+    }
+    private var presentation:AmbientSourcePresentation {sound.sourcePresentation(visual:displayedVisual)}
     private var primary:AmbientScene? {presentation.primary}
     private var layer:AmbientScene? {presentation.secondary}
-    // Keep the existing controls bound to the chosen configuration. The
-    // displayed current sound can differ if a recording could not load.
-    private var configuredLayer:AmbientScene? {sound.distinctLayer(visual:scene)}
-    private var share:Int {Int(AmbientMixGains.unit(sound.blendFraction)*100)}
+    // The top tiles remain the true current/held/next source presentation.
+    // The slider row instead names its configured sources and shares.
+    private var setting:AmbientBlendSetting {sound.blendSetting(visual:displayedVisual)}
+    private var configuredLayer:AmbientScene? {setting.secondaryKey.flatMap(AmbientScene.init(rawValue:))}
+    private var configuredPrimaryTitle:String {AmbientScene(rawValue:setting.primaryKey)?.title ?? "音源未确认"}
     #if DEBUG
     @State private var didValidateMixer=false
+    // Read-only alternate visual argument for actual dual-player fixture.
+    // No scene preference or playback setter uses this temporary value.
+    @State private var previewBlendVisual:AmbientScene?
+    @State private var renderedBlend:AmbientBlendSetting?
+    @State private var renderedSources:AmbientSourcePresentation?
     #endif
     var body:some View {
         let displayedPlayback = sound.playbackControlIntent
@@ -279,6 +293,11 @@ private struct AmbientMixSheet:View {
                                 .background(.thinMaterial,in:RoundedRectangle(cornerRadius:16))
                         }
                     }.listRowInsets(EdgeInsets(top:10,leading:12,bottom:10,trailing:12))
+                    #if DEBUG
+                    .onChange(of:presentation,initial:true) {_,actual in
+                        if ProcessInfo.processInfo.arguments.contains("--preview-mixer") {renderedSources=actual}
+                    }
+                    #endif
                     Picker("主音景",selection:Binding<AmbientScene?>(get:{sound.overrideScene},set:{sound.setSoundSource($0,visual:scene)})) {
                         Text("跟随背景").tag(nil as AmbientScene?)
                         ForEach(AmbientScene.allCases) {item in Label(item.title,systemImage:item.symbol).tag(Optional(item))}
@@ -291,14 +310,30 @@ private struct AmbientMixSheet:View {
                         Text("主音景和叠加音景相同，已自动去除重复声音。").font(.caption).foregroundStyle(.secondary)
                     }
                 } header: {Text(presentation.stageTitle)} footer: {Text("两种声音来自离线自然实录，不需要联网。")}
-                Section("混音比例") {
-                    HStack {
-                        Text(primary.map {$0.title+" "+String(layer == nil ? 100:100-share)+"%"} ?? "—")
-                        Spacer()
-                        Text(layer.map {$0.title+" "+String(share)+"%"} ?? "0%")
+                Section {
+                    let layout=dynamicType.isAccessibilitySize ?
+                        AnyLayout(VStackLayout(alignment:.leading,spacing:4)):
+                        AnyLayout(HStackLayout(spacing:8))
+                    layout {
+                        if let configuredLayer {
+                            Text(configuredPrimaryTitle+" "+(setting.primaryShare ?? "未知"))
+                            if !dynamicType.isAccessibilitySize {Spacer(minLength:4)}
+                            Text(configuredLayer.title+" "+(setting.secondaryShare ?? "未知"))
+                        } else {
+                            Text("仅选择主音景 · "+configuredPrimaryTitle)
+                        }
                     }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .accessibilityElement(children:.combine)
+                        #if DEBUG
+                        .onChange(of:setting,initial:true) {_,actual in
+                            if ProcessInfo.processInfo.arguments.contains("--preview-mixer") {renderedBlend=actual}
+                        }
+                        #endif
                     Slider(value:$sound.blendFraction,in:0...1).tint(scene.accent)
-                        .disabled(configuredLayer == nil).accessibilityLabel("叠加音景比例")
+                        .disabled(configuredLayer == nil).accessibilityLabel("叠加音景设定比例")
+                        .accessibilityValue(setting.secondaryShare ?? "未选择叠加音景")
+                } header: {Text("设定混音比例")} footer: {
+                    Text(setting.explanation)
                 }
                 Section("设定总音量 · "+sound.masterLevel.percentageLabel) {
                     Slider(value:$sound.volume,in:0...1).tint(scene.accent)
@@ -333,12 +368,40 @@ private struct AmbientMixSheet:View {
                 log.error("mixer sheet mounted without distinct silent sources");return
             }
             log.notice("mixer sheet mounted with distinct offline sources")
-            if await sound.validateMixerPreview(scene:scene),!Task.isCancelled {
+            if await sound.validateMixerPreview(scene:scene),!Task.isCancelled,
+               await sound.validateMixerSettingPreview(scene:scene,verify:{visual,stage in
+                   await verifyMountedBlend(visual:visual,stage:stage)
+               }),!Task.isCancelled {
                 log.notice("mixer sheet verified playback and remains mounted")
-            }
+            } else {previewBlendVisual=nil}
         }
         #endif
     }
+
+    #if DEBUG
+    @MainActor private func verifyMountedBlend(visual:AmbientScene,stage:AmbientSourcePresentation.Stage) async ->Bool {
+        previewBlendVisual=visual==scene ? nil:visual
+        let actual=sound.sourcePresentation(visual:visual)
+        let expected=sound.blendSetting(visual:visual)
+        guard actual.stage==stage else {return false}
+        switch stage {
+        case .playing:
+            guard expected.relation == .playingDifferent,expected.primaryKey != actual.primaryKey else {return false}
+        case .awaitingResume:
+            guard expected.relation == .pending,expected.primaryKey != actual.primaryKey else {return false}
+        case .idle:
+            guard expected.relation == .nextPlayback else {return false}
+        }
+        for _ in 0..<40 {
+            if renderedBlend==expected,renderedSources==actual,displayedVisual==visual,
+               sound.sourcePresentation(visual:visual)==actual,sound.blendSetting(visual:visual)==expected {
+                return true
+            }
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+        }
+        return false
+    }
+    #endif
     private func mixTile(_ item:AmbientScene,role:String)->some View {
         VStack(spacing:5) {
             Image(systemName:item.symbol).font(.title2).foregroundStyle(item.accent)

@@ -778,6 +778,14 @@ struct StudyTask: Identifiable, Codable, Equatable {
     /// Optional per-assignment workload budget. Older task backups decode nil.
     var estimatedMinutes: Int?
 
+    /// The existing task title normalization, shared by every explicit
+    /// quick-add path. No goal/selection or schedule is represented here.
+    static let titleLimit=160
+    static func cleanedTitle(_ value:String)->String? {
+        let cleaned=value.trimmingCharacters(in:.whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil:String(cleaned.prefix(titleLimit))
+    }
+
     var validEstimatedMinutes: Int? {
         guard let estimatedMinutes, (5...480).contains(estimatedMinutes) else { return nil }
         return estimatedMinutes
@@ -793,6 +801,24 @@ struct StudyTask: Identifiable, Codable, Equatable {
     mutating func toggleCompletion(at now: Date = .now) {
         isDone.toggle()
         completedAt = isDone ? now : nil
+    }
+}
+
+/// One ephemeral draft in the actual fullscreen cover. Use its ID as the
+/// new task ID so a repeated/stale submission cannot create another task.
+struct ImmersiveQuickTaskDraft:Identifiable,Equatable {
+    let id=UUID()
+    var title=""
+    var validTitle:String? {
+        let trimmed=title.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard trimmed.count<=StudyTask.titleLimit else {return nil}
+        return StudyTask.cleanedTitle(title)
+    }
+    func newTask()->StudyTask? {
+        guard let validTitle else {return nil}
+        var task=StudyTask(title:validTitle)
+        task.id=id
+        return task
     }
 }
 

@@ -18,7 +18,7 @@ def required_batch_shots(family=None):
             "focus-pure-large", "sleep-pure-large", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "soundscapes", "mixer", "focus-routine", "focus-routine-running",
             "batch-completion-final", "homeward", "quiet-focus", "quiet-sleep", "multi-route-shortened",
-            "multi-route-editor-landscape",
+            "multi-route-editor-landscape", "immersive-plan-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace",
@@ -45,7 +45,7 @@ def verify_capture(path: Path):
     if min(im.size) <= 500:
         raise ValueError(f"{path.name}: unexpectedly small screenshot {im.size}")
     w, h = im.size
-    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-sleep-bedroom-landscape")) and w <= h:
+    if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-sleep-bedroom-landscape","-immersive-plan-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
     if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-multi-route-shortened","-focus-pure","-sleep-pure","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")

@@ -483,6 +483,54 @@ struct AmbientSourcePresentation:Equatable {
     }
 }
 
+/// Read-only mixer setting. Percentages describe configured gain shares,
+/// never currently audible loudness, output volume or the sleep fade.
+struct AmbientBlendSetting:Equatable {
+    enum Relation:Equatable {case nextPlayback,pending,playingSame,playingDifferent}
+    let primaryKey:String
+    let secondaryKey:String?
+    let primaryShare:String?
+    let secondaryShare:String?
+    let relation:Relation
+
+    init(primaryKey:String,configuredLayerKey:String?,blend:Double,actual:AmbientSourcePresentation) {
+        self.primaryKey=primaryKey
+        let layer=configuredLayerKey==primaryKey ? nil:configuredLayerKey
+        secondaryKey=layer
+        if layer==nil {
+            primaryShare=nil;secondaryShare=nil
+        } else if !blend.isFinite || blend<0 || blend>1 {
+            primaryShare="未知";secondaryShare="未知"
+        } else if blend==0 {
+            primaryShare="100%";secondaryShare="0%"
+        } else if blend==1 {
+            primaryShare="0%";secondaryShare="100%"
+        } else if blend<0.01 {
+            primaryShare=">99%";secondaryShare="<1%"
+        } else if blend>0.99 {
+            primaryShare="<1%";secondaryShare=">99%"
+        } else {
+            // One rounding decision, two complementary configured shares.
+            let share=Int((blend*100).rounded())
+            primaryShare="\(100-share)%";secondaryShare="\(share)%"
+        }
+        switch actual.stage {
+        case .idle:relation = .nextPlayback
+        case .awaitingResume:relation = .pending
+        case .playing:
+            relation=actual.primaryKey==primaryKey && actual.secondaryKey==layer ? .playingSame:.playingDifferent
+        }
+    }
+    var explanation:String {
+        switch relation {
+        case .nextPlayback:return "下次播放的增益设定，不代表实际响度。"
+        case .pending:return "等待系统允许恢复；这里只显示设定。"
+        case .playingSame:return "设定的增益分配，不代表实际响度。"
+        case .playingDifferent:return "上方是实际播放音源，与所设组合不同。比例仅为设定。"
+        }
+    }
+}
+
 /// A constant-sum blend keeps the selected master level and sleep fade shared
 /// by both layers, even when two recordings peak at the same moment.
 struct AmbientMixGains: Equatable {

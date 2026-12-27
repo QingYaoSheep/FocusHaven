@@ -1795,6 +1795,33 @@ import Foundation
         assertEqual(source.resolvedKey(visualKey:"snow"),"snow","restore linked environment")
         // Source labels must distinguish actual playback from current visuals
         // and next requested settings. They never synthesize another player.
+        let mixActual=AmbientSourcePresentation(stage:.playing,primaryKey:"rain",secondaryKey:"fireplace")
+        let configuredMix=AmbientBlendSetting(primaryKey:"snow",configuredLayerKey:"creek",blend:0.35,actual:mixActual)
+        assertEqual(configuredMix.primaryKey,"snow","configured label does not borrow actual playing recording")
+        assertEqual(configuredMix.secondaryKey,"creek","configured secondary does not borrow actual player")
+        assertEqual(configuredMix.primaryShare,"65%","configured complementary primary share")
+        assertEqual(configuredMix.secondaryShare,"35%","configured complementary secondary share")
+        assertEqual(configuredMix.relation,.playingDifferent,"different actual playing sources explicitly distinguished")
+        let matchedMix=AmbientBlendSetting(primaryKey:"rain",configuredLayerKey:"fireplace",blend:0.505,actual:mixActual)
+        assertEqual(matchedMix.relation,.playingSame,"matching actual recordings not confused with actual loudness")
+        assertEqual(matchedMix.primaryShare,"49%","complementary rounding remains one decision")
+        assertEqual(matchedMix.secondaryShare,"51%","complementary rounding sums to 100")
+        let singleMix=AmbientBlendSetting(primaryKey:"rain",configuredLayerKey:"rain",blend:0.35,actual:mixActual)
+        assertEqual(singleMix.secondaryKey,nil,"duplicate configured layer never has a blend")
+        assertEqual(singleMix.primaryShare,nil,"single configured source has no invented balance label")
+        func blendLabel(_ value:Double,_ stage:AmbientSourcePresentation.Stage = .idle)->AmbientBlendSetting {
+            AmbientBlendSetting(primaryKey:"rain",configuredLayerKey:"fireplace",blend:value,
+                actual:AmbientSourcePresentation(stage:stage,primaryKey:"rain",secondaryKey:"fireplace"))
+        }
+        assertEqual(blendLabel(0).secondaryShare,"0%","real zero setting")
+        assertEqual(blendLabel(1).secondaryShare,"100%","real full setting")
+        assertEqual(blendLabel(0.005).secondaryShare,"<1%","tiny positive never claims zero")
+        assertEqual(blendLabel(0.005).primaryShare,">99%","near full never claims 100")
+        assertEqual(blendLabel(0.995).secondaryShare,">99%","near full secondary distinct from full")
+        assertEqual(blendLabel(0.995).primaryShare,"<1%","positive primary distinct from zero")
+        assertEqual(blendLabel(.nan).secondaryShare,"未知","invalid setting not invented")
+        assertEqual(blendLabel(0.35).relation,.nextPlayback,"idle ratio is next playback configuration")
+        assertEqual(blendLabel(0.35,.awaitingResume).relation,.pending,"pending ratio is not active playback")
         let sourcePlaying=AmbientSourcePresentation.resolve(visualKey:"snow",independentKey:nil,
             configuredLayerKey:"fireplace",requestedKey:"rain",playingLayerKey:"fireplace",playing:true,awaitingResume:false)
         assertEqual(sourcePlaying,AmbientSourcePresentation(stage:.playing,primaryKey:"rain",secondaryKey:"fireplace"),
@@ -2901,6 +2928,36 @@ import Foundation
         assertEqual(staleTimeSession,beforeStaleTime,"rejected local time leaves original session untouched")
         assertEqual(plannedTime.start(&staleTimeSession,at:referenceNow,calendar:planningCalendar),true,"fresh local-time plan uses the real countdown")
         assertEqual(staleTimeSession.deadline,referenceNow.addingTimeInterval(2040),"single existing clock remains duration-based")
+        var seatPlan=ImmersivePlanPresentation()
+        assertEqual(seatPlan.visibleChoice(wide:true,widePreference:true),true,"original first wide preference retained")
+        assertEqual(seatPlan.visibleChoice(wide:false,widePreference:true),false,"original first compact choice closed")
+        seatPlan.initialize(wide:false,widePreference:true)
+        assertEqual(seatPlan.visibleChoice(wide:true,widePreference:true),false,"same initial compact cover remains closed on width change")
+        assertEqual(seatPlan.toggle(wide:false,widePreference:true),nil,"compact explicit opening does not persist wide preference")
+        seatPlan.filter = .all
+        seatPlan.initialize(wide:true,widePreference:false)
+        assertEqual(seatPlan.visible(chrome:true,wide:true,widePreference:false),true,"explicit compact opening remains open in same wide cover")
+        assertEqual(seatPlan.filter,.all,"real chosen filter remains with cover")
+        assertEqual(seatPlan.visible(chrome:false,wide:true,widePreference:false),false,"pure chrome temporarily hides plan")
+        assertEqual(seatPlan.visible(chrome:true,wide:true,widePreference:false),true,"restored chrome returns same plan")
+        assertEqual(seatPlan.toggle(wide:true,widePreference:true),false,"explicit wide close updates old preference")
+        assertEqual(seatPlan.visibleChoice(wide:false,widePreference:true),false,"same explicit close remains closed in compact")
+        assertEqual(seatPlan.filter,.all,"close or geometry does not reset filter")
+        var quickTask=ImmersiveQuickTaskDraft()
+        assertEqual(quickTask.newTask(),nil,"blank quick task cannot be added")
+        quickTask.title=" \n  "
+        assertEqual(quickTask.newTask(),nil,"whitespace quick task cannot be added")
+        quickTask.title=String(repeating:"字",count:161)
+        assertEqual(quickTask.newTask(),nil,"quick editor requests explicit valid title length")
+        assertEqual(StudyTask.cleanedTitle(quickTask.title)?.count,160,"old shared title validator still trims to existing maximum")
+        quickTask.title="  下一次物理练习  "
+        let explicitTask=quickTask.newTask()
+        assertEqual(explicitTask?.id,quickTask.id,"same request can only address one task identity")
+        assertEqual(explicitTask?.title,"下一次物理练习","same existing cleaned task title")
+        assertEqual(explicitTask?.isDone,false,"new task never automatically completes")
+        assertEqual(explicitTask?.dueDate,nil,"quick add never guesses a future deadline")
+        assertEqual(explicitTask?.estimatedMinutes,nil,"quick add never invents work estimate")
+        assertEqual(quickTask.newTask()?.id,explicitTask?.id,"stale repetition cannot create a new task identity")
         let actualSingle=FocusSingleDeparture(minutes:35)!
         let singleDraft=FocusDepartureDraft(destination:.single(actualSingle),intention:"本次自填目标",
                                            withSound:false,enterImmersive:true,taskSelection:newAttribution)

@@ -182,9 +182,8 @@ import OSLog
     func addTask(_ task: StudyTask) {
         guard !tasks.contains(where: { $0.id == task.id }) else { return }
         var new = task
-        let cleaned = new.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return }
-        new.title = String(cleaned.prefix(160))
+        guard let cleaned=StudyTask.cleanedTitle(new.title) else {return}
+        new.title=cleaned
         new.dueDate = new.dueDate.map { Calendar.current.startOfDay(for: $0) }
         new.estimatedMinutes = new.validEstimatedMinutes
         let notes = new.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

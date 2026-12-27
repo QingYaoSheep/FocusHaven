@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-sleep-bedroom-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-sleep-bedroom-landscape.png","-immersive-plan-landscape.png")) else (600, 800), color)
         if patterned:
             if "-quiet-" in name or "night-window-immersive" in name:
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
@@ -328,6 +328,20 @@ class ScreenshotGateTests(unittest.TestCase):
         ImageDraw.Draw(image).rectangle((180,150,650,480),fill=(180,180,180))
         image.save(root)
         with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_immersive_plan_landscape_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-immersive-plan-landscape.png").unlink()
+        with self.assertRaisesRegex(ValueError,"immersive-plan-landscape"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_immersive_plan_landscape_wrong_direction_rejected(self):
+        self.batch("iPhone")
+        image=Image.new("RGB",(600,800),(80,100,120))
+        ImageDraw.Draw(image).rectangle((50,50,350,300),fill=(180,150,90))
+        image.save(self.directory/"FocusHaven-iPhone-immersive-plan-landscape.png")
+        with self.assertRaisesRegex(ValueError,"actual landscape"):
             self.validate(batch=True,family="iPhone")
 
     def test_missing_bedroom_landscape_rejected(self):

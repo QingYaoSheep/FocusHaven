@@ -16,6 +16,33 @@ struct PreviewVisibleDockMount: ViewModifier {
             .onDisappear {report(id,false)}
     }
 }
+private enum PlanCaptureArea:Equatable {case panel,stage,music}
+private struct PlanCaptureFrame:Equatable {
+    let area:PlanCaptureArea
+    let rect:CGRect
+    let filter:TaskFilter?
+    let completed:Set<UUID>
+}
+private struct PlanCaptureFrames:PreferenceKey {
+    static let defaultValue:[PlanCaptureFrame]=[]
+    static func reduce(value:inout [PlanCaptureFrame],nextValue:()->[PlanCaptureFrame]) {value.append(contentsOf:nextValue())}
+}
+private struct PlanCaptureProbe:ViewModifier {
+    let area:PlanCaptureArea
+    var filter:TaskFilter?=nil
+    var completed:Set<UUID>=[]
+    func body(content:Content)->some View {
+        content.background {
+            if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") {
+                GeometryReader {geometry in
+                    Color.clear.preference(key:PlanCaptureFrames.self,value:[
+                        PlanCaptureFrame(area:area,rect:geometry.frame(in:.global),filter:filter,completed:completed)
+                    ])
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+}
 #endif
 
 /// A responsive, distraction-free timer. Online video remains an interactive official player;
@@ -27,6 +54,11 @@ struct ImmersiveView: View {
     let onPrepareSleep:(FocusArrivalSnapshot)->Void
     let onPrepareDestination:(FocusDestinationNavigationIntent)->Void
     @State private var presetLibrary=false
+    // Stable owner for the new task draft, independent of the plan's
+    // responsive row/panel and the current focus or audio session.
+    @State private var quickTaskDraft:ImmersiveQuickTaskDraft?
+    @AppStorage("workspace.mode") private var quickTaskWorkspaceKey=FocusWorkspaceMode.focus.rawValue
+    @Environment(\.isPresented) private var coverIsPresented
     // This previously lived inside the responsive dock. A rotation, plan
     // reflow or keyboard resize must not replace an in-progress draft.
     @State private var continuationRequest:FocusSession?
@@ -67,13 +99,26 @@ struct ImmersiveView: View {
     @State private var previewFocusDockIDs=Set<UUID>()
     private var previewFocusDockMounted:Bool {!previewFocusDockIDs.isEmpty}
     @State private var previewToolbarStress=false
-    @State private var previewContinuationPlanBaseline:[Bool]?
+    private struct ContinuationPlanBaseline:Equatable {
+        let chrome:Bool
+        let plan:ImmersivePlanPresentation
+        let widePreference:Bool
+        let soundDetails:Bool
+    }
+    private var continuationPlanBaseline:ContinuationPlanBaseline {
+        ContinuationPlanBaseline(chrome:showChrome,plan:planPresentation,
+                                 widePreference:widePlanVisible,soundDetails:soundDetails)
+    }
+    @State private var previewContinuationPlanBaseline:ContinuationPlanBaseline?
     @State private var previewContinuationEditorVerified=false
+    @State private var previewPlanFrames:[PlanCaptureFrame]=[]
+    @State private var previewPlanViewport:CGRect = .zero
+    @State private var previewQuickTaskAction:ImmersiveQuickTaskSmokeAction?
     #endif
     @State private var showSceneGallery=false
     @AppStorage("appearance.immersivePlan") private var widePlanVisible=false
     @State private var soundDetails=false
-    @State private var compactPlanVisible=false
+    @State private var planPresentation=ImmersivePlanPresentation()
     #if DEBUG
     @State private var galleryPreviewStarted=false
     @State private var planPreviewStarted=false
@@ -90,7 +135,7 @@ struct ImmersiveView: View {
             let landscape=size.width>size.height*1.15
             let wide=size.width>=700
             let short=size.height<510
-            let planVisible=showChrome && (wide ? widePlanVisible:compactPlanVisible)
+            let planVisible=planPresentation.visible(chrome:showChrome,wide:wide,widePreference:widePlanVisible)
             ZStack {
                 FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still)
                 if !quiet { WindowlineSceneScrim(sleeping:false) }
@@ -114,16 +159,63 @@ struct ImmersiveView: View {
                     }
                     NowPlayingBar(immersive:true,quiet:quiet,summaryOnly:!showChrome)
                         .frame(maxWidth:500)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .modifier(PlanCaptureProbe(area:.music))
+                        #endif
                 }
                 .padding(.horizontal,short ? 12:18)
                 .padding(.vertical,short ? 4:11)
                 .frame(maxWidth:1400,maxHeight:.infinity)
+            }
+            #if DEBUG && targetEnvironment(simulator)
+            .onPreferenceChange(PlanCaptureFrames.self) {actual in
+                if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") {previewPlanFrames=actual}
+            }
+            .onChange(of:geometry.frame(in:.global),initial:true) {_,actual in
+                if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") {previewPlanViewport=actual}
+            }
+            #endif
+            .onChange(of:size,initial:true) {_,actual in
+                guard actual.width>0,actual.height>0 else {return}
+                // First measured window adopts the previous wide preference
+                // or the original compact closed default exactly once.
+                if planPresentation.requested==nil {
+                    planPresentation.initialize(wide:actual.width>=700,widePreference:widePlanVisible)
+                }
             }
         }
         .statusBarHidden(true)
         #if DEBUG && targetEnvironment(simulator)
         .task {await runPureFocusCapture()}
         #endif
+        .sheet(isPresented:Binding(get:{quickTaskDraft != nil},set:{if !$0 {quickTaskDraft=nil}})) {
+            if let draft=quickTaskDraft {
+                let editor=ImmersiveQuickTaskEditor(
+                    title:Binding(get:{quickTaskDraft?.id==draft.id ? quickTaskDraft?.title ?? "":""},
+                                  set:{value in
+                        if var latest=quickTaskDraft,latest.id==draft.id {
+                            latest.title=value;quickTaskDraft=latest
+                        }
+                    }),
+                    filter:planPresentation.filter,accent:scene.accent,
+                    onSave:{commitQuickTask(id:draft.id)},onCancel:{cancelQuickTask(id:draft.id)})
+                #if DEBUG && targetEnvironment(simulator)
+                editor.preview(action:previewQuickTaskAction)
+                    .presentationDetents([.medium,.large])
+                #else
+                editor.presentationDetents([.medium,.large])
+                #endif
+            }
+        }
+        .onChange(of:quickTaskWorkspaceKey) {_,value in
+            if value != FocusWorkspaceMode.focus.rawValue {quickTaskDraft=nil}
+        }
+        .onChange(of:scenePhase) {_,value in
+            if value == .background {quickTaskDraft=nil}
+        }
+        .onChange(of:coverIsPresented) {_,value in
+            if !value {quickTaskDraft=nil}
+        }
         .sheet(isPresented:$presetLibrary) {
             ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.focus)
         }
@@ -149,7 +241,8 @@ struct ImmersiveView: View {
                 }
             }
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--preview-clean-stage"),!widePlanVisible,!compactPlanVisible {
+            if ProcessInfo.processInfo.arguments.contains("--preview-clean-stage"),
+               !widePlanVisible,planPresentation.requested != true {
                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke").notice("clean immersive stage mounted")
                 #if targetEnvironment(simulator)
                 Task { @MainActor in
@@ -170,7 +263,7 @@ struct ImmersiveView: View {
                 Task { @MainActor in
                     try? await Task.sleep(for:.seconds(2))
                     guard !Task.isCancelled else {return}
-                    widePlanVisible=true;compactPlanVisible=true
+                    widePlanVisible=true;planPresentation.chooseVisible(true)
                     if store.tasks.isEmpty {
                         var math=StudyTask(title:"数学课后作业"); math.subject = .math; math.dueDate = .now
                         var physics=StudyTask(title:"物理练习册"); physics.subject = .physics; physics.dueDate = .now
@@ -181,6 +274,13 @@ struct ImmersiveView: View {
                         store.toggle(physics.id)
                         if store.tasks.first(where:{$0.id==physics.id})?.isDone == true {
                             Logger(subsystem:"com.focushaven.study",category:"ImmersivePlanSmoke").notice("plan shared task checked")
+                            #if targetEnvironment(simulator)
+                            if let bridge=PureControlsCaptureBridge(argument:"--immersive-plan-resize-token",directoryPrefix:"immersive-plan-") {
+                                if bridge.publish("plan-shared-checked") {
+                                    await verifyPlanContinuity(bridge:bridge,checkedTask:physics.id)
+                                } else {bridge.fail("original shared task checkbox evidence unavailable",category:"ImmersivePlanSmoke")}
+                            }
+                            #endif
                         }
                     }
                 }
@@ -216,7 +316,7 @@ struct ImmersiveView: View {
     }
     private func header(wide:Bool) -> some View {
         WindowlineImmersiveToolbar(stressCategory:toolbarStressCategory) {
-            Button {dismiss()} label: {
+            Button {quickTaskDraft=nil;dismiss()} label: {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出沉浸模式")
         } center: {
@@ -226,16 +326,16 @@ struct ImmersiveView: View {
                 if showChrome {
                     Button {togglePlan(wide:wide)} label: {
                         Image(systemName:"list.bullet.clipboard").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
-                            .foregroundStyle((wide ? widePlanVisible:compactPlanVisible) ? scene.accent:.white)
+                            .foregroundStyle(planPresentation.visibleChoice(wide:wide,widePreference:widePlanVisible) ? scene.accent:.white)
                     }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
-                        .accessibilityLabel((wide ? widePlanVisible:compactPlanVisible) ? "隐藏学习计划":"显示学习计划")
+                        .accessibilityLabel(planPresentation.visibleChoice(wide:wide,widePreference:widePlanVisible) ? "隐藏学习计划":"显示学习计划")
                 }
                 if !showChrome,let intent=FocusPureControlIntent(session:store.session) {
                     pureFocusAction(intent)
                 }
                 if showChrome || quiet {QuietWindowButton(enabled:$quiet,accent:scene.accent)}
                 Button {
-                    withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0):nil) {showChrome.toggle()}
+                    toggleChrome()
                 } label: {
                     Image(systemName:showChrome ? "eye.slash":"eye").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
                         .contentTransition(elaborateMotion ? .symbolEffect(.replace):.identity)
@@ -267,6 +367,215 @@ struct ImmersiveView: View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyPlanContinuity(bridge:PureControlsCaptureBridge,checkedTask:UUID) async {
+        let category="ImmersivePlanSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        let originalFocus=store.session,originalArrival=store.arrivalSnapshot,originalTasks=store.tasks
+        let originalSleep=sound.sleepTimer,originalPlayback=sound.playbackControlIntent
+        let originalAudio=sound.previewSleepControlAudio(),originalScene=scene
+        let originalQuiet=quiet,originalStill=still,originalWide=widePlanVisible
+        let originalSource=sound.overrideScene,originalLayer=sound.layerScene
+        let originalVolume=sound.volume,originalBlend=sound.blendFraction,originalFade=sound.sleepFadeSeconds
+        @MainActor func unchanged()->Bool {
+            store.session==originalFocus && store.arrivalSnapshot==originalArrival && store.tasks==originalTasks &&
+            sound.sleepTimer==originalSleep && sound.playbackControlIntent==originalPlayback &&
+            sound.previewSleepControlAudio()==originalAudio && scene==originalScene && quiet==originalQuiet && still==originalStill &&
+            sound.overrideScene==originalSource && sound.layerScene==originalLayer &&
+            sound.volume==originalVolume && sound.blendFraction==originalBlend && sound.sleepFadeSeconds==originalFade
+        }
+        @MainActor func presentedWindow()->(UIWindowScene,UIWindow,UIViewController)? {
+            guard let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}),
+                  let window=scene.windows.first(where:{$0.isKeyWindow}),
+                  let root=window.rootViewController else {return nil}
+            var top=root
+            while let next=top.presentedViewController {top=next}
+            guard top !== root,top.viewIfLoaded?.window === window else {return nil}
+            return (scene,window,top)
+        }
+        @MainActor func orientation(_ landscape:Bool)->Bool {
+            guard let (scene,window,top)=presentedWindow(),top.transitionCoordinator==nil else {return false}
+            let actual=scene.effectiveGeometry.interfaceOrientation,size=window.bounds.size
+            if landscape {return actual.isLandscape && size.width>size.height && previewPlanViewport.width>=700}
+            return actual.isPortrait && size.height>size.width && previewPlanViewport.width>0 && previewPlanViewport.width<700
+        }
+        @MainActor func request(_ landscape:Bool)->Bool {
+            guard let (scene,window,top)=presentedWindow() else {return false}
+            window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            top.setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations:landscape ? .landscape:.portrait)) {error in
+                log.error("actual plan geometry request denied: \(error.localizedDescription,privacy:.public)")
+            }
+            return true
+        }
+        func separated(_ first:CGRect,_ second:CGRect)->Bool {
+            let overlap=first.intersection(second)
+            return overlap.isNull || overlap.width<=2 || overlap.height<=2
+        }
+        @MainActor func mounted(visible:Bool,filter:TaskFilter)->Bool {
+            let panels=previewPlanFrames.filter{$0.area == .panel}
+            let stages=previewPlanFrames.filter{$0.area == .stage}
+            let music=previewPlanFrames.filter{$0.area == .music}
+            guard planPresentation.filter==filter,stages.count==1,music.count==1,
+                  let stage=stages.first?.rect,let player=music.first?.rect,
+                  stage.width>0,stage.height>0,player.width>0,player.height>0,
+                  previewPlanViewport.width>0,previewPlanViewport.height>0 else {return false}
+            if !visible {return panels.isEmpty}
+            let safe=previewPlanViewport.insetBy(dx:-2,dy:-2)
+            guard panels.count==1,let panel=panels.first,
+                  panel.filter==filter,panel.completed.contains(checkedTask),
+                  panel.rect.width>0,panel.rect.height>0,
+                  safe.contains(panel.rect),safe.contains(stage),safe.contains(player),
+                  separated(panel.rect,stage),separated(panel.rect,player) else {return false}
+            return true
+        }
+        guard await bridge.wait(seconds:25,condition:{
+            orientation(false) && showChrome && mounted(visible:true,filter:.today) && unchanged()
+        }),bridge.publish("plan-original-ready"),
+            await bridge.wait(seconds:90,condition:{bridge.received("plan-original-captured")}),
+            orientation(false),mounted(visible:true,filter:.today),unchanged() else {
+            bridge.fail("original actual portrait plan or shared checked task was not captured",category:category);return
+        }
+
+        // The original real picture was acknowledged. Exercise exactly the
+        // same toggle used by the user and the same bound filter, with no
+        // task or audio operations before rotating the actual window.
+        togglePlan(wide:false)
+        guard await bridge.wait(seconds:15,condition:{mounted(visible:false,filter:.today)}),unchanged() else {
+            bridge.fail("actual compact plan did not close or original state changed",category:category);return
+        }
+        // Deliberately make the old saved wide default disagree with the
+        // current compact choice, after the original image and checkoff.
+        // A geometry-based two-state implementation would lose the panel.
+        widePlanVisible=false
+        planPresentation.filter = .all
+        togglePlan(wide:false)
+        guard await bridge.wait(seconds:15,condition:{mounted(visible:true,filter:.all)}),unchanged(),
+              !widePlanVisible,bridge.publish("plan-compact-choice"),
+              request(true),await bridge.wait(seconds:35,condition:{
+                  orientation(true) && mounted(visible:true,filter:.all) && unchanged()
+              }),!widePlanVisible,bridge.publish("plan-landscape-ready"),
+              await bridge.wait(seconds:90,condition:{bridge.received("plan-landscape-captured")}),
+              orientation(true),mounted(visible:true,filter:.all),!widePlanVisible,unchanged() else {
+            bridge.fail("actual landscape did not retain the original plan filter or separated stage controls",category:category);return
+        }
+        log.notice("actual compact plan and selected filter remained visible in native landscape without changing original state")
+        // Temporary pure mode must preserve the explicit plan choice.
+        toggleChrome()
+        guard await bridge.wait(seconds:15,condition:{!showChrome && mounted(visible:false,filter:.all)}),
+              planPresentation.requested==true,unchanged() else {
+            bridge.fail("pure mode lost the actual plan choice",category:category);return
+        }
+        toggleChrome()
+        guard await bridge.wait(seconds:15,condition:{showChrome && mounted(visible:true,filter:.all)}),
+              unchanged(),bridge.publish("plan-pure-restored") else {
+            bridge.fail("pure mode did not restore actual plan and selected filter",category:category);return
+        }
+        // Explicit wide closing changes only the old existing preference;
+        // returning portrait must not reopen this same cover automatically.
+        togglePlan(wide:true)
+        guard await bridge.wait(seconds:15,condition:{mounted(visible:false,filter:.all)}),
+              !widePlanVisible,unchanged(),request(false),
+              await bridge.wait(seconds:35,condition:{
+                  orientation(false) && mounted(visible:false,filter:.all) && unchanged()
+              }),bridge.publish("plan-portrait-closed") else {
+            bridge.fail("actual portrait return reopened an explicitly closed wide plan",category:category);return
+        }
+        togglePlan(wide:false)
+        guard await bridge.wait(seconds:15,condition:{mounted(visible:true,filter:.all)}),
+              !widePlanVisible,unchanged() else {
+            bridge.fail("explicit compact reopen lost selected filter or wrote the wide preference",category:category);return
+        }
+        // Restore isolated fixture choices for any subsequent existing case.
+        widePlanVisible=originalWide;planPresentation.filter = .today
+        guard await bridge.wait(seconds:15,condition:{mounted(visible:true,filter:.today)}),
+              orientation(false),unchanged(),widePlanVisible==originalWide,
+              let originalCover=presentedWindow()?.2 else {
+            bridge.fail("original portrait plan state was not restored",category:category);return
+        }
+        log.notice("actual wide close stayed closed on native portrait return; compact reopen retained filter, original timers audio and tasks unchanged")
+        // The original plan fixture and both orientation images are already
+        // complete. A separate real running pair now verifies quick add and
+        // cancel without using the inactive original view as timing proof.
+        guard await verifyQuickTaskAdd(bridge:bridge,originalCover:originalCover),
+              bridge.publish("plan-complete") else {return}
+    }
+
+    @MainActor private func verifyQuickTaskAdd(bridge:PureControlsCaptureBridge,originalCover:UIViewController) async ->Bool {
+        let category="ImmersivePlanSmoke"
+        let log=Logger(subsystem:"com.focushaven.study",category:category)
+        guard ownsVisibleQuickTask,quickTaskDraft==nil,sound.prepareMixerPreview(scene:scene) else {
+            bridge.fail("actual quick add owner or dual sound setup missing",category:category);return false
+        }
+        // Explicit isolated DEBUG setup, never part of the user add action.
+        // Both actual clocks and actual dual-player evidence must exist
+        // before opening either real native editor.
+        store.resetTimer();store.setMode(.countdown)
+        store.configure(focus:25,rest:5,countdown:25);store.toggleTimer()
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:scene)
+        defer {
+            quickTaskDraft=nil;previewQuickTaskAction=nil
+            sound.stop();store.resetTimer()
+        }
+        var originalAudio=sound.previewSleepControlAudio()
+        for _ in 0..<25 {
+            if originalAudio != nil {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            originalAudio=sound.previewSleepControlAudio()
+        }
+        let focus=store.session,sleep=sound.sleepTimer,arrival=store.arrivalSnapshot
+        let goal=store.focusIntention,oldTasks=store.tasks,oldScene=scene
+        let oldPlayback=sound.playbackControlIntent,oldPlan=planPresentation
+        let oldQuiet=quiet,oldStill=still,oldWide=widePlanVisible
+        guard focus.isRunning,sleep.isActive,let audio=originalAudio,
+              bridge.publish("plan-task-active") else {
+            bridge.fail("actual quick task independent timers or two actual players unavailable",category:category);return false
+        }
+        @MainActor func unchanged()->Bool {
+            store.session==focus && store.arrivalSnapshot==arrival && store.focusIntention==goal &&
+                sound.sleepTimer==sleep && sound.playbackControlIntent==oldPlayback &&
+                sound.previewSleepControlAudio()==audio && scene==oldScene && quiet==oldQuiet && still==oldStill &&
+                planPresentation==oldPlan && widePlanVisible==oldWide
+        }
+        @MainActor func editorCleared()->Bool {
+            quickTaskDraft==nil && originalCover.viewIfLoaded?.window != nil &&
+                originalCover.presentedViewController==nil && ownsVisibleQuickTask
+        }
+
+        previewQuickTaskAction = .cancel
+        requestQuickTask()
+        guard let cancelledID=quickTaskDraft?.id,
+              await bridge.wait(seconds:45,condition:{
+                  bridge.received("plan-task-cancel-typed") && editorCleared()
+              }),unchanged(),store.tasks==oldTasks,bridge.publish("plan-task-cancel-accepted") else {
+            bridge.fail("actual typed quick-task cancel changed task/goal/timers or did not dismiss",category:category);return false
+        }
+        previewQuickTaskAction = .save
+        requestQuickTask()
+        guard let currentID=quickTaskDraft?.id,currentID != cancelledID,
+              !commitQuickTask(id:cancelledID),quickTaskDraft?.id==currentID,
+              unchanged(),store.tasks==oldTasks,
+              await bridge.wait(seconds:45,condition:{
+                  bridge.received("plan-task-save-typed") && editorCleared()
+              }),unchanged(),store.tasks.count==oldTasks.count+1,
+              Array(store.tasks.dropLast())==oldTasks,let added=store.tasks.last,
+              added.id==currentID,added.title==ImmersiveQuickTaskSmokeAction.save.title,
+              !added.isDone,added.dueDate==nil,added.estimatedMinutes==nil,
+              !commitQuickTask(id:currentID),store.tasks.count==oldTasks.count+1,
+              unchanged(),bridge.publish("plan-task-save-accepted") else {
+            bridge.fail("actual native quick add lost request, duplicated task or changed original dual player/clock state",category:category);return false
+        }
+        log.notice("actual quick task typed cancel and explicit add retained original running focus sleep and both players; stale request did not duplicate")
+        // This is the fixture's own new app-local task, not a pre-existing
+        // user's task. Remove it only after actual successful evidence.
+        store.delete(currentID)
+        guard store.tasks==oldTasks,unchanged() else {
+            bridge.fail("isolated quick task fixture cleanup changed original state",category:category);return false
+        }
+        return bridge.publish("plan-task-complete")
+    }
+
     @MainActor private func runPureFocusCapture() async {
         guard ProcessInfo.processInfo.arguments.contains("--preview-clean-stage"),
               let bridge=PureControlsCaptureBridge() else {return}
@@ -402,25 +711,59 @@ struct ImmersiveView: View {
     private func continuationDidDismiss() {
         #if DEBUG && targetEnvironment(simulator)
         if previewContinuationEditorVerified,
-           previewContinuationPlanBaseline == [showChrome,widePlanVisible,compactPlanVisible,soundDetails] {
+           previewContinuationPlanBaseline == continuationPlanBaseline {
             store.previewContinuationModalVerified=true
         }
         #endif
     }
 
     private func requestContinuation(_ request:FocusSession) {
-        guard showChrome,continuationRequest == nil,request == store.session,
+        guard showChrome,quickTaskDraft==nil,continuationRequest == nil,request == store.session,
               request.canEditContinuationCue else {return}
         continuationRequest=request
     }
 
+    private var ownsVisibleQuickTask:Bool {
+        coverIsPresented && scenePhase == .active && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+        showChrome && planPresentation.requested==true && !presetLibrary && continuationRequest==nil && !showSceneGallery
+    }
+
+    private func requestQuickTask() {
+        guard ownsVisibleQuickTask,quickTaskDraft==nil else {return}
+        quickTaskDraft=ImmersiveQuickTaskDraft()
+    }
+
+    @discardableResult private func commitQuickTask(id:UUID)->Bool {
+        guard ownsVisibleQuickTask,let draft=quickTaskDraft,draft.id==id,
+              let task=draft.newTask(),!store.tasks.contains(where:{$0.id==id}) else {return false}
+        // Only existing StudyStore's explicit task addition, never select,
+        // rename an older task, change target, or run/reset either clock.
+        store.addTask(task)
+        guard store.tasks.contains(where:{$0.id==id && $0.title==task.title && !$0.isDone}) else {return false}
+        quickTaskDraft=nil
+        return true
+    }
+
+    private func cancelQuickTask(id:UUID) {
+        if quickTaskDraft?.id==id {quickTaskDraft=nil}
+    }
+
+    private func toggleChrome() {
+        if showChrome {quickTaskDraft=nil}
+        withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0):nil) {showChrome.toggle()}
+    }
+
     private func togglePlan(wide:Bool) {
+        if planPresentation.visibleChoice(wide:wide,widePreference:widePlanVisible) {quickTaskDraft=nil}
         withAnimation(elaborateMotion ? .spring(response:0.38,dampingFraction:0.92):nil) {
-            if wide {widePlanVisible.toggle()} else {compactPlanVisible.toggle()}
+            if let choice=planPresentation.toggle(wide:wide,widePreference:widePlanVisible) {
+                widePlanVisible=choice
+            }
         }
     }
     private func planPanel(compact:Bool)->some View {
-        ImmersivePlanPanel(store:store,accent:scene.accent,elaborate:elaborateMotion,compact:compact)
+        ImmersivePlanPanel(store:store,accent:scene.accent,elaborate:elaborateMotion,
+                           compact:compact,filter:$planPresentation.filter,onAdd:requestQuickTask)
     }
     private var immersiveContent:some View {
         GeometryReader { geometry in
@@ -432,6 +775,9 @@ struct ImmersiveView: View {
                 else {nativeLayout(size:size,landscape:horizontal,tight:tight)}
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(PlanCaptureProbe(area:.stage))
+        #endif
     }
     private var sceneTitle: some View {
         Label(quiet ? "静听":(still ? "静景":(online == nil ? scene.title : "B 站雨声")),
@@ -579,7 +925,7 @@ struct ImmersiveView: View {
                        previewContinuationPlanBaseline == nil,displayed == store.session,
                        displayed.canEditContinuationCue,displayed.finishedCountdown,
                        displayed.activeRoute?.segmentIndex == 0 {
-                        previewContinuationPlanBaseline=[showChrome,widePlanVisible,compactPlanVisible,soundDetails]
+                        previewContinuationPlanBaseline=continuationPlanBaseline
                         Task { @MainActor in
                             await Task.yield()
                             guard !Task.isCancelled else {return}
@@ -648,7 +994,8 @@ private struct ImmersivePlanPanel:View {
     let accent:Color
     let elaborate:Bool
     let compact:Bool
-    @State private var filter:TaskFilter = .today
+    @Binding var filter:TaskFilter
+    let onAdd:()->Void
     @AppStorage("tasks.sort") private var taskSortKey=StudyTaskSort.manual.rawValue
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var tasks:[StudyTask] {
@@ -663,6 +1010,11 @@ private struct ImmersivePlanPanel:View {
                 Text("学习计划").font(.headline)
                 Spacer(minLength:0)
                 Text("\(checked)/\(tasks.count)").font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(accent)
+                Button(action:onAdd) {
+                    Image(systemName:"plus").font(.headline)
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
+                    .accessibilityLabel("添加作业")
             }
             if !compact {
                 ProgressView(value:tasks.isEmpty ? 0:Double(checked)/Double(tasks.count))
@@ -679,7 +1031,7 @@ private struct ImmersivePlanPanel:View {
                     Image(systemName:"checklist").font(.title2).foregroundStyle(accent)
                     Text("暂无\(filter.rawValue)任务").font(.subheadline.weight(.medium))
                     if !compact {
-                        Text("在首页添加作业，沉浸模式中即可快速完成。")
+                        Text("添加一项，继续原来的旅途。")
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                     if filter != .all {
@@ -693,7 +1045,9 @@ private struct ImmersivePlanPanel:View {
                         ForEach(tasks) {task in row(task)}
                     }
                 }.scrollIndicators(.hidden)
-                    .frame(height:min(compact ? 142:310,CGFloat(tasks.count)*52))
+                    // A flexible upper bound keeps the new 44pt action
+                    // from pushing task rows outside a short real window.
+                    .frame(maxHeight:min(compact ? 142:310,CGFloat(tasks.count)*52))
             }
         }.padding(compact ? 8:14)
             .frame(maxWidth:.infinity,alignment:.topLeading)
@@ -706,6 +1060,9 @@ private struct ImmersivePlanPanel:View {
             .overlay {RoundedRectangle(cornerRadius:26).strokeBorder(.white.opacity(0.13),lineWidth:0.7)}
             .clipShape(RoundedRectangle(cornerRadius:26))
             .accessibilityElement(children:.contain)
+            #if DEBUG && targetEnvironment(simulator)
+            .modifier(PlanCaptureProbe(area:.panel,filter:filter,completed:Set(tasks.filter(\.isDone).map(\.id))))
+            #endif
     }
     private func row(_ task:StudyTask)->some View {
         Button {
@@ -745,6 +1102,162 @@ private struct ImmersivePlanPanel:View {
     }
 }
 
+
+#if DEBUG && targetEnvironment(simulator)
+private enum ImmersiveQuickTaskSmokeAction:Equatable {
+    case cancel,save
+    var title:String {self == .cancel ? "不要保存这项测试作业":"沉浸计划新增测试"}
+    var typedPhase:String {self == .cancel ? "plan-task-cancel-typed":"plan-task-save-typed"}
+}
+@MainActor private final class QuickTaskEditorMount {
+    weak var view:UIView?
+}
+@MainActor private struct QuickTaskEditorAnchor:UIViewRepresentable {
+    let mount:QuickTaskEditorMount
+    func makeUIView(context:Context)->UIView {
+        let view=UIView(frame:.zero);view.isUserInteractionEnabled=false;mount.view=view
+        return view
+    }
+    func updateUIView(_ view:UIView,context:Context) {mount.view=view}
+}
+#endif
+
+/// One native field; the actual draft belongs to the stable fullscreen
+/// owner, not to this adaptive sheet or the plan panel.
+private struct ImmersiveQuickTaskEditor:View {
+    @Binding var title:String
+    let filter:TaskFilter
+    let accent:Color
+    let onSave:()->Bool
+    let onCancel:()->Void
+    @FocusState private var focused:Bool
+    @State private var rejected=false
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var mount=QuickTaskEditorMount()
+    @State private var ranPreview=false
+    private var previewAction:ImmersiveQuickTaskSmokeAction?
+    func preview(action:ImmersiveQuickTaskSmokeAction?)->Self {
+        var copy=self;copy.previewAction=action;return copy
+    }
+    #endif
+    init(title:Binding<String>,filter:TaskFilter,accent:Color,onSave:@escaping ()->Bool,onCancel:@escaping ()->Void) {
+        _title=title;self.filter=filter;self.accent=accent
+        self.onSave=onSave;self.onCancel=onCancel
+    }
+    private var titleCount:Int {title.trimmingCharacters(in:.whitespacesAndNewlines).count}
+    private var valid:Bool {
+        StudyTask.cleanedTitle(title) != nil && titleCount<=StudyTask.titleLimit
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("随手记下作业") {
+                    TextField("例如：完成物理练习册",text:$title)
+                        .focused($focused).submitLabel(.done)
+                        .onSubmit {if valid {submit()}}
+                        .accessibilityLabel("新作业名称")
+                    Text("\(titleCount)/\(StudyTask.titleLimit) 字").font(.caption)
+                        .foregroundStyle(valid || title.isEmpty ? Color.secondary:Color.red)
+                    Text(filter == .upcoming ? "新作业不设截止日期，可在今日或全部查看；当前筛选不变。" :
+                        "只添加到学习计划，不改变当前目的地、计时或声音。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if rejected {Text("当前旅途或草稿已变化，未添加。请取消后重试。").font(.caption).foregroundStyle(.secondary)}
+                }
+            }
+            .navigationTitle("添加作业").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("取消") {onCancel()}}
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("添加") {submit()}.disabled(!valid || rejected).tint(accent)
+                }
+            }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if previewAction != nil {QuickTaskEditorAnchor(mount:mount)}
+        }
+        #endif
+        .task {
+            // Real user focus, no artificial task or timer startup.
+            focused=true
+            #if DEBUG && targetEnvironment(simulator)
+            await verifyNativeInput()
+            #endif
+        }
+    }
+    private func submit() {
+        guard valid,!rejected else {return}
+        if !onSave() {rejected=true}
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func modalRoot()->UIView? {
+        guard let anchor=mount.view,let window=anchor.window,
+              let root=window.rootViewController else {return nil}
+        var top=root
+        while let next=top.presentedViewController {top=next}
+        guard top !== root,let view=top.viewIfLoaded,view.window===window,
+              anchor.isDescendant(of:view) else {return nil}
+        return view
+    }
+    @MainActor private func realInput()->(any UITextInput)? {
+        guard let view=modalRoot() else {return nil}
+        func search(_ element:UIView)->(any UITextInput)? {
+            if element.isFirstResponder,let input=element as? any UITextInput {return input}
+            for child in element.subviews {if let match=search(child) {return match}}
+            return nil
+        }
+        return search(view)
+    }
+    @MainActor private func actualText()->String? {
+        guard let input=realInput() else {return nil}
+        let start=input.beginningOfDocument,end=input.endOfDocument
+        if input.offset(from:start,to:end)==0 {return ""}
+        guard let range=input.textRange(from:start,to:end) else {return nil}
+        return input.text(in:range)
+    }
+    @MainActor private func focusActualEmptyInput()->Bool {
+        if actualText()=="" {return true}
+        guard let root=modalRoot() else {return false}
+        var matches:[UIView]=[]
+        func collect(_ view:UIView) {
+            guard !view.isHidden,view.alpha>0,view.window != nil else {return}
+            if view.canBecomeFirstResponder,view.isUserInteractionEnabled,
+               let input=view as? any UITextInput,
+               input.offset(from:input.beginningOfDocument,to:input.endOfDocument)==0 {matches.append(view)}
+            for child in view.subviews {collect(child)}
+        }
+        collect(root)
+        // Request focus only on the unique actual empty field, never set
+        // its text or pretend a mounted native responder exists.
+        if matches.count==1 {_=matches[0].becomeFirstResponder()}
+        return actualText()==""
+    }
+    @MainActor private func verifyNativeInput() async {
+        guard let action=previewAction,!ranPreview,
+              let bridge=PureControlsCaptureBridge(argument:"--immersive-plan-resize-token",directoryPrefix:"immersive-plan-") else {return}
+        ranPreview=true
+        let category="ImmersivePlanSmoke"
+        guard await bridge.wait(seconds:20,condition:{title.isEmpty && self.focusActualEmptyInput()}),
+              let input=realInput() else {
+            bridge.fail("actual native quick task input did not mount or receive focus",category:category);return
+        }
+        // Same native input method as real typing, never directly assign
+        // the bound draft for this fixture.
+        input.insertText(action.title)
+        guard await bridge.wait(seconds:15,condition:{
+            self.actualText()==action.title && title==action.title && valid && !rejected
+        }),bridge.publish(action.typedPhase) else {
+            bridge.fail("actual quick task input text or validated binding missing",category:category);return
+        }
+        focused=false
+        switch action {
+        case .cancel:onCancel()
+        case .save:submit()
+        }
+    }
+    #endif
+}
 
 /// A real full-window UIKit presentation for the phone's native draft
 /// editor. The previous nested SwiftUI cover exposed an inner adapted

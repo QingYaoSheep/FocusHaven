@@ -129,6 +129,32 @@ struct FocusArrivalTimeReference:Equatable {
     }
 }
 
+/// One actual fullscreen presentation retains its explicit plan choice and
+/// filter. Geometry determines only the first default and whether an explicit
+/// wide choice updates the original wide preference; never owns a task/clock.
+struct ImmersivePlanPresentation:Equatable {
+    private(set) var requested:Bool?
+    var filter:TaskFilter = .today
+
+    func visibleChoice(wide:Bool,widePreference:Bool)->Bool {
+        requested ?? (wide && widePreference)
+    }
+    mutating func initialize(wide:Bool,widePreference:Bool) {
+        if requested==nil {requested=wide && widePreference}
+    }
+    /// Return a value only for an explicit wide-layout choice, preserving
+    /// the existing AppStorage behavior. Compact choices are per cover.
+    @discardableResult mutating func toggle(wide:Bool,widePreference:Bool)->Bool? {
+        let next = !visibleChoice(wide:wide,widePreference:widePreference)
+        requested=next
+        return wide ? next:nil
+    }
+    mutating func chooseVisible(_ value:Bool) {requested=value}
+    func visible(chrome:Bool,wide:Bool,widePreference:Bool)->Bool {
+        chrome && visibleChoice(wide:wide,widePreference:widePreference)
+    }
+}
+
 /// A one-time countdown, with no ticket, extra persistence or second
 /// clock. The same original FocusSession receives the selected duration.
 struct FocusSingleDeparture:Equatable {

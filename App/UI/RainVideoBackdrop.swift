@@ -222,6 +222,36 @@ enum RainVideoStorage {
     }
 }
 
+/// Same-process evidence for the actual mounted, fully presented standard
+/// video. No mock decoder, replacement asset or retained media instance.
+@MainActor final class StandardVideoCaptureSmoke {
+    static let shared=StandardVideoCaptureSmoke()
+    struct Identity:Equatable {
+        let view:ObjectIdentifier
+        let layer:ObjectIdentifier
+        let player:ObjectIdentifier
+    }
+    private var filename:String?
+    private weak var view:UIView?
+    private weak var layer:AVPlayerLayer?
+    private weak var player:AVQueuePlayer?
+    func observe(filename:String,view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
+        self.filename=filename;self.view=view;self.layer=layer;self.player=player
+    }
+    func remove(layer:AVPlayerLayer) {
+        if self.layer===layer {filename=nil;view=nil;self.layer=nil;player=nil}
+    }
+    func ready(filename expected:String)->Identity? {
+        guard filename==expected,let view,let layer,let player,view.window != nil,
+              layer.player===player,layer.isReadyForDisplay,layer.opacity==1,player.rate>0,
+              player.isMuted,player.volume==0,layer.bounds.width>0,layer.bounds.height>0,
+              layer.videoRect.width>0,layer.videoRect.height>0,
+              let asset=player.currentItem?.asset as? AVURLAsset,asset.url.isFileURL,
+              asset.url.lastPathComponent==expected else {return nil}
+        return Identity(view:ObjectIdentifier(view),layer:ObjectIdentifier(layer),player:ObjectIdentifier(player))
+    }
+}
+
 /// Native evidence for the real imported static image and actual prior /
 /// restored player. A weak baseline never retains a decoder or a file.
 @MainActor final class LocalMovieStillSmoke {
@@ -241,7 +271,8 @@ enum RainVideoStorage {
     }
 
     private var filename:String?
-    private var mount:Mount?
+    private var mounts:[UUID:Mount]=[:]
+    private var mount:Mount? {mounts.count==1 ? mounts.values.first:nil}
     private var videoPresentation:LocalMoviePresentation?
     private var videoAperture:CGSize?
     private weak var videoView:UIView?
@@ -250,10 +281,10 @@ enum RainVideoStorage {
     private weak var originalLayer:AVPlayerLayer?
     private weak var originalPlayer:AVQueuePlayer?
     private var originalStillID:UUID?
-    private var observedQuiet=false
+    private var quietMounts=Set<UUID>()
 
     func begin(filename:String) {
-        self.filename=filename;mount=nil;originalStillID=nil;observedQuiet=false
+        self.filename=filename;mounts.removeAll();originalStillID=nil;quietMounts.removeAll()
         videoPresentation=nil;videoAperture=nil;videoView=nil;videoLayer=nil;videoPlayer=nil
         originalLayer=nil;originalPlayer=nil
     }
@@ -267,12 +298,20 @@ enum RainVideoStorage {
     func removeVideo(layer:AVPlayerLayer) {
         if videoLayer===layer {videoView=nil;videoLayer=nil;videoPlayer=nil;videoPresentation=nil;videoAperture=nil}
     }
-    func observeStill(_ value:Mount) {
+    // Independent view lifetimes: a delayed outgoing geometry update must
+    // not overwrite the actual mounted black surface's evidence.
+    func mountStill(owner:UUID,value:Mount) {
         guard value.filename==filename else {return}
-        mount=value;observedQuiet=false
+        mounts[owner]=value
     }
-    func removeStill(id:UUID) {if mount?.id==id {mount=nil}}
-    func observeQuiet() {observedQuiet=true}
+    func updateStill(owner:UUID,value:Mount) {
+        guard mounts[owner] != nil,value.filename==filename else {return}
+        mounts[owner]=value
+    }
+    func removeStill(owner:UUID) {mounts[owner]=nil}
+    func observeQuiet(owner:UUID,mounted:Bool) {
+        if mounted {quietMounts.insert(owner)} else {quietMounts.remove(owner)}
+    }
 
     private func matches(_ lhs:CGSize,_ rhs:CGSize)->Bool {
         abs(lhs.width-rhs.width)<=2.5 && abs(lhs.height-rhs.height)<=2.5
@@ -302,7 +341,7 @@ enum RainVideoStorage {
             (originalPlayer==nil || originalPlayer?.rate==0)
     }
     func stillReady(_ presentation:LocalMoviePresentation,sameFrame:Bool=false)->Bool {
-        guard let m=mount,m.filename==filename,m.owner == .focus,m.presentation==presentation,
+        guard quietMounts.isEmpty,let m=mount,m.filename==filename,m.owner == .focus,m.presentation==presentation,
               videoView==nil,videoLayer==nil,videoPlayer==nil,originalReleased,
               let aperture=m.aperture,matches(m.viewport.size,aperture),
               m.pixels.width>0,m.pixels.height>0,m.nativeSize.width>0,m.nativeSize.height>0,
@@ -326,10 +365,13 @@ enum RainVideoStorage {
         originalStillID=mount.id;return true
     }
     var blackReady:Bool {
-        observedQuiet && mount==nil && videoView==nil && videoLayer==nil && videoPlayer==nil && originalReleased
+        !quietMounts.isEmpty && mounts.isEmpty && videoView==nil && videoLayer==nil && videoPlayer==nil && originalReleased
     }
     var restoredDynamicReady:Bool {
-        dynamicReady && mount==nil && originalReleased
+        dynamicReady && mounts.isEmpty && quietMounts.isEmpty && originalReleased
+    }
+    var diagnostics:String {
+        "blackMounts=\(quietMounts.count) stillMounts=\(mounts.count) viewRemoved=\(videoView==nil) layerRemoved=\(videoLayer==nil) playerRemoved=\(videoPlayer==nil) originalReleased=\(originalReleased)"
     }
 }
 #endif
@@ -445,6 +487,7 @@ private struct LocalMovieStillKey:Hashable {
     @Environment(\.scenePhase) private var phase
     #if DEBUG
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
+    @State private var debugStillMountID=UUID()
     #endif
 
     init(identity:LocalMovieStillIdentity,url:URL,presentation:LocalMoviePresentation,
@@ -481,13 +524,17 @@ private struct LocalMovieStillKey:Hashable {
                                         nativeSize:frame.sourceSize,limit:frame.limit,actualTime:frame.actualTime,
                                         viewport:geometry.frame(in:.global),imageRect:actual.frame(in:.global),
                                         aperture:trainApertureEvidence)
-                                    Color.clear.onChange(of:proof,initial:true) {_,value in
-                                        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
-                                            LocalMovieStillSmoke.shared.observeStill(value)
+                                    Color.clear.onAppear {
+                                        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),authorized() {
+                                            LocalMovieStillSmoke.shared.mountStill(owner:debugStillMountID,value:proof)
+                                        }
+                                    }.onChange(of:proof) {_,value in
+                                        if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),authorized() {
+                                            LocalMovieStillSmoke.shared.updateStill(owner:debugStillMountID,value:value)
                                         }
                                     }.onDisappear {
                                         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
-                                            LocalMovieStillSmoke.shared.removeStill(id:frame.id)
+                                            LocalMovieStillSmoke.shared.removeStill(owner:debugStillMountID)
                                         }
                                     }
                                 }.allowsHitTesting(false).accessibilityHidden(true)
@@ -654,6 +701,11 @@ struct RainVideoBackdrop: UIViewRepresentable {
            let player=context.coordinator.player {
             CabinToneSmoke.shared.observeVideo(view:view,layer:view.playerLayer,player:player)
         }
+        if ProcessInfo.processInfo.arguments.contains("--standard-video-token"),
+           ["window-live-loop.mp4","snow-live-loop.mp4","ocean-live-loop.mp4","fireplace-live-loop.mp4"].contains(url.lastPathComponent),
+           let player=context.coordinator.player {
+            StandardVideoCaptureSmoke.shared.observe(filename:url.lastPathComponent,view:view,layer:view.playerLayer,player:player)
+        }
         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit"),let player=context.coordinator.player {
             LocalMovieStillSmoke.shared.observeVideo(filename:url.lastPathComponent,presentation:presentation,
                 view:view,layer:view.playerLayer,player:player,aperture:trainApertureEvidence)
@@ -699,6 +751,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--preview-local-movie-fit") {
             LocalMovieStillSmoke.shared.removeVideo(layer:uiView.playerLayer)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--standard-video-token") {
+            StandardVideoCaptureSmoke.shared.remove(layer:uiView.playerLayer)
         }
         #endif
     }
