@@ -879,8 +879,8 @@ struct Dashboard: View {
                                 completion:store.completionMessage,arrival:store.arrivalSnapshot,
                                 sleepActive:sound.sleepTimer.isActive,onPrepareSleep:requestHomeward,
                                 pulseID:store.completionPulseID,
-                                pulseAt:store.completionPulseAt,onToggle:{store.toggleTimer()},
-                                onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
+                                pulseAt:store.completionPulseAt,onPrimary:{store.performPrimaryControl($0)},
+                                onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
                                 onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
                                 onEditContinuation:requestContinuation,short:short,
                                 resetPreviewDeadline:resetProtectionPreviewDeadline)

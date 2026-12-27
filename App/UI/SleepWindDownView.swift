@@ -31,7 +31,10 @@ import OSLog
     enum Phase:Hashable {case original,positive,constant,restored}
     private var verifiedMainClocks:[Phase:ClockMount]=[:]
     private func expectedClock(deadline:Date,stage:SleepNightJourneyStage)->ClockMount {
-        ClockMount(deadline:deadline,stage:stage,status:stage.readoutStatus(quiet:false,awaitingResume:false))
+        // The independent fixture has actual positive-gain dual playback.
+        // Expected strings are the normal active main readout for these
+        // ordered listening/dimming phases, not substitute mounted evidence.
+        ClockMount(deadline:deadline,stage:stage,status:stage == .listening ? "夜旅进行中":stage.subtitle)
     }
     private func dimMatches(deadline:Date,periodicBranch:Bool)->Bool {
         if periodicBranch {return periodic.values.contains(deadline) && steady.isEmpty}
@@ -81,7 +84,11 @@ import OSLog
                 let choicesMatch=defaults.double(forKey:"appearance.sleepDim")==base &&
                     defaults.double(forKey:"sleep.dimFinal")==final && defaults.integer(forKey:"sleep.dimLead")==lead &&
                     defaults.bool(forKey:"sleep.autoDim")
-                log.error("actual main dim evidence: \(self.diagnostics(deadline:deadline,stage:stage),privacy:.public) exactClock=\(exactClock) exactDim=\(exactDim) choicesMatch=\(choicesMatch) independentState=\(unchanged())")
+                // OSLog interpolation uses an escaping autoclosure. Read
+                // the nonescaping predicate synchronously on its actor first.
+                let independentState=unchanged()
+                let diagnostics=self.diagnostics(deadline:deadline,stage:stage)
+                log.error("actual main dim evidence: \(diagnostics,privacy:.public) exactClock=\(exactClock) exactDim=\(exactDim) choicesMatch=\(choicesMatch) independentState=\(independentState)")
                 bridge.fail("ordered main clock or actual dim branch missing",category:category);return false
             }
             // Record only the actual matching mounted Text, never an inferred

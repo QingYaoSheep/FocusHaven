@@ -536,7 +536,7 @@ struct ImmersiveView: View {
         let displayedPlayback = sound.playbackControlIntent
         return VStack(spacing:8) {
             WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
-                onToggle:{store.toggleTimer()},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.skipRest()},
+                onPrimary:{store.performPrimaryControl($0)},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
                 onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
                 onEditContinuation:requestContinuation,
                 onContinuationMounted:{ displayed in
@@ -575,7 +575,8 @@ struct ImmersiveView: View {
             }
             if soundDetails {
                 VStack(spacing:8) {
-                    Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("环境音音量")
+                    Slider(value:$sound.volume).tint(scene.accent)
+                        .accessibilityLabel("环境音设定音量").accessibilityValue(sound.masterLevel.percentageLabel)
                     ScrollView(.horizontal) {
                         HStack(spacing:7) {
                             AmbientSourceControl(sound:sound,scene:scene)

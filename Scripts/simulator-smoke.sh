@@ -942,7 +942,8 @@ batch_capture() {
     if [[ "$category" == FocusTicketSmoke ]]; then
       for marker in "ticket saved without changing session or audio" \
         "actual stale departure rejected changed or deleted ticket draft and newer pause without changing independent night" \
-        "actual fresh exact confirmed ticket preserved original dual audio and sleep cutoff"; do
+        "actual fresh exact confirmed ticket preserved original dual audio and sleep cutoff" \
+        "actual task rename completion deletion rejected stale departure; new linked interval kept distinct real old and new records and next explicit unlink"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done
     fi
@@ -963,6 +964,7 @@ batch_capture() {
           "actual old timed and untimed Stops rejected without disturbing a newer attached cutoff or either original player" \
           "night controls immediate stop released both players without false completion" \
           "night controls retained independent running focus and manual quiet preferences" \
+          "actual zero master kept both real players and exact cutoff, mounted playing-at-zero status, and restored original gain setting without new request" \
           "fixture-injected safety cause stopped two actual players and cleared the real cutoff; explanation mounted" \
           "explicit playback cleared old safety explanation with same chosen sound and no new timer" \
           "actual old timed Stop rejected after a new explicit dual audio request" \
@@ -1317,7 +1319,10 @@ while IFS=$'\t' read -r family device state model; do
              printf '%s %s captured\n' "$completion_pid" "$completion_task_token" > "$completion_task_folder/.captured.tmp" &&
              mv "$completion_task_folder/.captured.tmp" "$completion_task_folder/captured" &&
              wait_for_marker TaskBoundarySmoke "$completion_pid" "task boundary fixture kept exact independent sleep and both original sound players" "$OUT/batch-completion-task-boundary.log" 60; then
-            for marker in "actual early task checkoff split original interval without moving cutoff" \
+            for marker in "actual previously mounted normal pause rejected after captured natural arrival without clearing receipt or starting time" \
+                "actual due normal pause reconciled natural cutoff and preserved exact independent sound and record" \
+                "actual natural rest cutoff rejected stale skip and fresh explicit rest skip preserved study and sound" \
+                "actual early task checkoff split original interval without moving cutoff" \
                 "actual due task checkoff and edits preserved original arrival goal and attribution" \
                 "task boundary fixture kept exact independent sleep and both original sound players"; do
               if ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion-task-boundary.log" | grep -F "$marker"; then

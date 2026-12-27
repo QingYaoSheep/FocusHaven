@@ -5,9 +5,12 @@ import SwiftUI
 @MainActor final class AmbientSafetyStopPreviewEvidence {
     static let shared=AmbientSafetyStopPreviewEvidence()
     private(set) var observed:AmbientSafetyStopNotice?
+    private(set) var observedLevel:AmbientOutputReadout?
     func begin() {observed=nil}
-    func observe(_ presentation:AmbientOutputPresentation) {
-        if case .safetyStopped(let notice) = presentation {observed=notice}
+    func beginLevel() {observedLevel=nil}
+    func observe(_ presentation:AmbientOutputReadout) {
+        observedLevel=presentation
+        if case .safetyStopped(let notice) = presentation.status {observed=notice}
     }
 }
 #endif
@@ -15,16 +18,16 @@ import SwiftUI
 /// One unobtrusive line in expanded audio/night controls. It never provides an
 /// output-selection button and does not describe Apple Music or system audio.
 struct AmbientOutputStatusLine:View {
-    let status:AmbientOutputPresentation
+    let readout:AmbientOutputReadout
     var body:some View {
-        Text(status.title)
+        Text(readout.title)
             .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
             .frame(maxWidth:.infinity,alignment:.leading)
             .fixedSize(horizontal:false,vertical:true)
             .accessibilityLabel("静屿环境音输出状态")
-            .accessibilityValue(status.title)
+            .accessibilityValue(readout.title)
             #if DEBUG
-            .onChange(of:status,initial:true) {_,value in
+            .onChange(of:readout,initial:true) {_,value in
                 if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {
                     AmbientSafetyStopPreviewEvidence.shared.observe(value)
                 }
@@ -146,7 +149,7 @@ struct EnvironmentControlsView: View {
                         .font(.title3).frame(width: 44, height: 44)
                 }.buttonStyle(.glass).accessibilityLabel(displayedPlayback.action.label)
             }
-            AmbientOutputStatusLine(status:sound.outputPresentation)
+            AmbientOutputStatusLine(readout:sound.outputReadout)
             if quietWindow {
                 HStack {
                      Label(automaticSleepWindow ? "夜旅静听 · 无场景渲染":"纯音频 · 无场景渲染",systemImage:"headphones")
@@ -269,8 +272,9 @@ struct EnvironmentControlsView: View {
             }
             HStack(spacing: 10) {
                 Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
-                Slider(value: $sound.volume, in: 0...1).tint(scene.accent).accessibilityLabel("环境音音量")
-                Text("\(Int(sound.volume * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Slider(value:$sound.volume,in:0...1).tint(scene.accent)
+                    .accessibilityLabel("环境音设定音量").accessibilityValue(sound.masterLevel.percentageLabel)
+                Text(sound.masterLevel.percentageLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             HStack {
                 AmbientSourceControl(sound:sound,scene:scene)

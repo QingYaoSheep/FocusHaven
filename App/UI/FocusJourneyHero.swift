@@ -4,6 +4,21 @@ import UIKit
 import OSLog
 #endif
 
+#if DEBUG
+/// Only observe the actual rendered Pause for the pre-existing completion
+/// case. The fixture must not substitute its model for a mounted button.
+@MainActor final class CompletionPrimaryControlEvidence {
+    static let shared=CompletionPrimaryControlEvidence()
+    private var expected:FocusPrimaryControlIntent?
+    private(set) var observed:FocusPrimaryControlIntent?
+    func begin(_ intent:FocusPrimaryControlIntent) {expected=intent;observed=nil}
+    func mounted(_ intent:FocusPrimaryControlIntent) {
+        guard expected==intent,intent.action == .pause else {return}
+        observed=intent
+    }
+}
+#endif
+
 /// SF Pro Rounded is a system design, not a bundled font. A readable weight
 /// and tabular digits preserve a calm, stable timer on every surface.
 enum JourneyClockStyle {
@@ -28,9 +43,9 @@ struct WindowlineFocusHero: View {
     let onPrepareSleep: (FocusArrivalSnapshot)->Void
     let pulseID: UUID?
     let pulseAt: Date?
-    let onToggle: () -> Void
+    let onPrimary: (FocusPrimaryControlIntent) -> Bool
     let onReset: (FocusResetIntent,Bool)->Bool
-    let onSkipRest: () -> Void
+    let onSkipRest: (FocusRestSkipIntent) -> Bool
     let onAdvanceStop:(FocusStopoverAdvanceIntent,Bool)->Bool
     let onEditContinuation:(FocusSession)->Void
     var short=false
@@ -44,7 +59,7 @@ struct WindowlineFocusHero: View {
                                    onPrepareSleep:onPrepareSleep,pulseID:pulseID,pulseAt:pulseAt,
                                    clockSize:short ? 72:(wide ? 124:86),tight:short,contextVisible:true,immersiveSurface:false)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
-                                   onToggle:onToggle,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
+                                   onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
                                    onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline)
         }
         .padding(.horizontal,short ? 4:(wide ? 24:10))
@@ -325,9 +340,9 @@ struct WindowlineFocusActions:View {
     let session:FocusSession
     let accent:Color
     let elaborate:Bool
-    let onToggle:()->Void
+    let onPrimary:(FocusPrimaryControlIntent)->Bool
     let onReset:(FocusResetIntent,Bool)->Bool
-    let onSkipRest:()->Void
+    let onSkipRest:(FocusRestSkipIntent)->Bool
     let onAdvanceStop:(FocusStopoverAdvanceIntent,Bool)->Bool
     let onEditContinuation:(FocusSession)->Void
     var onContinuationMounted:((FocusSession)->Void)?=nil
@@ -418,8 +433,9 @@ struct WindowlineFocusActions:View {
     }
 
     private var primaryAction:some View {
-        Button {resetRejected=false;onToggle()} label: {
-            FocusMomentLabel(title:actionTitle,symbol:actionSymbol,elaborate:elaborate)
+        let displayed=FocusPrimaryControlIntent(session:session)
+        return Button {resetRejected=false;_ = onPrimary(displayed)} label: {
+            FocusMomentLabel(title:displayed.action.title,symbol:displayed.action.symbol,elaborate:elaborate)
                 .font(.headline).lineLimit(dynamicType.isAccessibilitySize ? nil:1)
                 .minimumScaleFactor(dynamicType.isAccessibilitySize ? 1:0.72)
                 .multilineTextAlignment(.center)
@@ -428,6 +444,13 @@ struct WindowlineFocusActions:View {
             .tint(FocusJourneyMomentStyle.tint(FocusJourney(session:session,intention:nil,taskTitle:nil,at:.now).signal,accent:accent))
             .foregroundStyle(.black)
             .landscapeEvidence(.primary)
+            #if DEBUG
+            .onChange(of:displayed,initial:true) {_,actual in
+                if ProcessInfo.processInfo.arguments.contains("--completion-task-token") {
+                    CompletionPrimaryControlEvidence.shared.mounted(actual)
+                }
+            }
+            #endif
     }
 
     @ViewBuilder private var secondaryActions:some View {
@@ -441,8 +464,8 @@ struct WindowlineFocusActions:View {
                     Button(request.actionTitle,role:.destructive) {applyReset(request,confirmed:true)}
                     Button("取消",role:.cancel) {pendingReset=nil}
             } message: { request in Text(request.message) }
-        if session.mode == .pomodoro && session.phase != .focus {
-            Button {resetRejected=false;onSkipRest()} label: {
+        if let displayed=FocusRestSkipIntent(session:session) {
+            Button {resetRejected=false;_ = onSkipRest(displayed)} label: {
                 Image(systemName:"forward.end.fill").frame(width:44,height:44)
             }.buttonStyle(.glass).accessibilityLabel("跳过休息")
         } else if FocusStopoverAdvanceIntent(session:session) != nil {
@@ -550,18 +573,7 @@ struct WindowlineFocusActions:View {
     }
     #endif
 
-    private var actionSymbol:String {
-        if session.isRunning {return "pause.fill"}
-        if session.routeActionTitle != nil {return "tram.fill"}
-        return "play.fill"
-    }
 
-    private var actionTitle:String {
-        if session.isRunning {return "暂停"}
-        if let title=session.routeActionTitle {return title}
-        if session.elapsed > 0 && !session.finishedCountdown {return "继续"}
-        return "出发"
-    }
 }
 
 #if DEBUG && targetEnvironment(simulator)

@@ -300,13 +300,16 @@ private struct AmbientMixSheet:View {
                     Slider(value:$sound.blendFraction,in:0...1).tint(scene.accent)
                         .disabled(configuredLayer == nil).accessibilityLabel("叠加音景比例")
                 }
-                Section("总音量") {
-                    Slider(value:$sound.volume,in:0...1).tint(scene.accent).accessibilityLabel("环境音总音量")
+                Section("设定总音量 · "+sound.masterLevel.percentageLabel) {
+                    Slider(value:$sound.volume,in:0...1).tint(scene.accent)
+                        .accessibilityLabel("环境音设定总音量").accessibilityValue(sound.masterLevel.percentageLabel)
                     Button {_ = sound.performPlaybackControl(displayedPlayback,scene:scene)} label: {
                         Label(displayedPlayback.action.label,
                               systemImage:displayedPlayback.action == .start ? "speaker.wave.2.fill":"speaker.slash.fill")
                     }
-                    Text("助眠定时会同时渐弱并停止两种环境音，不影响 Apple Music 或学习计时。")
+                    Text(sound.masterLevel.isZero ?
+                         "音量设为0%不是停止操作，原播放请求和定时不变；不影响 Apple Music 或学习计时。" :
+                         "助眠定时会同时渐弱并停止两种环境音，不影响 Apple Music 或学习计时。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.navigationTitle("双层音景").navigationBarTitleDisplayMode(.inline)

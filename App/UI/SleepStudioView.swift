@@ -69,7 +69,7 @@ struct SleepSetupPanel:View {
                 Image(systemName:"moon.fill").foregroundStyle(.secondary)
             }
             SleepWindDownSettings(sound:sound,accent:scene.accent)
-            AmbientOutputStatusLine(status:sound.outputPresentation)
+            AmbientOutputStatusLine(readout:sound.outputReadout)
             if let deadline=sound.sleepTimer.deadline {
                 SleepCancellationControl(sound:sound,deadline:deadline,accent:scene.accent)
             }
@@ -149,12 +149,13 @@ struct SleepClockFace:View {
                                                    dimming:SleepWindDownPolicy.isDimming(base:baseDim,final:finalDim,
                                                         enabled:autoDim,fadeMinutes:lead,remaining:seconds),
                                                    fadeSeconds:SleepRoutine.normalizedFade(sound.sleepFadeSeconds))
-        let status:String
-        if !sound.sleepTimer.isActive && sound.sleepCompletedAt == nil && sound.hasPlaybackRequest {
-            status=sound.isAwaitingResume ? "等待声音恢复 · 无定时":"环境音播放中 · 无定时"
-        } else {
-            status=stage.readoutStatus(quiet:quiet,awaitingResume:sound.isAwaitingResume)
-        }
+        let level=sound.masterLevel,output=sound.outputPresentation
+        let status=stage.readoutStatus(quiet:quiet,output:output,master:level,remaining:seconds)
+        // Reuse the existing clock's tick. No separate gain/readout polling
+        // or measured acoustic output is implied. In short layouts a real
+        // silent/awaiting/zero/due exception takes the single status line.
+        let criticalAudio=sound.isAwaitingResume || (sound.sleepTimer.isActive &&
+            (!sound.isPlaying || level.isZero || level.value==nil || seconds<=0))
         let endpoint=JourneyEndpoint.sleep(sound.sleepTimer)
         return ZStack {
             if !quiet && !windowline {
@@ -187,7 +188,7 @@ struct SleepClockFace:View {
                 // line. Keep interruption status there; the spoken value still
                 // includes both status and the absolute cutoff.
                 let roomForBoth=diameter>=160 || dynamicType.isAccessibilitySize
-                if roomForBoth || endpoint == nil || sound.isAwaitingResume {
+                if roomForBoth || endpoint == nil || criticalAudio {
                     Text(status)
                         .font(.caption).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
@@ -200,7 +201,7 @@ struct SleepClockFace:View {
                         .onDisappear {SleepEffectiveDimmingSmoke.shared.removeClock(id:dimStatusSmokeID)}
                         #endif
                 }
-                if let endpoint,roomForBoth || !sound.isAwaitingResume {
+                if let endpoint,roomForBoth || !criticalAudio {
                     JourneyDeadlineLabel(endpoint:endpoint,accent:scene.accent)
                 }
             }.padding(18)
@@ -1348,7 +1349,8 @@ struct SleepImmersiveView:View {
                     }
                     HStack(spacing:10) {
                         Image(systemName:"speaker.wave.2.fill").font(.caption).accessibilityHidden(true)
-                        Slider(value:$sound.volume).tint(scene.accent).accessibilityLabel("助眠环境音音量")
+                        Slider(value:$sound.volume).tint(scene.accent)
+                            .accessibilityLabel("助眠环境音设定音量").accessibilityValue(sound.masterLevel.percentageLabel)
                     }.foregroundStyle(.white.opacity(0.72))
                 }
                 .padding(10).background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:18))

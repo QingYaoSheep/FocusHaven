@@ -330,18 +330,20 @@ import OSLog
         guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
         tick(now:now)
         guard intent.permits(current:session,tickets:focusTickets,currentDraft:currentDraft,
-                             confirmed:confirmed,at:now) else {return false}
+                             confirmed:confirmed,at:now,tasks:tasks) else {return false}
+        let choice=intent.draft.taskSelection
         switch intent.draft.destination {
-        case .program(let program):return startProgram(program,intention:intent.draft.intention,at:now)
-        case .ticket(let ticket):return startTicket(ticket.id,intention:intent.draft.intention,at:now)
-        case .route(let route):return startRoute(route,at:now)
+        case .program(let program):return startProgram(program,intention:intent.draft.intention,at:now,taskSelection:choice)
+        case .ticket(let ticket):return startTicket(ticket.id,intention:intent.draft.intention,at:now,taskSelection:choice)
+        case .route(let route):return startRoute(route,at:now,taskSelection:choice)
         }
     }
 
     /// Start a deliberate focus ritual from the same timer state machine, not
     /// a new timer. The UI confirms replacement of any paused work beforehand.
-    @discardableResult func startProgram(_ program:FocusProgram,intention:String,at now:Date = .now)->Bool {
-        startJourney(intention: intention, at: now) { next in program.start(&next, at: now) }
+    @discardableResult func startProgram(_ program:FocusProgram,intention:String,at now:Date = .now,
+                                         taskSelection:FocusDepartureTaskSelection = .preserve)->Bool {
+        startJourney(intention:intention,at:now,taskSelection:taskSelection) {next in program.start(&next,at:now)}
     }
 
     /// Ticket edits do not affect the current journey, audio, or history.
@@ -354,9 +356,10 @@ import OSLog
     func deleteTicket(_ id: UUID) {
         focusTickets.removeAll { $0.id == id }
     }
-    @discardableResult func startTicket(_ id: UUID, intention: String, at now: Date = .now) -> Bool {
-        guard let ticket = focusTickets.first(where: { $0.id == id }) else { return false }
-        return startJourney(intention: intention, at: now) { next in ticket.start(&next, at: now) }
+    @discardableResult func startTicket(_ id: UUID,intention:String,at now:Date = .now,
+                                        taskSelection:FocusDepartureTaskSelection = .preserve)->Bool {
+        guard let ticket=focusTickets.first(where:{$0.id==id}) else {return false}
+        return startJourney(intention:intention,at:now,taskSelection:taskSelection) {next in ticket.start(&next,at:now)}
     }
 
     /// Remember the last planned route offline without triggering playback.
@@ -364,17 +367,24 @@ import OSLog
         guard plan.isValid else { return }
         lastRoutePlan = plan
     }
-    @discardableResult func startRoute(_ plan: FocusRoutePlan, at now: Date = .now) -> Bool {
-        let started = startJourney(intention: plan.goal, at: now) { next in next.startRoute(plan, at: now) }
+    @discardableResult func startRoute(_ plan:FocusRoutePlan,at now:Date = .now,
+                                       taskSelection:FocusDepartureTaskSelection = .preserve)->Bool {
+        let started=startJourney(intention:plan.goal,at:now,taskSelection:taskSelection) {next in next.startRoute(plan,at:now)}
         if started { rememberRoute(plan) }
         return started
     }
 
-    private func startJourney(intention: String, at now: Date,
-                              configure: (inout FocusSession) -> Bool) -> Bool {
+    private func startJourney(intention:String,at now:Date,
+                              taskSelection:FocusDepartureTaskSelection,
+                              configure:(inout FocusSession)->Bool)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
         tick(now:now)
         var next=session
-        guard configure(&next) else {return false}
+        guard !next.isRunning,taskSelection.permits(tasks:tasks) else {return false}
+        // A paused interval has already committed its old task record.
+        // Change attribution in the local copy only, before starting any
+        // new interval; a refused configuration never commits the copy.
+        guard taskSelection.apply(to:&next,at:now),configure(&next) else {return false}
         focusIntention=FocusProgram.cleanedIntention(intention)
         clearCompletionPresentation()
         session=next
@@ -382,26 +392,32 @@ import OSLog
         scheduleCurrentTimer(at:now)
         return true
     }
+    /// Programmatic clients get the same explicit real snapshot guard even
+    /// when their action is immediate; user-facing views capture it at render.
     func toggleTimer(now: Date = .now) {
-        tick(now: now)
-        if session.isRunning {
-            session.pause(at: now)
+        _ = performPrimaryControl(FocusPrimaryControlIntent(session:session),at:now)
+    }
+    /// Reconcile once using the actual action time, then execute only the
+    /// operation previously displayed. Natural completion owns its receipt.
+    @discardableResult func performPrimaryControl(_ intent:FocusPrimaryControlIntent,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        guard intent.permits(current:session,at:now) else {return false}
+        if intent.action == .pause {
+            session.pause(at:now)
             cancelTimerNotification()
         } else {
             if session.activeRoute == nil && (session.finishedCountdown || session.elapsedAt(now)==0 && session.phase == .focus) {focusIntention=nil}
             clearCompletionPresentation()
-            session.start(at: now)
-            scheduleCurrentTimer(at: now)
+            session.start(at:now)
+            scheduleCurrentTimer(at:now)
         }
-    }
-    /// Reconcile the absolute deadline before validating the action seen by
-    /// the user. A stale Pause can never become a departure or skip a rest.
-    @discardableResult func performPureControl(_ intent:FocusPureControlIntent,at now:Date = .now)->Bool {
-        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
-        tick(now:now)
-        guard intent.permits(current:session,at:now) else {return false}
-        toggleTimer(now:now)
         return true
+    }
+    /// Pure UI can still expose only a validated Pause/Resume, never an
+    /// idle departure or an unconfirmed next route segment.
+    @discardableResult func performPureControl(_ intent:FocusPureControlIntent,at now:Date = .now)->Bool {
+        performPrimaryControl(intent.primary,at:now)
     }
     @discardableResult func updateContinuationCue(_ text:String?,ifUnchanged expected:FocusSession,at now:Date = .now)->Bool {
         tick(now:now)
@@ -464,10 +480,18 @@ import OSLog
         return true
     }
     func skipRest() {
-        session.skipRest()
+        guard let displayed=FocusRestSkipIntent(session:session) else {return}
+        _ = performRestSkip(displayed)
+    }
+    @discardableResult func performRestSkip(_ intent:FocusRestSkipIntent,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        guard intent.permits(current:session,at:now) else {return false}
+        session.skipRest(at:now)
         arrivalSnapshot=nil
         completionMessage = "已跳过休息，准备下一轮"
         cancelTimerNotification()
+        return true
     }
     func applyPreset(minutes: Int) {
         guard session.acceptsPreset(minutes) else { return }

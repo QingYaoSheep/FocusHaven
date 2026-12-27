@@ -321,6 +321,36 @@ enum AmbientOutputPresentation:Equatable {
     }
 }
 
+/// A setting, not physical loudness or a PCM measurement. Preserve the
+/// difference between exact zero and a small but nonzero configured level.
+struct AmbientMasterLevel:Equatable {
+    let value:Double?
+    init(_ raw:Double) {
+        value=raw.isFinite && (0...1).contains(raw) ? raw:nil
+    }
+    var isZero:Bool {value==0}
+    var percentageLabel:String {
+        guard let value else {return "未知"}
+        if value>0 && value<0.01 {return "<1%"}
+        return "\(Int(value*100))%"
+    }
+}
+
+/// Actual output remains independent of the selected level. In particular
+/// zero does not release players, cancel a cutoff or revoke a pending request.
+struct AmbientOutputReadout:Equatable {
+    let status:AmbientOutputPresentation
+    let master:AmbientMasterLevel
+
+    var title:String {
+        // Preserve an actual safety stop's explanation and privacy.
+        if case .safetyStopped = status {return status.title}
+        if master.isZero {return status.title+" · 音量设为0%"}
+        if master.value == nil {return status.title+" · 设定音量未知"}
+        return status.title
+    }
+}
+
 /// An ephemeral fingerprint of the actual output ports. Neither port
 /// identifiers nor playback bookmarks are persisted or logged.
 struct AmbientOutputIdentity:Equatable {
@@ -705,16 +735,34 @@ enum SleepNightJourneyStage: Equatable {
                         quiet: Bool, dimming: Bool, fadeSeconds: Int) -> Self {
         if completed { return .finished }
         guard active else { return .ready }
-        if fadeSeconds > 0, remaining <= Double(fadeSeconds) { return .fading }
+        if fadeSeconds > 0,remaining.isFinite,remaining>0,remaining <= Double(fadeSeconds) {return .fading}
         if quiet { return .quiet }
         return dimming ? .dimming : .listening
     }
 
     /// The actual cutoff is displayed separately, keeping the status compact
     /// and truthful when audio is interrupted or the screen is already black.
-    func readoutStatus(quiet:Bool,awaitingResume:Bool)->String {
-        guard self != .ready,self != .finished else {return subtitle}
-        if awaitingResume {return quiet ? "静听 · 等待声音恢复":"等待声音恢复"}
+    func readoutStatus(quiet:Bool,output:AmbientOutputPresentation,master:AmbientMasterLevel,
+                       remaining:TimeInterval)->String {
+        if self == .finished {return subtitle}
+        if self == .ready {
+            switch output {
+            case .awaitingSystem:return master.isZero ? "等待系统建议 · 音量0% · 无定时":"等待系统恢复建议 · 无定时"
+            case .playing:
+                if master.value==nil {return "播放中 · 设定音量未知 · 无定时"}
+                return master.isZero ? "播放中 · 音量0% · 无定时":"环境音播放中 · 无定时"
+            case .silent,.safetyStopped:return subtitle
+            }
+        }
+        // A reached cutoff is not yet a published natural completion.
+        guard remaining.isFinite,remaining>0 else {return "到点 · 等待状态同步"}
+        switch output {
+        case .awaitingSystem:return quiet ? "静听 · 等待系统恢复建议":"等待系统恢复建议"
+        case .silent,.safetyStopped:return quiet ? "静听 · 环境音未播放":"定时中 · 环境音未播放"
+        case .playing:break
+        }
+        if master.isZero {return quiet ? "静听 · 音量设为0%":"播放中 · 音量设为0%"}
+        guard master.value != nil else {return "设定音量未知"}
         if self == .fading && quiet {return "静听 · 环境音渐弱"}
         if self == .listening {return "夜旅进行中"}
         if self == .quiet {return "静听中"}

@@ -272,7 +272,7 @@ struct WorkspacePreviewFlags {
         return false
     }
 
-    private func verifyTaskMutationsAtRealCutoff(originalDeadline:Date) async {
+    private func verifyTaskMutationsAtRealCutoff(originalDeadline:Date,originalPause:FocusPrimaryControlIntent) async {
         let log=Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
         // The earlier genuine arrival must still exist after the host's
         // strictly validated image; these tests never produce that original
@@ -282,6 +282,20 @@ struct WorkspacePreviewFlags {
               !sound.hasPlaybackRequest,!sound.sleepTimer.isActive else {
             log.error("original natural arrival or isolated audio baseline missing");return
         }
+        let originalArrivalSession=store.session
+        let originalMessage=store.completionMessage,originalPulse=store.completionPulseID
+        let originalPulseAt=store.completionPulseAt,originalSleep=sound.sleepTimer
+        let originalSound=sound.playbackControlIntent
+        guard CompletionPrimaryControlEvidence.shared.observed==originalPause,
+              originalPause.action == .pause,
+              !store.performPrimaryControl(originalPause),
+              store.session==originalArrivalSession,store.arrivalSnapshot==original,
+              store.completionMessage==originalMessage,store.completionPulseID==originalPulse,
+              store.completionPulseAt==originalPulseAt,sound.sleepTimer==originalSleep,
+              sound.playbackControlIntent==originalSound else {
+            log.error("actual mounted original pause missing or stale pause replaced real captured arrival");return
+        }
+        log.notice("actual previously mounted normal pause rejected after captured natural arrival without clearing receipt or starting time")
         let originalSource=sound.overrideScene,originalLayer=sound.layerScene
         let originalVolume=sound.volume,originalBlend=sound.blendFraction
         var created:[UUID]=[]
@@ -339,6 +353,54 @@ struct WorkspacePreviewFlags {
                   store.session.completedFocusSessions==0 else {return false}
             return soundUnchanged()
         }
+
+        // Reconcile a due-but-not-yet-published actual countdown in the
+        // production action, with both independently playing real sources.
+        let duePauseTask=makeTask("测试截止暂停")
+        guard let duePauseDeadline=begin(task:duePauseTask,alreadyDue:true) else {return}
+        let duePause=FocusPrimaryControlIntent(session:store.session)
+        guard duePause.action == .pause,!store.performPrimaryControl(duePause),
+              arrivalMatches(task:duePauseTask,deadline:duePauseDeadline) else {
+            log.error("actual due normal pause started a new interval or lost history/audio");return
+        }
+        log.notice("actual due normal pause reconciled natural cutoff and preserved exact independent sound and record")
+
+        // A real Pomodoro phase transition, not a manually set result or
+        // a fabricated rest receipt. Existing study history must be retained.
+        let restReference=Date.now
+        var rest=FocusSession()
+        rest.configure(focus:1,rest:1,countdown:1,at:restReference)
+        rest.configurePomodoro(longBreak:1,rounds:2,autoAdvance:false)
+        rest.start(at:restReference.addingTimeInterval(-121))
+        guard rest.reconcile(at:restReference.addingTimeInterval(-61)),rest.phase == .rest,
+              rest.completedFocusSessions==1 else {log.error("real prepared rest setup missing");return}
+        let preparedRest=rest,restHistory=rest.history
+        rest.start(at:restReference.addingTimeInterval(-61))
+        guard let restDeadline=rest.deadline,restDeadline<=Date.now,
+              let expiredSkip=FocusRestSkipIntent(session:rest) else {return}
+        store.session=rest
+        guard !store.performRestSkip(expiredSkip),
+              let restReceipt=store.arrivalSnapshot,restReceipt.kind == .pomodoroRest,
+              restReceipt.completedAt==restDeadline,restReceipt.focusSeconds==0,
+              restReceipt.isCurrent(for:store.session),!store.session.isRunning,
+              store.session.phase == .focus,store.session.history==restHistory,
+              store.session.completedFocusSessions==1,
+              store.completionMessage=="休息结束，准备下一轮",soundUnchanged() else {
+            log.error("late rest skip erased real natural rest arrival or changed history/audio");return
+        }
+        // A fresh, actually running rest can still be explicitly skipped
+        // before its real cutoff. That is not a natural rest completion.
+        var freshRest=preparedRest
+        freshRest.start(at:.now)
+        store.session=freshRest
+        guard let freshSkip=FocusRestSkipIntent(session:store.session),
+              store.performRestSkip(freshSkip),store.session.phase == .focus,
+              !store.session.isRunning,store.session.history==restHistory,
+              store.session.completedFocusSessions==1,store.arrivalSnapshot==nil,
+              store.completionMessage=="已跳过休息，准备下一轮",soundUnchanged() else {
+            log.error("fresh explicit rest skip did not preserve original study and audio");return
+        }
+        log.notice("actual natural rest cutoff rejected stale skip and fresh explicit rest skip preserved study and sound")
 
         let early=makeTask("测试目标A")
         let unrelated=makeTask("测试次要目标")
@@ -1196,6 +1258,14 @@ struct WorkspacePreviewFlags {
                         sound.sleepTimer==actualSleep && sound.previewSleepControlAudio()==actualAudio
                     }
                     store.resetTimer()
+                    let previousTask=StudyTask(title:"测试旧关联")
+                    let staleTask=StudyTask(title:"测试待修改关联")
+                    let freshTask=StudyTask(title:"测试实际新关联")
+                    for task in [previousTask,staleTask,freshTask] {store.addTask(task)}
+                    defer {
+                        for task in [previousTask,staleTask,freshTask] {store.delete(task.id)}
+                    }
+                    store.selectTask(previousTask.id)
                     store.setMode(.countdown)
                     store.configure(focus:25,rest:5,countdown:25)
                     store.toggleTimer()
@@ -1224,27 +1294,66 @@ struct WorkspacePreviewFlags {
                           store.session==firstPause,audioUnchanged() else {
                         log.error("old confirmation accepted a changed explicit departure draft");return
                     }
+                    guard firstPause.history?.last?.taskID==previousTask.id,
+                          let staleChoice=FocusDepartureTaskSelection(task:staleTask),
+                          let linkedChoice=FocusDepartureTaskSelection(task:freshTask) else {
+                        log.error("actual previous pause task record or new task choice missing");return
+                    }
+                    let staleDraft=FocusDepartureDraft(destination:.program(.sprint),intention:"临时专注",
+                                                       withSound:false,enterImmersive:false,taskSelection:staleChoice)
+                    let staleIntent=FocusDepartureIntent(session:firstPause,draft:staleDraft)
+                    store.rename(staleTask.id,to:"测试已换题")
+                    guard !store.depart(staleIntent,currentDraft:staleDraft,confirmed:true),
+                          store.session==firstPause,audioUnchanged(),
+                          let updatedTask=store.tasks.first(where:{$0.id==staleTask.id}),
+                          let updatedChoice=FocusDepartureTaskSelection(task:updatedTask) else {
+                        log.error("renamed departure task accepted stale confirmation");return
+                    }
+                    let updatedDraft=FocusDepartureDraft(destination:.program(.sprint),intention:"临时专注",
+                                                         withSound:false,enterImmersive:false,taskSelection:updatedChoice)
+                    let updatedIntent=FocusDepartureIntent(session:firstPause,draft:updatedDraft)
+                    store.toggle(staleTask.id)
+                    guard !store.depart(updatedIntent,currentDraft:updatedDraft,confirmed:true),
+                          store.session==firstPause,audioUnchanged() else {
+                        log.error("completed departure task accepted stale confirmation");return
+                    }
+                    store.delete(staleTask.id)
+                    guard !store.depart(updatedIntent,currentDraft:updatedDraft,confirmed:true),
+                          store.session==firstPause,audioUnchanged() else {
+                        log.error("deleted departure task accepted stale confirmation");return
+                    }
                     let newDraft=FocusDepartureDraft(destination:.program(.sprint),intention:"临时专注",
-                                                     withSound:false,enterImmersive:false)
+                                                     withSound:false,enterImmersive:false,taskSelection:linkedChoice)
                     let newIntent=FocusDepartureIntent(session:firstPause,draft:newDraft)
-                    guard store.depart(newIntent,currentDraft:newDraft,confirmed:true),audioUnchanged() else {
-                        log.error("new explicit exact confirmed departure unavailable");return
+                    let attributedStart=Date.now
+                    guard store.depart(newIntent,currentDraft:newDraft,confirmed:true,at:attributedStart),
+                          store.session.selectedTaskID==freshTask.id,store.focusIntention=="临时专注",
+                          store.session.history==firstPause.history,audioUnchanged() else {
+                        log.error("new explicit exact confirmed linked departure unavailable");return
                     }
                     do {try await Task.sleep(for:.milliseconds(1100))}
                     catch {return}
                     store.toggleTimer()
                     let secondPause=store.session
                     guard !secondPause.isRunning,secondPause.elapsed>0,secondPause != firstPause,
+                          let actualRecord=secondPause.history?.last,actualRecord.taskID==freshTask.id,
+                          actualRecord.start==attributedStart,actualRecord.end>actualRecord.start,
+                          Array((secondPause.history ?? []).dropLast())==(firstPause.history ?? []),
                           !store.depart(old,currentDraft:draft,confirmed:true),store.session==secondPause,audioUnchanged() else {
                         log.error("old confirmation replaced a different real paused session");return
                     }
                     log.notice("actual stale departure rejected changed or deleted ticket draft and newer pause without changing independent night")
-                    let fresh=FocusDepartureIntent(session:secondPause,draft:draft)
+                    let nextDraft=FocusDepartureDraft(destination:draft.destination,intention:draft.intention,
+                        withSound:draft.withSound,enterImmersive:draft.enterImmersive,taskSelection:.unlinked)
+                    let fresh=FocusDepartureIntent(session:secondPause,draft:nextDraft)
                     let ticketStart = Date.now
-                    guard store.depart(fresh,currentDraft:draft,confirmed:true,at:ticketStart),audioUnchanged() else {
+                    guard store.depart(fresh,currentDraft:nextDraft,confirmed:true,at:ticketStart),
+                          store.session.selectedTaskID==nil,store.session.history==secondPause.history,
+                          audioUnchanged() else {
                         log.error("fresh exact confirmed ticket departure rejected");return
                     }
                     log.notice("actual fresh exact confirmed ticket preserved original dual audio and sleep cutoff")
+                    log.notice("actual task rename completion deletion rejected stale departure; new linked interval kept distinct real old and new records and next explicit unlink")
                     // Restore the ticket preview's original silent state only
                     // after the real departure proof, then keep its old image
                     // and real deadline/goal checks unchanged.
@@ -1585,12 +1694,16 @@ struct WorkspacePreviewFlags {
                 demo.changeMode(.countdown,at:now)
                 demo.configure(focus:25,rest:5,countdown:1,at:now)
                 demo.start(at:now.addingTimeInterval(-53))
+                let originalPause=FocusPrimaryControlIntent(session:demo)
+                if ProcessInfo.processInfo.arguments.contains("--completion-task-token") {
+                    CompletionPrimaryControlEvidence.shared.begin(originalPause)
+                }
                 store.session=demo
                 if !ProcessInfo.processInfo.arguments.contains("--preview-homeward"),
                    ProcessInfo.processInfo.arguments.contains("--completion-task-token"),
                    let originalDeadline=demo.deadline {
                     if await waitForTaskBoundaryCapture() {
-                        await verifyTaskMutationsAtRealCutoff(originalDeadline:originalDeadline)
+                        await verifyTaskMutationsAtRealCutoff(originalDeadline:originalDeadline,originalPause:originalPause)
                     } else {
                         Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
                             .error("actual original completion capture acknowledgment missing")

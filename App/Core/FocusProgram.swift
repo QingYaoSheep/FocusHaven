@@ -55,6 +55,40 @@ enum FocusProgram:String,CaseIterable,Identifiable,Codable {
 
 /// A rendered departure is a value, not permission to replace whatever
 /// happens to be paused when a delayed confirmation is pressed.
+/// Optional, local-only task attribution for this new departure. An
+/// explicitly chosen task must still exist with its displayed title and
+/// must not be completed. Legacy programmatic callers can keep the current
+/// association, but the departure board always captures an explicit value.
+enum FocusDepartureTaskSelection: Equatable {
+    case preserve, unlinked, linked(id:UUID,title:String)
+
+    init?(task:StudyTask) {
+        guard !task.isDone,!task.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {return nil}
+        self = .linked(id:task.id,title:task.title)
+    }
+
+    func permits(tasks:[StudyTask])->Bool {
+        switch self {
+        case .preserve,.unlinked:return true
+        case .linked(let id,let title):
+            return !title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
+                tasks.contains {$0.id==id && !$0.isDone && $0.title==title}
+        }
+    }
+
+    /// Applied only to a local, not-running copy after actual cutoff and
+    /// confirmation checks; existing paused study has already been saved.
+    @discardableResult func apply(to session:inout FocusSession,at now:Date)->Bool {
+        guard !session.isRunning,now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        switch self {
+        case .preserve:break
+        case .unlinked:session.selectTask(nil,at:now)
+        case .linked(let id,_):session.selectTask(id,at:now)
+        }
+        return true
+    }
+}
+
 struct FocusDepartureDraft: Equatable {
     enum Destination: Equatable {
         case program(FocusProgram), ticket(FocusTicket), route(FocusRoutePlan)
@@ -63,12 +97,15 @@ struct FocusDepartureDraft: Equatable {
     let intention:String
     let withSound:Bool
     let enterImmersive:Bool
+    let taskSelection:FocusDepartureTaskSelection
 
-    init(destination:Destination,intention:String,withSound:Bool,enterImmersive:Bool) {
+    init(destination:Destination,intention:String,withSound:Bool,enterImmersive:Bool,
+         taskSelection:FocusDepartureTaskSelection = .preserve) {
         self.destination=destination
         self.intention=FocusProgram.cleanedIntention(intention) ?? ""
         self.withSound=withSound
         self.enterImmersive=enterImmersive
+        self.taskSelection=taskSelection
     }
 }
 struct FocusDepartureIntent:Equatable {
@@ -80,9 +117,10 @@ struct FocusDepartureIntent:Equatable {
         FocusProgram.classic.requiresConfirmation(session,at:now)
     }
     func permits(current:FocusSession,tickets:[FocusTicket],currentDraft:FocusDepartureDraft?,
-                 confirmed:Bool,at now:Date)->Bool {
+                 confirmed:Bool,at now:Date,tasks:[StudyTask] = [])->Bool {
         guard now.timeIntervalSinceReferenceDate.isFinite,current==session,!current.isRunning,
-              currentDraft==draft,confirmed || !requiresConfirmation(at:now) else {return false}
+              currentDraft==draft,draft.taskSelection.permits(tasks:tasks),
+              confirmed || !requiresConfirmation(at:now) else {return false}
         switch draft.destination {
         case .program:return true
         case .ticket(let ticket):

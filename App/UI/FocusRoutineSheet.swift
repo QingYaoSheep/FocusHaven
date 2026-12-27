@@ -2,7 +2,7 @@ import SwiftUI
 #if DEBUG && targetEnvironment(simulator)
 import OSLog
 
-private enum DepartureBoardPart:Hashable {case goal,summary,action}
+private enum DepartureBoardPart:Hashable {case goal,attribution,summary,action}
 private struct DepartureBoardBounds:PreferenceKey {
     static let defaultValue:[DepartureBoardPart:CGRect]=[:]
     static func reduce(value:inout [DepartureBoardPart:CGRect],nextValue:()->[DepartureBoardPart:CGRect]) {
@@ -33,6 +33,9 @@ struct FocusRoutineSheet:View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected:FocusProgram = .classic
     @State private var intention=""
+    // nil follows the actual existing association; a menu selection is
+    // local to this draft until the exact departure is successfully applied.
+    @State private var chosenTask:FocusDepartureTaskSelection?
     @State private var ticketID: UUID?
     @State private var routeDraft: FocusRoutePlan?
     // Only the reference at selection/edit, no ticking or future schedule.
@@ -54,8 +57,17 @@ struct FocusRoutineSheet:View {
     #if DEBUG && targetEnvironment(simulator)
     @State private var boardFrames:[DepartureBoardPart:CGRect]=[:]
     @State private var boardViewport:CGRect = .zero
+    @State private var boardRenderedTask:FocusDepartureTaskSelection?
     #endif
+    private var taskSelection:FocusDepartureTaskSelection {
+        if let chosenTask {return chosenTask}
+        if let current=store.selectedTask,let linked=FocusDepartureTaskSelection(task:current) {return linked}
+        return .unlinked
+    }
+    private var availableTasks:[StudyTask] {store.tasks.filter{!$0.isDone}}
     private var departureDraft:FocusDepartureDraft? {
+        let choice=taskSelection
+        guard choice.permits(tasks:store.tasks) else {return nil}
         let destination:FocusDepartureDraft.Destination
         if let routeDraft {
             guard let plan=FocusRoutePlan(goal:intention,studyMinutes:routeDraft.studyMinutes,
@@ -66,7 +78,7 @@ struct FocusRoutineSheet:View {
             destination = .ticket(selectedTicket)
         } else {destination = .program(selected)}
         return FocusDepartureDraft(destination:destination,intention:intention,
-                                   withSound:withSound,enterImmersive:enterImmersive)
+                                   withSound:withSound,enterImmersive:enterImmersive,taskSelection:choice)
     }
     var body:some View {
         let displayedDeparture=departureDraft.map {FocusDepartureIntent(session:store.session,draft:$0)}
@@ -182,7 +194,7 @@ struct FocusRoutineSheet:View {
             Text("目的地 · 本次目标")
                 .font(.system(.title2,design:.rounded).weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            TextField("例如：完成数学练习册这一页",text:$intention,axis:.vertical)
+            TextField(goalPlaceholder,text:$intention,axis:.vertical)
                 .lineLimit(2...3).padding(12)
                 .background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:16))
                 .accessibilityLabel("本次专注目标")
@@ -192,7 +204,73 @@ struct FocusRoutineSheet:View {
                 .onChange(of:intention) {_,value in if value.count>80 {intention=String(value.prefix(80))}}
             Text("可留空 · 不显示在锁屏、通知或灵动岛。")
                 .font(.caption2).foregroundStyle(.secondary)
+            attributionRow
         }
+    }
+
+    private var goalPlaceholder:String {
+        if case .linked(_,let title)=taskSelection,taskSelection.permits(tasks:store.tasks) {return title}
+        return "例如：完成数学练习册这一页"
+    }
+
+    private var attributionTitle:String {
+        switch taskSelection {
+        case .preserve,.unlinked:return "记录到：不关联待办"
+        case .linked(_,let title):
+            return taskSelection.permits(tasks:store.tasks) ? "记录到："+title:"关联待办已变化，请重新选择"
+        }
+    }
+
+    private func chooseTask(_ choice:FocusDepartureTaskSelection) {
+        guard choice.permits(tasks:store.tasks) else {return}
+        chosenTask=choice
+    }
+
+    private var attributionRow:some View {
+        Group {
+            if !availableTasks.isEmpty || !taskSelection.permits(tasks:store.tasks) {
+                Menu {
+                    Button {
+                        chooseTask(.unlinked)
+                    } label: {
+                        if taskSelection == .unlinked {Label("不关联待办",systemImage:"checkmark")}
+                        else {Text("不关联待办")}
+                    }
+                    ForEach(availableTasks) {task in
+                        if let choice=FocusDepartureTaskSelection(task:task) {
+                            Button {chooseTask(choice)} label: {
+                                if taskSelection==choice {Label(task.title,systemImage:"checkmark")}
+                                else {Text(task.title)}
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing:7) {
+                        Image(systemName:"scope")
+                        Text(attributionTitle).lineLimit(dynamicType.isAccessibilitySize ? nil:2)
+                        Spacer(minLength:4)
+                        Image(systemName:"chevron.up.chevron.down").font(.caption2)
+                    }
+                    .font(.caption.weight(.medium))
+                    .frame(minHeight:44).contentShape(Rectangle())
+                    .foregroundStyle(scene.accent)
+                }
+                .accessibilityLabel("本次学习时间归属")
+                .accessibilityValue(attributionTitle)
+                .accessibilityHint("选择待办或不关联，仅在实际出发时应用；自填目标独立保留")
+            } else {
+                Text(attributionTitle)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .frame(minHeight:20,alignment:.leading)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(DepartureBoardEvidence(part:.attribution))
+        .onChange(of:taskSelection,initial:true) {_,actual in
+            if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {boardRenderedTask=actual}
+        }
+        #endif
     }
 
     private var departureSummary:some View {
@@ -277,17 +355,22 @@ struct FocusRoutineSheet:View {
             bridge.fail("original idle 25 minute departure draft missing",category:category);return
         }
         let originalSession=store.session,originalSleep=sound.sleepTimer,originalAudio=sound.hasPlaybackRequest
+        let originalPlayback=sound.playbackControlIntent,originalChoice=chosenTask
+        @MainActor func unchanged()->Bool {
+            originalSession==store.session && originalSleep==sound.sleepTimer &&
+                originalAudio==sound.hasPlaybackRequest && originalPlayback==sound.playbackControlIntent
+        }
         @MainActor func ready()->Bool {
             guard scenePhase == .active,!dynamicType.isAccessibilitySize,
                   boardViewport.height>=370,boardViewport.width>0,
-                  let goal=boardFrames[.goal],let summary=boardFrames[.summary],let action=boardFrames[.action],
-                  originalSession==store.session,originalDraft==departureDraft,
-                  originalSleep==sound.sleepTimer,originalAudio==sound.hasPlaybackRequest,
+                  let goal=boardFrames[.goal],let attribution=boardFrames[.attribution],
+                  let summary=boardFrames[.summary],let action=boardFrames[.action],
+                  unchanged(),originalDraft==departureDraft,boardRenderedTask==originalDraft.taskSelection,
                   !journeyOptions,!departureOptions else {return false}
             let safe=boardViewport.insetBy(dx:-1,dy:-1)
-            return safe.contains(goal) && safe.contains(summary) && safe.contains(action) &&
-                goal.height>=44 && action.height>=44 && goal.maxY<=summary.minY &&
-                summary.maxY<=action.minY && !goal.intersects(action)
+            return safe.contains(goal) && safe.contains(attribution) && safe.contains(summary) && safe.contains(action) &&
+                goal.height>=44 && attribution.height>0 && action.height>=44 && goal.maxY<=attribution.minY &&
+                attribution.maxY<=summary.minY && summary.maxY<=action.minY && !goal.intersects(action)
         }
         guard await bridge.wait(seconds:35,condition:{ready()}),
               bridge.publish("departure-ready"),
@@ -296,6 +379,39 @@ struct FocusRoutineSheet:View {
             bridge.fail("actual first viewport goal summary or safe departure action missing",category:category);return
         }
         log.notice("actual departure goal 25 minute selection and action remained together in the first safe viewport without starting time or audio")
+        // The captured first viewport must remain the original draft. Only
+        // then exercise the same real menu selection method without a start.
+        let fixture=StudyTask(title:"测试本次待办")
+        store.addTask(fixture)
+        defer {
+            chosenTask=originalChoice
+            if store.tasks.contains(where:{$0.id==fixture.id}) {store.delete(fixture.id)}
+        }
+        guard let linked=FocusDepartureTaskSelection(task:fixture),
+              store.tasks.contains(where:{$0.id==fixture.id}),unchanged() else {
+            bridge.fail("actual task attribution fixture setup failed",category:category);return
+        }
+        chooseTask(linked)
+        guard await bridge.wait(seconds:15,condition:{
+            boardRenderedTask==linked && departureDraft?.taskSelection==linked &&
+                (boardFrames[.attribution]?.height ?? 0)>=44 && unchanged()
+        }) else {
+            bridge.fail("actual local task choice did not render or changed original timer/audio",category:category);return
+        }
+        chooseTask(.unlinked)
+        guard await bridge.wait(seconds:15,condition:{
+            boardRenderedTask == FocusDepartureTaskSelection.unlinked &&
+                departureDraft?.taskSelection == FocusDepartureTaskSelection.unlinked &&
+                intention==originalDraft.intention && unchanged()
+        }) else {
+            bridge.fail("actual local unlink did not render or changed original goal/timer/audio",category:category);return
+        }
+        chosenTask=originalChoice
+        store.delete(fixture.id)
+        guard await bridge.wait(seconds:15,condition:{ready()}) else {
+            bridge.fail("restored original departure attribution viewport or state missing",category:category);return
+        }
+        log.notice("actual departure attribution menu choice and unlink mounted, left real original goal timer and sound unchanged, then restored")
         _=bridge.publish("departure-complete")
     }
     #endif
@@ -438,7 +554,7 @@ struct FocusRoutineSheet:View {
         store.tick(now:now)
         guard scenePhase == .active,
               intent.permits(current:store.session,tickets:store.focusTickets,currentDraft:departureDraft,
-                             confirmed:true,at:now) else {
+                             confirmed:true,at:now,tasks:store.tasks) else {
             departureRejected=true;return
         }
         departureRejected=false

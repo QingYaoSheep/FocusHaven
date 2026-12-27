@@ -170,6 +170,8 @@ extension AmbientSourcePresentation {
         .resolve(playing:isPlaying,awaitingResume:isAwaitingResume,output:observedOutputCategory,
                  safetyStop:safetyStopNotice)
     }
+    var masterLevel:AmbientMasterLevel {AmbientMasterLevel(volume)}
+    var outputReadout:AmbientOutputReadout {AmbientOutputReadout(status:outputPresentation,master:masterLevel)}
     @ObservationIgnored private var interruptedPrimary:AmbientLoopBookmark?
     @ObservationIgnored private var interruptedSecondary:AmbientLoopBookmark?
     private(set) var isPlaying = false
@@ -404,6 +406,49 @@ extension AmbientSourcePresentation {
         }
         let oldTimedStop=playbackControlIntent
         guard oldTimedStop.includesSchedule,oldTimedStop.action == .stop else {return false}
+
+        // Exercise the exact existing master-level setting while the
+        // actual independent deadline and both original players are live.
+        // AVAudioPlayer.volume is a gain property, not sampled room audio.
+        let originalTimer=sleepTimer,originalOutput=outputPresentation
+        let originalMaster=initialAudio.volume
+        let zeroReadout=AmbientOutputReadout(status:originalOutput,master:AmbientMasterLevel(0))
+        probe.beginLevel()
+        defer {if volume != originalMaster {volume=originalMaster}}
+        volume=0
+        var zeroObserved=false
+        for _ in 0..<35 {
+            guard !Task.isCancelled,sleepTimer==originalTimer,playbackControlIntent==oldTimedStop,
+                  outputPresentation==originalOutput,let player,let layerPlayer,
+                  ObjectIdentifier(player)==initialAudio.primary,ObjectIdentifier(layerPlayer)==initialAudio.secondary,
+                  player.isPlaying,layerPlayer.isPlaying else {
+                log.error("zero master changed live player identity or cutoff");return false
+            }
+            if masterLevel.isZero,player.volume==0,layerPlayer.volume==0,
+               probe.observedLevel==zeroReadout {
+                zeroObserved=true;break
+            }
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+        }
+        guard zeroObserved else {
+            log.error("actual two zero-gain players or mounted playing-at-zero status missing");return false
+        }
+        volume=originalMaster
+        let restoredReadout=AmbientOutputReadout(status:originalOutput,master:AmbientMasterLevel(originalMaster))
+        var restored=false
+        for _ in 0..<35 {
+            guard !Task.isCancelled,sleepTimer==originalTimer,playbackControlIntent==oldTimedStop,
+                  outputPresentation==originalOutput else {
+                log.error("restoring original master changed timed playback request");return false
+            }
+            if previewSleepControlAudio()==initialAudio,probe.observedLevel==restoredReadout {
+                restored=true;break
+            }
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+        }
+        guard restored else {log.error("actual original positive master or mounted status did not return");return false}
+        log.notice("actual zero master kept both real players and exact cutoff, mounted playing-at-zero status, and restored original gain setting without new request")
+
         let scheduled=AmbientSafetyStopNotice(cause:.outputUnavailable,cancelledSleepSchedule:true)
         probe.begin()
         stopForSafety(.outputUnavailable)

@@ -104,9 +104,69 @@ struct FocusStopoverAdvanceIntent: Equatable {
 /// Only a live interval or a genuine paused interval is controllable
 /// from the quiet fullscreen toolbar. A ready/waiting/finished station
 /// never acquires a hidden departure or repeat action.
+/// One rendered primary action, not an instruction to toggle whatever
+/// happens to be current after reconciliation. None of this is persisted.
+struct FocusPrimaryControlIntent: Equatable {
+    enum Action: Equatable {
+        case pause, resume, depart, startRest, repeatCountdown, nextStop, nextStudy, restartRoute
+
+        var title:String {
+            switch self {
+            case .pause:return "暂停"
+            case .resume:return "继续"
+            case .depart:return "出发"
+            case .startRest:return "开始休息"
+            case .repeatCountdown,.restartRoute:return "再次出发"
+            case .nextStop:return "开始停靠"
+            case .nextStudy:return "驶向下一站"
+            }
+        }
+        var symbol:String {
+            switch self {
+            case .pause:return "pause.fill"
+            case .nextStop,.nextStudy,.restartRoute:return "tram.fill"
+            default:return "play.fill"
+            }
+        }
+    }
+    private let original:FocusSession
+    let action:Action
+
+    init(session:FocusSession) {
+        original=session
+        if session.isRunning {action = .pause}
+        else if session.finishedCountdown,let route=session.activeRoute,route.isValid {
+            if let next=route.next {action=next.isStop ? .nextStop:.nextStudy}
+            else {action = .restartRoute}
+        } else if session.finishedCountdown {action = .repeatCountdown}
+        else if session.elapsed>0 {action = .resume}
+        else if session.mode == .pomodoro && session.phase != .focus {action = .startRest}
+        else {action = .depart}
+    }
+
+    func permits(current:FocusSession,at now:Date)->Bool {
+        current==original && now.timeIntervalSinceReferenceDate.isFinite &&
+            (current.deadline.map {now<$0} ?? true)
+    }
+}
+
+/// Only the already displayed short/long Pomodoro rest can be skipped.
+/// The natural cutoff may advance it before a delayed button is handled.
+struct FocusRestSkipIntent: Equatable {
+    private let original:FocusSession
+    init?(session:FocusSession) {
+        guard session.mode == .pomodoro,session.phase != .focus else {return nil}
+        original=session
+    }
+    func permits(current:FocusSession,at now:Date)->Bool {
+        current==original && now.timeIntervalSinceReferenceDate.isFinite &&
+            (current.deadline.map {now<$0} ?? true)
+    }
+}
+
 struct FocusPureControlIntent: Equatable {
     enum Action: Equatable {case pause,resume}
-    private let original:FocusSession
+    let primary:FocusPrimaryControlIntent
     let action:Action
 
     init?(session:FocusSession) {
@@ -117,12 +177,11 @@ struct FocusPureControlIntent: Equatable {
                   session.mode == .stopwatch || session.elapsed<session.duration {
             action = .resume
         } else {return nil}
-        original=session
+        primary=FocusPrimaryControlIntent(session:session)
     }
 
     func permits(current:FocusSession,at now:Date)->Bool {
-        current == original && now.timeIntervalSinceReferenceDate.isFinite &&
-            (current.deadline.map {now<$0} ?? true)
+        primary.permits(current:current,at:now)
     }
 }
 
