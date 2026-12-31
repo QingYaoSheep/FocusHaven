@@ -2252,46 +2252,54 @@ struct ImmersiveView: View {
         #endif
     }
 
+    @MainActor private func performFocusCountdownExtension(_ request:FocusCountdownExtensionIntent, _ minutes:Int)->Bool {
+        guard coverIsPresented,actionWindow.foreground,
+              quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,
+              !quiet,!presetLibrary,!showSceneGallery,continuationRequest==nil,
+              (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .focus,
+              !UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+              quickTaskDraft==nil,remainingRouteRequest==nil,arrivalTicketRequest==nil else {return false}
+        return store.extendCountdown(request,minutes:minutes)
+    }
+
+    @MainActor private var focusDockActions:WindowlineFocusActions {
+        let extensionAction:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?
+        if quiet {extensionAction=nil} else {extensionAction=performFocusCountdownExtension}
+        return WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
+            onPrimary:{store.performPrimaryControl($0)},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
+            onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
+            onAdjustUpcomingStudy:{request,minutes in
+                guard coverIsPresented,actionWindow.foreground,
+                      quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,
+                      !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil else {return false}
+                return store.adjustUpcomingStudy(request,minutes:minutes)
+            },
+            onEditContinuation:requestContinuation,
+            onContinuationMounted:{ displayed in
+                #if DEBUG
+                store.reportPreviewContinuationMounted(displayed)
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--preview-continuation-resize"),
+                   previewContinuationPlanBaseline == nil,displayed == store.session,
+                   displayed.canEditContinuationCue,displayed.finishedCountdown,
+                   displayed.activeRoute?.segmentIndex == 0 {
+                    previewContinuationPlanBaseline=continuationPlanBaseline
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard !Task.isCancelled else {return}
+                        requestContinuation(displayed)
+                    }
+                }
+                #endif
+                #endif
+            },previewUpcomingStudyMount:true,
+            onExtendCountdown:extensionAction)
+    }
+
     private var focusDockContents:some View {
         let displayedPlayback = sound.playbackControlIntent
         return VStack(spacing:8) {
-            WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
-                onPrimary:{store.performPrimaryControl($0)},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
-                onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
-                onAdjustUpcomingStudy:{request,minutes in
-                    guard coverIsPresented,actionWindow.foreground,
-                          quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,
-                          !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil else {return false}
-                    return store.adjustUpcomingStudy(request,minutes:minutes)
-                },
-                onEditContinuation:requestContinuation,
-                onContinuationMounted:{ displayed in
-                    #if DEBUG
-                    store.reportPreviewContinuationMounted(displayed)
-                    #if targetEnvironment(simulator)
-                    if ProcessInfo.processInfo.arguments.contains("--preview-continuation-resize"),
-                       previewContinuationPlanBaseline == nil,displayed == store.session,
-                       displayed.canEditContinuationCue,displayed.finishedCountdown,
-                       displayed.activeRoute?.segmentIndex == 0 {
-                        previewContinuationPlanBaseline=continuationPlanBaseline
-                        Task { @MainActor in
-                            await Task.yield()
-                            guard !Task.isCancelled else {return}
-                            requestContinuation(displayed)
-                        }
-                    }
-                    #endif
-                    #endif
-                },previewUpcomingStudyMount:true,
-                onExtendCountdown:quiet ? nil:{request,minutes in
-                    guard coverIsPresented,actionWindow.foreground,
-                          quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,
-                          !quiet,!presetLibrary,!showSceneGallery,continuationRequest==nil,
-                          (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .focus,
-                          !UserDefaults.standard.bool(forKey:"focus.quietWindow"),
-                          quickTaskDraft==nil,remainingRouteRequest==nil,arrivalTicketRequest==nil else {return false}
-                    return store.extendCountdown(request,minutes:minutes)
-                })
+            focusDockActions
             if seatAwayAvailable {
                 let displayed=store.session
                 Button { _=requestSeatAway(displayed:displayed) } label: {

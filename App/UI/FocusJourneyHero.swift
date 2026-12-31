@@ -868,14 +868,20 @@ struct WindowlineFocusHero: View {
                                    onOpenRemaining:onOpenRemaining,hasCompletedRouteReceipt:hasCompletedRouteReceipt,
                                    arrivalRestChoices:arrivalRestChoices,
                                    onPrepareArrivalRest:onPrepareArrivalRest)
-            WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
-                                   onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
-                                   onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline,
-                                   onExtendCountdown:quiet ? nil:onExtendCountdown)
+            focusActions
         }
         .padding(.horizontal,short ? 4:(wide ? 24:10))
         .padding(.vertical,short ? 2:(wide ? 24:12))
         .frame(maxWidth:700)
+    }
+
+    @MainActor private var focusActions:WindowlineFocusActions {
+        let extensionAction:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?
+        if quiet {extensionAction=nil} else {extensionAction=onExtendCountdown}
+        return WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
+                                      onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
+                                      onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,
+                                      resetPreviewDeadline:resetPreviewDeadline,onExtendCountdown:extensionAction)
     }
 }
 

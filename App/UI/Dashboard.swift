@@ -1797,35 +1797,47 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).accessibilityLabel("关闭快捷指令提示")
                 }
             }
-            WindowlineFocusHero(session:store.session,intention:store.focusIntention,
-                                taskTitle:store.selectedTask?.title,accent:scene.accent,wide:wide,
-                                quiet:quietWindow,elaborate:elaborateMotion && !immersive,
-                                style:ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey,
-                                completion:store.completionMessage,arrival:store.arrivalSnapshot,
-                                sleepActive:sound.sleepTimer.isActive,onPrepareSleep:requestHomeward,
-                                pulseID:store.completionPulseID,
-                                pulseAt:store.completionPulseAt,onPrimary:{store.performPrimaryControl($0)},
-                                onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
-                                onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
-                                onAdjustUpcomingStudy:{request,minutes in
-                                    guard workspace == .focus,!immersive,continuationRequest==nil else {return false}
-                                    return store.adjustUpcomingStudy(request,minutes:minutes)
-                                },
-                                onEditContinuation:requestContinuation,short:short,
-                                resetPreviewDeadline:resetProtectionPreviewDeadline,departurePulse:store.departurePulse,
-                                departureOwnerVisible:workspace == .focus && !immersive && !destinationEditorOpen,
-                                onOpenRemaining:requestRemainingRoute,hasCompletedRouteReceipt:store.currentCompletedRouteReceipt != nil,
-                                arrivalRestChoices:arrivalRestChoices,
-                                onPrepareArrivalRest:requestArrivalRest,
-                                onExtendCountdown:workspace == .focus && !immersive && !quietWindow && !destinationEditorOpen ? {request,minutes in
-                                    guard workspace == .focus,!immersive,!quietWindow,!destinationEditorOpen,
-                                          (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .focus,
-                                          !UserDefaults.standard.bool(forKey:"focus.quietWindow"),
-                                          continuationRequest==nil,remainingRouteRequest==nil,
-                                          UIApplication.shared.applicationState == .active else {return false}
-                                    return store.extendCountdown(request,minutes:minutes)
-                                }:nil)
+            focusHeroContent(wide:wide,short:short)
         }
+    }
+
+    @MainActor private func focusHeroContent(wide:Bool,short:Bool)->WindowlineFocusHero {
+        let extensionAction:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?
+        if workspace == .focus && !immersive && !quietWindow && !destinationEditorOpen {
+            extensionAction=performFocusCountdownExtension
+        } else {
+            extensionAction=nil
+        }
+        return WindowlineFocusHero(session:store.session,intention:store.focusIntention,
+                            taskTitle:store.selectedTask?.title,accent:scene.accent,wide:wide,
+                            quiet:quietWindow,elaborate:elaborateMotion && !immersive,
+                            style:ImmersiveDialStyle(rawValue:focusDialKey) ?? .journey,
+                            completion:store.completionMessage,arrival:store.arrivalSnapshot,
+                            sleepActive:sound.sleepTimer.isActive,onPrepareSleep:requestHomeward,
+                            pulseID:store.completionPulseID,
+                            pulseAt:store.completionPulseAt,onPrimary:{store.performPrimaryControl($0)},
+                            onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
+                            onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
+                            onAdjustUpcomingStudy:{request,minutes in
+                                guard workspace == .focus,!immersive,continuationRequest==nil else {return false}
+                                return store.adjustUpcomingStudy(request,minutes:minutes)
+                            },
+                            onEditContinuation:requestContinuation,short:short,
+                            resetPreviewDeadline:resetProtectionPreviewDeadline,departurePulse:store.departurePulse,
+                            departureOwnerVisible:workspace == .focus && !immersive && !destinationEditorOpen,
+                            onOpenRemaining:requestRemainingRoute,hasCompletedRouteReceipt:store.currentCompletedRouteReceipt != nil,
+                            arrivalRestChoices:arrivalRestChoices,
+                            onPrepareArrivalRest:requestArrivalRest,
+                            onExtendCountdown:extensionAction)
+    }
+
+    @MainActor private func performFocusCountdownExtension(_ request:FocusCountdownExtensionIntent, _ minutes:Int)->Bool {
+        guard workspace == .focus,!immersive,!quietWindow,!destinationEditorOpen,
+              (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .focus,
+              !UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+              continuationRequest==nil,remainingRouteRequest==nil,
+              UIApplication.shared.applicationState == .active else {return false}
+        return store.extendCountdown(request,minutes:minutes)
     }
 
     private func requestRemainingRoute(_ displayed:FocusSession) {
