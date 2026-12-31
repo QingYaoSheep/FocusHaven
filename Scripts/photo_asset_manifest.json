@@ -1,50 +1,134 @@
 {
   "photo-creek-landscape.jpg": {
-    "sha256": "693c56768926b4dbca5aef1dedc7096a7ffb485303beae12617c2d6a312d3a37",
-    "bytes": 984755
+    "sha256": "f0e8020ecaf4235e88d553b6e60a3e5024fc37afa77a6734deb932044fcf49d7",
+    "bytes": 455638
   },
   "photo-creek-portrait.jpg": {
-    "sha256": "ae248d1433af5e546920ab978ab119b6c2304c3d011500de06e6ea8b9390ae42",
-    "bytes": 730730
+    "sha256": "e298c7fddb97b3564f96ebfd09c56ae99e501a60e33042782bcd3af7800f4aec",
+    "bytes": 460657
   },
   "photo-fireplace-landscape.jpg": {
-    "sha256": "378880b26fdf31bf339bf102d2c1981007242fd15f26a335a61111a0b1e6a45d",
-    "bytes": 331655
+    "sha256": "4ce5d2316bad913ce2de328715c4396ef31f13babbca11eb8cd8987b42503dbd",
+    "bytes": 441302
   },
   "photo-fireplace-portrait.jpg": {
-    "sha256": "98b74fb1d20f724a662baa31a456ffac331c641d048b53dd1ea092e572a33d2f",
-    "bytes": 296530
+    "sha256": "7ee246f9f9d3604e2a101a3278984a4fed25d7badc102a89bbac62cd78176ac9",
+    "bytes": 355906
   },
   "photo-ocean-landscape.jpg": {
-    "sha256": "c36fa16e9aba3c3ebed289dd16410b18196b618f6ee41ccc3d19a29d3e5b6831",
-    "bytes": 229478
+    "bytes": 430864,
+    "sha256": "a948e2e1a60e70aa3aeb62f397eb37364a4f025a5f3679b2a2a6543937b0e2da",
+    "source": {
+      "title": "Andaman Sea at night, Moonset, Moonlight.jpg",
+      "author": "© Vyacheslav Argenberg",
+      "url": "https://commons.wikimedia.org/wiki/File:Andaman_Sea_at_night,_Moonset,_Moonlight.jpg",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "sha256": "11345abffdaadf17c1d67277db5cc53ab13be0619245d8fc3e52e08d5578c592",
+      "source_size": [
+        4032,
+        2688
+      ],
+      "source_file": "sea-andaman.jpg",
+      "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual moonlit sea, 2009-12-03. Static plate with no baked weather, so runtime weather does not double-render."
+    }
   },
   "photo-ocean-portrait.jpg": {
-    "sha256": "5c6d2a419faf4208aa4938201b558f773d2aaf0489625fce5083649facd74b06",
-    "bytes": 182772
+    "bytes": 566007,
+    "sha256": "aed8a943a91540d98cb8c5761da383c4253d347fbd6c2c275163176a2de6c9f5",
+    "source": {
+      "title": "Andaman Sea at night, Moonset, Moonlight.jpg",
+      "author": "© Vyacheslav Argenberg",
+      "url": "https://commons.wikimedia.org/wiki/File:Andaman_Sea_at_night,_Moonset,_Moonlight.jpg",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "sha256": "11345abffdaadf17c1d67277db5cc53ab13be0619245d8fc3e52e08d5578c592",
+      "source_size": [
+        4032,
+        2688
+      ],
+      "source_file": "sea-andaman.jpg",
+      "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual moonlit sea, 2009-12-03. Static plate with no baked weather, so runtime weather does not double-render. 1432×2685 native crop resized by less than 1% to 1440×2700."
+    }
   },
   "photo-rain-landscape.jpg": {
-    "sha256": "44c28df8735049435b3b3e813bdced023c70b97f7da8b314ad2981c9593293a7",
-    "bytes": 502579
+    "bytes": 1377672,
+    "sha256": "4f3d850b1e2e427c5e569def8e83fdce1b087328aca801ff8324e05f4f7a9e55",
+    "source": {
+      "title": "Tropical rainforest in Sangha Trinational.jpg",
+      "author": "JosepMGracia",
+      "url": "https://commons.wikimedia.org/wiki/File:Tropical_rainforest_in_Sangha_Trinational.jpg",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "eeb017e5104f5359671f45f1b8bc29e2f309252b9a5e7d6a1e12d7fef7798d1f",
+      "source_size": [
+        4288,
+        2848
+      ],
+      "source_file": "rainforest-sangha.jpg",
+      "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Static plate with no baked weather, so runtime weather does not double-render."
+    }
   },
   "photo-rain-portrait.jpg": {
-    "sha256": "142ca9173e23b6c7c743605e57dd3d18762508101a7fb21c79456320a222278d",
-    "bytes": 380300
+    "bytes": 1469379,
+    "sha256": "e5e4c54658a2b471e54811bb0cfb735851cfbda978cf35096ac695d49e0682f5",
+    "source": {
+      "title": "Rainforest vertical.jpg",
+      "author": "T. R. Shankar Raman",
+      "url": "https://commons.wikimedia.org/wiki/File:Rainforest_vertical.jpg",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "8fdd5cbe97f8ad272c2877ff793536117682e1176999f4a643bb6960751de244",
+      "source_size": [
+        1915,
+        3863
+      ],
+      "source_file": "rainforest-namdapha.jpg",
+      "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Native portrait panorama. Static plate with no baked weather, so runtime weather does not double-render."
+    }
   },
   "photo-snow-landscape.jpg": {
-    "sha256": "ae66870d8bf0750a1060c6a805a145f8240b3d5e03aad6287e6a384441dd00f4",
-    "bytes": 320880
+    "bytes": 1099448,
+    "sha256": "84f6c7b1fce69b7d3b3404ecec563d1e0b2bf52f6ba37400e16e9f48605c1b78",
+    "source": {
+      "title": "Snowy forest in Vuosaari.jpg",
+      "author": "JIP",
+      "url": "https://commons.wikimedia.org/wiki/File:Snowy_forest_in_Vuosaari.jpg",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "51d1670874a169a57172e4a8dede583d0075619c0e62012c35d462353443ca00",
+      "source_size": [
+        4608,
+        3456
+      ],
+      "source_file": "snow-finland.jpg",
+      "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual winter night with warm streetlight; 2022-12-10. Static plate with no baked weather, so runtime weather does not double-render."
+    }
   },
   "photo-snow-portrait.jpg": {
-    "sha256": "7938b5e78d3d62da75794578fa01f8a5dad554e4fdc44ed655bfdaf9cbb96530",
-    "bytes": 396461
+    "bytes": 1088396,
+    "sha256": "b14c104f99df93df23c5d875eb034cedcbe72863e0e299e773979c2bac418d85",
+    "source": {
+      "title": "Snowy forest in Vuosaari.jpg",
+      "author": "JIP",
+      "url": "https://commons.wikimedia.org/wiki/File:Snowy_forest_in_Vuosaari.jpg",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "51d1670874a169a57172e4a8dede583d0075619c0e62012c35d462353443ca00",
+      "source_size": [
+        4608,
+        3456
+      ],
+      "source_file": "snow-finland.jpg",
+      "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual winter night with warm streetlight; 2022-12-10. Static plate with no baked weather, so runtime weather does not double-render."
+    }
   },
   "photo-window-landscape.jpg": {
-    "sha256": "1d71ea29c83791d12e07b46117222df994b43f20418d58208fb52dca45132762",
-    "bytes": 598490
+    "sha256": "ed6f80cd6cda5f1cc86e5718e37314753d3d99d6cf76fbe4c6670f784badf177",
+    "bytes": 581781
   },
   "photo-window-portrait.jpg": {
-    "sha256": "b17038e5b91a83b0fb1ea1038dd23525e95898b8a3bcd72120151dee92cd5a9c",
-    "bytes": 547779
+    "sha256": "2b8a3438beb979ce1f71bdf36fa71652eb920b1106d21673cfc31b3c66958ff4",
+    "bytes": 440975
   }
 }

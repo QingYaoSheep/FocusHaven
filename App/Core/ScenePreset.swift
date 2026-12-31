@@ -4,7 +4,7 @@ enum PresetVisualMode:String,CaseIterable,Codable,Identifiable {
     case film,photo,native
     var id:Self {self}
     var title:String {
-        switch self {case .film:"实拍视频";case .photo:"摄影 + 实时天气";case .native:"原生渲染"}
+        switch self {case .film:"离线动态循环";case .photo:"摄影 + 实时天气";case .native:"原生渲染"}
     }
 }
 

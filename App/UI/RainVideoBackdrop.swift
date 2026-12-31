@@ -356,6 +356,21 @@ enum RainVideoStorage {
               layer.videoRect.width>0,layer.videoRect.height>0,
               let asset=player.currentItem?.asset as? AVURLAsset,asset.url.isFileURL,
               asset.url.lastPathComponent==expected else {return nil}
+        // The current source-specific encoded dimensions must be the actual
+        // mounted AVC/HEVC presentation size, not a simulated source label.
+        let sourceSize:CGSize?
+        switch expected {
+        case "rain-live-loop.mp4","ocean-live-loop.mp4","window-live-loop.mp4","fireplace-live-loop.mp4","creek-live-loop.mp4":
+            sourceSize=CGSize(width:1920,height:1080)
+        case "snow-live-loop.mp4":
+            sourceSize=CGSize(width:1080,height:1920)
+        default:
+            sourceSize=nil
+        }
+        if let sourceSize {
+            guard let actual=player.currentItem?.presentationSize,
+                  abs(actual.width-sourceSize.width)<=1,abs(actual.height-sourceSize.height)<=1 else {return nil}
+        }
         return Identity(view:ObjectIdentifier(view),layer:ObjectIdentifier(layer),player:ObjectIdentifier(player))
     }
     func landscapeReady(filename expected:String)->Identity? {

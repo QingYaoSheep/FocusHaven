@@ -199,14 +199,18 @@ struct WindowSourceStatusLine:View {
     func observe(id:UUID,view:UIView?,source:WindowSourcePresentation) {
         if let view {entries[id]=Entry(view:view,source:source)} else {entries[id]=nil}
     }
-    func matches(_ kind:WindowSourcePresentation.Kind,videoSuppressed:Bool?=nil)->Bool {
+    func matches(_ kind:WindowSourcePresentation.Kind,videoSuppressed:Bool?=nil,
+                 animatedPhoto:Bool?=nil,titleIncludes:String?=nil)->Bool {
         let live=entries.values.filter {item in
             guard let view=item.view,let window=view.window else {return false}
             return window.isKeyWindow && !window.isHidden &&
                 window.windowScene?.activationState == .foregroundActive && view.bounds.width>0 && view.bounds.height>0
         }
         guard live.count==1,let value=live.first?.source,value.kind==kind,value.unavailable == .none else {return false}
-        return videoSuppressed==nil || value.videoSuppressed==videoSuppressed
+        guard videoSuppressed==nil || value.videoSuppressed==videoSuppressed else {return false}
+        if let animatedPhoto,value.animatedPhoto != animatedPhoto {return false}
+        if let titleIncludes,!value.title.contains(titleIncludes) {return false}
+        return true
     }
 }
 #endif
@@ -387,11 +391,11 @@ struct SceneGalleryPicker: View {
                     VStack(alignment:.leading,spacing:9) {
                         Text("雨林视频来源").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Button { offlineRain() } label: {
-                            Label("真实动态雨林 · 离线",systemImage:"leaf")
+                            Label("热带雨林 · 摄影＋动态雨雾",systemImage:"leaf")
                                 .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
                         }.buttonStyle(.glass)
                         Button {highQualityRain()} label: {
-                            Label("高清雾林 · 实时降雨",systemImage:"cloud.rain")
+                            Label("高清雨林摄影 · 实时雨雾",systemImage:"cloud.rain")
                                 .frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,7)
                         }.buttonStyle(.glass)
                         if hasLocal {

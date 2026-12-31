@@ -198,7 +198,7 @@ struct EnvironmentControlsView: View {
                     if importingVideo { ProgressView().scaleEffect(0.8) }
                     Menu {
                         Button("自适应动态雨林 · 离线",systemImage:"play.rectangle.fill") { photoScenes=true;bundledVideo=true;useRainVideo=false;useBilibili=false }
-                        Button("高清雾林 · 实时降雨",systemImage:"cloud.rain") {hdScenes=true;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
+                        Button("高清雨林摄影 · 实时雨雾",systemImage:"cloud.rain") {hdScenes=true;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
                         Button("阴雨摄影 · 标准天气",systemImage:"camera.aperture") {hdScenes=false;photoScenes=true;bundledVideo=false;useRainVideo=false;useBilibili=false}
                         Button("原生绘制 · 实时雨林",systemImage:"leaf") { photoScenes=false;useRainVideo=false;useBilibili=false }
                         if RainVideoStorage.url(for: rainVideoFilename) != nil {
@@ -249,7 +249,7 @@ struct EnvironmentControlsView: View {
                     }
                 } else if !useRainVideo {
                     if photoScenes && bundledVideo {
-                        Text("所选模式支持横屏实拍雨林、竖屏高清摄影与实时雨雾；视频受系统动态和节能限制，保持静音及原画比例。").font(.caption2).foregroundStyle(.secondary)
+                        Text("所选模式支持横屏雨林摄影与动态雨雾循环、竖屏独立摄影与实时雨雾；视频受系统动态和节能限制，保持静音及原画比例。").font(.caption2).foregroundStyle(.secondary)
                     } else {
                         Picker("雨量", selection: $rainIntensity) {
                         Text("细雨").tag(0); Text("稳雨").tag(1); Text("大雨").tag(2)
@@ -266,7 +266,7 @@ struct EnvironmentControlsView: View {
             } else if photoScenes && (showsTrainChoice || scene != .snow || !snowBedroom) {
                 HStack {
                     Spacer()
-                    Button(liveSceneVideos ? "切换实时光影" : "切换实拍",systemImage:"arrow.triangle.2.circlepath") {
+                    Button(liveSceneVideos ? "切换实时光影" : "切换动态循环",systemImage:"arrow.triangle.2.circlepath") {
                         liveSceneVideos.toggle()
                     }.font(.caption).tint(scene.accent)
                 }

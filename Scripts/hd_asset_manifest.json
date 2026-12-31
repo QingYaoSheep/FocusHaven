@@ -190,60 +190,63 @@
       }
     },
     "photo-hd-rain-landscape.jpg": {
-      "bytes": 1741024,
-      "sha256": "faa2dd7d5721f0db96f1ec80cf3dfc0a63d862af53afcabb30d1b98432b68f9e",
+      "bytes": 2075397,
+      "sha256": "167319e6c88459477b2a001b1a948f82e2b54aad7a2025861b8612269dc86acc",
       "width": 3200,
       "height": 1800,
       "source": {
-        "title": "Foggy forest trail.jpg",
-        "author": "Mar Mkrtchyan",
-        "url": "https://commons.wikimedia.org/wiki/File:Foggy_forest_trail.jpg",
-        "license": "CC0 1.0",
-        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "sha256": "31cc6e81b596e39122460a91419e3909092360d1d2c81b35ab0bfb7f60ccf962",
+        "title": "Tropical rainforest in Sangha Trinational.jpg",
+        "author": "JosepMGracia",
+        "url": "https://commons.wikimedia.org/wiki/File:Tropical_rainforest_in_Sangha_Trinational.jpg",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "eeb017e5104f5359671f45f1b8bc29e2f309252b9a5e7d6a1e12d7fef7798d1f",
         "source_size": [
-          3311,
-          4967
+          4288,
+          2848
         ],
-        "changes": "orientation-specific native-resolution crop; dynamically rendered original rain and mist overlay in app"
+        "source_file": "rainforest-sangha.jpg",
+        "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Independently composed native crop and original real-time rain/mist overlay at runtime."
       }
     },
     "photo-hd-rain-portrait.jpg": {
-      "bytes": 2564226,
-      "sha256": "d5a92d2148488e6035335e40b2eef049bbfd5fe8e4e167ea74d866dcd85c3d76",
-      "width": 2160,
-      "height": 3840,
+      "bytes": 2684863,
+      "sha256": "c5028bcae97493b9c5cef77fbe11ca7299aad04da1ddd99b3828bcf8beef6085",
+      "width": 1908,
+      "height": 3392,
       "source": {
-        "title": "Foggy forest trail.jpg",
-        "author": "Mar Mkrtchyan",
-        "url": "https://commons.wikimedia.org/wiki/File:Foggy_forest_trail.jpg",
-        "license": "CC0 1.0",
-        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "sha256": "31cc6e81b596e39122460a91419e3909092360d1d2c81b35ab0bfb7f60ccf962",
+        "title": "Rainforest vertical.jpg",
+        "author": "T. R. Shankar Raman",
+        "url": "https://commons.wikimedia.org/wiki/File:Rainforest_vertical.jpg",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "8fdd5cbe97f8ad272c2877ff793536117682e1176999f4a643bb6960751de244",
         "source_size": [
-          3311,
-          4967
+          1915,
+          3863
         ],
-        "changes": "orientation-specific native-resolution crop; dynamically rendered original rain and mist overlay in app"
+        "source_file": "rainforest-namdapha.jpg",
+        "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Native portrait panorama. Independently composed native crop and original real-time rain/mist overlay at runtime."
       }
     },
     "preview-hd-rain.jpg": {
-      "bytes": 47764,
-      "sha256": "f80118907dbbd048ac1946f46c3f2a2470b62435a9ad2a9ff5ebf90b5138f3ed",
+      "bytes": 67552,
+      "sha256": "7d8ed291e3b89ea6ccf776944e31df780300d76099364a9148efb10fa8f9e04e",
       "width": 480,
       "height": 288,
       "source": {
-        "title": "Foggy forest trail.jpg",
-        "author": "Mar Mkrtchyan",
-        "url": "https://commons.wikimedia.org/wiki/File:Foggy_forest_trail.jpg",
-        "license": "CC0 1.0",
-        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "sha256": "31cc6e81b596e39122460a91419e3909092360d1d2c81b35ab0bfb7f60ccf962",
+        "title": "Tropical rainforest in Sangha Trinational.jpg",
+        "author": "JosepMGracia",
+        "url": "https://commons.wikimedia.org/wiki/File:Tropical_rainforest_in_Sangha_Trinational.jpg",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "sha256": "eeb017e5104f5359671f45f1b8bc29e2f309252b9a5e7d6a1e12d7fef7798d1f",
         "source_size": [
-          3311,
-          4967
+          4288,
+          2848
         ],
-        "changes": "orientation-specific native-resolution crop; dynamically rendered original rain and mist overlay in app"
+        "source_file": "rainforest-sangha.jpg",
+        "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Independently composed native crop and original real-time rain/mist overlay at runtime."
       }
     },
     "preview-hd-window.jpg": {

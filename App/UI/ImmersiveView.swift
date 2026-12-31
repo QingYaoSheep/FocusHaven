@@ -1362,7 +1362,7 @@ struct ImmersiveView: View {
                     showSceneGallery=true
                     guard await bridge.wait(seconds:25,condition:{
                         showSceneGallery && lampProbe.ready(on:displayed) &&
-                            WindowSourceStatusSmoke.shared.matches(.bundledAdaptive)
+                            WindowSourceStatusSmoke.shared.matches(.bundledAdaptive,animatedPhoto:true,titleIncludes:"摄影＋动态雨雾")
                     }),
                           readingLampActive==displayed,unchanged(),
                           (displayed || bridge.publish(landscape ? "source-rain-landscape":"source-rain-portrait")),
@@ -1440,7 +1440,8 @@ struct ImmersiveView: View {
                     guard await bridge.wait(seconds:25,condition:{
                         showSceneGallery && glassProbe.ready(on:displayed) &&
                             WindowSourceStatusSmoke.shared.matches(expectedStill ? .stillPhoto:.bundledAdaptive,
-                                videoSuppressed:expectedStill ? false:nil)
+                                videoSuppressed:expectedStill ? false:nil,animatedPhoto:!expectedStill,
+                                titleIncludes:expectedStill ? "静景 · 内置照片":"摄影＋动态雨雾")
                     }),
                           rainGlassActive==displayed,unchanged(expectedStill:expectedStill),
                           (!expectedStill || displayed || bridge.publish("source-rain-static-portrait")),

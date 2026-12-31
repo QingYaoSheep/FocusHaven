@@ -4,17 +4,12 @@ FocusHaven is an application for focus and sleep, not a stock-media, wallpaper,
 or media-download service. Public source availability does not place its
 third-party assets in the public domain or give them a blanket software license.
 
-- The six standard silent Pexels scenes and their adapted posters are
-  integrated audiovisual backgrounds for the app (not offered as standalone
-  stock assets). The [Pexels terms](https://www.pexels.com/terms-of-service/)
-  and [license](https://www.pexels.com/license/) apply; do not redistribute
-  their media as standalone stock footage or wallpapers or imply endorsement.
-- The native-resolution 4K window and creek loops, and derived stills, are
-  CC BY-SA 4.0 adaptations, with source and attribution retained in
+- Standard rainforest, winter night, and moonlit sea are authored silent photo animations / matching static source plates. Independent rainforest photos by JosepMGracia and T. R. Shankar Raman, winter-night photo by JIP, all under CC BY-SA 4.0; moonlit sea by Vyacheslav Argenberg, CC BY 4.0. Each adaptation, assembly part, poster, and thumbnail retains its source-specific attribution and license. No extra restriction or claim that these animations are filmed weather. Exact source files and changes are identified in the manifests and credits.
+- The native-resolution 4K window and creek loops, the 1080p standard window variant and standard fireplace, all corresponding binary assembly parts, derived stills and previews are CC BY-SA 4.0 adaptations. Users retain the license’s rights to copy, adapt and redistribute these assets with attribution, change notices and ShareAlike. The code and other assets are not relicensed. Source and attribution are retained in
   [VIDEO_CREDITS.txt](../App/Resources/VIDEO_CREDITS.txt) and
   [PHOTO_CREDITS.txt](../App/Resources/PHOTO_CREDITS.txt).
-- The photographic fog forest is CC0. Source-specific photograph terms
-  and credits are recorded in PHOTO_CREDITS.txt.
+- The standard creek close-up, parts and corresponding image derivatives use the source marked public domain by the [NPS b-roll collection](https://home.nps.gov/grca/learn/photosmultimedia/b-roll_hd25.htm). Credit NPS Video/M. Quinn, and do not imply endorsement. The separately credited 4K creek remains CC BY-SA 4.0.
+- Source-specific photograph terms and credits are recorded in PHOTO_CREDITS.txt.
 - The six non-musical audio loops are processed recordings of CC0,
   public-domain or CC BY sources with attribution and changes listed in
   [AUDIO_CREDITS.txt](../App/Resources/AUDIO_CREDITS.txt).

@@ -1,32 +1,32 @@
 {
   "preview-rain.jpg": {
-    "sha256": "d14dbfc1aa860572c7de25c8e52f5f7ddc3fa431b4ee5e05c5edec94a51c34ee",
-    "bytes": 40168,
-    "source_sha256": "44c28df8735049435b3b3e813bdced023c70b97f7da8b314ad2981c9593293a7"
+    "bytes": 67741,
+    "sha256": "b90e5cfca6c76bbdcb6adab4ac4bef739c48a94a84195b1843f416aa1324ea33",
+    "source_sha256": "4f3d850b1e2e427c5e569def8e83fdce1b087328aca801ff8324e05f4f7a9e55"
   },
   "preview-window.jpg": {
-    "sha256": "53e2fe4a74b631bcbe44d2fc530e49d6eecff7f750f04ea869069aa613aafdb8",
-    "bytes": 47658,
-    "source_sha256": "1d71ea29c83791d12e07b46117222df994b43f20418d58208fb52dca45132762"
+    "sha256": "7eba4c68f46b9411257b7181477914b5856bce20ef77f5ef0336909738738dbd",
+    "bytes": 57182,
+    "source_sha256": "ed6f80cd6cda5f1cc86e5718e37314753d3d99d6cf76fbe4c6670f784badf177"
   },
   "preview-snow.jpg": {
-    "sha256": "b0461e2fe90e2ffe268516dac5c192fc2703a1f35b076cce5f271176a19929fa",
-    "bytes": 28806,
-    "source_sha256": "ae66870d8bf0750a1060c6a805a145f8240b3d5e03aad6287e6a384441dd00f4"
+    "bytes": 61458,
+    "sha256": "a086eb47f9b149391d37a99eda2aa92b823cf22264ea4c46ca230ab1432b0194",
+    "source_sha256": "84f6c7b1fce69b7d3b3404ecec563d1e0b2bf52f6ba37400e16e9f48605c1b78"
   },
   "preview-ocean.jpg": {
-    "sha256": "6ea1031955fca00ff29331cc5859ae107438fd8eec198de5304f9605a095f110",
-    "bytes": 12234,
-    "source_sha256": "c36fa16e9aba3c3ebed289dd16410b18196b618f6ee41ccc3d19a29d3e5b6831"
+    "bytes": 16390,
+    "sha256": "9380bdcca71242e16dea6ede52bf1497f2914d1f7bea3f5f08dd06ed8eda6ca8",
+    "source_sha256": "a948e2e1a60e70aa3aeb62f397eb37364a4f025a5f3679b2a2a6543937b0e2da"
   },
   "preview-creek.jpg": {
-    "sha256": "cbace2bd4d894f524564354525c450c569b807730712683a17fd5e65403513f4",
-    "bytes": 70990,
-    "source_sha256": "693c56768926b4dbca5aef1dedc7096a7ffb485303beae12617c2d6a312d3a37"
+    "sha256": "afce8c67b08c2b8a0a412eb6fd838d31b8cd03cc41a60236d6335ed144caf3b0",
+    "bytes": 37501,
+    "source_sha256": "f0e8020ecaf4235e88d553b6e60a3e5024fc37afa77a6734deb932044fcf49d7"
   },
   "preview-fireplace.jpg": {
-    "sha256": "87fd9578f2b1716a20c9213648562f336ce04aed12a557b3499c119e69868c0d",
-    "bytes": 30264,
-    "source_sha256": "378880b26fdf31bf339bf102d2c1981007242fd15f26a335a61111a0b1e6a45d"
+    "sha256": "d0ca0d79bbafb6952fea9efce174d09715cc65882c3a89bbc6ddb199fe9962c3",
+    "bytes": 32055,
+    "source_sha256": "4ce5d2316bad913ce2de328715c4396ef31f13babbca11eb8cd8987b42503dbd"
   }
 }

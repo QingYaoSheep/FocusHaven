@@ -851,7 +851,7 @@ import Foundation
             guard let aperture=TrainJourneyPolicy.aperture(width:w,height:h) else {fatalError("valid aperture missing")}
             assertEqual(aperture.x>=0 && aperture.y>=0 && aperture.x+aperture.width<=w && aperture.y+aperture.height<=h,true,"window remains within real viewport")
             assertEqual(aperture.portrait,w<=h,"real window orientation")
-            let native=aperture.portrait ? 9.0/16.0:2304.0/1214.0
+            let native=aperture.portrait ? 9.0/16.0:RainViewportMediaPolicy.landscapeSourceAspect
             assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:aperture.width,height:aperture.height,sourceAspect:native),true,"window preserves known native source ratio")
         }
         var session=FocusSession()
@@ -3155,6 +3155,15 @@ import Foundation
                 localAvailable:localAvailable,onlineSelected:online,onlineAvailable:onlineAvailable,
                 photos:photos,bundledRain:bundledRain,liveVideos:live,snowBedroom:bedroom,nativeVideoAllowed:allowed)
         }
+        assertEqual(RainViewportMediaPolicy.landscapeSourceAspect,16.0/9.0,"actual bundled source aspect")
+        assertEqual(sourceStrip().title.contains("摄影＋动态雨雾"),true,"rain source is animation, not filmed weather")
+        assertEqual(sourceStrip("snow").title.contains("摄影动画"),true,"snow source is photo animation")
+        assertEqual(sourceStrip("ocean").title.contains("摄影动画"),true,"ocean source is photo animation")
+        assertEqual(sourceStrip("creek").title.contains("实拍"),true,"creek remains filmed water")
+        assertEqual(sourceStrip("window").title.contains("实拍"),true,"window remains filmed rain")
+        assertEqual(sourceStrip("fireplace").title.contains("实拍"),true,"fireplace remains filmed flames")
+        assertEqual(sourceStrip(quiet:true).animatedPhoto,false,"quiet does not expose motion provenance")
+        assertEqual(sourceStrip(local:true,localAvailable:true).animatedPhoto,false,"local movie is not relabelled")
         assertEqual(sourceStrip().kind,.bundledAdaptive,"actual adaptive rain selection not a guarantee of native video")
         assertEqual(sourceStrip(allowed:false).videoSuppressed,true,"known native video budget explicitly prohibits selected decoder")
         assertEqual(sourceStrip(photos:false).kind,.native,"original native rain choice never labelled film")
@@ -3235,7 +3244,7 @@ import Foundation
         assertEqual(RainViewportMediaPolicy.select(width:.nan,height:852,portraitVideoAvailable:true,landscapeVideoAvailable:true),.portraitPhoto,"invalid geometry safe photo")
         assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:393,height:852,sourceAspect:9.0/16.0),true,"native portrait retains over 70 percent")
         assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:200,height:1000,sourceAspect:9.0/16.0),false,"extreme portrait uses proportional fit")
-        assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:393,height:852,sourceAspect:2304.0/1214.0),false,"horizontal movie crop rejected")
+        assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:393,height:852,sourceAspect:RainViewportMediaPolicy.landscapeSourceAspect),false,"horizontal movie crop rejected")
         assertEqual(HDScenePolicy.video(sceneKey:"window",enabled:true),true,"native 4K window available")
         assertEqual(HDScenePolicy.video(sceneKey:"creek",enabled:true),true,"native 4K waterfall available")
         assertEqual(HDScenePolicy.video(sceneKey:"rain",enabled:true),false,"rain video retains its actual resolution")

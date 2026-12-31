@@ -2,179 +2,190 @@
   {
     "scene": "window",
     "file": "App/Resources/window-live-loop.mp4",
-    "bytes": 3359674,
-    "sha256": "8048bd7d1efcd3420f47b1d775cd7458f1d7fe64e2252fba005bbf9ec8150c55",
+    "bytes": 2177631,
+    "sha256": "874f8fcc1771ab7c71da2d615bb34ad3758262000030220d313243b962a05390",
     "codec": "hevc",
     "width": 1920,
     "height": 1080,
     "fps": 24,
-    "frames": 312,
-    "duration": 13.0,
+    "frames": 294,
+    "duration": 12.25,
     "original": {
-      "title": "Raindrops Flowing on Glass",
-      "author": "Phil Desforges",
-      "url": "https://www.pexels.com/video/raindrops-flowing-on-glass-15161525/",
-      "license": "https://www.pexels.com/license/",
-      "sha256": "1b76c283400d48b65cabfe5ffffc87777ea9476a94e8b9443e522af781df7e0f"
+      "title": "Raindrops 2 2016-05-17.webm",
+      "author": "F ASTILY (Fastily)",
+      "url": "https://commons.wikimedia.org/wiki/File:Raindrops_2_2016-05-17.webm",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "3de997d97343815a46bb805814be5335b0f6446ceb9590fdf168a223f8fc789b",
+      "source_size": [
+        3840,
+        2160
+      ],
+      "changes": "trim, cool dusk color grade, 24 fps, crossfade loop, H.264, no audio; derived frames and loop under CC BY-SA 4.0; v0.36 recompressed existing loop to HEVC (hvc1), native pixels, original 24 fps and duration retained; standard variant scaled to 1920×1080 with Lanczos and recompressed, silent; standard stills cropped from verified 4K frame and previews resized; all adaptation CC BY-SA 4.0"
+    },
+    "derived_from": {
+      "file": "App/Resources/window-hd-loop.mp4",
+      "sha256": "8f5f7231d35b70bf02160f2be833259d728bf7e18e36d2a2f8e3c84ddeae1b39"
     },
     "parts": [
       {
-        "path": "Assets/SceneVideos/window/part00.bin",
-        "bytes": 3145728,
-        "sha256": "126013d0b6f5a8ab32b8643d6398b23fd925152f36f142355b9383a42b4e5a19"
-      },
-      {
-        "path": "Assets/SceneVideos/window/part01.bin",
-        "bytes": 213946,
-        "sha256": "74b0433bf33f03649503720c2e366b53c5db794b19afaa4eae15871d81f398d3"
+        "path": "Assets/StandardSceneVideos/window/part00.bin",
+        "bytes": 2177631,
+        "sha256": "874f8fcc1771ab7c71da2d615bb34ad3758262000030220d313243b962a05390"
       }
-    ],
-    "compression": {
-      "previous_codec": "h264",
-      "previous_bytes": 4298116,
-      "previous_sha256": "32ffbdc16dd66b45902fb1b9f6325fe4f1d2942520e799c7478c8a0fda99d691",
-      "full_native_ssim": 0.9663,
-      "full_native_luma_ssim": 0.954177,
-      "crf": 32,
-      "preset": "medium"
-    }
+    ]
   },
   {
     "scene": "snow",
     "file": "App/Resources/snow-live-loop.mp4",
-    "bytes": 2171558,
-    "sha256": "8ae2a219f9471974e46ef50822298afdc62b57525c4fa48696b9cffa00ba74bb",
+    "bytes": 2478866,
+    "sha256": "905f5b2c38fd1264b25ddc7be12872b8cead569d86da5a0c3a19813d400de820",
     "codec": "hevc",
     "width": 1080,
     "height": 1920,
     "fps": 24,
-    "frames": 360,
-    "duration": 15.0,
+    "frames": 192,
+    "duration": 8,
     "original": {
-      "title": "Snow-Covered Pine Branches at Night",
-      "author": "Natallia Vlasenko",
-      "url": "https://www.pexels.com/video/snow-covered-pine-branches-at-night-34941942/",
-      "license": "https://www.pexels.com/license/",
-      "sha256": "1d8d99a95879bef0560f73aa9ec7e5605a4c6ca47e059159d866cf35f74dc77a"
+      "title": "Snowy forest in Vuosaari.jpg",
+      "author": "JIP",
+      "url": "https://commons.wikimedia.org/wiki/File:Snowy_forest_in_Vuosaari.jpg",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "sha256": "51d1670874a169a57172e4a8dede583d0075619c0e62012c35d462353443ca00",
+      "source_size": [
+        4608,
+        3456
+      ],
+      "source_file": "snow-finland.jpg",
+      "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual winter night with warm streetlight; 2022-12-10. Original deterministic procedural falling snow; no recorded movement; silent 24 fps rendered loop; adapted media and parts remain CC BY-SA 4.0."
     },
     "parts": [
       {
-        "path": "Assets/SceneVideos/snow/part00.bin",
-        "bytes": 2171558,
-        "sha256": "8ae2a219f9471974e46ef50822298afdc62b57525c4fa48696b9cffa00ba74bb"
+        "path": "Assets/StandardSceneVideos/snow/part00.bin",
+        "bytes": 2478866,
+        "sha256": "905f5b2c38fd1264b25ddc7be12872b8cead569d86da5a0c3a19813d400de820"
       }
-    ],
-    "compression": {
-      "previous_codec": "h264",
-      "previous_bytes": 4743945,
-      "previous_sha256": "6cd5b6d95a7d456484a2c2b10f73165d2335165ae3355d337f889216ec619c39",
-      "full_native_ssim": 0.978816,
-      "full_native_luma_ssim": 0.970666,
-      "crf": 32,
-      "preset": "medium"
-    }
+    ]
   },
   {
-    "scene": "fireplace",
-    "file": "App/Resources/fireplace-live-loop.mp4",
-    "bytes": 2545025,
-    "sha256": "bff863fa313c4312e6c53d86e6f50070550e0642906bc6b4ca6d7ce28687039a",
-    "codec": "hevc",
     "width": 1920,
     "height": 1080,
-    "fps": 24,
-    "frames": 360,
-    "duration": 15.0,
+    "frames": 288,
+    "duration": 12,
+    "codec": "hevc",
+    "bytes": 2241245,
+    "sha256": "da0bbe335c81abe73d1859e29f4dc3bf035d97b07fabdb2ddf0179a34be492b5",
     "original": {
-      "title": "Close up on Fire in Fireplace",
-      "author": "marshall krasser",
-      "url": "https://www.pexels.com/video/close-up-on-fire-in-fireplace-10482174/",
-      "license": "https://www.pexels.com/license/",
-      "sha256": "f7ae4fa9d9b37af2b5183f81fd957213b238802eca41a62090cc6e9ebdddc507"
+      "title": "Fireplace 1 2021-02-14.webm",
+      "author": "F ASTILY (Fastily)",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/0/04/Fireplace_1_2021-02-14.webm",
+      "license": "CC BY-SA 4.0",
+      "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "source": "fireplace.webm",
+      "duration": 12,
+      "changes": "0–14 s excerpt, 60→24 fps, scaling 3840×2160 to 1920×1080, subtle grade, end/start two-second dissolve, entirely silent; optimized from private high-quality intermediate with bounded HEVC and mild noise reduction",
+      "url": "https://commons.wikimedia.org/wiki/File:Fireplace_1_2021-02-14.webm",
+      "sha256": "e19ff964538e9bb0831ae396070f0ea29cee7e95d563b8dab05af92355302fe1",
+      "source_size": [
+        3840,
+        2160
+      ],
+      "adaptation_reference_sha256": "e4e9ff3f2c6d08e9d3e62aa3429e462a1f69ecf01f01a0760a16e13c9d1ef22a",
+      "final_vs_reference_ssim": 0.960344
     },
+    "scene": "fireplace",
+    "file": "App/Resources/fireplace-live-loop.mp4",
+    "fps": 24,
     "parts": [
       {
-        "path": "Assets/SceneVideos/fireplace/part00.bin",
-        "bytes": 2545025,
-        "sha256": "bff863fa313c4312e6c53d86e6f50070550e0642906bc6b4ca6d7ce28687039a"
+        "path": "Assets/StandardSceneVideos/fireplace/part00.bin",
+        "sha256": "da0bbe335c81abe73d1859e29f4dc3bf035d97b07fabdb2ddf0179a34be492b5",
+        "bytes": 2241245
       }
-    ],
-    "compression": {
-      "previous_codec": "h264",
-      "previous_bytes": 5129404,
-      "previous_sha256": "3b2772db1bd162607799cfbd84c2b28a319a3a8d4d3b16bfda7a4bc7aa5264b0",
-      "full_native_ssim": 0.979973,
-      "full_native_luma_ssim": 0.978567,
-      "crf": 32,
-      "preset": "medium"
-    }
+    ]
   },
   {
     "scene": "ocean",
     "file": "App/Resources/ocean-live-loop.mp4",
-    "bytes": 788206,
-    "sha256": "620055827ebf545a92aae495e91f4c3b4788029c7378b69633545d535d7ccfbb",
+    "bytes": 656267,
+    "sha256": "bf049a1cfb6f2c81c11d9985f375ed795ad40370aebf54a920c35bec2ff94836",
     "codec": "hevc",
     "width": 1920,
     "height": 1080,
     "fps": 24,
-    "frames": 456,
-    "duration": 19.0,
+    "frames": 192,
+    "duration": 8,
     "original": {
-      "title": "Full Moon over Sea Shore",
-      "author": "Luz Calor Som",
-      "url": "https://www.pexels.com/video/full-moon-over-sea-shore-12178173/",
-      "license": "https://www.pexels.com/license/",
-      "sha256": "34a18ecbc654463feda361ac1bdacfd76b0b90b7425648b2e727f99f11ea52ff"
+      "title": "Andaman Sea at night, Moonset, Moonlight.jpg",
+      "author": "© Vyacheslav Argenberg",
+      "url": "https://commons.wikimedia.org/wiki/File:Andaman_Sea_at_night,_Moonset,_Moonlight.jpg",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "sha256": "11345abffdaadf17c1d67277db5cc53ab13be0619245d8fc3e52e08d5578c592",
+      "source_size": [
+        4032,
+        2688
+      ],
+      "source_file": "sea-andaman.jpg",
+      "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual moonlit sea, 2009-12-03. Original deterministic procedural water-only ripple refraction and reflected shimmer; no recorded movement; silent 24 fps rendered loop; adapted media and parts remain CC BY 4.0."
     },
     "parts": [
       {
-        "path": "Assets/SceneVideos/ocean/part00.bin",
-        "bytes": 788206,
-        "sha256": "620055827ebf545a92aae495e91f4c3b4788029c7378b69633545d535d7ccfbb"
+        "path": "Assets/StandardSceneVideos/ocean/part00.bin",
+        "bytes": 656267,
+        "sha256": "bf049a1cfb6f2c81c11d9985f375ed795ad40370aebf54a920c35bec2ff94836"
       }
     ],
     "motion_region": {
       "top_fraction": 0.66
-    },
-    "compression": {
-      "previous_codec": "h264",
-      "previous_bytes": 5129397,
-      "previous_sha256": "67e7d9c88e432d8ff79bcdd38d5a5abd0e7f3e90834b381bdfcb384d0097779b",
-      "full_native_ssim": 0.991643,
-      "full_native_luma_ssim": 0.988268,
-      "crf": 28,
-      "preset": "medium"
     }
   },
   {
-    "scene": "creek",
-    "file": "App/Resources/creek-live-loop.mp4",
-    "bytes": 5982059,
-    "sha256": "d30eb6b5bda5d3ffb8b29fc4c4d2c04ca12fc2dccf41d1cad149d1de68266c24",
-    "codec": "h264",
     "width": 1920,
     "height": 1080,
-    "fps": 24,
-    "frames": 408,
-    "duration": 17.0,
+    "frames": 336,
+    "duration": 14,
+    "codec": "hevc",
+    "bytes": 6533178,
+    "sha256": "2f90f0565291e3307721ef110ec5317bca0241f1503a7a587e69fc658948a4a9",
     "original": {
-      "title": "Serene Forest Stream Flowing over Mossy Rocks",
-      "author": "Engin Akyurt",
-      "url": "https://www.pexels.com/video/serene-forest-stream-flowing-over-mossy-rocks-30764222/",
-      "license": "https://www.pexels.com/license/",
-      "sha256": "2c81eeaa1061d6aa45cc0d5ac2fe3b4b32d9efc53635c6d531a8eadad01e1529"
+      "title": "Split Rock Falls: Details – B-roll Video",
+      "author": "NPS Video/M. Quinn, National Park Service",
+      "download": "https://www.nps.gov/nps-audiovideo/audiovideo/7153bd58-cb29-4e27-ab3e-cb9e9a87121c1080p.mp4",
+      "license": "Public domain per official b-roll collection; no endorsement",
+      "license_url": "https://home.nps.gov/grca/learn/photosmultimedia/b-roll_hd25.htm",
+      "source": "creek-detail-input.mp4",
+      "duration": 14,
+      "changes": "35–51 s excerpt of quiet ripples near a rock, source 24000/1001→24 fps, restrained grade, two-second dissolve, silent. Mild noise reduction and bounded HEVC encode from intermediate; final SSIM vs intermediate .957626.",
+      "url": "https://www.nps.gov/media/video/view.htm?id=B47294E5-155D-451F-67A75D76D561669B",
+      "sha256": "d0567dbfd77e350935042ed2717fc2b404fde35f7b0cea85f43f237d5649e7f8",
+      "source_size": [
+        1920,
+        1080
+      ],
+      "source_frame_rate": "24000/1001",
+      "media_id": "B47294E5-155D-451F-67A75D76D561669B",
+      "adaptation_reference_sha256": "c83989c28de37f5c1b0e7df1b5930d3c50f16023016913e9d60f7c6634f171b9"
     },
+    "scene": "creek",
+    "file": "App/Resources/creek-live-loop.mp4",
+    "fps": 24,
     "parts": [
       {
-        "path": "Assets/SceneVideos/creek/part00.bin",
+        "path": "Assets/StandardSceneVideos/creek/part00.bin",
         "bytes": 3145728,
-        "sha256": "ec47bccd9444923027195f917980ca926f6e950b67ce4cd3ab7af3b59049c958"
+        "sha256": "2928a83d42bac1992221a9fe267747adcc8de4c9c4bb7a3cc86488b5056c17c6"
       },
       {
-        "path": "Assets/SceneVideos/creek/part01.bin",
-        "bytes": 2836331,
-        "sha256": "f0f07fe47b31608a09cc74cb3f9a1f16b1b206067d576b1fa0617561c7d7690f"
+        "path": "Assets/StandardSceneVideos/creek/part01.bin",
+        "bytes": 3145728,
+        "sha256": "1cd7f5d856f53f516a9fb90f68ef2efc85afeef95f64584bbb3d2455a77f9809"
+      },
+      {
+        "path": "Assets/StandardSceneVideos/creek/part02.bin",
+        "bytes": 241722,
+        "sha256": "bbca2b87bba2a40f8f7da6c5d81abd5d9cdac8bd4f47be1a021582753d4d1701"
       }
     ]
   }

@@ -1799,7 +1799,7 @@ struct WorkspacePreviewFlags {
                     }
                     openAmbience()
                     guard await bridge.wait(seconds:30,condition:{
-                        inspection.entryReady && WindowSourceStatusSmoke.shared.matches(.local)
+                        inspection.entryReady && WindowSourceStatusSmoke.shared.matches(.local,animatedPhoto:false,titleIncludes:"已选 · 本地影片")
                     }),inspectionUnchanged(),bridge.publish("local-source-status"),
                           inspection.open(),await bridge.wait(seconds:35,condition:{inspection.actualDetail != nil}),
                           let detail=inspection.actualDetail,detail.format.orientation == .landscape,

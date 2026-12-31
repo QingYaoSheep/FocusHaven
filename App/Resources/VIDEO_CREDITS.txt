@@ -1,37 +1,27 @@
 FocusHaven — dynamic natural backgrounds
-“A Rainy Day in a Green Forest” by binary Ego, Pexels (October 28, 2022).
-Original: https://www.pexels.com/video/a-rainy-day-in-a-green-forest-14213660/
-License: https://www.pexels.com/license/
-Used as an integrated background in this focus timer, not distributed as stock footage.
-Edited to an entirely silent 2304x1214, 24fps, 26.5-second video loop, with cropped/graded footage and end-to-start crossfade. The new photographic rain posters are extracted from this edited clip.
-The app's independent, licensed non-musical rain sound is unchanged; no original video audio is included. The creator does not endorse FocusHaven.
+Current candidate: rainforest, snow night and moonlit sea use real photographs with original dynamic effects, not captured weather footage. All loops are silent; independently licensed audio remains unchanged. No author endorsement.
 
-Window rain — “Raindrops Flowing on Glass” by Phil Desforges.
-Original: https://www.pexels.com/video/raindrops-flowing-on-glass-15161525/
-License: https://www.pexels.com/license/
-Edited, graded, entirely silent 24 fps H.264 seamless loop with end-to-start crossfade; matching stills derived from edited footage. Used as an integrated app background, not distributed as stock footage.
+rain-landscape: Tropical rainforest in Sangha Trinational.jpg by JosepMGracia
+https://commons.wikimedia.org/wiki/File:Tropical_rainforest_in_Sangha_Trinational.jpg
+CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Graded stills, thumbnails, rendered animation and assembly parts (where used) follow the same source license; credit, changes and ShareAlike where applicable retained. Dynamic animation is original, not filmed weather.
 
-Snow night — “Snow-Covered Pine Branches at Night” by Natallia Vlasenko.
-Original: https://www.pexels.com/video/snow-covered-pine-branches-at-night-34941942/
-License: https://www.pexels.com/license/
-Edited, graded, entirely silent 24 fps H.264 seamless loop with end-to-start crossfade; matching stills derived from edited footage. Used as an integrated app background, not distributed as stock footage.
+rain-portrait: Rainforest vertical.jpg by T. R. Shankar Raman
+https://commons.wikimedia.org/wiki/File:Rainforest_vertical.jpg
+CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Native portrait panorama. Graded stills, thumbnails, rendered animation and assembly parts (where used) follow the same source license; credit, changes and ShareAlike where applicable retained. Dynamic animation is original, not filmed weather.
 
-Fireplace — “Close up on Fire in Fireplace” by marshall krasser.
-Original: https://www.pexels.com/video/close-up-on-fire-in-fireplace-10482174/
-License: https://www.pexels.com/license/
-Edited, graded, entirely silent 24 fps H.264 seamless loop with end-to-start crossfade; matching stills derived from edited footage. Used as an integrated app background, not distributed as stock footage.
+snow-landscape: Snowy forest in Vuosaari.jpg by JIP
+https://commons.wikimedia.org/wiki/File:Snowy_forest_in_Vuosaari.jpg
+CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual winter night with warm streetlight; 2022-12-10. Graded stills, thumbnails, rendered animation and assembly parts (where used) follow the same source license; credit, changes and ShareAlike where applicable retained. Dynamic animation is original, not filmed weather.
 
-Ocean — “Full Moon over Sea Shore” by Luz Calor Som.
-Original: https://www.pexels.com/video/full-moon-over-sea-shore-12178173/
-License: https://www.pexels.com/license/
-Edited, graded, entirely silent 24 fps H.264 seamless loop with end-to-start crossfade; matching stills derived from edited footage. Integrated app background, not stock footage distribution.
+ocean-landscape: Andaman Sea at night, Moonset, Moonlight.jpg by © Vyacheslav Argenberg
+https://commons.wikimedia.org/wiki/File:Andaman_Sea_at_night,_Moonset,_Moonlight.jpg
+CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual moonlit sea, 2009-12-03. Graded stills, thumbnails, rendered animation and assembly parts (where used) follow the same source license; credit, changes and ShareAlike where applicable retained. Dynamic animation is original, not filmed weather.
 
-Creek — “Serene Forest Stream Flowing over Mossy Rocks” by Engin Akyurt.
-Original: https://www.pexels.com/video/serene-forest-stream-flowing-over-mossy-rocks-30764222/
-License: https://www.pexels.com/license/
-Edited, graded, entirely silent 24 fps H.264 seamless loop with end-to-start crossfade; matching stills derived from edited footage. Integrated app background, not stock footage distribution.
-
-HD window: Raindrops 2 2016-05-17.webm by F ASTILY (Fastily), Wikimedia Commons
+Window rain (standard and HD): Raindrops 2 2016-05-17.webm by F ASTILY (Fastily), Wikimedia Commons
 https://commons.wikimedia.org/wiki/File:Raindrops_2_2016-05-17.webm
 CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
 Adapted: native 3840x2160, trimmed, 24 fps, color grade, loop dissolve, silent H.264; adaptation and stills licensed CC BY-SA 4.0.
@@ -42,4 +32,10 @@ Adapted: native 3840x2160, trimmed, 24 fps, color grade, loop dissolve, silent H
 
 Version 0.36: the two native 4K Wikimedia loops were recompressed to silent HEVC (hvc1), preserving dimensions, frame rate and duration. The same CC BY-SA 4.0 terms apply. All other footage and poster image commitments remain unchanged.
 
-Version 0.40: the standard window rain, snow night, fireplace and ocean loops were recompressed to silent HEVC (hvc1) with original dimensions, frame rate, duration and source credits preserved. These are lossy space-saving derivatives integrated into this focus app, not supplied as standalone stock media. The standard rainforest and creek footage, both previously optimized 4K loops, and all posters are unchanged.
+Historical v0.40: the then-standard window rain, snow night, fireplace and ocean loops were recompressed to silent HEVC (hvc1) with original dimensions, frame rate, duration and source credits preserved. These are lossy space-saving derivatives integrated into this focus app, not supplied as standalone stock media. The standard rainforest and creek footage, both previously optimized 4K loops, and all posters are unchanged.
+
+Current asset migration candidate: standard window uses the credited Wikimedia 4K silent adaptation, downsampled by Lanczos to 1920x1080 and recompressed at the same 24 fps and 12.25 s. Standard posters are crops/resizes of the adapted 4K window frame; thumbnails are resized from these posters. These standard clips, parts, stills and previews are all made available under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/), with previous edits and source attribution retained. The original authors do not endorse FocusHaven. No restrictions beyond their license apply to these assets. The independent app audio is unchanged.
+
+Current standard fireplace migration candidate — Fireplace 1 2021-02-14.webm, F ASTILY (Fastily), Wikimedia Commons. https://commons.wikimedia.org/wiki/File:Fireplace_1_2021-02-14.webm . CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/ . Edited from real 3840x2160/60 fps video: trim, modest grade, 1920x1080/24 fps, two-second end/start dissolve, mild denoise and bounded HEVC re-encode; entirely silent, 12 s. Matching stills cropped/resized from edited frame and preview resized from poster. Loop, binary parts and all corresponding imagery licensed CC BY-SA 4.0. Separate non-musical sleep audio unchanged. No claim about fuel type; no endorsement.
+
+Standard creek — Split Rock Falls: Details - B-roll Video, NPS Video/M. Quinn, Grand Canyon National Park. https://www.nps.gov/media/video/view.htm?id=B47294E5-155D-451F-67A75D76D561669B ; public domain according to official collection https://home.nps.gov/grca/learn/photosmultimedia/b-roll_hd25.htm . No NPS endorsement. 35–51 s close-up of flowing reflections beside a rock, not waterfall-wide footage, 1920x1080, 24000/1001 to 24 fps, color grade, two-second dissolve, entirely silent, mild denoise and HEVC hvc1 encode. Standard image derivatives cropped/resized from edited frame. Independent scene audio unchanged. Existing HD Erawan Waterfall is a separate CC BY-SA 4.0 work and remains unchanged.

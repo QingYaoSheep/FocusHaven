@@ -1,5 +1,10 @@
 # 雨林背景方向适配（v0.54）
 
+## Private replacement candidate (not released)
+
+Horizontal 1920×1080/24 fps/8 s silent real Sangha tropical rainforest photograph + authored rain/mist; independent Namdapha portrait source delivers a 1908×3392 native crop, with existing real-time Canvas weather. Neither is filmed rainy footage. No portrait video added, no alternate decoder; actual 16:9 source aspect still requires the existing 70% crop-retention threshold. Source licenses/credits are recorded in the active asset manifests. The original v0.54 implementation and evidence below are historical.
+
+
 ## 当前真实素材与限制
 
 | 用途 | 已有素材 | 原始出处与许可 |

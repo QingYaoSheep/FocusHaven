@@ -1,50 +1,43 @@
 {
+  "scene": "rain",
   "file": "App/Resources/rain-live-loop.mp4",
-  "bytes": 18722673,
-  "sha256": "6b0a9f5300e2dc713add255ca50b211867a297483c63e883342a68b7093c1043",
+  "bytes": 7801918,
+  "sha256": "a44f7f6c8459040df678ecd45ea19921b23f1db3e3209d689e8b5e116efbf2d7",
   "codec": "h264",
-  "width": 2304,
-  "height": 1214,
+  "width": 1920,
+  "height": 1080,
   "fps": 24,
-  "frames": 636,
-  "duration": 26.5,
+  "frames": 192,
+  "duration": 8,
   "original": {
-    "title": "A Rainy Day in a Green Forest",
-    "author": "binary Ego",
-    "url": "https://www.pexels.com/video/a-rainy-day-in-a-green-forest-14213660/",
-    "license": "https://www.pexels.com/license/",
-    "sha256": "2187031c77a119f8558ebd658e71616fdad05c0b985e091e01392af579dd75fd"
+    "title": "Tropical rainforest in Sangha Trinational.jpg",
+    "author": "JosepMGracia",
+    "url": "https://commons.wikimedia.org/wiki/File:Tropical_rainforest_in_Sangha_Trinational.jpg",
+    "license": "CC BY-SA 4.0",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "sha256": "eeb017e5104f5359671f45f1b8bc29e2f309252b9a5e7d6a1e12d7fef7798d1f",
+    "source_size": [
+      4288,
+      2848
+    ],
+    "source_file": "rainforest-sangha.jpg",
+    "changes": "Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Original deterministic procedural falling rain and mist; no recorded movement; silent 24 fps rendered loop; adapted media and parts remain CC BY-SA 4.0."
   },
   "parts": [
     {
-      "path": "Assets/RainVideo/part00.bin",
+      "path": "Assets/StandardSceneVideos/rain/part00.bin",
       "bytes": 3145728,
-      "sha256": "9940f48dae4292e9d2c1561cf80066b81f10d2443668043c1d7c117e03af93c6"
+      "sha256": "7162e7962144d37aaf22076afb8dbac48341a2b2f8c45fc3cced5aa0a60543b7"
     },
     {
-      "path": "Assets/RainVideo/part01.bin",
+      "path": "Assets/StandardSceneVideos/rain/part01.bin",
       "bytes": 3145728,
-      "sha256": "2bfe47a380389b50fc9d950deef6c4aa021d8cb0cd8ec1988a84dc5b88d4ae20"
+      "sha256": "19c89aaf7d60032b621577f74e20b4019d818567d8a2402ca264abe35b99ede3"
     },
     {
-      "path": "Assets/RainVideo/part02.bin",
-      "bytes": 3145728,
-      "sha256": "fd1b00b6bfdc677c6d3fd8b05f6d7486094acd42ac05b27403d75ee3a331bbdd"
-    },
-    {
-      "path": "Assets/RainVideo/part03.bin",
-      "bytes": 3145728,
-      "sha256": "b312d483d3ff9f8a288a976791eda0f69072a65452f24bf3da028e1169ac7f50"
-    },
-    {
-      "path": "Assets/RainVideo/part04.bin",
-      "bytes": 3145728,
-      "sha256": "9f8eb3ff7093226e87532d090241dcf83a13a673933cd6950edf56f71cc48113"
-    },
-    {
-      "path": "Assets/RainVideo/part05.bin",
-      "bytes": 2994033,
-      "sha256": "5277ab4f4d9690311739e6f9589c226e23085339d25b52c701e22894fa332697"
+      "path": "Assets/StandardSceneVideos/rain/part02.bin",
+      "bytes": 1510462,
+      "sha256": "312da150548a72bc47fd612a28725204de16adc67480c4ec05cbfea27ee2ade7"
     }
   ]
 }

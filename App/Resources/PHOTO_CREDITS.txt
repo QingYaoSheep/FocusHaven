@@ -1,34 +1,35 @@
+Current candidate: rainforest, snow night and moonlit sea use real photographs with original dynamic effects, not captured weather footage. All loops are silent; independently licensed audio remains unchanged. No author endorsement.
+
+rain-landscape: Tropical rainforest in Sangha Trinational.jpg by JosepMGracia
+https://commons.wikimedia.org/wiki/File:Tropical_rainforest_in_Sangha_Trinational.jpg
+CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Graded stills, thumbnails, rendered animation and assembly parts (where used) follow the same source license; credit, changes and ShareAlike where applicable retained. Dynamic animation is original, not filmed weather.
+
+rain-portrait: Rainforest vertical.jpg by T. R. Shankar Raman
+https://commons.wikimedia.org/wiki/File:Rainforest_vertical.jpg
+CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Native portrait panorama. Graded stills, thumbnails, rendered animation and assembly parts (where used) follow the same source license; credit, changes and ShareAlike where applicable retained. Dynamic animation is original, not filmed weather.
+
+snow-landscape: Snowy forest in Vuosaari.jpg by JIP
+https://commons.wikimedia.org/wiki/File:Snowy_forest_in_Vuosaari.jpg
+CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)
+Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual winter night with warm streetlight; 2022-12-10. Graded stills, thumbnails, rendered animation and assembly parts (where used) follow the same source license; credit, changes and ShareAlike where applicable retained. Dynamic animation is original, not filmed weather.
+
+ocean-landscape: Andaman Sea at night, Moonset, Moonlight.jpg by © Vyacheslav Argenberg
+https://commons.wikimedia.org/wiki/File:Andaman_Sea_at_night,_Moonset,_Moonlight.jpg
+CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+Orientation-specific crop, restrained color grade; derivative pixels; no original audio. Original photograph, not footage of the weather. Actual moonlit sea, 2009-12-03. Graded stills, thumbnails, rendered animation and assembly parts (where used) follow the same source license; credit, changes and ShareAlike where applicable retained. Dynamic animation is original, not filmed weather.
+
 FocusHaven — photographic background credits
-The following assets are actual photographs, prepared as color-graded and cropped cinematic background plates. All six backplates are cropped from their licensed actual edited footage. Dynamic rain, mist, snow, glow and water effects are original procedural overlays, not additional captured scenes.
-
-Rainforest — A Rainy Day in a Green Forest, binary Ego, Pexels License. Actual rainy footage, edited for this application; the portrait and landscape stills are frames from the edited video.
-https://www.pexels.com/video/a-rainy-day-in-a-green-forest-14213660/
-https://www.pexels.com/license/
-
-Window rain — Raindrops Flowing on Glass, Phil Desforges — Pexels License. Still frames from the edited app background loop.
-https://www.pexels.com/video/raindrops-flowing-on-glass-15161525/
-https://www.pexels.com/license/
-
-Snow night — Snow-Covered Pine Branches at Night, Natallia Vlasenko — Pexels License. Still frames from the edited app background loop.
-https://www.pexels.com/video/snow-covered-pine-branches-at-night-34941942/
-https://www.pexels.com/license/
-
-Ocean — Full Moon over Sea Shore, Luz Calor Som — Pexels License. Still frames from the edited app background loop.
-https://www.pexels.com/video/full-moon-over-sea-shore-12178173/
-https://www.pexels.com/license/
-
-Creek — Serene Forest Stream Flowing over Mossy Rocks, Engin Akyurt — Pexels License. Still frames from the edited app background loop.
-https://www.pexels.com/video/serene-forest-stream-flowing-over-mossy-rocks-30764222/
-https://www.pexels.com/license/
-
-Fireplace — Close up on Fire in Fireplace, marshall krasser — Pexels License. Still frames from the edited app background loop.
-https://www.pexels.com/video/close-up-on-fire-in-fireplace-10482174/
-https://www.pexels.com/license/
+The following assets are actual photographs, prepared as color-graded and cropped cinematic background plates. Window, creek and fireplace plates derive from licensed footage; rainforest, snow and sea use independent photographs. Dynamic rain, mist, snow, glow and water effects are original procedural overlays, not additional captured scenes.
 
 The authors do not endorse FocusHaven. License links and source links are also provided in app settings.
 
-HD foggy forest: Foggy forest trail.jpg by Mar Mkrtchyan, Wikimedia Commons
-https://commons.wikimedia.org/wiki/File:Foggy_forest_trail.jpg
-CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
-Native photo 3311x4967, cropped/downsampled to 2160x3840 portrait and 3200x1800 landscape, with original real-time rain and mist renderer.
-HD window and creek posters/previews extracted from the corresponding adapted 4K videos (see VIDEO_CREDITS.txt); CC BY-SA 4.0.
+Standard and HD window rain imagery: Raindrops 2 2016-05-17.webm from Wikimedia Commons by F ASTILY (Fastily), https://commons.wikimedia.org/wiki/File:Raindrops_2_2016-05-17.webm . CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/) including all window rain derivatives. Source videos trimmed, graded, loop-crossfaded, silenced and re-encoded; standard posters cropped/resized from edited 4K window video frames, then thumbnails cropped/resized from those posters. Prior changes retained. No endorsement or additional restriction on these CC BY-SA assets.
+
+Current standard fireplace imagery: Fireplace 1 2021-02-14.webm from Wikimedia Commons by F ASTILY (Fastily). https://commons.wikimedia.org/wiki/File:Fireplace_1_2021-02-14.webm ; CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0/ . Trim, grade, 4K to 1080p, 24 fps, loop dissolve, silence, gentle denoise, bounded re-encode, and crop/resizing of one frame for corresponding images. All derivatives CC BY-SA 4.0.
+
+Standard creek imagery: Split Rock Falls: Details - B-roll Video, NPS Video/M. Quinn / Grand Canyon National Park, https://www.nps.gov/media/video/view.htm?id=B47294E5-155D-451F-67A75D76D561669B ; source public domain per https://home.nps.gov/grca/learn/photosmultimedia/b-roll_hd25.htm , no endorsement. Source segment, grade, 24fps conversion, loop dissolve, silence, mild denoise and HEVC re-encode. Portrait and landscape crops from edited frame, thumbnail from corresponding poster.
+
+
+HD window and creek posters/previews derive from the corresponding adapted 4K video (VIDEO_CREDITS.txt), CC BY-SA 4.0.

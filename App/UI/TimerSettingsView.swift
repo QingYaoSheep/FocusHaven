@@ -59,10 +59,10 @@ struct TimerSettings: View {
                         Slider(value:$sceneDim,in:0...0.40).accessibilityLabel("背景暗度")
                     }
                     Toggle("摄影质感背景",isOn:$photoScenes)
-                    Text("六种场景均可离线播放真实实拍视频，也可切换匹配摄影图片及实时光影，关闭后为原生插画。").font(.caption).foregroundStyle(.secondary)
-                    Toggle("其他场景使用实拍视频（雨林单独设置）",isOn:$liveSceneVideos).disabled(!photoScenes)
+                    Text("窗雨、溪流与壁炉采用实拍循环；雨林、雪夜与夜海采用真实摄影和原创动态效果。可切换摄影底图与实时光影，关闭后为原生插画。").font(.caption).foregroundStyle(.secondary)
+                    Toggle("其他场景使用动态循环（雨林单独设置）",isOn:$liveSceneVideos).disabled(!photoScenes)
                     Toggle("原生高清场景",isOn:$hdScenes).disabled(!photoScenes)
-                    Text("窗雨和溪流升级原生 3840×2160 实拍循环，雾林使用高清实拍摄影与实时雨雾。关闭可恢复原场景；低电量仍优先节能。")
+                    Text("窗雨和溪流升级原生 3840×2160 实拍循环，雨林使用独立横竖高清摄影与实时雨雾。关闭可恢复原场景；低电量仍优先节能。")
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle("列车窗景与竖直旅途",isOn:$trainJourney)
                     Text("专注雨林显示原创车厢、窗外原动态背景；旅程计时样式采用侧边真实站点。关闭回到原景；静听、其他场景和官方视频保持各自模式。")

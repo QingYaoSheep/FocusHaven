@@ -1118,12 +1118,14 @@ enum RainViewportMediaPolicy {
     static func fillsWithoutHeavyCrop(width:Double,height:Double,sourceAspect:Double)->Bool {
         retainedFraction(width:width,height:height,sourceAspect:sourceAspect) >= 0.70
     }
+    // The bundled horizontal photo animation is exactly 1920×1080.
+    static let landscapeSourceAspect=16.0/9.0
     static func select(width:Double,height:Double,portraitVideoAvailable:Bool,landscapeVideoAvailable:Bool)->Selection {
         if isPortrait(width:width,height:height) {
             return portraitVideoAvailable && fillsWithoutHeavyCrop(width:width,height:height,sourceAspect:9.0/16.0)
                 ? .portraitVideo:.portraitPhoto
         }
-        return landscapeVideoAvailable && fillsWithoutHeavyCrop(width:width,height:height,sourceAspect:2304.0/1214.0)
+        return landscapeVideoAvailable && fillsWithoutHeavyCrop(width:width,height:height,sourceAspect:landscapeSourceAspect)
             ? .landscapeVideo:.landscapePhoto
     }
 }
@@ -1441,6 +1443,7 @@ struct WindowSourcePresentation:Equatable {
     let kind:Kind
     let unavailable:Unavailable
     let videoSuppressed:Bool
+    var animatedPhoto:Bool = false
     static func resolve(sceneKey:String,quiet:Bool,still:Bool,localSelected:Bool,localAvailable:Bool,
                         onlineSelected:Bool,onlineAvailable:Bool,photos:Bool,bundledRain:Bool,
                         liveVideos:Bool,snowBedroom:Bool,nativeVideoAllowed:Bool)->Self {
@@ -1461,7 +1464,8 @@ struct WindowSourcePresentation:Equatable {
         else if photos {kind = .photo}
         else {kind = .native}
         let requestsVideo=kind == .local || kind == .bundledAdaptive || kind == .bundledFilm
-        return Self(kind:kind,unavailable:missing,videoSuppressed:requestsVideo && !nativeVideoAllowed)
+        let animatedPhoto=kind == .bundledAdaptive || (kind == .bundledFilm && (sceneKey=="snow" || sceneKey=="ocean"))
+        return Self(kind:kind,unavailable:missing,videoSuppressed:requestsVideo && !nativeVideoAllowed,animatedPhoto:animatedPhoto)
     }
     var title:String {
         let name:String
@@ -1469,8 +1473,8 @@ struct WindowSourcePresentation:Equatable {
         case .quiet:name="静听 · 不渲染窗景"
         case .stillPhoto:name="静景 · 内置照片"
         case .stillLocal:name="静景 · 本地影片单帧（不可用时内置照片）"
-        case .bundledAdaptive:name="已选 · 自适应离线雨林（实拍／摄影天气）"
-        case .bundledFilm:name="已选 · 内置实拍循环（离线）"
+        case .bundledAdaptive:name="已选 · 自适应离线雨林（摄影＋动态雨雾）"
+        case .bundledFilm:name=animatedPhoto ? "已选 · 内置摄影动画循环（离线）":"已选 · 内置实拍循环（离线）"
         case .photo:name="已选 · 内置摄影底图（离线）"
         case .native:name="已选 · 原生绘制（离线）"
         case .local:name="已选 · 本地影片"
