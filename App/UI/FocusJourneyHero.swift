@@ -1,6 +1,6 @@
 import SwiftUI
-#if DEBUG
 import UIKit
+#if DEBUG
 import OSLog
 #endif
 
@@ -56,6 +56,213 @@ import OSLog
     }
 }
 #endif
+
+/// Stable actual mounted control and its one local confirmation. The old
+/// closure cannot authorize a newer sheet, a disappeared responsive layout
+/// or another native window, even if timer values happen to be identical.
+@MainActor private final class FocusExtensionControlOwner {
+    private var id:UUID?
+    private weak var view:UIView?
+    private var sheetMount:UUID?
+    private var sheetRequest:UUID?
+    private weak var sheetView:UIView?
+    func observe(id:UUID,view:UIView?) {
+        if let view {self.id=id;self.view=view}
+        else if self.id==id {clear()}
+    }
+    func clear() {id=nil;view=nil;sheetMount=nil;sheetRequest=nil;sheetView=nil}
+    func observeSheet(id:UUID,request:UUID,view:UIView?) {
+        if let view {sheetMount=id;sheetRequest=request;sheetView=view}
+        else if sheetMount==id {sheetMount=nil;sheetRequest=nil;sheetView=nil}
+    }
+    func sheetActive(_ request:UUID)->Bool {
+        guard sheetRequest==request,let sheetView,let window=sheetView.window,
+              view?.window===window,window.isKeyWindow,!window.isHidden,
+              let root=window.rootViewController,root.presentedViewController != nil else {return false}
+        var top=root
+        while let child=top.presentedViewController {top=child}
+        guard let content=top.viewIfLoaded,content.window===window,sheetView.isDescendant(of:content),
+              !top.isBeingDismissed,!top.isBeingPresented else {return false}
+        return UIApplication.shared.applicationState == .active &&
+            window.windowScene?.activationState == .foregroundActive
+    }
+    var lease:UUID? {
+        guard let id,let view,let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              UIApplication.shared.applicationState == .active else {return nil}
+        return id
+    }
+}
+struct FocusExtensionSheetRequest:Identifiable,Equatable {
+    let id=UUID()
+    let owner:UUID
+    let intent:FocusCountdownExtensionIntent
+}
+#if DEBUG && targetEnvironment(simulator)
+/// The actual visible entry, native confirmation choices and real readout.
+@MainActor final class FocusCountdownExtensionNativeSmoke {
+    static let shared=FocusCountdownExtensionNativeSmoke()
+    private struct Entry {
+        let intent:FocusCountdownExtensionIntent
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private struct Option {
+        let request:FocusExtensionSheetRequest
+        let minutes:Int
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private struct Clock {
+        let session:FocusSession
+        let seconds:Int
+        let text:String
+        weak var view:UIView?
+    }
+    private var entries:[UUID:Entry]=[:]
+    private var options:[UUID:Option]=[:]
+    private var clocks:[UUID:Clock]=[:]
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--completion-task-token")}
+    func entry(id:UUID,view:UIView?,intent:FocusCountdownExtensionIntent,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Entry(intent:intent,view:view,action:action)}
+        else {entries[id]=nil}
+    }
+    func option(id:UUID,view:UIView?,request:FocusExtensionSheetRequest,minutes:Int,action:@escaping @MainActor ()->Bool) {
+        if let view {options[id]=Option(request:request,minutes:minutes,view:view,action:action)}
+        else {options[id]=nil}
+    }
+    func clock(id:UUID,view:UIView?,session:FocusSession,seconds:Int,text:String) {
+        if let view {clocks[id]=Clock(session:session,seconds:seconds,text:text,view:view)}
+        else {clocks[id]=nil}
+    }
+    private func entry(_ intent:FocusCountdownExtensionIntent)->Entry? {
+        guard entries.count==1,let item=entries.values.first,item.intent==intent,let view=item.view,
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item
+    }
+    func canOpen(_ intent:FocusCountdownExtensionIntent)->Bool {entry(intent) != nil}
+    func open(_ intent:FocusCountdownExtensionIntent)->Bool {entry(intent)?.action() ?? false}
+    func request(_ intent:FocusCountdownExtensionIntent)->FocusExtensionSheetRequest? {
+        guard let request=options.values.first?.request,request.intent==intent,
+              options.count==intent.choices.count+1,
+              options.values.allSatisfy({$0.request==request}),
+              Set(options.values.map(\.minutes))==Set(intent.choices+[0]) else {return nil}
+        return request
+    }
+    func action(_ request:FocusExtensionSheetRequest,minutes:Int)->(@MainActor ()->Bool)? {
+        let matching=options.values.filter{$0.request==request && $0.minutes==minutes}
+        guard matching.count==1,let item=matching.first,let view=item.view,
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item.action
+    }
+    var closed:Bool {options.isEmpty}
+    func clockMatches(_ session:FocusSession)->Bool {
+        guard clocks.count==1,let clock=clocks.values.first,clock.session==session,let view=clock.view,
+              NativeSmokeScrollVisibility.visible(view),
+              abs(clock.seconds-session.displaySeconds(at:.now))<=1 else {return false}
+        return clock.text==JourneyClockLabel.format(seconds:clock.seconds)
+    }
+    var diagnostics:String {"entries=\(entries.count) options=\(options.count) clocks=\(clocks.count)"}
+}
+#endif
+
+/// One small secondary control on a normal running single countdown. Its
+/// confirmation explains the existing same-length Repeat semantics, never
+/// creates a second timer and never silently applies the choice.
+private struct FocusCountdownExtensionControl:View {
+    let session:FocusSession
+    let intent:FocusCountdownExtensionIntent
+    let onExtend:@MainActor (FocusCountdownExtensionIntent,Int)->Bool
+    @State private var owner=FocusExtensionControlOwner()
+    @State private var pending:FocusExtensionSheetRequest?
+    @State private var rejected=false
+    @discardableResult private func open()->Bool {
+        guard pending==nil,let lease=owner.lease,
+              let first=intent.choices.first,intent.permits(current:session,minutes:first,at:.now) else {return false}
+        rejected=false;pending=FocusExtensionSheetRequest(owner:lease,intent:intent)
+        return true
+    }
+    @discardableResult private func choose(_ request:FocusExtensionSheetRequest,minutes:Int)->Bool {
+        guard pending==request else {return false}
+        if minutes==0 {pending=nil;return true}
+        guard owner.lease==request.owner,owner.sheetActive(request.id),
+              request.intent.choices.contains(minutes) else {return false}
+        let accepted=onExtend(request.intent,minutes)
+        pending=nil;rejected = !accepted
+        return accepted
+    }
+    private func option(_ request:FocusExtensionSheetRequest,minutes:Int)->some View {
+        Button {
+            _=choose(request,minutes:minutes)
+        } label: {
+            Text(minutes==0 ? "取消":"再加 \(minutes) 分钟 · 共 \(request.intent.originalMinutes+minutes) 分钟")
+                .frame(maxWidth:.infinity,minHeight:44)
+                .multilineTextAlignment(.center)
+        }.buttonStyle(.glass)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if FocusCountdownExtensionNativeSmoke.requested {
+                    NativeScrollableControlProbe {id,view in
+                        FocusCountdownExtensionNativeSmoke.shared.option(id:id,view:view,request:request,minutes:minutes) {
+                            choose(request,minutes:minutes)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+    var body:some View {
+        Button {
+            _=open()
+        } label: {
+            VStack(spacing:2) {
+                Image(systemName:"plus.circle").font(.body)
+                Text("加时").font(.caption2.weight(.medium))
+            }.frame(width:44,height:44)
+        }.buttonStyle(.glass)
+            .accessibilityLabel("延长当前一程")
+            .accessibilityHint("选择并确认新的总时长，再次出发沿用调整后的时长")
+            .background {
+                NativeControlMountProbe {id,view in
+                    owner.observe(id:id,view:view)
+                    #if DEBUG && targetEnvironment(simulator)
+                    if FocusCountdownExtensionNativeSmoke.requested {
+                        FocusCountdownExtensionNativeSmoke.shared.entry(id:id,view:view,intent:intent,action:open)
+                    }
+                    #endif
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .sheet(item:$pending) {request in
+                ScrollView {
+                    VStack(spacing:14) {
+                        Text("延长当前一程").font(.title2.weight(.semibold))
+                        Text("当前总时长 \(request.intent.originalMinutes) 分钟").font(.headline)
+                        Text("仅移动本程实际截止，已专注时间、任务和声音不变。再次出发会沿用调整后的总时长。")
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        ForEach(request.intent.choices,id:\.self) {minutes in option(request,minutes:minutes)}
+                        option(request,minutes:0)
+                    }.padding(24).frame(maxWidth:420)
+                }
+                    .background {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            owner.observeSheet(id:id,request:request.id,view:view)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    .presentationDetents([.medium,.large])
+            }
+            .onChange(of:session) {_,current in
+                if let pending,let first=pending.intent.choices.first,
+                   !pending.intent.permits(current:current,minutes:first,at:.now) {self.pending=nil}
+            }
+            .onDisappear {pending=nil;owner.clear()}
+            .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {_ in
+                if owner.lease==nil {pending=nil}
+            }
+            .alert("当前旅途已变化，未加时",isPresented:$rejected) {
+                Button("好",role:.cancel) {}
+            }
+    }
+}
 
 /// SF Pro Rounded is a system design, not a bundled font. A readable weight
 /// and tabular digits preserve a calm, stable timer on every surface.
@@ -648,6 +855,7 @@ struct WindowlineFocusHero: View {
     var hasCompletedRouteReceipt=false
     var arrivalRestChoices:[ArrivalRestRequest]=[]
     var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
+    var onExtendCountdown:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?=nil
 
     var body: some View {
         VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
@@ -662,7 +870,8 @@ struct WindowlineFocusHero: View {
                                    onPrepareArrivalRest:onPrepareArrivalRest)
             WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                    onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
-                                   onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline)
+                                   onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,resetPreviewDeadline:resetPreviewDeadline,
+                                   onExtendCountdown:quiet ? nil:onExtendCountdown)
         }
         .padding(.horizontal,short ? 4:(wide ? 24:10))
         .padding(.vertical,short ? 2:(wide ? 24:12))
@@ -1161,6 +1370,13 @@ struct WindowlineFocusReadout: View {
                         }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
+                .background {
+                    if FocusCountdownExtensionNativeSmoke.requested,immersiveSurface,readoutVisible,contextVisible,!quiet {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            FocusCountdownExtensionNativeSmoke.shared.clock(id:id,view:view,session:session,seconds:seconds,text:time)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 #endif
                 .frame(maxWidth:orbit ? ringSize*0.75:.infinity)
                 .landscapeEvidence(.clock)
@@ -1194,6 +1410,7 @@ struct WindowlineFocusActions:View {
     var onContinuationMounted:((FocusSession)->Void)?=nil
     var previewUpcomingStudyMount=false
     var resetPreviewDeadline:Date?=nil
+    var onExtendCountdown:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
@@ -1352,6 +1569,9 @@ struct WindowlineFocusActions:View {
                     Button(request.actionTitle,role:.destructive) {applyReset(request,confirmed:true)}
                     Button("取消",role:.cancel) {pendingReset=nil}
             } message: { request in Text(request.message) }
+        if let onExtendCountdown,let intent=FocusCountdownExtensionIntent(session:session,at:.now) {
+            FocusCountdownExtensionControl(session:session,intent:intent,onExtend:onExtendCountdown)
+        }
         if let displayed=FocusRestSkipIntent(session:session) {
             Button {resetRejected=false;_ = onSkipRest(displayed)} label: {
                 Image(systemName:"forward.end.fill").frame(width:44,height:44)

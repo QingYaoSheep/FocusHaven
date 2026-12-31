@@ -224,6 +224,15 @@ struct Dashboard: View {
                 }
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if ProcessInfo.processInfo.arguments.contains("--preview-soundscapes"),!immersive {
+                NativeControlMountProbe(minimum:1) {id,view in
+                    SoundscapeDashboardSceneSmoke.shared.observe(id:id,view:view,sceneKey:sceneKey,workspaceKey:workspaceKey)
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        #endif
         .onAppear {
             #if DEBUG
             WorkspacePreviewDriver(store:store,sound:sound,presets:presets,shortcutBridge:shortcutBridge,
@@ -1480,14 +1489,30 @@ struct Dashboard: View {
                 independentSame() && musicProbe.musicOwner==music &&
                 cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
         }
-        guard await bridge.wait(seconds:80,condition:{
-            store.session.finishedCountdown && store.session.activeRoute?.segmentIndex==0
-        }),let firstRecord=store.session.history?.last,firstRecord.start==firstStart,firstRecord.end==firstCutoff,
-              store.arrivalSnapshot?.kind == .routeStudy,store.currentCompletedRouteReceipt==nil,
-              originalCover(),bridge.publish("journey-first-natural"),
-              store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)),
+        @MainActor func firstArrivalMismatches()->[String] {
+            let recorded=store.session.history?.last
+            let checks:[(String,Bool)]=[
+                ("finished",store.session.finishedCountdown),("firstStation",store.session.activeRoute?.segmentIndex==0),
+                ("recordStart",recorded?.start==firstStart),("recordEnd",recorded?.end==firstCutoff),
+                ("arrival",store.arrivalSnapshot?.kind == .routeStudy),("noFullReceipt",store.currentCompletedRouteReceipt==nil),
+                ("cover",root.presentedViewController===cover && cover.viewIfLoaded?.window != nil),
+                ("independent",independentSame()),("music",musicProbe.musicOwner==music),
+                ("exterior",cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective))
+            ]
+            return checks.filter{!$0.1}.map{$0.0}
+        }
+        // Natural completion publishes the actual history/receipt before
+        // the native layout settles. Keep the SAME original 80-second cap
+        // and wait for every old exact condition together, not only zero.
+        guard await bridge.wait(seconds:80,condition:{firstArrivalMismatches().isEmpty}),
+              firstArrivalMismatches().isEmpty,originalCover(),bridge.publish("journey-first-natural") else {
+            let fields=firstArrivalMismatches().joined(separator:",")
+            fail("actual first recorded natural arrival missing; failed fields: "+fields);return
+        }
+        let stopIntent=FocusPrimaryControlIntent(session:store.session)
+        guard stopIntent.action == .nextStop,store.performPrimaryControl(stopIntent),
               let stopStart=store.session.startedAt,store.session.activeRoute?.current?.isStop==true else {
-            fail("actual first recorded natural arrival or explicit stop missing");return
+            fail("actual explicit next-stop action missing; action=\(stopIntent.action) started=\(store.session.startedAt != nil) stop=\(store.session.activeRoute?.current?.isStop==true)");return
         }
         let firstHistory=store.session.history
         guard await bridge.wait(seconds:10,condition:{Date.now.timeIntervalSince(stopStart)>=3}),
@@ -1791,7 +1816,15 @@ struct Dashboard: View {
                                 departureOwnerVisible:workspace == .focus && !immersive && !destinationEditorOpen,
                                 onOpenRemaining:requestRemainingRoute,hasCompletedRouteReceipt:store.currentCompletedRouteReceipt != nil,
                                 arrivalRestChoices:arrivalRestChoices,
-                                onPrepareArrivalRest:requestArrivalRest)
+                                onPrepareArrivalRest:requestArrivalRest,
+                                onExtendCountdown:workspace == .focus && !immersive && !quietWindow && !destinationEditorOpen ? {request,minutes in
+                                    guard workspace == .focus,!immersive,!quietWindow,!destinationEditorOpen,
+                                          (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .focus,
+                                          !UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+                                          continuationRequest==nil,remainingRouteRequest==nil,
+                                          UIApplication.shared.applicationState == .active else {return false}
+                                    return store.extendCountdown(request,minutes:minutes)
+                                }:nil)
         }
     }
 

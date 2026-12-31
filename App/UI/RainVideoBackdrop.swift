@@ -343,11 +343,48 @@ enum RainVideoStorage {
     private weak var view:UIView?
     private weak var layer:AVPlayerLayer?
     private weak var player:AVQueuePlayer?
+    private var coastalLayers=Set<ObjectIdentifier>()
+    private var retiredCoastalLayer:ObjectIdentifier?
     func observe(filename:String,view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
         self.filename=filename;self.view=view;self.layer=layer;self.player=player
+        if filename=="ocean-live-loop.mp4",ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {
+            coastalLayers.insert(ObjectIdentifier(layer))
+        }
     }
     func remove(layer:AVPlayerLayer) {
+        coastalLayers.remove(ObjectIdentifier(layer))
         if self.layer===layer {filename=nil;view=nil;self.layer=nil;player=nil}
+    }
+    func coastReady(aperture:TrainJourneyPolicy.Aperture?)->Identity? {
+        guard coastalLayers.count==1,let identity=ready(filename:"ocean-live-loop.mp4"),
+              coastalLayers.contains(identity.layer),let view,let layer,let window=view.window,
+              window.isKeyWindow,window.windowScene?.activationState == .foregroundActive else {return nil}
+        let frame=view.convert(view.bounds,to:window)
+        let expected:CGRect
+        if let aperture {
+            expected=CGRect(x:CGFloat(aperture.x)+window.bounds.minX,y:CGFloat(aperture.y)+window.bounds.minY,
+                            width:CGFloat(aperture.width),height:CGFloat(aperture.height))
+            let source=layer.videoRect
+            // The current mounted source is genuinely 1920x1080 and the
+            // new 16:9 aperture retains that image without a tall crop.
+            guard abs(aperture.width/aperture.height-16.0/9.0)<0.001,
+                  layer.videoGravity == .resizeAspectFill,
+                  abs(source.width-layer.bounds.width)<=2.5,abs(source.height-layer.bounds.height)<=2.5,
+                  abs(source.midX-layer.bounds.midX)<=2.5,abs(source.midY-layer.bounds.midY)<=2.5 else {return nil}
+        } else {expected=window.bounds}
+        guard abs(frame.minX-expected.minX)<=2.5,abs(frame.minY-expected.minY)<=2.5,
+              abs(frame.width-expected.width)<=2.5,abs(frame.height-expected.height)<=2.5,
+              abs(layer.bounds.width-expected.width)<=2.5,abs(layer.bounds.height-expected.height)<=2.5 else {return nil}
+        return identity
+    }
+    func coastalRetired(layer:AVPlayerLayer,player:AVQueuePlayer) {
+        guard coastalLayers.contains(ObjectIdentifier(layer)),layer.player==nil,player.rate==0,
+              player.items().isEmpty else {return}
+        retiredCoastalLayer=ObjectIdentifier(layer)
+    }
+    func resetCoastalRetirement() {retiredCoastalLayer=nil}
+    func coastReleased(_ old:Identity)->Bool {
+        coastalLayers.isEmpty && retiredCoastalLayer==old.layer && ready(filename:"ocean-live-loop.mp4")==nil
     }
     func ready(filename expected:String)->Identity? {
         guard filename==expected,let view,let layer,let player,view.window != nil,
@@ -1390,8 +1427,16 @@ struct RainVideoBackdrop: UIViewRepresentable {
             LocalMoviePairSmoke.shared.beforeRetirement(layer:uiView.playerLayer,player:old)
         }
         #endif
+        #if DEBUG
+        let coastalPlayer=ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ? coordinator.player:nil
+        #endif
         uiView.playerLayer.player = nil
         coordinator.reset()
+        #if DEBUG
+        if let coastalPlayer {
+            StandardVideoCaptureSmoke.shared.coastalRetired(layer:uiView.playerLayer,player:coastalPlayer)
+        }
+        #endif
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--movie-pair-token") {
             LocalMoviePairSmoke.shared.afterRetirement(layer:uiView.playerLayer)

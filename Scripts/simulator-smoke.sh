@@ -588,6 +588,10 @@ run_completed_route_case() {
     passed=false
     if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
     bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/iPhone-completed-route-diagnostic-unverified.png" || true
+    if [[ -s "$folder/failure-detail" ]] &&
+       [[ "$(head -n 1 "$folder/failure-detail")" == "$pid $token failure" ]]; then
+      cat "$folder/failure-detail" > "$OUT/iPhone-completed-route-native-failure.log" || true
+    fi
     capture_rejected_phase_log CompletedRouteSmoke "$pid" "$OUT/iPhone-completed-route-diagnostic.log"
   fi
   bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
@@ -1657,6 +1661,33 @@ batch_capture() {
       if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
       capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
     fi
+    if [[ "$name" == standard-ocean && -s "$target" && -s "$OUT/$family-$name.receipts" ]]; then
+      local coast_portrait="$OUT/FocusHaven-$family-coast-portrait.png"
+      local coast_landscape="$OUT/FocusHaven-$family-coast-landscape.png"
+      if ! wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-start ||
+         ! wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-portrait-ready 115 "Actual panoramic coast portrait" ||
+         ! bounded_host 45 xcrun simctl io "$device" screenshot "$coast_portrait" ||
+         ! python3 Scripts/verify_simulator_shots.py "$coast_portrait" --single ||
+         ! wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-portrait-captured ||
+         ! wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-landscape-ready 65 "Actual panoramic coast landscape" ||
+         ! bounded_host 45 xcrun simctl io "$device" screenshot "$coast_landscape" ||
+         ! python3 Scripts/verify_simulator_shots.py "$coast_landscape" --single ||
+         ! wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-landscape-captured ||
+         ! wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-complete 240 "Actual coastal restoration and quiet release" ||
+         ! capture_phase_receipts "$standard_video_folder" "$pid" "$standard_video_token" "$OUT/$family-coast.receipts" \
+            coast-start coast-original coast-portrait-ready coast-portrait-captured coast-portrait-accepted \
+            coast-landscape-ready coast-landscape-captured coast-landscape-accepted coast-unframed coast-quiet-released coast-complete; then
+        failures=$((failures+1))
+        for rejected in "$coast_portrait" "$coast_landscape"; do
+          if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
+        done
+        if [[ -s "$standard_video_folder/failure-detail" ]] &&
+           [[ "$(head -n 1 "$standard_video_folder/failure-detail")" == "$pid $standard_video_token failure" ]]; then
+          cat "$standard_video_folder/failure-detail" > "$OUT/$family-coast-native-failure.log" || true
+        fi
+        capture_rejected_phase_log "$category" "$pid" "$OUT/$family-coast-diagnostic.log"
+      fi
+    fi
     if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
       echo "Standard video unified-log diagnostic unavailable; actual native full frame and same player capture receipts remain required."
     fi
@@ -2470,7 +2501,8 @@ while IFS=$'\t' read -r family device state model; do
       batch_capture focus-routine 6 DepartureBoardSmoke "actual departure goal 25 minute selection and action remained together in the first safe viewport without starting time or audio" --preview-focus-routine
       # Actual deadline regression with short screen recording, never just a mock.
       completion_task_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
-      if completion_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -scene.v1 rain --preview-immersive --preview-completion --completion-task-token "$completion_task_token")"; then
+      if completion_launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -scene.v1 rain --preview-immersive --preview-completion --completion-task-token "$completion_task_token" \
+        -appearance.trainJourney YES -appearance.hdScenes YES -appearance.economyRendering NO -appearance.photoScenes YES -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -focus.quietWindow NO -focus.stillScene NO)"; then
         echo "$completion_launch"; completion_pid="${completion_launch##*: }"
         sleep 3
         completion_motion_verified=false
@@ -2512,6 +2544,7 @@ while IFS=$'\t' read -r family device state model; do
              wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" onward-complete 100 "Actual onward focus" &&
              capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-onward.receipts" \
                onward-fixture-prepared onward-menu-mounted onward-proceed onward-complete; then
+            extension_previous_markers=true
             for marker in "actual previously mounted normal pause rejected after captured natural arrival without clearing receipt or starting time" \
                 "actual captured natural arrival preserved across untouched old settings and stale timing confirmation" \
                 "actual unchanged old settings and field-edited rule kept real cutoff; confirmed current timing reset retained real task record and both sounds" \
@@ -2523,8 +2556,36 @@ while IFS=$'\t' read -r family device state model; do
                 "task boundary fixture kept exact independent sleep and both original sound players"; do
               if ! grep -F "FocusHaven[$completion_pid:" "$OUT/batch-completion-task-boundary.log" | grep -F "$marker"; then
                 failures=$((failures+1))
+                extension_previous_markers=false
               fi
             done
+            if [[ "$extension_previous_markers" == true ]]; then
+              extension_menu="$OUT/FocusHaven-iPhone-focus-extension.png"
+              extension_active="$OUT/FocusHaven-iPhone-focus-extension-active.png"
+              if ! wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" extension-start ||
+                 ! wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" extension-menu-ready 105 "Actual countdown extension confirmation" ||
+                 ! bounded_host 45 xcrun simctl io "$device" screenshot "$extension_menu" ||
+                 ! python3 Scripts/verify_simulator_shots.py "$extension_menu" --single ||
+                 ! wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" extension-menu-captured ||
+                 ! wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" extension-active-ready 60 "Actual extended existing clock" ||
+                 ! bounded_host 45 xcrun simctl io "$device" screenshot "$extension_active" ||
+                 ! python3 Scripts/verify_simulator_shots.py "$extension_active" --single ||
+                 ! wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" extension-active-captured ||
+                 ! wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" extension-complete 45 "Actual extended clock and subsequent pause" ||
+                 ! capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-extension.receipts" \
+                    extension-start extension-original extension-cancelled extension-menu-ready extension-menu-captured \
+                    extension-confirmed extension-active-ready extension-active-captured extension-paused-rejected extension-complete; then
+                failures=$((failures+1))
+                for rejected in "$extension_menu" "$extension_active"; do
+                  if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
+                done
+                if [[ -s "$completion_task_folder/failure-detail" ]] &&
+                   [[ "$(head -n 1 "$completion_task_folder/failure-detail")" == "$completion_pid $completion_task_token failure" ]]; then
+                  cat "$completion_task_folder/failure-detail" > "$OUT/batch-extension-native-failure.log" || true
+                fi
+                capture_rejected_phase_log TaskBoundarySmoke "$completion_pid" "$OUT/batch-extension-diagnostic.log"
+              fi
+            fi
           else
             # The separate ticket image is canonical only if its entire
             # actual same-process action/capture/close/stale-owner proof passed.
@@ -2542,7 +2603,15 @@ while IFS=$'\t' read -r family device state model; do
       batch_capture focus-routine-running 8 FocusRoutineSmoke "deep focus routine started; journey goal verified" --preview-focus-routine-run
       # Actual AVPlayer readiness for every newly encoded standard HEVC scene.
       for scene in window snow ocean fireplace; do
-        batch_capture "standard-$scene" 8 StandardVideoSmoke "Standard video ready: $scene-live-loop.mp4" --preview-immersive -scene.v1 "$scene" -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES -focus.quietWindow NO
+        if [[ "$scene" == ocean ]]; then
+          # Mutable quiet is seeded in the real app, not locked to an
+          # argument-domain override during the later native quiet test.
+          batch_capture standard-ocean 8 StandardVideoSmoke "Standard video ready: ocean-live-loop.mp4" --preview-immersive --preview-coastal-window \
+            -scene.v1 ocean -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES \
+            -appearance.trainJourney YES -appearance.economyRendering NO -rain.useVideo NO -rain.useBilibili NO
+        else
+          batch_capture "standard-$scene" 8 StandardVideoSmoke "Standard video ready: $scene-live-loop.mp4" --preview-immersive -scene.v1 "$scene" -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES -focus.quietWindow NO
+        fi
       done
       batch_capture reset-protection 6 ResetProtectionSmoke "protected reset confirmation actually presented without confirming reset" --preview-reset-protection -workspace.mode focus -focus.quietWindow NO
       batch_capture quiet-focus 7 QuietWindowSmoke "focus quiet window preserves timer, audio and selection" --preview-quiet-focus

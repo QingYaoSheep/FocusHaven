@@ -46,6 +46,36 @@ struct LiveActivityReturnSmokeSnapshot:Equatable {
     }
 }
 
+#if targetEnvironment(simulator)
+/// Observe the actual returning Dashboard render. A suspended older View's
+/// @AppStorage-backed binding can retain an earlier scene value even after
+/// the real sheet dismissed and the live scene preference/render restored.
+@MainActor final class SoundscapeDashboardSceneSmoke {
+    static let shared=SoundscapeDashboardSceneSmoke()
+    private struct Stage {
+        let sceneKey:String
+        let workspaceKey:String
+        weak var view:UIView?
+    }
+    private var stages:[UUID:Stage]=[:]
+    func observe(id:UUID,view:UIView?,sceneKey:String,workspaceKey:String) {
+        if let view {stages[id]=Stage(sceneKey:sceneKey,workspaceKey:workspaceKey,view:view)}
+        else {stages[id]=nil}
+    }
+    func owner(sceneKey:String,workspaceKey:String)->UUID? {
+        guard stages.count==1,let entry=stages.first,
+              entry.value.sceneKey==sceneKey,entry.value.workspaceKey==workspaceKey,
+              let view=entry.value.view,let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.rootViewController?.presentedViewController==nil,
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return entry.key
+    }
+    var diagnostic:String {
+        "stages=\(stages.count) scene=\(stages.values.first?.sceneKey ?? "none") workspace=\(stages.values.first?.workspaceKey ?? "none") "+NativeSmokeScrollVisibility.describe(stages.values.first?.view)
+    }
+}
+#endif
+
 /// Per-dashboard lifetime flags, not persisted and never used by release code.
 struct WorkspacePreviewFlags {
     var didPrepareTimerPreview = false
@@ -590,6 +620,19 @@ struct WorkspacePreviewFlags {
                 if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)}
             }
         }
+        let stage=SoundscapeDashboardSceneSmoke.shared
+        let expectedWorkspace=FocusWorkspaceMode.sleep.rawValue
+        // The actual stage must first display the original restored scene,
+        // not merely have its canonical preference written by the fixture.
+        for _ in 0..<50 {
+            if stage.owner(sceneKey:preset.sceneKey,workspaceKey:expectedWorkspace) != nil {break}
+            do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+        }
+        guard let originalOwner=stage.owner(sceneKey:preset.sceneKey,workspaceKey:expectedWorkspace),
+              defaults.string(forKey:"scene.v1")==preset.sceneKey else {
+            log.error("actual restored original night stage missing before menu: \(stage.diagnostic,privacy:.public)")
+            return false
+        }
         defaults.set(17,forKey:"sleep.durationMinutes")
         sound.sleepFadeSeconds=15
         presetLibrary=true
@@ -618,9 +661,9 @@ struct WorkspacePreviewFlags {
                 ("source",sound.overrideScene==source),("layer",sound.layerScene==layer),
                 ("volume",sound.volume==master),("blend",sound.blendFraction==blend),
                 ("nightLead",sound.sleepNightWindowMinutes==nightLead),("manualDim",currentManual==manual),
-                ("boundScene",scene.rawValue==preset.sceneKey),
+                ("boundScene",stage.owner(sceneKey:preset.sceneKey,workspaceKey:expectedWorkspace)==originalOwner),
                 ("storedScene",defaults.string(forKey:"scene.v1")==preset.sceneKey),
-                ("workspace",workspaceKey==FocusWorkspaceMode.sleep.rawValue),
+                ("workspace",workspaceKey==expectedWorkspace),
                 ("focus",store.session==focusBefore)
             ]
             return checks.filter{!$0.1}.map{$0.0}
@@ -632,7 +675,8 @@ struct WorkspacePreviewFlags {
         let failed=mismatches()
         guard failed.isEmpty else {
             let fields=failed.joined(separator:",")
-            log.error("mounted night preparation did not dismiss or preserve exact original silent state; failed fields: \(fields,privacy:.public)");return false
+            let diagnostic=stage.diagnostic
+            log.error("mounted night preparation did not dismiss or preserve exact original silent state; failed fields: \(fields,privacy:.public); actual returning stage: \(diagnostic,privacy:.public)");return false
         }
         log.notice("actual mounted selective night preparation applied duration and fade while preserving legacy dim and idle state")
         return true
@@ -1106,6 +1150,88 @@ struct WorkspacePreviewFlags {
             bridge.fail("actual old onward action replaced its new running countdown",category:"TaskBoundarySmoke");return
         }
         log.notice("actual mounted terminal onward choice started one new short cutoff with original attribution, records and dual sound; old choice refused")
+        // Host must first archive the entire previous actual onward proof.
+        // Then reuse this new genuine running five-minute single countdown.
+        let probe=FocusCountdownExtensionNativeSmoke.shared,native=WindowGlanceNativeSmoke.shared,cabin=CabinToneSmoke.shared
+        let category="TaskBoundarySmoke"
+        @MainActor func failExtension(_ reason:String) {
+            bridge.fail("actual active countdown extension: "+reason+" "+probe.diagnostics,category:category)
+        }
+        guard await bridge.wait(seconds:120,condition:{bridge.received("extension-start")}),
+              let initial=FocusCountdownExtensionIntent(session:fresh,at:.now),
+              store.session==fresh,let oldDeadline=fresh.deadline,let initialStart=fresh.startedAt,
+              let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive})?.windows.first(where:{$0.isKeyWindow}),
+              let root=window.rootViewController,let cover=root.presentedViewController,cover.viewIfLoaded?.window===window,
+              let music=native.musicOwner,let normalClock=native.normalTimelineOwner,
+              let exterior=cabin.mounted,cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective) else {
+            failExtension("original newly departed single session, owner or media missing");return
+        }
+        let originalTasks=store.tasks,originalRevision=sound.sleepScheduleRevision
+        @MainActor func independent()->Bool {
+            soundUnchanged() && sound.sleepScheduleRevision==originalRevision &&
+                sound.playbackControlIntent==actualPlayback && sceneKey==beforeScene &&
+                store.tasks==originalTasks && store.focusIntention==goalBefore &&
+                workspaceKey==FocusWorkspaceMode.focus.rawValue && immersive &&
+                window.windowScene?.activationState == .foregroundActive &&
+                root.presentedViewController===cover && cover.viewIfLoaded?.window===window &&
+                native.musicOwner==music && native.normalTimelineOwner==normalClock &&
+                cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
+        }
+        @MainActor func closed(_ session:FocusSession)->Bool {
+            store.session==session && store.arrivalSnapshot==nil && independent() && probe.closed &&
+                cover.presentedViewController==nil && cover.transitionCoordinator==nil && probe.clockMatches(session)
+        }
+        @MainActor func nativeSheet(_ intent:FocusCountdownExtensionIntent)->FocusExtensionSheetRequest? {
+            guard let sheet=cover.presentedViewController,sheet.viewIfLoaded?.window===window,
+                  !sheet.isBeingPresented,!sheet.isBeingDismissed,sheet.transitionCoordinator==nil,
+                  store.session==intent.session,independent() else {return nil}
+            return probe.request(intent)
+        }
+        guard await bridge.wait(seconds:25,condition:{closed(fresh) && probe.canOpen(initial)}),
+              bridge.publish("extension-original"),probe.open(initial),
+              await bridge.wait(seconds:30,condition:{nativeSheet(initial) != nil}),
+              let cancelled=nativeSheet(initial),let oldConfirm=probe.action(cancelled,minutes:5),
+              let cancel=probe.action(cancelled,minutes:0),cancel(),
+              await bridge.wait(seconds:25,condition:{closed(fresh) && probe.canOpen(initial)}),
+              !oldConfirm(),closed(fresh),bridge.publish("extension-cancelled"),
+              probe.open(initial),await bridge.wait(seconds:30,condition:{nativeSheet(initial) != nil}),
+              let currentRequest=nativeSheet(initial),currentRequest.id != cancelled.id,
+              let confirm=probe.action(currentRequest,minutes:5),
+              bridge.publish("extension-menu-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("extension-menu-captured")}),
+              nativeSheet(initial)==currentRequest,independent() else {
+            failExtension("native visible confirmation, cancel, stale owner or original capture missing");return
+        }
+        var extended=fresh
+        guard extended.extendCountdown(initial,minutes:5,at:.now),confirm(),
+              store.session==extended,store.session.startedAt==initialStart,
+              let extendedDeadline=store.session.deadline,
+              abs(extendedDeadline.timeIntervalSince(oldDeadline)-300)<0.000001,
+              store.session.history==originalHistory,store.session.selectedTaskID==onwardTask.id,
+              store.session.completedFocusSessions==originalTotal,store.arrivalSnapshot==nil,
+              await bridge.wait(seconds:25,condition:{closed(extended)}),
+              !confirm(),!store.extendCountdown(initial,minutes:5),closed(extended),
+              let secondIntent=FocusCountdownExtensionIntent(session:extended,at:.now),
+              probe.canOpen(secondIntent),bridge.publish("extension-confirmed"),
+              bridge.publish("extension-active-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("extension-active-captured")}),
+              closed(extended),probe.canOpen(secondIntent) else {
+            failExtension("actual five minutes, original history/AV/deadline or fresh readout missing");return
+        }
+        let pausedAt=Date.now
+        var paused=extended
+        paused.pause(at:pausedAt)
+        guard store.performPrimaryControl(FocusPrimaryControlIntent(session:extended),at:pausedAt),
+              store.session==paused,!paused.isRunning,paused.history?.last?.start==initialStart,
+              paused.history?.last?.end==pausedAt,paused.history?.last?.taskID==onwardTask.id,
+              FocusCountdownExtensionIntent(session:paused,at:pausedAt)==nil,
+              !store.extendCountdown(secondIntent,minutes:5),store.session==paused,
+              store.arrivalSnapshot==nil,independent(),
+              bridge.publish("extension-paused-rejected"),bridge.publish("extension-complete") else {
+            failExtension("actual explicit subsequent pause, recorded prefix or stale action changed state");return
+        }
+        log.notice("actual mounted extension confirmation moved only the same active countdown by five minutes; stale and paused actions rejected with exact independent night and actual records")
         #endif
     }
 

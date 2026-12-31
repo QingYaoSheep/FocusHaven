@@ -236,6 +236,8 @@ struct SceneGalleryPicker: View {
     var onReadingLamp:((Bool)->Void)?=nil
     var rainGlassOn:Bool?=nil
     var onRainGlass:((Bool)->Bool)?=nil
+    var coastalWindowOn:Bool?=nil
+    var onCoastalWindow:((Bool)->Bool)?=nil
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
@@ -327,6 +329,24 @@ struct SceneGalleryPicker: View {
                                 if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
                                     NativeControlMountProbe {id,view in
                                         CabinRainGlassNativeSmoke.shared.observe(id:id,on:rainGlassOn,view:view,action:onRainGlass)
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                    }
+                    if showsTrainChoice,let coastalWindowOn,let onCoastalWindow {
+                        Button {_=onCoastalWindow(coastalWindowOn)} label: {
+                            Label(coastalWindowOn ? "恢复夜海全景":"沿海车窗 · 夜海",
+                                  systemImage:"window.horizontal")
+                                .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                        }.buttonStyle(.glass)
+                            .accessibilityValue(coastalWindowOn ? "已开启":"已关闭")
+                            .accessibilityHint("横向窗洞保留已选夜海构图，只改变取景，不改当前画面来源、计时或声音")
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {
+                                    NativeScrollableControlProbe {id,view in
+                                        CoastalWindowNativeSmoke.shared.observe(id:id,on:coastalWindowOn,view:view,action:onCoastalWindow)
                                     }.allowsHitTesting(false).accessibilityHidden(true)
                                 }
                             }

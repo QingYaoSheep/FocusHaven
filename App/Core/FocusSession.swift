@@ -171,6 +171,31 @@ struct FocusPrimaryControlIntent: Equatable {
     }
 }
 
+/// An explicit lengthening of the same running, single countdown. No
+/// new clock, default field, rest or route; the existing countdownMinutes
+/// is the actual current total and is reused by the existing Repeat action.
+struct FocusCountdownExtensionIntent:Equatable {
+    let session:FocusSession
+    let deadline:Date
+    let choices:[Int]
+    var originalMinutes:Int {session.countdownMinutes}
+    init?(session:FocusSession,at now:Date) {
+        guard now.timeIntervalSinceReferenceDate.isFinite,session.mode == .countdown,
+              session.activeRoute==nil,session.isRunning,!session.finishedCountdown,
+              (1...240).contains(session.countdownMinutes),session.elapsed.isFinite,session.elapsed>=0,
+              session.elapsedAt(now).isFinite,session.elapsedAt(now)<session.duration,
+              let startedAt=session.startedAt,startedAt<=now,
+              let deadline=session.deadline,deadline.timeIntervalSinceReferenceDate.isFinite,deadline>now else {return nil}
+        let allowed=[5,10].filter{session.countdownMinutes+$0<=240}
+        guard !allowed.isEmpty else {return nil}
+        self.session=session;self.deadline=deadline;choices=allowed
+    }
+    func permits(current:FocusSession,minutes:Int,at now:Date)->Bool {
+        choices.contains(minutes) && current==session &&
+            FocusCountdownExtensionIntent(session:current,at:now)==self
+    }
+}
+
 /// Only the already displayed short/long Pomodoro rest can be skipped.
 /// The natural cutoff may advance it before a delayed button is handled.
 struct FocusRestSkipIntent: Equatable {
@@ -792,6 +817,18 @@ struct FocusSession: Codable, Equatable {
         finishedCountdown=false
         return true
     }
+    /// Preserve the actual start, elapsed prefix, task, history and all
+    /// other fields. The same absolute deadline alone moves by the amount.
+    @discardableResult mutating func extendCountdown(_ request:FocusCountdownExtensionIntent,minutes:Int,at now:Date)->Bool {
+        guard request.permits(current:self,minutes:minutes,at:now) else {return false}
+        var next=self
+        next.countdownMinutes += minutes
+        guard let actual=next.deadline,
+              abs(actual.timeIntervalSince(request.deadline.addingTimeInterval(Double(minutes*60))))<0.000001 else {return false}
+        self=next
+        return true
+    }
+
     mutating func pause(at now: Date) {
         guard isRunning else { return }
         if reconcile(at: now) { return }
@@ -1283,6 +1320,26 @@ enum TrainJourneyPolicy {
     }
     static func framesOfflineRain(enabled:Bool,quiet:Bool,sceneKey:String,localVideo:Bool,onlineVideo:Bool)->Bool {
         enabled && !quiet && sceneKey == "rain" && !localVideo && !onlineVideo
+    }
+    /// Explicit session-only framing of the existing night-ocean source.
+    /// It cannot replace the original rain cabin or an external media choice.
+    static func allowsCoastalWindow(enabled:Bool,quiet:Bool,still:Bool,sceneKey:String,
+                                    localVideo:Bool,onlineVideo:Bool)->Bool {
+        enabled && !quiet && !still && sceneKey=="ocean" && !localVideo && !onlineVideo
+    }
+    /// The standard lawful photo/wave loop is 16:9. A panoramic opening
+    /// remains 16:9 even on a tall device, rather than enlarging a landscape
+    /// source into the tall rainforest opening.
+    static func coastalAperture(width:Double,height:Double)->Aperture? {
+        guard width.isFinite,height.isFinite,width>0,height>0 else {return nil}
+        let portrait=width<=height
+        let ratio=16.0/9.0
+        let maxHeight=height*(portrait ? 0.40:0.76)
+        let w=min(width*(portrait ? 0.86:0.84),maxHeight*ratio)
+        let h=w/ratio
+        guard w>0,h>0 else {return nil}
+        return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.30:0.35),
+                        width:w,height:h,cornerRadius:min(40,min(w,h)*0.10),portrait:portrait)
     }
     /// Only an explicitly selected, actually available user-owned local clip
     /// can enter this focus cabin. The official online player stays separate.

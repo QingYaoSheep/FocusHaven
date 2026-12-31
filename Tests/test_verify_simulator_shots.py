@@ -18,7 +18,7 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-focus-window-glance-landscape-glass.png","-focus-destination-only-landscape.png","-sleep-bedroom-landscape.png","-sleep-bedroom-curtain-landscape.png","-sleep-bedroom-curtain-landscape-clear.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-focus-window-glance-landscape-glass.png","-focus-destination-only-landscape.png","-sleep-bedroom-landscape.png","-sleep-bedroom-curtain-landscape.png","-sleep-bedroom-curtain-landscape-clear.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png","-coast-landscape.png")) else (600, 800), color)
         if patterned:
             if "focus-seat-away" in name:
                 draw=ImageDraw.Draw(image)
@@ -43,6 +43,21 @@ class ScreenshotGateTests(unittest.TestCase):
             draw=ImageDraw.Draw(image)
             draw.rectangle((130,165,160,188),fill=(190,185,180))
             draw.rectangle((435,165,465,188),fill=(25,45,60))
+        if patterned and name.endswith(("-coast-portrait.png","-coast-landscape.png")):
+            w,h=image.size
+            portrait=w<=h
+            aw=min(w*(.86 if portrait else .84),h*(.40 if portrait else .76)*16/9)
+            ah=aw*9/16
+            x,y=(w-aw)/2,(h-ah)*(.30 if portrait else .35)
+            draw=ImageDraw.Draw(image)
+            draw.rectangle((0,0,w,h),fill=(32,34,36))
+            for row in range(int(y),int(y+ah)):
+                shade=30+(row%20)*3
+                draw.line((int(x),row,int(x+aw),row),fill=(shade,shade+7,shade+15))
+            for row in range(int(h*.68),int(h*.80)):
+                shade=22+(row%14)
+                draw.line((0,row,int(w*.065),row),fill=(shade,shade,shade+2))
+                draw.line((int(w*.935),row,w,row),fill=(shade,shade,shade+2))
         if patterned and "focus-window-glance" in name:
             w,h=image.size
             draw=ImageDraw.Draw(image)
@@ -1182,6 +1197,49 @@ class ScreenshotGateTests(unittest.TestCase):
         b=Image.new("RGB",(800,600),(40,50,60))
         with self.assertRaisesRegex(ValueError,"native portrait pair"):
             verify_local_movie_still_pair(a,b)
+
+    def test_missing_extension_confirmation_or_active_capture_is_required(self):
+        for suffix in ("focus-extension","focus-extension-active"):
+            with self.subTest(suffix=suffix):
+                self.batch("iPhone")
+                path=self.directory/("FocusHaven-iPhone-"+suffix+".png")
+                path.unlink()
+                with self.assertRaisesRegex(ValueError,suffix):
+                    self.validate(batch=True,family="iPhone")
+
+    def test_extension_wrong_orientation_is_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-focus-extension.png"
+        image=Image.new("RGB",(800,600),(30,30,30))
+        ImageDraw.Draw(image).rectangle((50,50,400,440),fill=(160,160,160))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"actual portrait"):
+            verify_capture(path)
+
+    def test_missing_coastal_window_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-coast-portrait.png").unlink()
+        with self.assertRaisesRegex(ValueError,"coast-portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_coastal_blank_scene_or_wrong_orientation_is_rejected(self):
+        from verify_simulator_shots import verify_capture
+        portrait=self.directory/"FocusHaven-iPhone-coast-portrait.png"
+        Image.new("RGB",(600,800),(30,30,30)).save(portrait)
+        with self.assertRaisesRegex(ValueError,"blank or low-information"):
+            verify_capture(portrait)
+        # Real global content may be nonblank despite an empty window.
+        # Put conspicuous synthetic control texture BELOW the aperture,
+        # so only the dedicated coastal scenic ROI must reject this case.
+        invalid=Image.new("RGB",(600,800),(30,30,30))
+        ImageDraw.Draw(invalid).rectangle((140,520,460,650),fill=(200,200,200))
+        invalid.save(portrait)
+        with self.assertRaisesRegex(ValueError,"coast-window"):
+            verify_capture(portrait)
+        landscape=self.directory/"FocusHaven-iPhone-coast-landscape.png"
+        Image.new("RGB",(600,800),(60,60,60)).save(landscape)
+        with self.assertRaisesRegex(ValueError,"actual landscape"):
+            verify_capture(landscape)
 
     def test_missing_train_landscape_fails(self):
         self.batch("iPhone")

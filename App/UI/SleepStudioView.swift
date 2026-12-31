@@ -34,10 +34,32 @@ import OSLog
         let seconds:Int
         weak var view:UIView?
     }
+    private struct Stage {
+        let breathing:Bool
+        let economy:Bool
+        weak var view:UIView?
+    }
+    private var stages:[UUID:Stage]=[:]
     private var controls:[Part:[UUID:Control]]=[:]
     private var cues:[UUID:Cue]=[:]
     private var clocks:[UUID:Clock]=[:]
     private var timelines:Set<UUID>=[]
+    func stage(id:UUID,breathing:Bool,economy:Bool,view:UIView?) {
+        if let view {stages[id]=Stage(breathing:breathing,economy:economy,view:view)}
+        else {stages[id]=nil}
+    }
+    /// Compare the *current mounted parent render*, not the AppStorage
+    /// getter retained by the original asynchronous full-screen View.
+    func stageOwner(breathing:Bool,economy:Bool)->UUID? {
+        guard stages.count==1,let entry=stages.first,
+              entry.value.breathing==breathing,entry.value.economy==economy,
+              let view=entry.value.view,let window=view.window,window.isKeyWindow,!window.isHidden,
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return entry.key
+    }
+    var stageDiagnostic:String {
+        "stages=\(stages.count) renderedBreathing=\(stages.values.first?.breathing.description ?? "none") renderedEconomy=\(stages.values.first?.economy.description ?? "none") "+NativeSmokeScrollVisibility.describe(stages.values.first?.view)
+    }
     func control(part:Part,id:UUID,displayed:Bool,view:UIView?,action:@escaping @MainActor (Bool)->Bool) {
         if let view {controls[part,default:[:]][id]=Control(displayed:displayed,view:view,action:action)}
         else {controls[part]?[id]=nil}
@@ -1747,7 +1769,17 @@ struct SleepImmersiveView:View {
                         }
                 }
             }
-        }.statusBarHidden(true)
+        }
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    NativeControlMountProbe(minimum:1) {id,view in
+                        SleepBreathingNativeSmoke.shared.stage(id:id,breathing:breathing,economy:economy,view:view)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+            .statusBarHidden(true)
             // Do not retain the removed media trees through an animated
             // transition. Other ordinary controls keep existing animations.
             .animation(nil,value:curtainVisible)
@@ -2868,8 +2900,10 @@ struct SleepImmersiveView:View {
               await bridge.wait(seconds:25,condition:{
                   visual.single(.scene) != nil && visual.single(.musicOwner) != nil &&
                       visual.single(.clock) != nil && visual.single(.periodic) != nil &&
-                      probe.absent && media.plainReady && probe.ready(part:.details,displayed:false)
-              }),let sceneID=visual.single(.scene),let musicID=visual.single(.musicOwner),media.rememberOriginal() else {
+                      probe.absent && media.plainReady && probe.ready(part:.details,displayed:false) &&
+                      probe.stageOwner(breathing:false,economy:false) != nil
+              }),let sceneID=visual.single(.scene),let musicID=visual.single(.musicOwner),
+              let stageOwner=probe.stageOwner(breathing:false,economy:false),media.rememberOriginal() else {
             return reject("original-opt-in-or-actual-owners")
         }
         @MainActor func unchanged()->Bool {
@@ -2880,17 +2914,24 @@ struct SleepImmersiveView:View {
                 !curtainVisible && visual.single(.scene)==sceneID && visual.single(.musicOwner)==musicID &&
                 media.sameOriginalPlainReady
         }
+        @MainActor func livePreference(_ expected:Bool,economy:Bool)->Bool {
+            let defaults=UserDefaults.standard
+            return defaults.bool(forKey:"sleep.breathing")==expected &&
+                defaults.bool(forKey:"appearance.economyRendering")==economy &&
+                probe.stageOwner(breathing:expected,economy:economy)==stageOwner
+        }
         @MainActor func phase()->(id:UUID,sample:SleepBreathingCuePolicy.Sample)? {
-            guard breathing,chrome,!nightDetails,!economy,!closedEyes,!lightsOut,unchanged() else {return nil}
+            guard livePreference(true,economy:false),chrome,!nightDetails,!closedEyes,!lightsOut,unchanged() else {return nil}
             return probe.phase(expectedSeconds:SleepRoutine.displaySeconds(timer.remaining(at:.now)))
         }
         @MainActor func preferenceDiagnostic(_ stage:String,part:SleepBreathingNativeSmoke.Part,displayed:Bool)->Bool {
-            let detail="stage=\(stage) breathing=\(breathing) details=\(nightDetails) unchanged=\(unchanged()) absent=\(probe.absent) probe=\(probe.diagnostic(part:part,displayed:displayed)) \(probe.phaseDiagnostic)"
+            let actualPreference=UserDefaults.standard.bool(forKey:"sleep.breathing")
+            let detail="stage=\(stage) retainedBreathing=\(breathing) storedBreathing=\(actualPreference) details=\(nightDetails) unchanged=\(unchanged()) absent=\(probe.absent) probe=\(probe.diagnostic(part:part,displayed:displayed)) \(probe.phaseDiagnostic) \(probe.stageDiagnostic)"
             Logger(subsystem:"com.focushaven.study",category:category).error("breathing native detail: \(detail,privacy:.public)")
             return false
         }
         @MainActor func setPreference(from old:Bool) async->Bool {
-            guard unchanged(),breathing==old,!nightDetails,
+            guard unchanged(),livePreference(old,economy:false),!nightDetails,
                   await bridge.wait(seconds:25,condition:{
                       !nightDetails && probe.reveal(part:.details,displayed:false) &&
                           probe.ready(part:.details,displayed:false)
@@ -2906,7 +2947,7 @@ struct SleepImmersiveView:View {
                 return preferenceDiagnostic("visible-toggle-and-action",part:.toggle,displayed:old)
             }
             guard await bridge.wait(seconds:25,condition:{
-                      breathing != old && probe.ready(part:.toggle,displayed:!old) && probe.absent
+                      livePreference(!old,economy:false) && probe.ready(part:.toggle,displayed:!old) && probe.absent
                   }),let verifiedToggle=probe.attachedID(part:.toggle,displayed:!old) else {
                 return preferenceDiagnostic("actual-preference",part:.toggle,displayed:!old)
             }
@@ -2916,17 +2957,18 @@ struct SleepImmersiveView:View {
             guard await bridge.wait(seconds:25,condition:{
                       nightDetails && probe.reveal(part:.details,displayed:true) &&
                           probe.ready(part:.details,displayed:true) && probe.absent &&
+                          livePreference(!old,economy:false) &&
                           probe.attachedID(part:.toggle,displayed:!old)==verifiedToggle
                   }),unchanged(),probe.choose(part:.details,displayed:true),
                   await bridge.wait(seconds:25,condition:{
                       !nightDetails && probe.reveal(part:.details,displayed:false) &&
-                          probe.ready(part:.details,displayed:false)
+                          probe.ready(part:.details,displayed:false) && livePreference(!old,economy:false)
                   }),unchanged() else {
                 return preferenceDiagnostic("close-details-and-restore",part:.details,displayed:false)
             }
             return true
         }
-        guard await setPreference(from:false),breathing else {return reject("native-toggle")}
+        guard await setPreference(from:false),livePreference(true,economy:false) else {return reject("native-toggle")}
         guard await bridge.wait(seconds:14,condition:{phase()?.sample.phase == .inhale}),
               let inhale=phase(),inhale.sample.phase == .inhale,
               await bridge.wait(seconds:14,condition:{
@@ -2943,24 +2985,24 @@ struct SleepImmersiveView:View {
         // clock changes. Then test existing pure and closed-eye layouts.
         economy=true
         guard await bridge.wait(seconds:25,condition:{
-            economy && breathing && probe.absent && visual.single(.periodic) != nil && unchanged()
+            livePreference(true,economy:true) && probe.absent && visual.single(.periodic) != nil && unchanged()
         }),bridge.publish("breathing-economy-static") else {return reject("economy-timeline-not-removed")}
         economy=false
         guard await bridge.wait(seconds:25,condition:{phase() != nil}) else {return reject("economy-restore")}
         chrome=false
         guard await bridge.wait(seconds:25,condition:{
-            !chrome && breathing && probe.absent && pureSleepMounted && !previewSleepDockMounted &&
+            !chrome && livePreference(true,economy:false) && probe.absent && pureSleepMounted && !previewSleepDockMounted &&
                 visual.single(.periodic) != nil && unchanged()
         }),bridge.publish("breathing-pure-hidden") else {return reject("pure-timeline-not-removed")}
         chrome=true
         guard await bridge.wait(seconds:25,condition:{phase() != nil}),requestClosedEyes(),
               await bridge.wait(seconds:25,condition:{
-                  closedEyes && breathing && probe.absent && visual.absent(.clock) && visual.absent(.periodic) &&
+                  closedEyes && livePreference(true,economy:false) && probe.absent && visual.absent(.clock) && visual.absent(.periodic) &&
                       visual.single(.restore) != nil && visual.single(.stop) != nil && unchanged()
               }),bridge.publish("breathing-closed-hidden") else {return reject("closed-eye-timeline-not-removed")}
         restoreClosedEyes()
         guard await bridge.wait(seconds:25,condition:{phase() != nil}),await setPreference(from:true),
-              !breathing,!economy,!nightDetails,chrome,!closedEyes,
+              livePreference(false,economy:false),!nightDetails,chrome,!closedEyes,
               await bridge.wait(seconds:25,condition:{
                   probe.absent && visual.single(.clock) != nil && visual.single(.periodic) != nil && unchanged()
               }),bridge.publish("breathing-restored") else {return reject("explicit-off-or-original-state")}

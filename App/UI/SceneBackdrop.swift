@@ -165,6 +165,9 @@ struct SceneBackdrop: View {
                         }
                     }
                     #if targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.arguments.contains("--preview-coastal-window"),scene == .ocean {
+                        LocalMovieRenderMount {id,mounted in CoastalWindowNativeSmoke.shared.black(id:id,mounted:mounted)}
+                    }
                     if animate,ProcessInfo.processInfo.arguments.contains("--preview-night-window") {
                         LocalMovieRenderMount {id,mounted in
                             NightWindowNativeSmoke.shared.observe(id:id,black:true,mounted:mounted)

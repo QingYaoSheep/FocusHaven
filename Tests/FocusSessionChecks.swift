@@ -811,6 +811,21 @@ import Foundation
             abs(mark.drawingX(mirrored:true)+mark.x-1)<0.00001 &&
             mark.drawingDrift(mirrored:true)==(-mark.drift)
         },true,"clear centre, sparse bounded geometry, unchanged physical perspective")
+        assertEqual(TrainJourneyPolicy.allowsCoastalWindow(enabled:true,quiet:false,still:false,sceneKey:"ocean",localVideo:false,onlineVideo:false),true,"explicit existing night-ocean cabin eligible")
+        assertEqual(TrainJourneyPolicy.allowsCoastalWindow(enabled:true,quiet:true,still:false,sceneKey:"ocean",localVideo:false,onlineVideo:false),false,"quiet removes optional coastal window")
+        assertEqual(TrainJourneyPolicy.allowsCoastalWindow(enabled:true,quiet:false,still:true,sceneKey:"ocean",localVideo:false,onlineVideo:false),false,"static selection keeps existing scene")
+        assertEqual(TrainJourneyPolicy.allowsCoastalWindow(enabled:true,quiet:false,still:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"original rain cabin never uses ocean geometry")
+        assertEqual(TrainJourneyPolicy.allowsCoastalWindow(enabled:true,quiet:false,still:false,sceneKey:"ocean",localVideo:false,onlineVideo:true),false,"external media never enters coastal wrapper")
+        assertEqual(TrainJourneyPolicy.allowsCoastalWindow(enabled:false,quiet:false,still:false,sceneKey:"ocean",localVideo:false,onlineVideo:false),false,"train preference disables coast")
+        let coastTall=TrainJourneyPolicy.coastalAperture(width:440,height:956)!
+        let coastWide=TrainJourneyPolicy.coastalAperture(width:956,height:440)!
+        assertEqual(coastTall.portrait,true,"vertical device retains panoramic ocean opening")
+        assertEqual(coastWide.portrait,false,"horizontal device retains panoramic ocean opening")
+        assertEqual(abs(coastTall.width/coastTall.height-16.0/9.0)<0.001,true,"entire 1080p source aspect in portrait")
+        assertEqual(abs(coastWide.width/coastWide.height-16.0/9.0)<0.001,true,"entire 1080p source aspect in landscape")
+        assertEqual(coastTall.x>=0 && coastTall.y>=0 && coastTall.x+coastTall.width<=440 && coastTall.y+coastTall.height<=956,true,"portrait opening within viewport")
+        assertEqual(coastWide.x>=0 && coastWide.y>=0 && coastWide.x+coastWide.width<=956 && coastWide.y+coastWide.height<=440,true,"landscape opening within viewport")
+        assertEqual(TrainJourneyPolicy.coastalAperture(width:.nan,height:900),nil,"invalid coast viewport rejected")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"default offline rain train cabin")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"user can return to original scene")
         assertEqual(SnowBedroomPolicy.enabled(sceneKey:"snow",sleep:true,selected:false,quiet:false),false,"original snow by default")
@@ -3703,6 +3718,43 @@ import Foundation
         assertEqual(ReadoutRefreshPolicy.focusInterval(elaborate:false,quiet:false,pure:false),1,"reduced motion requests one second")
         assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:true,quiet:false,pure:true),false,"pure digit and rail transitions disabled")
         assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:true,quiet:false,pure:false),true,"normal rail and dial motion preserved")
+        var explicitExtension=FocusSession()
+        explicitExtension.changeMode(.countdown,at:base)
+        explicitExtension.configure(focus:25,rest:5,countdown:20,at:base)
+        explicitExtension.selectTask(UUID(),at:base)
+        explicitExtension.start(at:base)
+        let extensionRequest=FocusCountdownExtensionIntent(session:explicitExtension,at:base.addingTimeInterval(10))!
+        let extensionBefore=explicitExtension
+        assertEqual(extensionRequest.choices,[5,10],"explicit active extension bounded choices")
+        assertEqual(explicitExtension.extendCountdown(extensionRequest,minutes:5,at:base.addingTimeInterval(10)),true,"real original single countdown can extend")
+        assertEqual(explicitExtension.startedAt,extensionBefore.startedAt,"same actual start after explicit extension")
+        assertEqual(explicitExtension.deadline,base.addingTimeInterval(25*60),"same absolute deadline moved five minutes")
+        assertEqual(explicitExtension.history,extensionBefore.history,"extension does not create a record")
+        assertEqual(explicitExtension.elapsed,extensionBefore.elapsed,"extension preserves elapsed prefix")
+        assertEqual(explicitExtension.selectedTaskID,extensionBefore.selectedTaskID,"extension preserves task attribution")
+        assertEqual(explicitExtension.extendCountdown(extensionRequest,minutes:5,at:base.addingTimeInterval(12)),false,"old action cannot extend newer deadline")
+        let renewedExtension=FocusCountdownExtensionIntent(session:explicitExtension,at:base.addingTimeInterval(12))!
+        var pausedExtension=explicitExtension
+        pausedExtension.pause(at:base.addingTimeInterval(30))
+        assertEqual(FocusCountdownExtensionIntent(session:pausedExtension,at:base.addingTimeInterval(31)),nil,"paused countdown cannot extend")
+        assertEqual(pausedExtension.extendCountdown(renewedExtension,minutes:5,at:base.addingTimeInterval(31)),false,"old running confirmation rejected after pause")
+        var dueExtension=extensionBefore
+        assertEqual(dueExtension.extendCountdown(extensionRequest,minutes:5,at:base.addingTimeInterval(1200)),false,"at original natural deadline extension cannot win")
+        assertEqual(dueExtension.reconcile(at:base.addingTimeInterval(1200)),true,"original natural receipt can still reconcile")
+        assertEqual(dueExtension.history?.last?.end,base.addingTimeInterval(1200),"unchanged natural recorded cutoff")
+        var cappedExtension=extensionBefore
+        cappedExtension.countdownMinutes=235
+        assertEqual(FocusCountdownExtensionIntent(session:cappedExtension,at:base.addingTimeInterval(10))?.choices,[5],"cap at 240 minutes")
+        cappedExtension.countdownMinutes=240
+        assertEqual(FocusCountdownExtensionIntent(session:cappedExtension,at:base.addingTimeInterval(10)),nil,"no extension past cap")
+        var otherExtension=extensionBefore;otherExtension.mode = .pomodoro
+        assertEqual(FocusCountdownExtensionIntent(session:otherExtension,at:base.addingTimeInterval(10)),nil,"Pomodoro unaffected")
+        otherExtension.mode = .stopwatch
+        assertEqual(FocusCountdownExtensionIntent(session:otherExtension,at:base.addingTimeInterval(10)),nil,"stopwatch unaffected")
+        var multiExtension=FocusSession()
+        let multiExtensionPlan=FocusRoutePlan(goal:"合法多站",studyMinutes:[5,5],stopMinutes:1)!
+        assertEqual(multiExtension.startRoute(multiExtensionPlan,at:base),true,"actual multi-station fixture")
+        assertEqual(FocusCountdownExtensionIntent(session:multiExtension,at:base.addingTimeInterval(10)),nil,"multi-station plan unaffected")
         assertEqual(JourneyClockLabel.format(seconds:0),"00:00","complete arrival readout")
         assertEqual(JourneyClockLabel.format(seconds:840),"14:00","all four digits across a minute boundary")
         assertEqual(JourneyClockLabel.format(seconds:839),"13:59","one atomic next value")

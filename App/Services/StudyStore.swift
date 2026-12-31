@@ -517,6 +517,21 @@ import OSLog
         }
         return true
     }
+    /// As for any other old timer action, natural reconciliation wins.
+    /// Invalidate the original notification generation before using the
+    /// already-authorized existing scheduling path for the same clock.
+    @discardableResult func extendCountdown(_ request:FocusCountdownExtensionIntent,minutes:Int,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tick(now:now)
+        guard arrivalSnapshot==nil else {return false}
+        var next=session
+        guard next.extendCountdown(request,minutes:minutes,at:now) else {return false}
+        cancelTimerNotification()
+        session=next
+        scheduleCurrentTimer(at:now)
+        return true
+    }
+
     /// Pure UI can still expose only a validated Pause/Resume, never an
     /// idle departure or an unconfirmed next route segment.
     @discardableResult func performPureControl(_ intent:FocusPureControlIntent,at now:Date = .now)->Bool {
