@@ -78,6 +78,13 @@ extension EnvironmentValues {
         guard let photoMount,!photoMount.staticOnly,photoMount.name=="photo-hd-rain-portrait",photoMount.light==light,photoID != nil else {return false}
         return abs(Double(photoMount.size.width)-aperture.width)<1.5 && abs(Double(photoMount.size.height)-aperture.height)<1.5
     }
+    /// After explicit quiet teardown a new original photo is expected.
+    /// Keep the internal raw readiness predicate private, and require the
+    /// same real cabin material, aperture and no old pause reflection.
+    func pauseCabinReturnedPortraitReady(_ expected:Mounted)->Bool {
+        guard mounted==expected,!expected.pauseReflection,expected.aperture.portrait else {return false}
+        return photoReady(aperture:expected.aperture,light:expected.tone.mood.rawValue)
+    }
     func captureBaseline(tone:TrainCabinTone,landscape:Bool,perspective:TrainSeatPerspective = .rightSeat)->Bool {
         guard let mounted,mounted.tone==tone,mounted.perspective==perspective,!mounted.readingLamp,!mounted.rainGlass,
               !mounted.pauseReflection,mounted.aperture.portrait != landscape else {return false}

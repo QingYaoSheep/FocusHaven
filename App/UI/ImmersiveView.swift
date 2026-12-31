@@ -1163,8 +1163,20 @@ struct ImmersiveView: View {
         store.resetTimer();store.setMode(.countdown)
         store.configure(focus:25,rest:5,countdown:25)
         let task=StudyTask(title:"复习本段练习")
-        store.addTask(task);store.selectTask(task.id);store.toggleTimer()
-        store.focusIntention="完成本段练习"
+        store.addTask(task)
+        // Use the actual checked departure API to establish the existing
+        // private goal and task attribution; do not expose their setters.
+        guard let single=FocusSingleDeparture(minutes:25),
+              let selection=FocusDepartureTaskSelection(task:task) else {
+            bridge.fail("actual single focus departure or task invalid",category:category);return
+        }
+        let draft=FocusDepartureDraft(destination:.single(single),intention:"完成本段练习",
+                                      withSound:false,enterImmersive:false,taskSelection:selection)
+        let departure=FocusDepartureIntent(session:store.session,draft:draft)
+        guard store.depart(departure,currentDraft:draft,confirmed:false),
+              store.focusIntention=="完成本段练习",store.session.selectedTaskID==task.id else {
+            bridge.fail("actual existing departure rejected goal or task attribution",category:category);return
+        }
         sound.volume=0.36;sound.blendFraction=0.35
         sound.startSleepTimer(minutes:30,scene:.rain)
         guard let started=store.session.startedAt,store.session.isRunning,
@@ -1295,7 +1307,7 @@ struct ImmersiveView: View {
         quiet=false
         guard await bridge.wait(seconds:25,condition:{
                   !pausedCabinReflection && pausedCabinSession==nil && self.store.session==lastPaused &&
-                      cabin.mounted?.pauseReflection==false && cabin.photoReady(aperture:exterior.aperture,light:exterior.tone.mood.rawValue)
+                      cabin.pauseCabinReturnedPortraitReady(exterior)
               }),common(),bridge.publish("pause-cabin-complete") else {
             bridge.fail("quiet return rearmed an old pause or failed to restore rain",category:category);return
         }
