@@ -410,6 +410,11 @@ enum RainVideoStorage {
         }
         return Identity(view:ObjectIdentifier(view),layer:ObjectIdentifier(layer),player:ObjectIdentifier(player))
     }
+    func diagnostic(filename expected:String)->String {
+        let asset=player?.currentItem?.asset as? AVURLAsset
+        let matches=asset?.url.isFileURL==true && asset?.url.lastPathComponent==expected
+        return "filenameMatches=\(filename==expected) nativeWindow=\(view?.window != nil) layer=\(layer != nil) player=\(player != nil) layerOwnsPlayer=\(layer?.player === player) ready=\(layer?.isReadyForDisplay == true) opacity=\(String(describing:layer?.opacity)) rate=\(String(describing:player?.rate)) muted=\(player?.isMuted == true) gain=\(String(describing:player?.volume)) bounds=\(String(describing:layer?.bounds)) videoRect=\(String(describing:layer?.videoRect)) pixels=\(String(describing:player?.currentItem?.presentationSize)) bundleMatches=\(matches)"
+    }
     func landscapeReady(filename expected:String)->Identity? {
         guard let view,let layer,view.window?.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape==true,
               layer.bounds.width>layer.bounds.height else {return nil}

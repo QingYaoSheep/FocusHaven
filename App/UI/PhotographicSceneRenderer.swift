@@ -85,12 +85,12 @@ import Vision
     /// The files are byte-for-byte copies of the real host screenshots.
     /// Vision looks only inside the actual native text bounds. A cropped,
     /// missing, overlapping or unrecognizable value fails closed.
-    nonisolated fileprivate static func recognize(_ file:URL,rect:CGRect,pixels:CGSize)->String? {
+    nonisolated fileprivate static func recognize(_ file:URL,rect:CGRect,pixels:CGSize,verticalPadding:CGFloat=0.008)->String? {
         guard let source=CGImageSourceCreateWithURL(file as CFURL,nil),
               let image=CGImageSourceCreateImageAtIndex(source,0,nil),
               abs(CGFloat(image.width)-pixels.width)<=1,
               abs(CGFloat(image.height)-pixels.height)<=1 else {return nil}
-        let region=rect.insetBy(dx:-0.008,dy:-0.008)
+        let region=rect.insetBy(dx:-0.008,dy:-verticalPadding)
             .intersection(CGRect(x:0,y:0,width:1,height:1))
         guard !region.isNull,!region.isEmpty else {return nil}
         let request=VNRecognizeTextRequest()
@@ -195,15 +195,33 @@ import Vision
     func restored(session:FocusSession)->Bool {
         action(session:session,elapsed:false) != nil && readouts.isEmpty
     }
+    private(set) var verificationDetail="not-attempted"
+    var diagnostic:String {
+        let actual=readouts.values.first
+        return "controls=\(controls.count) readouts=\(readouts.count) actualLabels=\(actual?.labels.sorted() ?? []) bounds=\(String(describing:actual?.rect)) pixels=\(String(describing:actual?.pixels)) verification=\(verificationDetail)"
+    }
     func verify(file:URL,session:FocusSession) async->Bool {
-        guard ready(session:session),let entry=readouts.first else {return false}
+        guard ready(session:session),let entry=readouts.first else {
+            verificationDetail="actual-visible-readout-missing";return false
+        }
         let id=entry.key,original=entry.value,rect=original.rect,pixels=original.pixels
+        // The new caption sits immediately beneath this clock. Read only
+        // the actual Text's vertical bounds; do not include its caption in
+        // the region. The existing pair's original padding is unchanged.
         let label=await Task.detached(priority:.utility) {
-            FocusClockFrameSmoke.recognize(file,rect:rect,pixels:pixels)
+            FocusClockFrameSmoke.recognize(file,rect:rect,pixels:pixels,verticalPadding:0)
         }.value
-        guard !Task.isCancelled,ready(session:session),let actual=readouts[id],
-              actual.owner==original.owner,actual.rect==rect,actual.pixels==pixels,
-              let label,original.labels.contains(label) else {return false}
+        let current=readouts[id]
+        let sameOwner=current?.owner==original.owner
+        let sameRect=current?.rect==rect
+        let samePixels=current?.pixels==pixels
+        let matching=label.map{original.labels.contains($0)} ?? false
+        // Do not log anything Vision misrecognizes as unrelated text.
+        let numeric=label.map{value in
+            !value.isEmpty && value.allSatisfy{$0.isNumber || $0==":"} ? value:"non-numeric"
+        } ?? "none-or-multiple"
+        verificationDetail="recognized=\(numeric) observed=\(original.labels.sorted()) ownerSame=\(sameOwner) rectSame=\(sameRect) pixelsSame=\(samePixels) matching=\(matching)"
+        guard !Task.isCancelled,ready(session:session),sameOwner,sameRect,samePixels,matching else {return false}
         return true
     }
 }
@@ -334,6 +352,17 @@ struct PhotographicSceneRenderer: View {
                         .brightness(scene == .rain ? light.fallbackBrightness:0)
                         .frame(width:size.width,height:size.height)
                         .background(Color(red:0.035,green:0.085,blue:0.065)).clipped()
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),
+                               economy,scene == .snow,snowBedroomAperture==nil,!staticOnly {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    SnowBedroomSmoke.shared.observeEconomyPhoto(id:id,view:view,
+                                        name:preferred != nil ? name:ordinaryName)
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
                 } else {
                     // Keep the app usable even if an installation has a missing resource.
                     fallback

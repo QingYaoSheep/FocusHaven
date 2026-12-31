@@ -14,7 +14,7 @@ def required_batch_shots(family=None):
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
-            "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
+            "wind-down-active", "wind-down-curtain", "wind-down-dismissed", "sleep-stop-receipt",
             "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp",
             "focus-destination-only", "focus-destination-only-landscape", "focus-seat-away", "focus-gallery-first-look",
             "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
@@ -24,7 +24,7 @@ def required_batch_shots(family=None):
             "multi-route-editor-landscape", "immersive-plan-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
-            "standard-window", "standard-snow", "standard-ocean", "standard-fireplace", "coast-portrait", "coast-landscape",
+            "standard-window", "standard-snow", "standard-ocean", "standard-fireplace", "coast-portrait", "coast-landscape", "coast-glance-portrait",
             "rain-landscape", "rain-portrait", "rain-portrait-second", "focus-elapsed",
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
             "train-landscape-night", "train-portrait-night", "train-landscape-seat-left", "train-portrait-seat-left",
@@ -109,7 +109,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape","-coast-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-focus-extension","-focus-extension-active","-focus-elapsed")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -134,6 +134,23 @@ def verify_capture(path: Path):
             controls=ImageStat.Stat(im.crop((int(w*.06),int(h*top),int(w*.94),int(h*bottom))))
             if max(controls.stddev)<=6:
                 raise ValueError(f"{path.name}: missing lights-out visible controls or music summary")
+    elif path.stem.endswith("sleep-stop-receipt"):
+        # Separate native exact-snapshot receipts prove the actual controls,
+        # scheduled cutoff, released players and original owner. Require a
+        # genuinely dark original image with visible receipt/control content.
+        if max(ImageStat.Stat(im).mean) >= 18:
+            raise ValueError(f"{path.name}: expected low-light stop receipt")
+        for box in ((.02,.15,.10,.85),(.90,.15,.98,.85),(.10,.05,.90,.20),(.10,.80,.90,.94)):
+            l,t,r,b=box
+            margin=ImageStat.Stat(im.crop((int(w*l),int(h*t),int(w*r),int(h*b))))
+            if max(margin.mean)>=4 or max(margin.stddev)>=6:
+                raise ValueError(f"{path.name}: expected black stop-receipt margin")
+        for box in ((.16,.24,.84,.56),(.16,.48,.84,.80)):
+            l,t,r,b=box
+            content=im.crop((int(w*l),int(h*t),int(w*r),int(h*b))).convert("L")
+            visible=sum(content.histogram()[61:])/(content.width*content.height)
+            if visible<.0005 or ImageStat.Stat(content).stddev[0]<=3:
+                raise ValueError(f"{path.name}: missing visible stop-receipt text or controls")
     elif path.stem.endswith("wind-down-curtain"):
         if max(ImageStat.Stat(im).mean) >= 18:
             raise ValueError(f"{path.name}: expected intentionally dark completion curtain")
@@ -154,7 +171,7 @@ def verify_capture(path: Path):
                 right = im.crop((int(w*.87), int(h*top), int(w*.98), int(h*bottom)))
                 if max(ImageStat.Stat(left).mean + ImageStat.Stat(right).mean) >= 16:
                     raise ValueError(f"{path.name}: expected black quiet-mode background (margin {top:.2f}–{bottom:.2f})")
-    if path.stem.endswith(("-coast-portrait","-coast-landscape")):
+    if path.stem.endswith(("-coast-portrait","-coast-landscape","-coast-glance-portrait")):
         verify_coastal_window(im)
     if path.stem.endswith("local-movie-inspection"):
         verify_local_movie_inspection_diagrams(im)

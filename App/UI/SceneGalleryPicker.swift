@@ -37,6 +37,13 @@ import UIKit
     var openAction:(@MainActor ()->Void)? {visibleAction(entries)}
     var closeAction:(@MainActor ()->Void)? {visibleAction(closes)}
     var dismissed:Bool {photos.isEmpty && closes.isEmpty}
+    var diagnostic:String {
+        let cards=photos.values.map {item in
+            item.scene.rawValue+":selected=\(item.selected) "+NativeSmokeScrollVisibility.describe(item.view)
+        }.sorted().joined(separator:" | ")
+        let closeDetails=closes.values.map{NativeSmokeScrollVisibility.describe($0.view)}.joined(separator:" | ")
+        return "photos=\(photos.count) closeMounts=\(closes.count) closeVisible=\(closeAction != nil) [\(cards)] close=[\(closeDetails)]"
+    }
     var firstLookReady:Bool {
         guard closeAction != nil else {return false}
         let visible=photos.values.filter {item in
@@ -453,6 +460,15 @@ struct SceneGalleryPicker: View {
                                     .font(.caption.weight(.medium)).frame(minHeight:44)
                             }.buttonStyle(.glass)
                              .accessibilityHint("保留真实时钟和目标，暂时收起原控制区，恢复后原布局不变")
+                             #if DEBUG && targetEnvironment(simulator)
+                             .background {
+                                 if selected == .ocean,CoastalGlanceNativeSmoke.requested {
+                                     NativeScrollableControlProbe {id,view in
+                                         CoastalGlanceNativeSmoke.shared.observe(id:id,part:.entry,view:view,action:onWindowGlance)
+                                     }.allowsHitTesting(false).accessibilityHidden(true)
+                                 }
+                             }
+                             #endif
                         }
                         if let onDestinationOnly {
                             Button { _=onDestinationOnly() } label: {

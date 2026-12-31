@@ -1343,13 +1343,21 @@ struct WorkspacePreviewFlags {
         let file=FileManager.default.temporaryDirectory.appendingPathComponent("rain-portrait-"+args[index+1])
             .appendingPathComponent("actual-clock-elapsed.png")
         defer {try? FileManager.default.removeItem(at:file)}
-        guard await native.verify(file:file,session:focus),unchanged(),
-              bridge.publish("elapsed-ocr-verified"),
-              let close=native.action(session:focus,elapsed:true),close(),
-              await bridge.wait(seconds:10,condition:{unchanged() && native.restored(session:focus)}),
-              !close(),bridge.publish("elapsed-restored"),
-              bridge.publish("elapsed-complete") else {
-            bridge.fail("elapsed native OCR, original timers/source, restored view or stale callback rejection not proved",category:category);return
+        guard await native.verify(file:file,session:focus) else {
+            bridge.fail("elapsed actual OCR or same mounted Text rejected: "+native.diagnostic,category:category);return
+        }
+        guard unchanged(),bridge.publish("elapsed-ocr-verified") else {
+            bridge.fail("elapsed original real focus sleep and dual audio not retained after actual OCR: "+native.diagnostic,category:category);return
+        }
+        bridge.diagnostic("elapsed-ocr-verified",native.diagnostic)
+        guard let close=native.action(session:focus,elapsed:true),close() else {
+            bridge.fail("elapsed actual visible restore action rejected: "+native.diagnostic,category:category);return
+        }
+        guard await bridge.wait(seconds:10,condition:{unchanged() && native.restored(session:focus)}) else {
+            bridge.fail("elapsed original clock restoration rejected: unchanged=\(unchanged()) "+native.diagnostic,category:category);return
+        }
+        guard !close(),bridge.publish("elapsed-restored"),bridge.publish("elapsed-complete") else {
+            bridge.fail("elapsed old restore action accepted or final receipt missing: "+native.diagnostic,category:category);return
         }
     }
 
@@ -1783,7 +1791,9 @@ struct WorkspacePreviewFlags {
                           immersive && workspaceKey==FocusWorkspaceMode.focus.rawValue && !focusQuiet && !focusStill &&
                               probe.ready(filename:filename) != nil
                       }),let original=probe.ready(filename:filename),bridge.publish("standard-native-ready") else {
-                    bridge.fail("actual requested standard video first frame not mounted",category:category);return
+                    let defaults=UserDefaults.standard
+                    let detail="space=\(workspaceKey) immersive=\(immersive) sceneMatches=\(filename==sceneKey+"-live-loop.mp4") quiet=\(focusQuiet) still=\(focusStill) economy=\(defaults.bool(forKey:"appearance.economyRendering")) photos=\(defaults.bool(forKey:"appearance.photoScenes")) videos=\(defaults.bool(forKey:"appearance.liveSceneVideos")) systemReduceMotion=\(UIAccessibility.isReduceMotionEnabled) lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled) thermal=\(ProcessInfo.processInfo.thermalState.rawValue) "+probe.diagnostic(filename:filename)
+                    bridge.fail("actual requested standard video first frame not mounted: "+detail,category:category);return
                 }
                 @MainActor func unchanged()->Bool {
                     immersive && workspaceKey==FocusWorkspaceMode.focus.rawValue && !focusQuiet && !focusStill &&

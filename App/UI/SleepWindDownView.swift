@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 #if DEBUG
 import OSLog
 
@@ -394,16 +395,191 @@ struct SleepWindDownQuickMenu:View {
 
 /// Explicit opt-in. The black app screen is only shown for a naturally
 /// completed deadline, and a single touch dismisses that exact event.
+#if DEBUG && targetEnvironment(simulator)
+/// The genuine mounted 44pt inspection / close / restore controls in the
+/// production curtain. No alternate fixture view or simulated clock.
+@MainActor final class SleepStopReceiptSmoke {
+    static let shared=SleepStopReceiptSmoke()
+    enum Part:Hashable {case inspect,close,restore}
+    private struct Mount {
+        let part:Part
+        let receipt:SleepStopReceipt
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,view:UIView?,part:Part,receipt:SleepStopReceipt,
+                 action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[id]=Mount(part:part,receipt:receipt,view:view,action:action)}
+        else {mounts[id]=nil}
+    }
+    func action(_ part:Part,receipt:SleepStopReceipt)->(@MainActor ()->Bool)? {
+        let candidates=mounts.values.filter{$0.part==part}
+        guard candidates.count==1,let item=candidates.first,item.receipt==receipt,
+              let view=item.view,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item.action
+    }
+    private struct Fields {
+        let receipt:SleepStopReceipt
+        weak var view:UIView?
+    }
+    private var fields:[UUID:Fields]=[:]
+    func observeFields(id:UUID,view:UIView?,receipt:SleepStopReceipt) {
+        if let view {fields[id]=Fields(receipt:receipt,view:view)} else {fields[id]=nil}
+    }
+    func fieldsVisible(receipt:SleepStopReceipt)->Bool {
+        guard fields.count==1,let item=fields.values.first,item.receipt==receipt,
+              let view=item.view else {return false}
+        return NativeSmokeScrollVisibility.visible(view)
+    }
+    var fieldsAbsent:Bool {fields.isEmpty}
+    var absent:Bool {mounts.isEmpty && fieldsAbsent}
+}
+#endif
+
 struct SleepCompletionCurtain:View {
-    let dismiss:()->Void
+    let receipt:SleepStopReceipt?
+    let currentReceipt:@MainActor ()->SleepStopReceipt?
+    let dismiss:@MainActor ()->Void
+    @Environment(\.scenePhase) private var phase
+    @State private var selected:SleepStopReceipt?
+    @State private var generation=UUID()
+    @State private var mounted=false
+
+    private var visibleReceipt:SleepStopReceipt? {
+        guard phase == .active,let selected,selected==receipt else {return nil}
+        return selected
+    }
+
+    @MainActor @discardableResult private func inspect(_ displayed:SleepStopReceipt,generation token:UUID)->Bool {
+        guard mounted,generation==token,phase == .active,selected==nil,currentReceipt()==displayed else {return false}
+        selected=displayed
+        return true
+    }
+    @MainActor @discardableResult private func close(_ displayed:SleepStopReceipt,generation token:UUID,restore:Bool)->Bool {
+        guard mounted,generation==token,phase == .active,selected==displayed,currentReceipt()==displayed else {return false}
+        selected=nil
+        generation=UUID()
+        if restore {dismiss()}
+        return true
+    }
+    private func invalidateInspection() {
+        selected=nil
+        generation=UUID()
+    }
+
     var body:some View {
-        Button(action:dismiss) {
-            Color.black.ignoresSafeArea().overlay {
-                Text("轻触恢复").font(.caption2).foregroundStyle(.white.opacity(0.15))
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let displayed=visibleReceipt {
+                receiptPage(displayed,generation:generation)
+            } else {
+                // Preserve the original single-touch restoration by default.
+                Button(action:dismiss) {
+                    Color.black.ignoresSafeArea().overlay {
+                        Text("轻触恢复").font(.caption2).foregroundStyle(.white.opacity(0.15))
+                    }
+                }.buttonStyle(.plain).ignoresSafeArea()
+                    .accessibilityLabel("助眠已结束，恢复界面")
+                    .accessibilityHint("仅恢复显示，不会重新播放环境音")
+                    .accessibilityAddTraits(.isButton)
+                if let displayed=receipt,phase == .active {
+                    VStack {
+                        Spacer()
+                        inspectButton(displayed,generation:generation)
+                    }.padding(.bottom,24)
+                }
             }
-        }.buttonStyle(.plain).ignoresSafeArea()
-            .accessibilityLabel("助眠已结束，恢复界面")
-            .accessibilityHint("仅恢复显示，不会重新播放环境音")
-            .accessibilityAddTraits([.isButton,.isModal])
+        }
+        .accessibilityElement(children:.contain)
+        .accessibilityAddTraits(.isModal)
+        .onAppear {mounted=true}
+        .onDisappear {mounted=false;invalidateInspection()}
+        .onChange(of:receipt) {_,_ in invalidateInspection()}
+        .onChange(of:phase) {_,value in if value != .active {invalidateInspection()}}
+        .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {_ in invalidateInspection()}
+        .transaction {$0.animation=nil}
+    }
+
+    private func inspectButton(_ value:SleepStopReceipt,generation token:UUID)->some View {
+        Button {inspect(value,generation:token)} label: {
+            Text("查看停声回执")
+                .font(.system(.subheadline,design:.rounded))
+                .foregroundStyle(.white.opacity(0.48))
+                .padding(.horizontal,16).frame(minWidth:44,minHeight:44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityHint("保持黑屏，仅查看原定停声时刻与当前环境音状态")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-wind-down") {
+                    NativeControlMountProbe {id,view in
+                        SleepStopReceiptSmoke.shared.observe(id:id,view:view,part:.inspect,receipt:value) {
+                            inspect(value,generation:token)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+
+    private func receiptPage(_ value:SleepStopReceipt,generation token:UUID)->some View {
+        GeometryReader {geometry in
+            ScrollView {
+                VStack(spacing:16) {
+                    Image(systemName:"moon.stars").font(.system(size:22))
+                        .foregroundStyle(.white.opacity(0.48)).accessibilityHidden(true)
+                    Text("今夜已停声")
+                        .font(.system(.title2,design:.rounded).weight(.medium))
+                        .foregroundStyle(.white.opacity(0.70))
+                    VStack(spacing:5) {
+                        Text("原定停声时刻")
+                            .font(.system(.subheadline,design:.rounded))
+                            .foregroundStyle(.white.opacity(0.48))
+                        Text(value.scheduledCutoff,format:.dateTime.month().day().hour().minute())
+                            .font(.system(.title3,design:.rounded).weight(.medium))
+                            .foregroundStyle(.white.opacity(0.68))
+                        Text("当前环境音已停止")
+                            .font(.system(.footnote,design:.rounded))
+                            .foregroundStyle(.white.opacity(0.48))
+                    }.accessibilityElement(children:.combine)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--preview-wind-down") {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                SleepStopReceiptSmoke.shared.observeFields(id:id,view:view,receipt:value)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+                    receiptButton(value,generation:token,restore:false)
+                    receiptButton(value,generation:token,restore:true)
+                }.multilineTextAlignment(.center)
+                    .padding(24).frame(maxWidth:.infinity)
+                    .frame(minHeight:geometry.size.height)
+            }.scrollIndicators(.hidden)
+        }
+    }
+
+    private func receiptButton(_ value:SleepStopReceipt,generation token:UUID,restore:Bool)->some View {
+        Button {close(value,generation:token,restore:restore)} label: {
+            Text(restore ? "恢复界面":"继续黑屏")
+                .font(.system(.body,design:.rounded))
+                .foregroundStyle(.white.opacity(restore ? 0.50:0.72))
+                .padding(.horizontal,24).frame(minWidth:44,minHeight:44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityHint(restore ? "仅恢复显示，不会重新播放环境音":"关闭回执，不恢复窗景")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-wind-down") {
+                    NativeControlMountProbe {id,view in
+                        SleepStopReceiptSmoke.shared.observe(id:id,view:view,part:restore ? .restore:.close,receipt:value) {
+                            close(value,generation:token,restore:restore)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
     }
 }

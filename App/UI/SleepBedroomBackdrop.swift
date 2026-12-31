@@ -82,6 +82,9 @@ extension EnvironmentValues {
     private var foregroundID:UUID?
     private var photoID:UUID?
     private var photo:Photo?
+    private var economyPhotoID:UUID?
+    private weak var economyPhotoView:UIView?
+    private var economyPhotoName:String?
     private var quietSeen=false
     private weak var view:UIView?
     private weak var layer:AVPlayerLayer?
@@ -102,6 +105,23 @@ extension EnvironmentValues {
         if let value {photoID=id;photo=value}
         else if photoID==id {photoID=nil;photo=nil}
     }
+    func observeEconomyPhoto(id:UUID,view:UIView?,name:String) {
+        if let view {economyPhotoID=id;economyPhotoView=view;economyPhotoName=name}
+        else if economyPhotoID==id {economyPhotoID=nil;economyPhotoView=nil;economyPhotoName=nil}
+    }
+    /// Economy deliberately releases the original decoder. The replacement
+    /// must be the actual decoded plain snow photograph in the live owner.
+    var plainEconomyReady:Bool {
+        guard let surface,!surface.quiet,surface.opening==nil,foregroundID==nil,
+              let image=economyPhotoView,let window=image.window,window.isKeyWindow,
+              window.windowScene?.activationState == .foregroundActive,
+              let name=economyPhotoName,["photo-snow-portrait","photo-snow-landscape"].contains(name),
+              sameSize(image.bounds.size,surface.viewport),
+              view==nil,layer==nil,player==nil,expectedSize==nil,
+              releasedOriginal,(originalPlayer?.items().isEmpty ?? true) else {return false}
+        return window.bounds.insetBy(dx:-1,dy:-1).contains(image.convert(image.bounds,to:window))
+    }
+    var plainEconomyPhotoAbsent:Bool {economyPhotoID==nil && economyPhotoView==nil}
     func observeQuiet() {quietSeen=true}
     func observeVideo(view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer,aperture:CGSize?) {
         self.view=view;self.layer=layer;self.player=player;expectedSize=aperture

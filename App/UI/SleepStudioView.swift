@@ -1803,7 +1803,11 @@ struct SleepImmersiveView:View {
                     // No ordinary renderer/readout/artwork sits under this
                     // button. The original full-screen owner and any native
                     // sheet that the user already opened retain their state.
-                    SleepCompletionCurtain {dismissCompletionCurtain()}
+                    SleepCompletionCurtain(receipt:sound.currentSleepStopReceipt,currentReceipt:{
+                        guard curtainVisible,coverIsPresented,lightsOutOwnerActive,untimedRestPhase == .active,
+                              !presetLibrary,!mixerLibrary,masterVolumeRequest==nil else {return nil}
+                        return sound.currentSleepStopReceipt
+                    },dismiss:{dismissCompletionCurtain()})
                         .transition(.identity)
                         .onAppear {
                             #if DEBUG && targetEnvironment(simulator)
@@ -1992,7 +1996,89 @@ struct SleepImmersiveView:View {
         guard await verifyClosedEyesNaturalExpiry(bridge:bridge,previousDeadline:deadline,
                                                   originalFocus:originalFocus,originalMusicOwner:originalMusicOwner) else {return}
         guard await verifyLightsOutNaturalExpiry(bridge:bridge,originalFocus:originalFocus,originalMusicOwner:originalMusicOwner) else {return}
-        _ = bridge.publish("complete")
+        guard bridge.publish("complete"),
+              await bridge.wait(seconds:120,condition:{bridge.received("stop-receipt-start")}) else {
+            bridge.fail("old complete archive or new receipt start missing");return
+        }
+        await verifyQuietStopReceipt(bridge:bridge,originalFocus:originalFocus,originalMusicOwner:originalMusicOwner)
+    }
+
+    /// Separate actual one-minute natural sleep, only after the host archived
+    /// every original wind-down screenshot and original event receipt.
+    @MainActor private func verifyQuietStopReceipt(bridge:WindDownCaptureBridge,originalFocus:FocusSession,
+                                                   originalMusicOwner:UUID) async {
+        let controls=SleepStopReceiptSmoke.shared,visual=WindDownVisualSmoke.shared
+        let ordinary=ClosedEyesVisualSmoke.shared
+        let sceneBefore=sceneKey,quietBefore=manualQuiet,stillBefore=still,bedroomBefore=snowBedroom
+        let chromeBefore=chrome,detailsBefore=nightDetails,volumeBefore=sound.volume,blendBefore=sound.blendFraction
+        let sourceBefore=sound.overrideScene,layerBefore=sound.layerScene,fadeBefore=sound.sleepFadeSeconds
+        let leadBefore=sound.sleepNightWindowMinutes
+        @MainActor func unchanged()->Bool {
+            focusSnapshot()==originalFocus && sceneKey==sceneBefore && manualQuiet==quietBefore &&
+                still==stillBefore && snowBedroom==bedroomBefore && chrome==chromeBefore && nightDetails==detailsBefore &&
+                sound.volume==volumeBefore && sound.blendFraction==blendBefore && sound.overrideScene==sourceBefore &&
+                sound.layerScene==layerBefore && sound.sleepFadeSeconds==fadeBefore && sound.sleepNightWindowMinutes==leadBefore &&
+                blankOnComplete && visual.musicOwner==originalMusicOwner && lightsOutOwnerActive && coverIsPresented
+        }
+        guard !curtainVisible,!lightsOut,!closedEyes,controls.absent,unchanged(),
+              let previous=sound.sleepCompletedAt,sound.dismissedSleepCurtainAt==previous,
+              sound.currentSleepStopReceipt==nil,sound.previewWindDownCompleted(deadline:previous),
+              sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:1),scene:scene),
+              let cutoff=sound.sleepTimer.deadline,cutoff>previous,
+              await bridge.wait(seconds:15,condition:{
+                  visual.ordinaryMounted && ordinary.single(.clock) != nil && ordinary.single(.periodic) != nil &&
+                      sound.previewSleepControlAudio() != nil
+              }),sound.previewSleepControlAudio() != nil,sound.currentSleepStopReceipt==nil,
+              unchanged(),bridge.publish("stop-receipt-active") else {
+            bridge.fail("actual receipt fixture could not start original dual-player night");return
+        }
+        guard await bridge.wait(seconds:80,condition:{
+                  curtainVisible && windDownCurtainMounted && visual.ordinaryRemoved &&
+                      ordinary.absent(.clock) && ordinary.absent(.periodic) && ordinary.absent(.scene) &&
+                      sound.previewWindDownCompleted(deadline:cutoff) && sound.currentSleepStopReceipt?.scheduledCutoff==cutoff
+              }),let receipt=sound.currentSleepStopReceipt,receipt.scheduledCutoff==cutoff,
+              receipt.revision==sound.sleepScheduleRevision,unchanged(),
+              await bridge.wait(seconds:15,condition:{controls.action(.inspect,receipt:receipt) != nil}),
+              let inspect=controls.action(.inspect,receipt:receipt),
+              controls.action(.close,receipt:receipt)==nil,controls.action(.restore,receipt:receipt)==nil,controls.fieldsAbsent,
+              bridge.publish("stop-receipt-default-black"),inspect() else {
+            bridge.fail("actual natural cutoff, released players or explicit black curtain control missing");return
+        }
+        @MainActor func inspecting()->Bool {
+            curtainVisible && windDownCurtainMounted && visual.ordinaryRemoved &&
+                ordinary.absent(.clock) && ordinary.absent(.periodic) && ordinary.absent(.scene) &&
+                sound.currentSleepStopReceipt==receipt && sound.previewWindDownCompleted(deadline:cutoff) &&
+                unchanged() && controls.fieldsVisible(receipt:receipt) && controls.action(.inspect,receipt:receipt)==nil &&
+                controls.action(.close,receipt:receipt) != nil && controls.action(.restore,receipt:receipt) != nil
+        }
+        guard await bridge.wait(seconds:15,condition:{inspecting()}),
+              !inspect(),bridge.publish("stop-receipt-ready"),
+              await bridge.wait(seconds:75,condition:{bridge.received("stop-receipt-captured")}),
+              inspecting(),let close=controls.action(.close,receipt:receipt),
+              let oldRestore=controls.action(.restore,receipt:receipt),
+              bridge.publish("stop-receipt-accepted"),close() else {
+            bridge.fail("actual low-light receipt, exact cutoff, capture or close missing");return
+        }
+        guard await bridge.wait(seconds:15,condition:{
+                  controls.action(.inspect,receipt:receipt) != nil && controls.action(.close,receipt:receipt)==nil &&
+                      controls.action(.restore,receipt:receipt)==nil && controls.fieldsAbsent
+              }),curtainVisible,visual.ordinaryRemoved,sound.currentSleepStopReceipt==receipt,
+              sound.previewWindDownCompleted(deadline:cutoff),unchanged(),
+              !inspect(),!close(),!oldRestore(),bridge.publish("stop-receipt-closed"),
+              let reopen=controls.action(.inspect,receipt:receipt),reopen(),
+              await bridge.wait(seconds:15,condition:{inspecting()}),
+              let restore=controls.action(.restore,receipt:receipt),restore() else {
+            bridge.fail("actual receipt close must retain black curtain and reject stale controls");return
+        }
+        guard await bridge.wait(seconds:25,condition:{
+                  !curtainVisible && !windDownCurtainMounted && visual.ordinaryMounted && controls.absent &&
+                      ordinary.single(.clock) != nil && ordinary.single(.scene) != nil && ordinary.absent(.periodic)
+              }),sound.dismissedSleepCurtainAt==cutoff,sound.currentSleepStopReceipt==nil,
+              sound.previewWindDownCompleted(deadline:cutoff),unchanged(),
+              !reopen(),!restore(),bridge.publish("stop-receipt-restored"),
+              bridge.publish("stop-receipt-complete") else {
+            bridge.fail("receipt restoration did not return the original stopped scene or reject stale control");return
+        }
     }
 
     @MainActor private func verifyLightsOutNaturalExpiry(bridge:WindDownCaptureBridge,originalFocus:FocusSession,
@@ -3094,6 +3180,13 @@ struct SleepImmersiveView:View {
         let originalScene=sceneKey,originalQuiet=manualQuiet,originalStill=still,originalBedroom=snowBedroom
         let originalMinutes=minutes,originalDim=dim,originalBlank=blankOnComplete
         let originalRevision=sound.sleepScheduleRevision,originalIntent=sound.playbackControlIntent
+        let originalEconomy=UserDefaults.standard.bool(forKey:"appearance.economyRendering")
+        defer {
+            // DEBUG fixture isolation even when a strict later phase fails.
+            if UserDefaults.standard.bool(forKey:"appearance.economyRendering") != originalEconomy {
+                UserDefaults.standard.set(originalEconomy,forKey:"appearance.economyRendering")
+            }
+        }
         @MainActor func reject(_ phase:String)->Bool {
             bridge.fail("actual breathing cue rejected: "+phase,category:category);return false
         }
@@ -3109,13 +3202,13 @@ struct SleepImmersiveView:View {
               let stageOwner=probe.stageOwner(breathing:false,economy:false),media.rememberOriginal() else {
             return reject("original-opt-in-or-actual-owners")
         }
-        @MainActor func unchanged()->Bool {
+        @MainActor func unchanged(requireOriginalMedia:Bool=true)->Bool {
             focusSnapshot()==focus && sound.sleepTimer==timer && sound.sleepScheduleRevision==originalRevision &&
                 sound.playbackControlIntent==originalIntent && sound.previewSleepControlAudio()==audio &&
                 sceneKey==originalScene && manualQuiet==originalQuiet && still==originalStill &&
                 snowBedroom==originalBedroom && minutes==originalMinutes && dim==originalDim && blankOnComplete==originalBlank &&
                 !curtainVisible && visual.single(.scene)==sceneID && visual.single(.musicOwner)==musicID &&
-                media.sameOriginalPlainReady
+                (!requireOriginalMedia || media.sameOriginalPlainReady)
         }
         @MainActor func livePreference(_ expected:Bool,economy:Bool)->Bool {
             let defaults=UserDefaults.standard
@@ -3188,10 +3281,18 @@ struct SleepImmersiveView:View {
         // clock changes. Then test existing pure and closed-eye layouts.
         economy=true
         guard await bridge.wait(seconds:25,condition:{
-            livePreference(true,economy:true) && probe.absent && visual.single(.periodic) != nil && unchanged()
-        }),bridge.publish("breathing-economy-static") else {return reject("economy-timeline-not-removed")}
+            livePreference(true,economy:true) && probe.absent && visual.single(.periodic) != nil &&
+                unchanged(requireOriginalMedia:false) && media.plainEconomyReady
+        }),bridge.publish("breathing-economy-static") else {
+            let details="live=\(livePreference(true,economy:true)) cueAbsent=\(probe.absent) periodic=\(visual.single(.periodic) != nil) unchanged=\(unchanged(requireOriginalMedia:false)) actualPhotoAndReleasedVideo=\(media.plainEconomyReady) "+media.captureDiagnostic(landscape:false)
+            return reject("economy-timeline-or-render-budget: "+details)
+        }
         economy=false
-        guard await bridge.wait(seconds:25,condition:{phase() != nil}) else {return reject("economy-restore")}
+        guard await bridge.wait(seconds:25,condition:{
+                  livePreference(true,economy:false) && unchanged(requireOriginalMedia:false) &&
+                      media.plainEconomyPhotoAbsent && media.lightsOutReplacementReady &&
+                      probe.phase(expectedSeconds:SleepRoutine.displaySeconds(timer.remaining(at:.now))) != nil
+              }),media.rememberOriginal(),phase() != nil else {return reject("economy-restore-native-decoder")}
         chrome=false
         guard await bridge.wait(seconds:25,condition:{
             !chrome && livePreference(true,economy:false) && probe.absent && pureSleepMounted && !previewSleepDockMounted &&

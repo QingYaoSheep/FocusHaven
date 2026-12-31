@@ -826,6 +826,38 @@ import Foundation
         assertEqual(coastTall.x>=0 && coastTall.y>=0 && coastTall.x+coastTall.width<=440 && coastTall.y+coastTall.height<=956,true,"portrait opening within viewport")
         assertEqual(coastWide.x>=0 && coastWide.y>=0 && coastWide.x+coastWide.width<=956 && coastWide.y+coastWide.height<=440,true,"landscape opening within viewport")
         assertEqual(TrainJourneyPolicy.coastalAperture(width:.nan,height:900),nil,"invalid coast viewport rejected")
+        do {
+            let now=Date(timeIntervalSinceReferenceDate:1000)
+            var focus=FocusSession()
+            focus.changeMode(.countdown,at:now)
+            focus.configure(focus:25,rest:5,countdown:25,at:now)
+            focus.start(at:now)
+            let original=focus
+            let reference=now.addingTimeInterval(1)
+            func eligible(_ current:FocusSession,selected:Bool=true,train:Bool=true,quiet:Bool=false,still:Bool=false,
+                          scene:String="ocean",local:Bool=false,online:Bool=false,accessibility:Bool=false,
+                          width:Double=440,height:Double=956,at:Date?=nil)->Bool {
+                FocusWindowGlancePolicy.coastalEligible(session:current,at:at ?? reference,selected:selected,train:train,quiet:quiet,
+                    still:still,sceneKey:scene,localVideo:local,onlineVideo:online,accessibility:accessibility,width:width,height:height)
+            }
+            assertEqual(eligible(focus),true,"actual selected coastal portrait may use original compact clock")
+            assertEqual(eligible(focus,selected:false),false,"unframed ocean retains original readout")
+            assertEqual(eligible(focus,train:false),false,"train preference clears coastal compact")
+            assertEqual(eligible(focus,quiet:true),false,"quiet supersedes coastal compact")
+            assertEqual(eligible(focus,still:true),false,"still supersedes temporary coastal compact")
+            assertEqual(eligible(focus,scene:"rain"),false,"rain has its independent original compact policy")
+            assertEqual(eligible(focus,local:true),false,"local movie never enters coastal compact")
+            assertEqual(eligible(focus,online:true),false,"online movie never enters coastal compact")
+            assertEqual(eligible(focus,accessibility:true),false,"large AX keeps original flexible controls")
+            assertEqual(eligible(focus,width:956,height:440),false,"wide window returns original layout")
+            assertEqual(eligible(focus,width:280,height:450),false,"too narrow portrait keeps original layout")
+            assertEqual(eligible(focus,width:300,height:500),false,"lower scene and existing music controls need a safe reserve")
+            assertEqual(eligible(focus,width:.nan),false,"invalid geometry fails closed")
+            assertEqual(eligible(focus,at:now.addingTimeInterval(1500)),false,"actual natural expiry removes compact eligibility")
+            assertEqual(focus,original,"read-only eligibility changes no timer or records")
+            focus.pause(at:now.addingTimeInterval(3))
+            assertEqual(eligible(focus),false,"paused coastal readout restores ordinary resume")
+        }
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"default offline rain train cabin")
         assertEqual(TrainJourneyPolicy.framesOfflineRain(enabled:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"user can return to original scene")
         assertEqual(SnowBedroomPolicy.enabled(sceneKey:"snow",sleep:true,selected:false,quiet:false),false,"original snow by default")
@@ -2904,6 +2936,30 @@ import Foundation
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:true,completedAt:midnight,dismissedAt:nil),true,"new completed event may display curtain")
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:true,completedAt:midnight,dismissedAt:midnight),false,"dismissed event never repeats")
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:false,completedAt:midnight,dismissedAt:nil),false,"curtain requires opt-in")
+        // The receipt represents the true scheduled cutoff, never a measured
+        // stop time or an inferred history. Pending requests/players and an
+        // unreconciled expired timer all fail closed.
+        let stopReceiptDeadline=midnight
+        let stopReceiptIdle=SleepTimerState()
+        func stopReceiptProbe(completed:Date?,dismissed:Date?=nil,revision:UInt64=17,
+                              timer:SleepTimerState=SleepTimerState(),requested:Bool=false,
+                              released:Bool=true,safety:Bool=false)->SleepStopReceipt? {
+            SleepStopReceipt.resolve(completedAt:completed,dismissedAt:dismissed,revision:revision,
+                timer:timer,hasPlaybackRequest:requested,playersReleased:released,safetyStopped:safety)
+        }
+        let originalStopReceipt=stopReceiptProbe(completed:stopReceiptDeadline)
+        assertEqual(originalStopReceipt?.scheduledCutoff,stopReceiptDeadline,"receipt uses original scheduled cutoff only")
+        assertEqual(originalStopReceipt?.revision,UInt64(17),"original completion revision")
+        assertEqual(stopReceiptProbe(completed:stopReceiptDeadline,timer:stopReceiptIdle),originalStopReceipt,"idle projection does not change receipt")
+        assertEqual(stopReceiptProbe(completed:nil),nil,"no genuine natural completion")
+        assertEqual(stopReceiptProbe(completed:stopReceiptDeadline,dismissed:stopReceiptDeadline),nil,"already restored event cannot reopen receipt")
+        assertEqual(stopReceiptProbe(completed:stopReceiptDeadline,requested:true),nil,"playing or held request must invalidate receipt")
+        assertEqual(stopReceiptProbe(completed:stopReceiptDeadline,released:false),nil,"actual AV teardown must finish")
+        assertEqual(stopReceiptProbe(completed:stopReceiptDeadline,safety:true),nil,"safety stop is not natural completion")
+        var stopReceiptActive=SleepTimerState()
+        stopReceiptActive.start(minutes:1,at:midnight)
+        assertEqual(stopReceiptProbe(completed:stopReceiptDeadline,timer:stopReceiptActive),nil,"active or expired unreconciled cutoff never gives receipt")
+        assertEqual(stopReceiptProbe(completed:stopReceiptDeadline,revision:18)==originalStopReceipt,false,"equal cutoff from changed revision rejects stale receipt")
         var eyesTimer=SleepTimerState()
         assertEqual(SleepClosedEyesPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:false),false,"idle cannot hide a nonexistent active countdown")
         eyesTimer.start(minutes:1,at:midnight)

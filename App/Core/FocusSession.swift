@@ -1257,6 +1257,24 @@ enum FocusWindowGlancePolicy {
     }
 }
 
+/// The same existing small-clock presentation on a real coastal window.
+extension FocusWindowGlancePolicy {
+    static func coastalEligible(session:FocusSession,at now:Date,selected:Bool,train:Bool,quiet:Bool,still:Bool,
+                                sceneKey:String,localVideo:Bool,onlineVideo:Bool,accessibility:Bool,
+                                width:Double,height:Double)->Bool {
+        guard selected,!accessibility,session.isRunning,session.isStudyPhase,session.mode != .stopwatch,
+              TrainJourneyPolicy.allowsCoastalWindow(enabled:train,quiet:quiet,still:still,
+                  sceneKey:sceneKey,localVideo:localVideo,onlineVideo:onlineVideo),
+              width.isFinite,height.isFinite,width>=300,height>width,
+              let aperture=TrainJourneyPolicy.coastalAperture(width:width,height:height),
+              // Reserve the whole lower ticket, existing MusicKit bar,
+              // margins and system insets before offering this portrait UI.
+              height-(aperture.y+aperture.height)>=300,
+              let safe=FocusPureControlIntent(session:session),safe.action == .pause else {return false}
+        return safe.permits(current:session,at:now)
+    }
+}
+
 /// A number-free presentation of an existing finite, running study leg.
 enum FocusDestinationOnlyPolicy {
     static func eligible(session:FocusSession,at now:Date,glanceEligible:Bool,owner:Bool)->Bool {

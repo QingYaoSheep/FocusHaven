@@ -25,6 +25,11 @@ class ScreenshotGateTests(unittest.TestCase):
                 draw.rectangle((110,45,490,105),fill=(150,150,150))
                 draw.rectangle((190,340,410,365),fill=(150,150,150))
                 draw.rectangle((110,665,490,745),fill=(150,150,150))
+            elif "sleep-stop-receipt" in name:
+                draw=ImageDraw.Draw(image)
+                draw.rectangle((220,275,380,295),fill=(150,150,150))
+                draw.rectangle((230,410,370,425),fill=(175,175,175))
+                draw.rectangle((240,465,360,480),fill=(120,120,120))
             elif "sleep-lights-out" in name or "sleep-untimed-black" in name:
                 draw=ImageDraw.Draw(image)
                 draw.rectangle((110,45,490,105),fill=(150,150,150))
@@ -43,7 +48,7 @@ class ScreenshotGateTests(unittest.TestCase):
             draw=ImageDraw.Draw(image)
             draw.rectangle((130,165,160,188),fill=(190,185,180))
             draw.rectangle((435,165,465,188),fill=(25,45,60))
-        if patterned and name.endswith(("-coast-portrait.png","-coast-landscape.png")):
+        if patterned and name.endswith(("-coast-portrait.png","-coast-landscape.png","-coast-glance-portrait.png")):
             w,h=image.size
             portrait=w<=h
             aw=min(w*(.86 if portrait else .84),h*(.40 if portrait else .76)*16/9)
@@ -137,6 +142,29 @@ class ScreenshotGateTests(unittest.TestCase):
     def validate(self, *, batch=False, family=None):
         with redirect_stdout(StringIO()):
             verify(self.directory, batch=batch, family=family)
+
+    def test_missing_quiet_stop_receipt_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-sleep-stop-receipt.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-stop-receipt"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_quiet_stop_receipt_blank_or_bright_is_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-sleep-stop-receipt.png"
+        Image.new("RGB",(600,800),(0,0,0)).save(path)
+        with self.assertRaisesRegex(ValueError,"missing visible stop-receipt"):
+            verify_capture(path)
+        Image.new("RGB",(600,800),(70,70,70)).save(path)
+        with self.assertRaisesRegex(ValueError,"low-light stop receipt"):
+            verify_capture(path)
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((15,150,55,600),fill=(75,75,75))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"black stop-receipt margin"):
+            verify_capture(path)
 
     def test_batch_contract(self):
         self.batch()
@@ -1261,6 +1289,21 @@ class ScreenshotGateTests(unittest.TestCase):
     def test_extension_wrong_orientation_is_rejected(self):
         from verify_simulator_shots import verify_capture
         path=self.directory/"FocusHaven-iPhone-focus-extension.png"
+        image=Image.new("RGB",(800,600),(30,30,30))
+        ImageDraw.Draw(image).rectangle((50,50,400,440),fill=(160,160,160))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"actual portrait"):
+            verify_capture(path)
+
+    def test_missing_coastal_glance_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-coast-glance-portrait.png").unlink()
+        with self.assertRaisesRegex(ValueError,"coast-glance-portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_coastal_glance_wrong_orientation_is_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-coast-glance-portrait.png"
         image=Image.new("RGB",(800,600),(30,30,30))
         ImageDraw.Draw(image).rectangle((50,50,400,440),fill=(160,160,160))
         image.save(path)

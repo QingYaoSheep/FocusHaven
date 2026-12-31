@@ -127,6 +127,9 @@ refresh_case_log() {
   # Slow native rotation can spend >60s on host log queries alone. Keep
   # the original launch marker in reach without accepting another PID.
   if [[ "$category" == RainOrientationSmoke ]]; then lookback=3m; fi
+  # HD rain's two actual captures alone took >60s in v2.13. Its
+  # launch-time marker remains required, with the exact original PID.
+  if [[ "$category" == HDSceneSmoke ]]; then lookback=5m; fi
   # The two captured pure-size phases may outlive the normal two-minute
   # log window. Only this named launch gets a larger bounded lookback;
   # accepted markers still require its exact PID and successful query.
@@ -351,8 +354,26 @@ run_wind_down_case() {
       if [[ -s "$target" ]]; then mv "$target" "$OUT/wind-down-unverified-$name.png"; fi
     done
   fi
+  # Only after the old three original frames AND full genuine business
+  # event archive passed, authorize a separate real natural cutoff receipt.
+  local receipt_passed=false receipt_target="$OUT/FocusHaven-iPhone-sleep-stop-receipt.png"
+  if [[ "$passed" == true ]]; then
+    if wind_send_phase "$dir" "$wind_pid" "$wind_token" stop-receipt-start &&
+       wind_wait_phase "$dir" "$wind_pid" "$wind_token" stop-receipt-ready 140 "Actual quiet stop receipt" &&
+       bounded_host 45 xcrun simctl io "$device" screenshot "$receipt_target" &&
+       python3 Scripts/verify_simulator_shots.py "$receipt_target" --single &&
+       wind_send_phase "$dir" "$wind_pid" "$wind_token" stop-receipt-captured &&
+       wind_wait_phase "$dir" "$wind_pid" "$wind_token" stop-receipt-complete 90 "Actual receipt closed and original scene restored" &&
+       capture_phase_receipts "$dir" "$wind_pid" "$wind_token" "$OUT/sleep-stop-receipt.receipts" \
+         stop-receipt-start stop-receipt-active stop-receipt-default-black stop-receipt-ready stop-receipt-captured \
+         stop-receipt-accepted stop-receipt-closed stop-receipt-restored stop-receipt-complete; then
+      receipt_passed=true
+    elif [[ -s "$receipt_target" ]]; then
+      mv "$receipt_target" "${receipt_target%.png}-unverified.png"
+    fi
+  fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
-  [[ "$passed" == true ]]
+  [[ "$passed" == true && "$receipt_passed" == true ]]
 }
 capture_pure_toolbar_stress() {
   local folder="$1" pid="$2" token="$3" target="$4"
@@ -876,7 +897,9 @@ batch_capture() {
     if [[ -n "$standard_container" ]]; then
       standard_video_folder="$standard_container/tmp/standard-video-$standard_video_token"
       if ! wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-native-ready 75 "Actual standard native video"; then
-        failures=$((failures+1)); capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+        failures=$((failures+1))
+        bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-$name-diagnostic-unverified.png" || true
+        capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
         bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
       fi
     else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
@@ -1591,6 +1614,11 @@ batch_capture() {
               rm -f "$elapsed_copy.tmp" "$elapsed_copy"
               capture_rejected_phase_log "$category" "$pid" "$OUT/$family-focus-elapsed-diagnostic.log"
             fi
+            local elapsed_detail="$portrait_folder/diagnostic-elapsed-ocr-verified"
+            if [[ -s "$elapsed_detail" ]] &&
+               [[ "$(head -n 1 "$elapsed_detail")" == "$pid $rain_portrait_token elapsed-ocr-verified" ]]; then
+              cat "$elapsed_detail" >> "$OUT/$family-focus-elapsed-diagnostic.log" || true
+            fi
           else failures=$((failures+1)); fi
         else failures=$((failures+1)); fi
       elif [[ "$name" == train-portrait ]]; then
@@ -1710,6 +1738,26 @@ batch_capture() {
           cat "$standard_video_folder/failure-detail" > "$OUT/$family-coast-native-failure.log" || true
         fi
         capture_rejected_phase_log "$category" "$pid" "$OUT/$family-coast-diagnostic.log"
+      else
+        # The original coast portrait, landscape and exact quiet release
+        # are already archived before this independent compact presentation.
+        local coastal_glance="$OUT/FocusHaven-iPhone-coast-glance-portrait.png"
+        if wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-glance-start &&
+           wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-glance-portrait-ready 120 "Actual compact coastal portrait" &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$coastal_glance" &&
+           python3 Scripts/verify_simulator_shots.py "$coastal_glance" --single &&
+           wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-glance-portrait-captured &&
+           wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" coast-glance-complete 190 "Actual coastal restore and wider-window fallback" &&
+           capture_phase_receipts "$standard_video_folder" "$pid" "$standard_video_token" "$OUT/$family-coast-glance.receipts" \
+             coast-glance-start coast-glance-original coast-glance-portrait-ready coast-glance-portrait-captured \
+             coast-glance-portrait-accepted coast-glance-restored coast-glance-landscape-fallback coast-glance-complete; then
+          echo "Actual panoramic coastal small clock and original source and timers verified"
+        else
+          failures=$((failures+1))
+          if [[ -s "$coastal_glance" ]]; then mv "$coastal_glance" "${coastal_glance%.png}-unverified.png"; fi
+          bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-coast-glance-diagnostic-unverified.png" || true
+          capture_rejected_phase_log "$category" "$pid" "$OUT/$family-coast-glance-diagnostic.log"
+        fi
       fi
     fi
     if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
@@ -1881,6 +1929,7 @@ batch_capture() {
         else
           failures=$((failures+1))
           if [[ -s "$gallery_target" ]]; then mv "$gallery_target" "${gallery_target%.png}-unverified.png"; fi
+          bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-focus-gallery-first-look-diagnostic-unverified.png" || true
           capture_rejected_phase_log "$category" "$pid" "$OUT/$family-focus-gallery-first-look-diagnostic.log"
         fi
       fi
@@ -2510,10 +2559,11 @@ while IFS=$'\t' read -r family device state model; do
         sleep 2
         second="$OUT/FocusHaven-iPhone-HD-$scene-second.png"
         xcrun simctl io "$device" screenshot "$second" || true
-        xcrun simctl spawn "$device" log show --last 1m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "HDSceneSmoke"' > "$OUT/HD-$scene.log" 2>&1 || true
-        cat "$OUT/HD-$scene.log"
+        scene_pid="${launch##*: }"
         if [[ "$scene" == rain ]]; then expected='HD fog photo rendered'; else expected="HD ready: $scene-hd-loop.mp4"; fi
-        if [[ ! -s "$target" || ! -s "$second" ]] || ! grep -F "$expected" "$OUT/HD-$scene.log"; then
+        if [[ ! "$scene_pid" =~ ^[0-9]+$ || ! -s "$target" || ! -s "$second" ]] ||
+           ! refresh_case_log HDSceneSmoke "$scene_pid" "$OUT/HD-$scene.log" 45 ||
+           ! grep -F "FocusHaven[$scene_pid:" "$OUT/HD-$scene.log" | grep -F "$expected"; then
           echo "HD scene not verified: $scene"; failures=$((failures+1))
         fi
         xcrun simctl terminate "$device" "$BUNDLE" || true
@@ -2669,7 +2719,11 @@ while IFS=$'\t' read -r family device state model; do
             -scene.v1 ocean -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES \
             -appearance.trainJourney YES -appearance.economyRendering NO -rain.useVideo NO -rain.useBilibili NO
         else
-          batch_capture "standard-$scene" 8 StandardVideoSmoke "Standard video ready: $scene-live-loop.mp4" --preview-immersive -scene.v1 "$scene" -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES -focus.quietWindow NO
+          # Independent actual standard-video case, even if the earlier
+          # economy-mode fixture rejected a strict later phase.
+          batch_capture "standard-$scene" 8 StandardVideoSmoke "Standard video ready: $scene-live-loop.mp4" --preview-immersive \
+            -workspace.mode focus -scene.v1 "$scene" -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES \
+            -appearance.economyRendering NO -focus.quietWindow NO -rain.useVideo NO -rain.useBilibili NO
         fi
       done
       batch_capture reset-protection 6 ResetProtectionSmoke "protected reset confirmation actually presented without confirming reset" --preview-reset-protection -workspace.mode focus -focus.quietWindow NO

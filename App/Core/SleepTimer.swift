@@ -1173,6 +1173,21 @@ struct SleepWindDownVisual:Equatable {
     let stage:SleepWindDownStage
     let dim:Double
 }
+/// A session-local read-only receipt for the naturally completed scheduled
+/// cutoff. This is not a measured stop time, a history entry or sleep quality.
+struct SleepStopReceipt: Equatable {
+    let scheduledCutoff: Date
+    let revision: UInt64
+
+    static func resolve(completedAt: Date?, dismissedAt: Date?, revision: UInt64,
+                        timer: SleepTimerState, hasPlaybackRequest: Bool,
+                        playersReleased: Bool, safetyStopped: Bool) -> Self? {
+        guard let cutoff = completedAt, cutoff.timeIntervalSinceReferenceDate.isFinite,
+              dismissedAt != cutoff, !timer.isActive, !hasPlaybackRequest,
+              playersReleased, !safetyStopped else {return nil}
+        return Self(scheduledCutoff: cutoff, revision: revision)
+    }
+}
 enum SleepWindDownPolicy {
     static let fadeOptions=[5,10,20,30]
     static func fadeDuration(_ minutes:Int)->TimeInterval {

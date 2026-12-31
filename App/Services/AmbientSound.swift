@@ -450,6 +450,15 @@ extension AmbientSourcePresentation {
     private(set) var sleepScheduleRevision:UInt64=0
     private(set) var sleepCompletedAt:Date?
     private(set) var dismissedSleepCurtainAt:Date?
+    /// Existing natural completion, with the actual AV teardown checked.
+    /// A new request, safety stop or timer invalidates this read-only snapshot.
+    var currentSleepStopReceipt:SleepStopReceipt? {
+        SleepStopReceipt.resolve(completedAt:sleepCompletedAt,dismissedAt:dismissedSleepCurtainAt,
+            revision:sleepScheduleRevision,timer:sleepTimer,
+            hasPlaybackRequest:hasPlaybackRequest || requestedScene != nil,
+            playersReleased:player == nil && layerPlayer == nil && retiringPlayer == nil && retiringLayer == nil,
+            safetyStopped:safetyStopNotice != nil)
+    }
     private var sleepNightWindow = SleepNightWindowState()
     private(set) var sleepNightWindowMinutes = 0
     var isSleepNightWindowVisible: Bool { sleepNightWindow.visible }

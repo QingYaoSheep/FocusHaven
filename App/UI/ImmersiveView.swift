@@ -45,6 +45,30 @@ struct PreviewVisibleDockMount: ViewModifier {
     var blackOnly:Bool {blackRoots.count==1}
     var noBlack:Bool {blackRoots.isEmpty}
 }
+/// Explicit current-gallery and restore actions for the already verified
+/// coastal window. No test-only user control or hidden action invocation.
+@MainActor final class CoastalGlanceNativeSmoke {
+    static let shared=CoastalGlanceNativeSmoke()
+    enum Part:Hashable {case entry,restore}
+    private struct Mount {
+        weak var view:UIView?
+        let action:@MainActor ()->Void
+    }
+    private var entries:[Part:[UUID:Mount]]=[:]
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--preview-coastal-window")}
+    func observe(id:UUID,part:Part,view:UIView?,action:@escaping @MainActor ()->Void) {
+        if let view {entries[part,default:[:]][id]=Mount(view:view,action:action)}
+        else {entries[part]?[id]=nil}
+    }
+    func action(_ part:Part,reveal:Bool=false)->(@MainActor ()->Void)? {
+        guard let entries=entries[part],entries.count==1,let actual=entries.values.first,
+              let view=actual.view,view.window?.isKeyWindow==true else {return nil}
+        if reveal,!NativeSmokeScrollVisibility.reveal(view) {return nil}
+        guard NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return actual.action
+    }
+    func absent(_ part:Part)->Bool {entries[part]?.isEmpty != false}
+}
 /// Actual mounted full-screen TimelineView and actual compact native view
 /// frames. A covered home readout or calculated layout alone is not proof.
 @MainActor final class WindowGlanceNativeSmoke {
@@ -239,7 +263,8 @@ struct WindowGlanceFrameProbe:ViewModifier {
     var seconds:Int?=nil
     func body(content:Content)->some View {
         content.background {
-            if enabled,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+            if enabled,(ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
+                ProcessInfo.processInfo.arguments.contains("--preview-coastal-window")) {
                 GeometryReader {geometry in
                     Color.clear.preference(key:WindowGlanceFrames.self,value:[
                         WindowGlanceFrame(area:area,rect:geometry.frame(in:.global),value:value,seconds:seconds)])
@@ -266,7 +291,8 @@ private struct PlanCaptureProbe:ViewModifier {
     func body(content:Content)->some View {
         content.background {
             if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
-                ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+                ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
+                ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {
                 GeometryReader {geometry in
                     Color.clear.preference(key:PlanCaptureFrames.self,value:[
                         PlanCaptureFrame(area:area,rect:geometry.frame(in:.global),filter:filter,completed:completed)
@@ -402,14 +428,24 @@ struct ImmersiveView: View {
                                            localVideo:useRainVideo,onlineVideo:useBilibili)
     }
     private var readingLampActive:Bool {readingLampRequested && readingLampAvailable}
-    private var windowGlanceAvailable:Bool {
+    private var rainGlanceAvailable:Bool {
         FocusWindowGlancePolicy.eligible(session:store.session,at:.now,train:trainJourney,quiet:quiet,
             sceneKey:sceneKey,localVideo:useRainVideo,onlineVideo:useBilibili,accessibility:dynamicType.isAccessibilitySize)
     }
+    private var coastalGlanceAvailable:Bool {
+        guard coastalWindowActive,coverIsPresented,actionWindow.foreground,scenePhase == .active,
+              let window=actionWindow.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true else {return false}
+        return FocusWindowGlancePolicy.coastalEligible(session:store.session,at:.now,selected:coastalWindowActive,
+            train:trainJourney,quiet:quiet,still:still,sceneKey:sceneKey,
+            localVideo:useRainVideo,onlineVideo:useBilibili,accessibility:dynamicType.isAccessibilitySize,
+            width:Double(window.bounds.width),height:Double(window.bounds.height))
+    }
+    private var windowGlanceAvailable:Bool {rainGlanceAvailable || coastalGlanceAvailable}
     private var windowGlanceActive:Bool {windowGlanceRequested && windowGlanceAvailable}
     private var destinationOnlyAvailable:Bool {
         FocusDestinationOnlyPolicy.eligible(session:store.session,at:.now,
-            glanceEligible:windowGlanceAvailable,
+            glanceEligible:rainGlanceAvailable,
             owner:coverIsPresented && showChrome && actionWindow.foreground && scenePhase != .background &&
                 actionWindow.window?.isKeyWindow==true && actionWindow.window?.isHidden==false &&
                 quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue && !presetLibrary &&
@@ -420,7 +456,7 @@ struct ImmersiveView: View {
         return destinationOnlyAvailable && store.session==displayed && !showSceneGallery
     }
     private var seatAwayAvailable:Bool {
-        FocusSeatAwayPolicy.eligible(session:store.session,at:.now,glanceEligible:windowGlanceAvailable,
+        FocusSeatAwayPolicy.eligible(session:store.session,at:.now,glanceEligible:rainGlanceAvailable,
             owner:coverIsPresented && actionWindow.foreground && actionWindow.window?.isKeyWindow==true &&
                 actionWindow.window?.isHidden==false && scenePhase != .background &&
                 quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
@@ -522,18 +558,25 @@ struct ImmersiveView: View {
             #if DEBUG && targetEnvironment(simulator)
             .onPreferenceChange(PlanCaptureFrames.self) {actual in
                 if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
-                    ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {previewPlanFrames=actual}
+                    ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
+                    ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {previewPlanFrames=actual}
             }
             .onPreferenceChange(WindowGlanceFrames.self) {actual in
-                if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {previewGlanceFrames=actual}
+                if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
+                    ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {previewGlanceFrames=actual}
             }
             .onChange(of:geometry.frame(in:.global),initial:true) {_,actual in
                 if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
-                    ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {previewPlanViewport=actual}
+                    ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
+                    ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {previewPlanViewport=actual}
             }
             #endif
             .onChange(of:size,initial:true) {_,actual in
                 guard actual.width>0,actual.height>0 else {return}
+                // GeometryReader observes the actual resize even if the
+                // weak UIKit owner itself is not a SwiftUI observable.
+                if coastalWindowActive && windowGlanceRequested &&
+                    (actual.width>=actual.height || !coastalGlanceAvailable) {cabinReadout=nil}
                 // First measured window adopts the previous wide preference
                 // or the original compact closed default exactly once.
                 if planPresentation.requested==nil {
@@ -549,6 +592,9 @@ struct ImmersiveView: View {
         .onChange(of:windowGlanceAvailable) {_,available in
             if !available {cabinReadout=nil}
         }
+        .onChange(of:coastalWindowActive) {wasActive,isActive in
+            if wasActive && !isActive && windowGlanceRequested {cabinReadout=nil}
+        }
         .onChange(of:destinationOnlyActive) {_,active in
             if !active,destinationOnlyRequested {cabinReadout=nil}
         }
@@ -556,16 +602,18 @@ struct ImmersiveView: View {
             if !active,seatAwayRequested {cabinReadout=nil}
         }
         .animation(nil,value:cabinReadout)
-        .onDisappear {if destinationOnlyRequested || seatAwayRequested {cabinReadout=nil}}
+        .onDisappear {
+            if destinationOnlyRequested || seatAwayRequested || (coastalWindowRequested && windowGlanceRequested) {cabinReadout=nil}
+        }
         .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {note in
             if let window=note.object as? UIWindow,window===actionWindow.window {
-                if destinationOnlyRequested || seatAwayRequested {cabinReadout=nil}
+                if destinationOnlyRequested || seatAwayRequested || (coastalWindowRequested && windowGlanceRequested) {cabinReadout=nil}
                 arrivalTicketRequest=nil
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIWindow.didBecomeHiddenNotification)) {note in
             if let window=note.object as? UIWindow,window===actionWindow.window {
-                if destinationOnlyRequested || seatAwayRequested {cabinReadout=nil}
+                if destinationOnlyRequested || seatAwayRequested || (coastalWindowRequested && windowGlanceRequested) {cabinReadout=nil}
                 arrivalTicketRequest=nil
             }
         }
@@ -760,6 +808,13 @@ struct ImmersiveView: View {
                     #if DEBUG && targetEnvironment(simulator)
                     .modifier(WindowGlanceFrameProbe(area:.restore))
                     .background {
+                        if windowGlanceActive,coastalWindowActive,CoastalGlanceNativeSmoke.requested {
+                            NativeControlMountProbe {id,view in
+                                CoastalGlanceNativeSmoke.shared.observe(id:id,part:.restore,view:view,action:{restoreWindowGlance()})
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .background {
                         if seatAwayActive,ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
                             NativeControlMountProbe {id,view in
                                 SeatAwayNativeSmoke.shared.observe(id:id,view:view,kind:.restore) {
@@ -835,7 +890,9 @@ struct ImmersiveView: View {
             .accessibilityHint("保留当前旅途与音景")
             #if DEBUG && targetEnvironment(simulator)
             .task(id:intent.action) {
-                if PureControlsCaptureBridge.requested {pureFocusMounted=intent.action}
+                if PureControlsCaptureBridge.requested || ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {
+                    pureFocusMounted=intent.action
+                }
             }
             .onDisappear {pureFocusMounted=nil}
             #endif
@@ -1176,6 +1233,137 @@ struct ImmersiveView: View {
                 controls.noBlack && cabin.mounted==nil && media.coastReady(aperture:nil)==restoredPlayer &&
                 unchanged() && galleryCleared()
         }),bridge.publish("coast-complete") else {fail("original portrait return after quiet failed");return}
+        await verifyCoastalGlance(bridge:bridge)
+    }
+
+    @MainActor private func verifyCoastalGlance(bridge:PureControlsCaptureBridge) async {
+        guard await bridge.wait(seconds:120,condition:{bridge.received("coast-glance-start")}),
+              bridge.received("coast-complete") else {return}
+        let category="StandardVideoSmoke",media=StandardVideoCaptureSmoke.shared,cabin=CabinToneSmoke.shared
+        let coast=CoastalWindowNativeSmoke.shared,glance=CoastalGlanceNativeSmoke.shared,native=WindowGlanceNativeSmoke.shared
+        let focus=store.session,arrival=store.arrivalSnapshot,tasks=store.tasks,goal=store.focusIntention,task=store.selectedTask
+        let sleep=sound.sleepTimer,revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
+        let plan=planPresentation,wide=widePlanVisible,chrome=showChrome,details=soundDetails,perspective=seatPerspectiveKey
+        guard focus.isRunning,focus.isStudyPhase,let deadline=focus.deadline,sleep.isActive,
+              let audio=sound.previewSleepControlAudio(),let music=native.musicOwner,
+              let window=actionWindow.window,let root=window.rootViewController,let cover=root.presentedViewController,
+              let sceneWindow=window.windowScene,sceneWindow.effectiveGeometry.interfaceOrientation.isPortrait,
+              let originalPlayer=media.coastReady(aperture:nil),!coastalWindowRequested,coastalWindowAvailable,
+              visibleChrome,!showSceneGallery,cabinReadout==nil,coast.absent,glance.absent(.entry),
+              cover.presentedViewController==nil else {
+            bridge.fail("actual original coastal state after archive unavailable",category:category);return
+        }
+        @MainActor func unchanged()->Bool {
+            store.session==focus && store.session.deadline==deadline && store.arrivalSnapshot==arrival &&
+                store.tasks==tasks && store.focusIntention==goal && store.selectedTask==task &&
+                sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision && sound.playbackControlIntent==playback &&
+                sound.previewSleepControlAudio()==audio && scene == .ocean && !quiet && !still &&
+                trainJourney && !useRainVideo && !useBilibili && seatPerspectiveKey==perspective &&
+                planPresentation==plan && widePlanVisible==wide && showChrome==chrome && soundDetails==details &&
+                native.musicOwner==music && coverIsPresented && actionWindow.foreground &&
+                actionWindow.window===window && root.presentedViewController===cover &&
+                cover.viewIfLoaded?.window===window
+        }
+        @MainActor func framed()->Bool {
+            guard let exterior=cabin.mounted,coastalWindowActive,!exterior.readingLamp,!exterior.rainGlass else {return false}
+            return media.coastReady(aperture:exterior.aperture)==originalPlayer
+        }
+        @MainActor func cleared()->Bool {
+            !showSceneGallery && cover.presentedViewController==nil && cover.transitionCoordinator==nil
+        }
+        @MainActor func normal()->Bool {
+            unchanged() && framed() && visibleChrome && cabinReadout==nil &&
+                native.singleTimeline(glance:false) && previewFocusDockMounted && cleared()
+        }
+        showSceneGallery=true
+        guard await bridge.wait(seconds:25,condition:{showSceneGallery && unchanged() && coast.reveal(on:false)}),
+              coast.choose(on:false),await bridge.wait(seconds:30,condition:{normal() && coastalGlanceAvailable}),
+              bridge.publish("coast-glance-original") else {
+            bridge.fail("actual coastal gallery could not restore the same existing framed player",category:category);return
+        }
+        @MainActor func enter()->Bool {
+            guard let action=glance.action(.entry,reveal:true),showSceneGallery,unchanged(),framed() else {return false}
+            action();return true
+        }
+        @MainActor func openGlance() async->Bool {
+            guard normal(),coastalGlanceAvailable,glance.absent(.entry) else {return false}
+            showSceneGallery=true
+            guard await bridge.wait(seconds:25,condition:{
+                      showSceneGallery && unchanged() && framed() && glance.action(.entry,reveal:true) != nil
+                  }),enter() else {return false}
+            return await bridge.wait(seconds:25,condition:{compact()})
+        }
+        @MainActor func one(_ area:WindowGlanceFrameArea)->WindowGlanceFrame? {
+            let frames=previewGlanceFrames.filter{$0.area==area}
+            return frames.count==1 ? frames.first:nil
+        }
+        @MainActor func compact()->Bool {
+            guard unchanged(),framed(),coastalGlanceAvailable,windowGlanceRequested,windowGlanceActive,
+                  cleared(),glance.absent(.entry),glance.action(.restore) != nil,
+                  native.singleTimeline(glance:true),!previewFocusDockMounted,pureFocusMounted == .pause,
+                  let exterior=cabin.mounted,let ticket=one(.ticket),let clock=one(.clock),let goal=one(.goal),
+                  let restore=one(.restore),let control=one(.safeControl),let exit=one(.exit),
+                  let musicFrame=previewPlanFrames.first(where:{$0.area == .music}),
+                  previewPlanFrames.filter({$0.area == .music}).count==1,
+                  !previewPlanFrames.contains(where:{$0.area == .panel}),
+                  let actual=clock.seconds,previewPlanViewport.width>0,previewPlanViewport.height>0 else {return false}
+            let opening=CGRect(x:window.bounds.minX+CGFloat(exterior.aperture.x),
+                y:window.bounds.minY+CGFloat(exterior.aperture.y),width:CGFloat(exterior.aperture.width),height:CGFloat(exterior.aperture.height))
+            let safe=previewPlanViewport.insetBy(dx:-2,dy:-2),card=ticket.rect.insetBy(dx:-1,dy:-1)
+            let controls=[restore.rect,control.rect,exit.rect]
+            let now=Date.now
+            let journey=FocusJourney(session:focus,intention:store.focusIntention,taskTitle:task?.title,at:now)
+            let stationMatches:Bool
+            if let title=journey.routePresentation.glance?.compactCurrentTitle {
+                stationMatches=one(.station).map{card.contains($0.rect) && $0.value==title}==true
+            } else {stationMatches=one(.station)==nil}
+            return ticket.rect.width>0 && ticket.rect.width<=246 && ticket.rect.height>0 && ticket.rect.height<=125 &&
+                ticket.rect.minY>=opening.maxY && ticket.rect.intersection(opening).isEmpty &&
+                ticket.rect.maxY<=musicFrame.rect.minY+2 && safe.contains(ticket.rect) && safe.contains(musicFrame.rect) &&
+                card.contains(clock.rect) && card.contains(goal.rect) &&
+                abs(actual-focus.displaySeconds(at:now))<=2 && goal.value==journey.destination &&
+                stationMatches &&
+                controls.allSatisfy{safe.contains($0) && $0.width>=43.5 && $0.height>=43.5 && $0.maxY<=ticket.rect.minY+2} &&
+                restore.rect.intersection(control.rect).isEmpty && restore.rect.intersection(exit.rect).isEmpty &&
+                exit.rect.intersection(control.rect).isEmpty
+        }
+        @MainActor func compactDetail()->String {
+            let geometry=previewGlanceFrames.map{"\($0.area):\($0.rect)"}.joined(separator:" | ")
+            return "eligible=\(coastalGlanceAvailable) requested=\(windowGlanceRequested) active=\(windowGlanceActive) unchanged=\(unchanged()) media=\(framed()) galleryCleared=\(cleared()) timeline=\(native.singleTimeline(glance:true)) dock=\(previewFocusDockMounted) viewport=\(previewPlanViewport) aperture=\(String(describing:cabin.mounted?.aperture)) frames=[\(geometry)]"
+        }
+        guard await openGlance(),bridge.publish("coast-glance-portrait-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("coast-glance-portrait-captured")}),
+              compact(),bridge.publish("coast-glance-portrait-accepted"),
+              let restore=glance.action(.restore) else {
+            bridge.fail("actual compact coastal ticket did not clear the real panorama or preserve the original states: "+compactDetail(),category:category);return
+        }
+        restore()
+        guard await bridge.wait(seconds:25,condition:{normal() && glance.absent(.restore)}),
+              bridge.publish("coast-glance-restored"),await openGlance() else {
+            bridge.fail("actual coastal compact restore or repeat entry rejected",category:category);return
+        }
+        // A wide short window is not promised enough space below the
+        // original panorama. Return to original controls on real rotation.
+        root.setNeedsUpdateOfSupportedInterfaceOrientations();cover.setNeedsUpdateOfSupportedInterfaceOrientations()
+        sceneWindow.requestGeometryUpdate(.iOS(interfaceOrientations:.landscape)) {error in
+            Logger(subsystem:"com.focushaven.study",category:category).error("coastal glance landscape denied: \(error.localizedDescription,privacy:.public)")
+        }
+        guard await bridge.wait(seconds:35,condition:{
+                  sceneWindow.effectiveGeometry.interfaceOrientation.isLandscape && !coastalGlanceAvailable &&
+                      normal() && glance.absent(.restore) && !requestWindowGlance(displayed:focus)
+              }),bridge.publish("coast-glance-landscape-fallback") else {
+            bridge.fail("actual landscape did not restore original controls and same coastal player",category:category);return
+        }
+        root.setNeedsUpdateOfSupportedInterfaceOrientations();cover.setNeedsUpdateOfSupportedInterfaceOrientations()
+        sceneWindow.requestGeometryUpdate(.iOS(interfaceOrientations:.portrait)) {error in
+            Logger(subsystem:"com.focushaven.study",category:category).error("coastal glance portrait denied: \(error.localizedDescription,privacy:.public)")
+        }
+        guard await bridge.wait(seconds:35,condition:{
+                  sceneWindow.effectiveGeometry.interfaceOrientation.isPortrait && normal() &&
+                      coastalGlanceAvailable && glance.absent(.restore)
+              }),bridge.publish("coast-glance-complete") else {
+            bridge.fail("coastal portrait return re-entered compact mode or changed native states",category:category);return
+        }
     }
 
     @MainActor private func runPureFocusCapture() async {
@@ -1427,17 +1615,24 @@ struct ImmersiveView: View {
                 window.rootViewController?.presentedViewController===cover &&
                 cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
         }
+        @MainActor func detail()->String {
+            let presented=cover.presentedViewController?.viewIfLoaded?.window===window
+            let source=WindowSourceStatusSmoke.shared.matches(.bundledAdaptive,animatedPhoto:true,titleIncludes:"摄影＋动态雨雾")
+            return "show=\(showSceneGallery) presented=\(presented) source=\(source) unchanged=\(unchanged()) focusSame=\(store.session==focus) sleepSame=\(sound.sleepTimer==sleep) audioSame=\(sound.previewSleepControlAudio()==audio) "+gallery.diagnostic
+        }
         open()
         guard await bridge.wait(seconds:25,condition:{
                   showSceneGallery && gallery.firstLookReady && unchanged() &&
                       cover.presentedViewController?.viewIfLoaded?.window===window &&
                       WindowSourceStatusSmoke.shared.matches(.bundledAdaptive,animatedPhoto:true,titleIncludes:"摄影＋动态雨雾")
-              }),bridge.publish("gallery-first-look-ready"),
-              await bridge.wait(seconds:85,condition:{bridge.received("gallery-first-look-captured")}),
+              }),bridge.publish("gallery-first-look-ready") else {
+            bridge.fail("actual first look ready rejected: "+detail(),category:category);return
+        }
+        guard await bridge.wait(seconds:85,condition:{bridge.received("gallery-first-look-captured")}),
               showSceneGallery,gallery.firstLookReady,unchanged(),
               cover.presentedViewController?.viewIfLoaded?.window===window,
               bridge.publish("gallery-first-look-accepted"),let close=gallery.closeAction else {
-            bridge.fail("actual first look did not show both primary photographic scene choices",category:category);return
+            bridge.fail("actual first look capture or visible close rejected: "+detail(),category:category);return
         }
         close()
         guard await bridge.wait(seconds:30,condition:{
@@ -2324,7 +2519,7 @@ struct ImmersiveView: View {
         }
         #if DEBUG && targetEnvironment(simulator)
         .modifier(PreviewVisibleDockMount { id, mounted in
-            guard PureControlsCaptureBridge.requested else {return}
+            guard PureControlsCaptureBridge.requested || ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") else {return}
             if mounted {previewFocusDockIDs.insert(id)}
             else {previewFocusDockIDs.remove(id)}
         })
