@@ -4,6 +4,129 @@ import OSLog
 #endif
 import UIKit
 import ImageIO
+#if DEBUG && targetEnvironment(simulator)
+import Vision
+
+/// Only the existing ordinary portrait fixture mounts this probe. A fresh
+/// screenshot pair must belong to the same visible Text, absolute deadline
+/// and real seconds; background/weather receipts remain independent.
+@MainActor final class FocusClockFrameSmoke {
+    static let shared=FocusClockFrameSmoke()
+    static var requested:Bool {
+        ProcessInfo.processInfo.arguments.contains("--standalone-rain-portrait-token")
+    }
+    private struct Mount {
+        let id:UUID
+        let owner:ObjectIdentifier
+        let session:FocusSession
+        let rect:CGRect
+        let pixels:CGSize
+        var samples:[Int]
+    }
+    private var mount:Mount?
+    private var locked=false
+    private var invalid=false
+    private(set) var recognizedPair:String?
+
+    private func close(_ a:CGRect,_ b:CGRect)->Bool {
+        abs(a.minX-b.minX)<0.004 && abs(a.minY-b.minY)<0.004 &&
+            abs(a.width-b.width)<0.004 && abs(a.height-b.height)<0.004
+    }
+    func observe(id:UUID,view:UIView?,session:FocusSession,seconds:Int,label:String) {
+        guard let view,let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController==nil,
+              session.isRunning,session.isStudyPhase,session.mode != .stopwatch,
+              let deadline=session.deadline,deadline>Date.now,
+              seconds>0,seconds<3600,label==JourneyClockLabel.format(seconds:seconds),
+              abs(session.displaySeconds(at:.now)-seconds)<=1,
+              window.bounds.width>0,window.bounds.height>window.bounds.width else {
+            if mount?.id==id {if locked {invalid=true};mount=nil}
+            return
+        }
+        let actual=view.convert(view.bounds,to:window)
+        guard window.bounds.contains(actual),actual.width>20,actual.height>20 else {
+            if mount?.id==id {if locked {invalid=true};mount=nil}
+            return
+        }
+        let rect=CGRect(x:(actual.minX-window.bounds.minX)/window.bounds.width,
+                        y:(actual.minY-window.bounds.minY)/window.bounds.height,
+                        width:actual.width/window.bounds.width,height:actual.height/window.bounds.height)
+        let scale=window.traitCollection.displayScale
+        guard scale.isFinite,scale>0 else {
+            if mount?.id==id {if locked {invalid=true};mount=nil}
+            return
+        }
+        let pixels=CGSize(width:window.bounds.width*scale,height:window.bounds.height*scale)
+        let owner=ObjectIdentifier(window)
+        if var previous=mount,previous.id==id,previous.owner==owner,previous.session==session,
+           previous.pixels==pixels,close(previous.rect,rect) {
+            if previous.samples.last==seconds {return}
+            guard let last=previous.samples.last,last>seconds,previous.samples.count<260 else {
+                if locked {invalid=true};mount=nil;return
+            }
+            previous.samples.append(seconds);mount=previous
+        } else {
+            if locked {invalid=true;return}
+            mount=Mount(id:id,owner:owner,session:session,rect:rect,pixels:pixels,samples:[seconds])
+        }
+    }
+    func ready()->Bool {
+        guard !invalid,let mount,JourneyClockLabel.hasAdjacentCountdownSamples(mount.samples) else {return false}
+        locked=true
+        return true
+    }
+    var retained:Bool {locked && !invalid && mount != nil}
+    var diagnostic:String {
+        guard let mount else {return "locked=\(locked) invalid=\(invalid) mount=none recognized=\(recognizedPair ?? "unavailable")"}
+        return "locked=\(locked) invalid=\(invalid) samples=\(mount.samples.count) first=\(mount.samples.first ?? 0) last=\(mount.samples.last ?? 0) rect=\(mount.rect) pixels=\(mount.pixels) recognized=\(recognizedPair ?? "unavailable")"
+    }
+
+    /// The files are byte-for-byte copies of the real host screenshots.
+    /// Vision looks only inside the actual native text bounds. A cropped,
+    /// missing, overlapping or unrecognizable value fails closed.
+    nonisolated private static func recognize(_ file:URL,rect:CGRect,pixels:CGSize)->String? {
+        guard let source=CGImageSourceCreateWithURL(file as CFURL,nil),
+              let image=CGImageSourceCreateImageAtIndex(source,0,nil),
+              abs(CGFloat(image.width)-pixels.width)<=1,
+              abs(CGFloat(image.height)-pixels.height)<=1 else {return nil}
+        let region=rect.insetBy(dx:-0.008,dy:-0.008)
+            .intersection(CGRect(x:0,y:0,width:1,height:1))
+        guard !region.isNull,!region.isEmpty else {return nil}
+        let request=VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection=false
+        request.recognitionLanguages=["en-US"]
+        request.regionOfInterest=CGRect(x:region.minX,y:1-region.maxY,width:region.width,height:region.height)
+        do {try VNImageRequestHandler(cgImage:image,options:[:]).perform([request])}
+        catch {return nil}
+        guard let recognized=request.results,recognized.count==1,
+              let candidate=recognized.first?.topCandidates(1).first else {return nil}
+        return candidate.string.trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    func verify(first:URL,second:URL) async ->Bool {
+        guard retained,let original=mount else {return false}
+        let rect=original.rect,pixels=original.pixels
+        let recognized=await Task.detached(priority:.utility) {
+            (Self.recognize(first,rect:rect,pixels:pixels),
+             Self.recognize(second,rect:rect,pixels:pixels))
+        }.value
+        recognizedPair="\(recognized.0 ?? "none") → \(recognized.1 ?? "none")"
+        guard !Task.isCancelled,retained,let current=mount,
+              current.id==original.id,current.owner==original.owner,
+              current.session==original.session,close(current.rect,original.rect),
+              let firstLabel=recognized.0,let secondLabel=recognized.1,
+              JourneyClockLabel.matchesCapturedCountdown(first:firstLabel,second:secondLabel,samples:original.samples) else {
+            Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+                .error("actual atomic clock frame rejected: first=\(recognized.0 ?? "none",privacy:.public) second=\(recognized.1 ?? "none",privacy:.public)")
+            return false
+        }
+        Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+            .notice("actual mounted complete clock pair \(firstLabel,privacy:.public) → \(secondLabel,privacy:.public), same deadline and native text")
+        return true
+    }
+}
+#endif
 
 #if DEBUG
 /// One existing real train-portrait process verifies photo-only mount and
@@ -232,22 +355,36 @@ struct PhotographicSceneRenderer: View {
         // The task belongs to the actual decoded, animated native geometry;
         // loss of the branch/size cancels it. Never accept a new mount using
         // a previous mount's screenshots, even within the same process.
-        guard await bridge.wait(seconds:25,condition:{self.standaloneNativePortrait()}),
-              !bridge.received("portrait-ready"),bridge.publish("portrait-ready"),
+        let clock=FocusClockFrameSmoke.shared
+        guard await bridge.wait(seconds:25,condition:{self.standaloneNativePortrait() && clock.ready()}),
+              !bridge.received("portrait-ready"),bridge.publish("clock-ready"),bridge.publish("portrait-ready"),
               await bridge.wait(seconds:210,condition:{
                   if bridge.received("failure") {return false}
                   if bridge.received("portrait-retry-request"),!bridge.received("portrait-retry-ready") {
-                      guard !Task.isCancelled,standaloneNativePortrait(),
+                      guard !Task.isCancelled,standaloneNativePortrait(),clock.retained,
                             bridge.publish("portrait-retry-ready") else {
                           bridge.fail("standalone portrait retry lost actual original mount",category:category);return false
                       }
                   }
                   return bridge.received("portrait-pair-captured")
               }),
-              !Task.isCancelled,standaloneNativePortrait() else {
-            let detail="cancelled=\(Task.isCancelled) native=\(standaloneNativePortrait()) ready=\(bridge.received("portrait-ready")) pair=\(bridge.received("portrait-pair-captured"))"
+              !Task.isCancelled,standaloneNativePortrait(),clock.retained else {
+            let detail="cancelled=\(Task.isCancelled) native=\(standaloneNativePortrait()) ready=\(bridge.received("portrait-ready")) pair=\(bridge.received("portrait-pair-captured")) clock=\(clock.diagnostic)"
             bridge.fail("standalone native portrait mount or captured pair changed: "+detail,category:category);return
         }
+        let captures=bridge.standaloneClockCaptureURLs
+        defer {
+            try? FileManager.default.removeItem(at:captures.0)
+            try? FileManager.default.removeItem(at:captures.1)
+        }
+        guard await clock.verify(first:captures.0,second:captures.1),
+              !Task.isCancelled,standaloneNativePortrait(),clock.retained,
+              let recognizedPair=clock.recognizedPair,
+              bridge.publish("clock-pair-verified") else {
+            bridge.fail("actual complete clock readout not proved on both native frames: "+clock.diagnostic,category:category)
+            return
+        }
+        bridge.diagnostic("clock-pair-verified","recognized=\(recognizedPair) "+clock.diagnostic)
         Logger(subsystem:"com.focushaven.study",category:category)
             .notice("standalone native portrait photo weather acknowledged both same-PID actual frames")
         _=bridge.publish("complete")

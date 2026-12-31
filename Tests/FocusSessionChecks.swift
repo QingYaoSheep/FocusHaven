@@ -2051,6 +2051,120 @@ import Foundation
         assertEqual(FocusArrivalSnapshot(before:runningRest,after:skip,at:base.addingTimeInterval(70),intention:nil,taskTitle:nil),nil,"manual rest skip is never natural arrival")
     }
 
+    static func checkRouteTicketLibrary(at base:Date) throws {
+        let plan=FocusRoutePlan(goal:"晚自习复习",studyMinutes:[20,15,30],stopMinutes:5,
+                                stationNames:["基础题","错题","复盘"])!
+        let ticket=FocusRouteTicket(title:"数学三站",plan:plan)!
+        assertEqual(ticket.plan.totalMinutes,75,"saved ticket is original planned study and stops, not learned time")
+        assertEqual(ticket.plan.stationName(at:2),"错题","named second station survives")
+        assertEqual(FocusRouteTicket(title:" ",plan:plan),nil,"reject empty route ticket title")
+        assertEqual(FocusRouteTicket(title:"一\n二",plan:plan),nil,"reject control or newline title")
+        assertEqual(FocusRouteTicket(title:String(repeating:"字",count:25),plan:plan),nil,"do not silently truncate route ticket title")
+        let first=FocusRouteTicket.adding(ticket,to:[])!
+        assertEqual(FocusRouteTicket.adding(ticket,to:first),nil,"same ID and same plan rejected")
+        assertEqual(FocusRouteTicket.adding(FocusRouteTicket(title:"重复",plan:plan)!,to:first),nil,
+                    "avoid duplicate saved plans")
+        let second=FocusRouteTicket(title:"二站",plan:FocusRoutePlan(goal:"",studyMinutes:[5,10],stopMinutes:0)!)!
+        let third=FocusRouteTicket(title:"三站",plan:FocusRoutePlan(goal:"",studyMinutes:[7,11],stopMinutes:2)!)!
+        let full=FocusRouteTicket.adding(third,to:FocusRouteTicket.adding(second,to:first)!)!
+        assertEqual(full.count,3,"three separately saved multistation tickets")
+        let fourth=FocusRouteTicket(title:"第四",plan:FocusRoutePlan(goal:"",studyMinutes:[1,1],stopMinutes:0)!)!
+        assertEqual(FocusRouteTicket.adding(fourth,to:full),nil,"no silent eviction")
+        assertEqual(FocusRouteTicket.removing(second,from:full),[ticket,third],"remove only the explicit current ticket")
+        let edited=FocusRouteTicket(id:second.id,title:"已改",plan:second.plan)!
+        assertEqual(FocusRouteTicket.removing(edited,from:full),nil,"stale different payload cannot remove current ticket")
+        guard let bytes=FocusRouteTicket.encodedStorage(full),let decoded=FocusRouteTicket.decodedStorage(bytes) else {
+            fatalError("valid versioned route ticket storage failed")
+        }
+        assertEqual(decoded,full,"local route library exact round trip")
+        assertEqual(FocusRouteTicket.encodedStorage([ticket,ticket]),nil,"reject duplicate corrupted storage")
+        assertEqual(FocusRouteTicket.encodedStorage([ticket,FocusRouteTicket(title:"重复计划",plan:plan)!]),nil,
+                    "reject duplicate plan even if ID differs")
+        assertEqual(FocusRouteTicket.decodedStorage(Data("not json".utf8)),nil,"corrupted storage rejected without mutation")
+        assertEqual(FocusRouteTicket.decodedStorage(Data("{\"schemaVersion\":2,\"tickets\":[]}".utf8)),nil,
+                    "unknown future storage version rejected")
+        assertEqual(FocusRouteTicket.decodedStorage(Data(repeating:0,count:FocusRouteTicket.maximumStoredBytes+1)),nil,
+                    "bound damaged storage")
+        assertEqual((try? JSONDecoder().decode([FocusTicket].self,from:bytes)),nil,
+                    "new collection is not an old single Countdown ticket list")
+        let legacy=FocusTicket(title:"单程",minutes:37,goal:"练习")!
+        assertEqual(try JSONDecoder().decode([FocusTicket].self,from:JSONEncoder().encode([legacy])),[legacy],
+                    "old single ticket format unchanged")
+        guard let wire=String(data:bytes,encoding:.utf8) else {fatalError("ticket storage not UTF8")}
+        assertEqual(wire.contains("selectedTaskID"),false,"saved route has no task ID")
+        assertEqual(wire.contains("history"),false,"saved route has no historical records")
+        assertEqual(wire.contains("startedAt"),false,"saved route has no independent running clock")
+
+        var paused=FocusSession()
+        let task=StudyTask(title:"原作业")
+        paused.selectTask(task.id,at:base)
+        paused.changeMode(.countdown,at:base)
+        paused.configure(focus:25,rest:5,countdown:10,at:base)
+        paused.start(at:base)
+        paused.pause(at:base.addingTimeInterval(20))
+        let linked=FocusDepartureTaskSelection(task:task)!
+        let draft=FocusDepartureDraft(destination:.route(plan),intention:plan.goal,withSound:true,
+                                      enterImmersive:false,taskSelection:linked)
+        let original=paused
+        guard let saving=FocusRouteTicketIntent(choice:.save(plan),session:paused,arrival:nil,draft:draft,tickets:[]) else {
+            fatalError("actual prepared multistation route should be saveable")
+        }
+        assertEqual(saving.matches(current:paused,arrival:nil,draft:draft,tickets:[]),true,"exact paused owner")
+        let otherDraft=FocusDepartureDraft(destination:.route(second.plan),intention:second.plan.goal,
+                                           withSound:true,enterImmersive:false,taskSelection:linked)
+        assertEqual(saving.matches(current:paused,arrival:nil,draft:otherDraft,tickets:[]),false,"newer local plan rejects old save")
+        assertEqual(saving.matches(current:paused,arrival:nil,draft:draft,tickets:[second]),false,"newer library rejects old save")
+        var running=paused
+        running.start(at:base.addingTimeInterval(30))
+        assertEqual(saving.matches(current:running,arrival:nil,draft:draft,tickets:[]),false,"running session rejects old save")
+        assertEqual(FocusRouteTicketIntent(choice:.save(plan),session:running,arrival:nil,draft:draft,tickets:[]),nil,
+                    "no save from a running session")
+        assertEqual(FocusRouteTicketIntent(choice:.save(plan),session:paused,arrival:nil,draft:draft,tickets:[ticket]),nil,
+                    "already saved route does not duplicate")
+        guard let recall=FocusRouteTicketIntent(choice:.reuse(ticket),session:paused,arrival:nil,
+                 draft:otherDraft,tickets:first),let recalled=recall.recalledDraft() else {
+            fatalError("actual saved route should open an independent draft")
+        }
+        assertEqual(recalled.destination,.route(plan),"recall same exact plan")
+        assertEqual(recalled.intention,plan.goal,"recall original default goal")
+        assertEqual(recalled.taskSelection,.unlinked,"never inherit previous task association")
+        assertEqual(recalled.withSound,true,"recall keeps current sound preference without requesting playback")
+        assertEqual(recalled.enterImmersive,false,"recall keeps current display choice")
+        assertEqual(recall.matches(current:paused,arrival:nil,draft:otherDraft,tickets:[]),false,
+                    "deleted selected route rejects stale preview")
+        assertEqual(recall.matches(current:paused,arrival:nil,draft:otherDraft,tickets:[edited]),false,
+                    "replacement collection rejects stale preview")
+        assertEqual(paused,original,"save and recall are read-only to the actual session")
+        let portable=StudyBackup(session:paused,tasks:[task],dailyGoalMinutes:60,at:base.addingTimeInterval(30))
+        guard let backupText=String(data:try portable.encoded(),encoding:.utf8) else {fatalError("backup invalid UTF8")}
+        assertEqual(backupText.contains(ticket.title),false,"explicit local route ticket library is outside old study backup")
+        assertEqual(backupText.contains(FocusRouteTicket.storageKey),false,"old portable schema unchanged")
+    }
+
+    static func checkQuickMutePolicy(at base:Date) {
+        var timer=SleepTimerState()
+        timer.start(minutes:2,at:base)
+        let original=timer
+        func target(_ action:AmbientQuickMuteAction,current:Double=0.36,blend:Double=0.35,
+                    offset:Double=1,fade:Int=30,onset:Bool=false)->Double? {
+            action.target(current:current,blend:blend,timer:timer,at:base.addingTimeInterval(offset),
+                          fadeSeconds:fade,gentleOnset:onset)
+        }
+        assertEqual(target(.mute),0,"explicit existing positive master goes to zero")
+        assertEqual(target(.restore(0.36),current:0),0.36,"exact explicit zero-master restore")
+        assertEqual(target(.restore(0.36),current:0.2),nil,"a newer volume cannot be overwritten")
+        assertEqual(target(.mute,current:0),nil,"original zero never creates a restore token")
+        assertEqual(target(.restore(0),current:0),nil,"invalid zero remembered level")
+        assertEqual(target(.restore(.nan),current:0),nil,"invalid nonfinite old master")
+        assertEqual(target(.mute,current:1.2),nil,"invalid current level")
+        assertEqual(target(.mute,blend:0),nil,"not a real distinct dual mix")
+        assertEqual(target(.restore(0.36),current:0,blend:1),nil,"no second nonzero layer")
+        assertEqual(target(.mute,onset:true),nil,"gentle onset remains its original envelope")
+        assertEqual(target(.restore(0.36),current:0,offset:90),nil,"real fade boundary rejects old restore")
+        assertEqual(target(.mute,offset:120,fade:0),nil,"natural deadline takes precedence even without fade")
+        assertEqual(timer,original,"quick mute policy cannot alter the existing absolute cutoff")
+    }
+
     @MainActor static func main() throws {
         // Block the fake system IPC while submitting newer timer intents.
         // The caller must remain responsive and only the newest add is issued.
@@ -2079,6 +2193,8 @@ import Foundation
         assertEqual(obsolete.wait(timeout:.now()),.timedOut,"obsolete notification never reached the transport")
         checkNotificationRaces(at: base)
         checkRealArrivalReceipts(at: base)
+        try checkRouteTicketLibrary(at:base)
+        checkQuickMutePolicy(at:base)
         checkJourneyRoutePresentation(at: base)
         try checkUpcomingStudyAdjustment(at:base)
         try checkShortenedStopover(at:base)
@@ -3586,7 +3702,18 @@ import Foundation
         assertEqual(ReadoutRefreshPolicy.focusInterval(elaborate:true,quiet:true,pure:false),1,"quiet requests one second")
         assertEqual(ReadoutRefreshPolicy.focusInterval(elaborate:false,quiet:false,pure:false),1,"reduced motion requests one second")
         assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:true,quiet:false,pure:true),false,"pure digit and rail transitions disabled")
-        assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:true,quiet:false,pure:false),true,"normal digit motion preserved")
+        assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:true,quiet:false,pure:false),true,"normal rail and dial motion preserved")
+        assertEqual(JourneyClockLabel.format(seconds:0),"00:00","complete arrival readout")
+        assertEqual(JourneyClockLabel.format(seconds:840),"14:00","all four digits across a minute boundary")
+        assertEqual(JourneyClockLabel.format(seconds:839),"13:59","one atomic next value")
+        assertEqual(JourneyClockLabel.format(seconds:3600),"1:00:00","whole hour readout")
+        assertEqual(JourneyClockLabel.format(seconds:360000),"100:00:00","stopwatch hours are never clipped by formatting")
+        let nativeClockSamples=[842,841,840,839,837]
+        assertEqual(JourneyClockLabel.matchesCapturedCountdown(first:"14:00",second:"13:59",samples:nativeClockSamples),true,"exact captured values from the native sample sequence")
+        assertEqual(JourneyClockLabel.matchesCapturedCountdown(first:"14:0",second:"13:59",samples:nativeClockSamples),false,"missing digit must fail")
+        assertEqual(JourneyClockLabel.matchesCapturedCountdown(first:"14:00",second:"14:00",samples:nativeClockSamples),false,"identical real readouts cannot pass")
+        assertEqual(JourneyClockLabel.matchesCapturedCountdown(first:"13:59",second:"14:00",samples:nativeClockSamples),false,"reverse sample order fails")
+        assertEqual(JourneyClockLabel.matchesCapturedCountdown(first:"14:02",second:"13:59",samples:[842,839]),false,"no consecutive actual mounted values fails")
         assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:MotionPolicy.allowsElaborate(enabled:true,reduceMotion:true,economy:false,lowPower:false),
                                                         quiet:false,pure:false),false,"reduce motion controls continuous readout")
         assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:MotionPolicy.allowsElaborate(enabled:true,reduceMotion:false,economy:true,lowPower:false),

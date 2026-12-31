@@ -130,6 +130,38 @@ extension AmbientSourcePresentation {
         fileprivate let master:Double
         fileprivate let blend:Double
     }
+    fileprivate struct MixerQuickMuteProof:Equatable {
+        let owner:UUID
+        let window:ObjectIdentifier
+        let workspace:FocusWorkspaceMode
+        let visual:AmbientScene
+        let timer:SleepTimerState
+        let scheduleRevision:UInt64
+        let playback:AmbientPlaybackControlIntent
+        let primary:ObjectIdentifier
+        let secondary:ObjectIdentifier
+        let primarySource:AmbientScene
+        let secondarySource:AmbientScene
+        let overrideSource:AmbientScene?
+        let configuredLayer:AmbientScene?
+        let output:AmbientOutputIdentity
+        let outputChannels:Int
+        let blend:Double
+        let fade:Int
+        let nightLead:Int
+    }
+    struct MixerQuickMuteRequest:Equatable {
+        fileprivate let proof:MixerQuickMuteProof
+        fileprivate let revision:UInt64
+        fileprivate let outputRevision:UInt64
+        fileprivate let originalMaster:Double
+    }
+    struct MixerQuickRestoreRequest:Equatable {
+        fileprivate let proof:MixerQuickMuteProof
+        fileprivate let revision:UInt64
+        fileprivate let outputRevision:UInt64
+        let originalMaster:Double
+    }
     private var currentWorkspace:FocusWorkspaceMode {
         FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus
     }
@@ -159,13 +191,13 @@ extension AmbientSourcePresentation {
               auditionHost?.window?.windowScene?.activationState == .foregroundActive else {return false}
         return steadyDualPlayback(at:now)
     }
-    private func steadyDualPlayback(at now:Date)->Bool {
+    private func steadyDualPlayback(at now:Date,referenceMaster:Double?=nil)->Bool {
         guard UIApplication.shared.applicationState == .active,isPlaying,!isAwaitingResume,
               !isSleepNightWindowVisible,sleepCompletedAt==nil,
               let requestedScene,let playingLayerScene,requestedScene != playingLayerScene,
               requestedScene==resolvedSource(visual:currentVisual),playingLayerScene==distinctLayer(visual:currentVisual),
               player?.isPlaying==true,layerPlayer?.isPlaying==true,retiringPlayer==nil,retiringLayer==nil else {return false}
-        let original=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
+        let original=AmbientMixGains.make(master:referenceMaster ?? volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
         return AmbientAuditionChoice.permits(timer:sleepTimer,now:now,
             fadeSeconds:SleepRoutine.normalizedFade(sleepFadeSeconds),gentleOnset:gentleOnsetActive,base:original)
     }
@@ -175,6 +207,63 @@ extension AmbientSourcePresentation {
         return MixerAuditionRequest(owner:owner,revision:auditionRevision,workspace:workspace,visual:visual,
             timer:sleepTimer,scheduleRevision:sleepScheduleRevision,primary:ObjectIdentifier(player),
             secondary:ObjectIdentifier(layerPlayer),master:volume,blend:blendFraction)
+    }
+    /// Same original physical AV objects/output and still-mounted mixer
+    /// authorization; the user can only set the existing master to zero
+    /// or explicitly restore its exact previous positive value.
+    private func quickMuteProof(owner:UUID,reference:Double,at now:Date)->MixerQuickMuteProof? {
+        guard auditionOwner==owner,auditionWorkspace==currentWorkspace,auditionVisual==currentVisual,
+              let window=auditionHost?.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              auditionChoice == .mixed,stereoBalanceChoice == .center,
+              steadyDualPlayback(at:now,referenceMaster:reference),
+              let player,let layerPlayer,let requestedScene,let playingLayerScene,
+              abs(player.pan)<0.001,abs(layerPlayer.pan)<0.001,
+              let output=currentOutputIdentity(),output==playbackOutput else {return nil}
+        let quietKey=currentWorkspace == .focus ? "focus.quietWindow":"sleep.quietWindow"
+        let channels=AVAudioSession.sharedInstance().outputNumberOfChannels
+        guard channels>0,!UserDefaults.standard.bool(forKey:quietKey) else {return nil}
+        return MixerQuickMuteProof(owner:owner,window:ObjectIdentifier(window),workspace:currentWorkspace,
+            visual:currentVisual,timer:sleepTimer,scheduleRevision:sleepScheduleRevision,playback:playbackControlIntent,
+            primary:ObjectIdentifier(player),secondary:ObjectIdentifier(layerPlayer),
+            primarySource:requestedScene,secondarySource:playingLayerScene,overrideSource:overrideScene,
+            configuredLayer:layerScene,output:output,outputChannels:channels,
+            blend:blendFraction,fade:sleepFadeSeconds,nightLead:sleepNightWindowMinutes)
+    }
+    func mixerQuickMuteRequest(owner:UUID,at now:Date = .now)->MixerQuickMuteRequest? {
+        guard AmbientQuickMuteAction.mute.target(current:volume,blend:blendFraction,timer:sleepTimer,at:now,
+                  fadeSeconds:SleepRoutine.normalizedFade(sleepFadeSeconds),gentleOnset:gentleOnsetActive)==0,
+              let proof=quickMuteProof(owner:owner,reference:volume,at:now) else {return nil}
+        // The real pair must be playing and its configured steady gains
+        // positive. Do not hide the control during a brief AV gain ramp:
+        // raw player.volume is not observable SwiftUI state. The actual
+        // native fixture separately proves both positive and zero gains.
+        return MixerQuickMuteRequest(proof:proof,revision:auditionRevision,outputRevision:stereoRevision,originalMaster:volume)
+    }
+    func muteMixerQuickly(_ request:MixerQuickMuteRequest,at now:Date = .now)->MixerQuickRestoreRequest? {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        tickSleep(now:now)
+        guard mixerQuickMuteRequest(owner:request.proof.owner,at:now)==request else {return nil}
+        // Intentionally write the original master setting. Closing never
+        // restores it; no new preference/lease or automatic sound action.
+        volume=0
+        guard volume==0,quickMuteProof(owner:request.proof.owner,reference:request.originalMaster,at:now)==request.proof else {return nil}
+        return MixerQuickRestoreRequest(proof:request.proof,revision:auditionRevision,outputRevision:stereoRevision,
+                                        originalMaster:request.originalMaster)
+    }
+    func canRestoreMixerQuickly(_ request:MixerQuickRestoreRequest,at now:Date = .now)->Bool {
+        guard auditionRevision==request.revision,stereoRevision==request.outputRevision,
+              AmbientQuickMuteAction.restore(request.originalMaster).target(
+                current:volume,blend:blendFraction,timer:sleepTimer,at:now,
+                fadeSeconds:SleepRoutine.normalizedFade(sleepFadeSeconds),gentleOnset:gentleOnsetActive)==request.originalMaster else {return false}
+        return quickMuteProof(owner:request.proof.owner,reference:request.originalMaster,at:now)==request.proof
+    }
+    @discardableResult func restoreMixerQuickly(_ request:MixerQuickRestoreRequest,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
+        tickSleep(now:now)
+        guard canRestoreMixerQuickly(request,at:now) else {return false}
+        volume=request.originalMaster
+        return volume==request.originalMaster
     }
     func mixerAuditionChoice(owner:UUID)->AmbientAuditionChoice {
         auditionOwner==owner ? auditionChoice:.mixed

@@ -779,6 +779,30 @@ enum AmbientAuditionChoice:String,CaseIterable,Equatable {
     }
 }
 
+/// Explicit use of the existing master setting, not a new mute mode,
+/// audio request or timer. A remembered positive level authorizes only
+/// an exact zero-master restore in the same steady playback context.
+enum AmbientQuickMuteAction:Equatable {
+    case mute,restore(Double)
+    func target(current:Double,blend:Double,timer:SleepTimerState,at now:Date,
+                fadeSeconds:Int,gentleOnset:Bool)->Double? {
+        guard current.isFinite,(0...1).contains(current),blend.isFinite,(0...1).contains(blend) else {return nil}
+        let reference:Double,target:Double
+        switch self {
+        case .mute:
+            guard current>0 else {return nil}
+            reference=current;target=0
+        case .restore(let previous):
+            guard current==0,previous.isFinite,previous>0,previous<=1 else {return nil}
+            reference=previous;target=previous
+        }
+        let base=AmbientMixGains.make(master:reference,blend:blend,sleepGain:1,hasDistinctSecondary:true)
+        guard AmbientAuditionChoice.permits(timer:timer,now:now,fadeSeconds:fadeSeconds,
+                                             gentleOnset:gentleOnset,base:base) else {return nil}
+        return target
+    }
+}
+
 /// Explicit ephemeral stereo balance for the actual already playing pair.
 /// No gain changes, audio engine, route selection or device-hearing claim.
 enum AmbientStereoBalanceChoice:String,CaseIterable,Equatable {
@@ -823,9 +847,7 @@ enum SleepRoutine {
         return Int(safe.rounded(.up))
     }
     static func label(seconds:TimeInterval)->String {
-        let count=displaySeconds(seconds)
-        return count>=3600 ? String(format:"%d:%02d:%02d",count/3600,count/60%60,count%60):
-            String(format:"%02d:%02d",count/60,count%60)
+        JourneyClockLabel.format(seconds:displaySeconds(seconds))
     }
 }
 enum FocusWorkspaceMode:String,CaseIterable,Identifiable,Hashable,Codable {

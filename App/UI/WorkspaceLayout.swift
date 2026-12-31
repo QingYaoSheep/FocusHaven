@@ -650,6 +650,12 @@ private struct WindowlineToolbarLayout:Layout {
         catch {return nil}
     }
     private func payload(_ phase:String)->String {"\(pid) \(token) \(phase)\n"}
+    /// The host stages original native PNG bytes only for the existing rain
+    /// portrait case; these are not generated views or app screenshots.
+    var standaloneClockCaptureURLs:(URL,URL) {
+        (directory.appendingPathComponent("actual-clock-first.png"),
+         directory.appendingPathComponent("actual-clock-second.png"))
+    }
     func publish(_ phase:String)->Bool {
         do {
             try Data(payload(phase).utf8).write(to:directory.appendingPathComponent(phase),options:.atomic)

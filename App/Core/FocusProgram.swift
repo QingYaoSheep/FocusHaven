@@ -299,6 +299,106 @@ struct FocusTicket: Codable, Equatable, Identifiable {
     }
 }
 
+/// A saved multistation preparation, never a running timer, task link or
+/// historical receipt. Separate from legacy single tickets so an older app
+/// cannot misread a multi-stop plan as one countdown.
+struct FocusRouteTicket:Codable,Equatable,Identifiable {
+    static let maximumCount=3
+    static let maximumStoredBytes=32*1024
+    static let storageKey="focus.routeTickets.v1"
+    let id:UUID
+    let title:String
+    let plan:FocusRoutePlan
+
+    init?(id:UUID=UUID(),title:String,plan:FocusRoutePlan) {
+        guard !title.unicodeScalars.contains(where:{
+            CharacterSet.newlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+        }) else {return nil}
+        let name=title.trimmingCharacters(in:.whitespaces)
+        guard !name.isEmpty,name.count<=24,name.utf8.count<=192,plan.isValid else {return nil}
+        self.id=id;self.title=name;self.plan=plan
+    }
+    var normalized:Self? {Self(id:id,title:title,plan:plan)}
+    static func cleaned(_ values:[Self])->[Self] {
+        var result:[Self]=[]
+        for raw in values {
+            guard let value=raw.normalized,
+                  !result.contains(where:{$0.id==value.id || $0.plan==value.plan}) else {continue}
+            result.append(value)
+            if result.count==maximumCount {break}
+        }
+        return result
+    }
+    private struct Storage:Codable {
+        let schemaVersion:Int
+        let tickets:[FocusRouteTicket]
+    }
+    /// Fail closed on unknown/corrupt collections; never normalize and
+    /// silently overwrite storage when a future or damaged value appears.
+    static func decodedStorage(_ data:Data)->[Self]? {
+        guard data.count<=maximumStoredBytes,
+              let envelope=try? JSONDecoder().decode(Storage.self,from:data),
+              envelope.schemaVersion==1,cleaned(envelope.tickets)==envelope.tickets else {return nil}
+        return envelope.tickets
+    }
+    static func encodedStorage(_ values:[Self])->Data? {
+        guard cleaned(values)==values,
+              let data=try? JSONEncoder().encode(Storage(schemaVersion:1,tickets:values)),
+              data.count<=maximumStoredBytes else {return nil}
+        return data
+    }
+    static func adding(_ ticket:Self,to current:[Self])->[Self]? {
+        guard cleaned(current)==current,current.count<maximumCount,ticket.normalized==ticket,
+              !current.contains(where:{$0.id==ticket.id || $0.plan==ticket.plan}) else {return nil}
+        return current+[ticket]
+    }
+    static func removing(_ ticket:Self,from current:[Self])->[Self]? {
+        guard cleaned(current)==current,current.first(where:{$0.id==ticket.id})==ticket else {return nil}
+        return current.filter{$0.id != ticket.id}
+    }
+}
+
+/// An explicit preview belongs to the exact prepared draft and current
+/// local collection. The preview never carries a previously linked task
+/// into a new route; the destination is copied only after user confirmation.
+struct FocusRouteTicketIntent:Equatable {
+    enum Choice:Equatable {case save(FocusRoutePlan),reuse(FocusRouteTicket)}
+    let choice:Choice
+    let session:FocusSession
+    let arrival:FocusArrivalSnapshot?
+    let draft:FocusDepartureDraft
+    let tickets:[FocusRouteTicket]
+
+    init?(choice:Choice,session:FocusSession,arrival:FocusArrivalSnapshot?,
+          draft:FocusDepartureDraft,tickets:[FocusRouteTicket]) {
+        guard !session.isRunning,FocusRouteTicket.cleaned(tickets)==tickets else {return nil}
+        switch choice {
+        case .save(let plan):
+            guard plan.isValid,draft.destination == .route(plan),draft.intention==plan.goal,
+                  tickets.count<FocusRouteTicket.maximumCount,
+                  !tickets.contains(where:{$0.plan==plan}) else {return nil}
+        case .reuse(let ticket):
+            guard ticket.normalized==ticket,tickets.first(where:{$0.id==ticket.id})==ticket else {return nil}
+        }
+        self.choice=choice;self.session=session;self.arrival=arrival;self.draft=draft;self.tickets=tickets
+    }
+    var plan:FocusRoutePlan {
+        switch choice {case .save(let plan):return plan;case .reuse(let ticket):return ticket.plan}
+    }
+    func matches(current:FocusSession,arrival:FocusArrivalSnapshot?,draft:FocusDepartureDraft?,
+                 tickets:[FocusRouteTicket])->Bool {
+        current==session && !current.isRunning && arrival==self.arrival &&
+            draft==self.draft && tickets==self.tickets
+    }
+    /// The explicit recall always creates an unlinked local preparation.
+    /// Existing sound/fullscreen choices are retained, but no time starts.
+    func recalledDraft()->FocusDepartureDraft? {
+        guard case .reuse(let ticket)=choice else {return nil}
+        return FocusDepartureDraft(destination:.route(ticket.plan),intention:ticket.plan.goal,
+            withSound:draft.withSound,enterImmersive:draft.enterImmersive,taskSelection:.unlinked)
+    }
+}
+
 /// A finite itinerary, not a second timer. Each study station is followed by
 /// an optional timed stop, except the final destination.
 struct FocusRoutePlan: Codable, Equatable {

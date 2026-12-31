@@ -318,8 +318,13 @@ struct SleepClockFace:View {
                     #endif
                     .font(JourneyClockStyle.font(size:diameter*(windowline ? 0.33:0.22),compact:!windowline))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                    .contentTransition(digitMotion ? .numericText(countsDown:true):.identity)
-                    .animation(digitMotion ? .easeOut(duration:0.14):nil,value:SleepRoutine.displaySeconds(seconds))
+                    // A complete, atomic time string; surrounding breathing,
+                    // dimming and completion transitions remain independent.
+                    .contentTransition(.identity)
+                    .transaction { transaction in
+                        transaction.animation=nil
+                        transaction.disablesAnimations=true
+                    }
                     #if DEBUG && targetEnvironment(simulator)
                     .background {
                         if closedEyesEvidence,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {

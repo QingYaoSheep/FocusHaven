@@ -25,6 +25,37 @@ struct PlaybackProgress: Equatable {
     }
 }
 
+/// The complete text is a single readout, independent of rail and scenery
+/// motion. Both real clocks retain their own existing rounding semantics.
+enum JourneyClockLabel {
+    static func format(seconds:Int)->String {
+        let value=max(0,seconds)
+        return value>=3600
+            ? String(format:"%d:%02d:%02d",value/3600,value/60%60,value%60)
+            : String(format:"%02d:%02d",value/60,value%60)
+    }
+
+    /// Native screenshot recognition must agree with real, mounted samples,
+    /// not merely contain something shaped like a countdown.
+    static func hasAdjacentCountdownSamples(_ samples:[Int])->Bool {
+        guard samples.count>=3,samples.allSatisfy({$0>0 && $0<3600}) else {return false}
+        var consecutive=1
+        var found=false
+        for index in 1..<samples.count {
+            guard samples[index]<samples[index-1] else {return false}
+            consecutive=samples[index]==samples[index-1]-1 ? consecutive+1:1
+            if consecutive>=3 {found=true}
+        }
+        return found
+    }
+    static func matchesCapturedCountdown(first:String,second:String,samples:[Int])->Bool {
+        guard hasAdjacentCountdownSamples(samples),
+              let a=samples.firstIndex(where:{format(seconds:$0)==first}),
+              let b=samples.firstIndex(where:{format(seconds:$0)==second}) else {return false}
+        return a<b
+    }
+}
+
 /// Presentation only. System authorization always gates metadata, even if a
 /// previously observed queue still contains an entry. The pure summary gets
 /// priority over all interactive presentations.
@@ -46,7 +77,8 @@ enum ReadoutRefreshPolicy {
         visible && foreground && needsTime
     }
     /// Distinct from a user's selected exterior or optional sleep breathing:
-    /// this only quiets continuous numeric/route presentation.
+    /// this only quiets continuous rail/dial presentation; whole clock text
+    /// always updates atomically.
     static func animatesReadout(elaborate:Bool,quiet:Bool,pure:Bool)->Bool {
         elaborate && !quiet && !pure
     }

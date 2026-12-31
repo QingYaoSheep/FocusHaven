@@ -44,6 +44,8 @@ import OSLog
     private(set) var focusTickets: [FocusTicket] = [] {
         didSet { persist(focusTickets, key: "focus.tickets.v1") }
     }
+    private(set) var focusRouteTickets:[FocusRouteTicket]=[]
+    private(set) var routeTicketStorageAvailable=true
     private(set) var lastRoutePlan: FocusRoutePlan? {
         didSet {
             if let plan = lastRoutePlan { persist(plan, key:"focus.lastRoutePlan.v1") }
@@ -172,6 +174,14 @@ import OSLog
         if let data = defaults.data(forKey: "focus.tickets.v1"),
            let saved = try? JSONDecoder().decode([FocusTicket].self, from: data) {
             focusTickets = FocusTicket.cleaned(saved)
+        }
+        if let stored=defaults.object(forKey:FocusRouteTicket.storageKey) {
+            if let data=stored as? Data,let saved=FocusRouteTicket.decodedStorage(data) {
+                focusRouteTickets=saved
+            } else {
+                // Keep unknown or damaged bytes untouched.
+                routeTicketStorageAvailable=false
+            }
         }
         if let data = defaults.data(forKey:"focus.lastRoutePlan.v1"),
            let plan = try? JSONDecoder().decode(FocusRoutePlan.self, from:data), plan.isValid {
@@ -405,6 +415,39 @@ import OSLog
                                         taskSelection:FocusDepartureTaskSelection = .preserve)->Bool {
         guard let ticket=focusTickets.first(where:{$0.id==id}) else {return false}
         return startJourney(intention:intention,at:now,taskSelection:taskSelection) {next in ticket.start(&next,at:now)}
+    }
+
+    /// Re-read the canonical local collection before any mutation. Refuse
+    /// unknown bytes or a newer value rather than overwrite an old snapshot.
+    func routeTicketStorageMatchesCurrent()->Bool {
+        guard routeTicketStorageAvailable else {return false}
+        guard let stored=defaults.object(forKey:FocusRouteTicket.storageKey) else {return focusRouteTickets.isEmpty}
+        guard let data=stored as? Data,let decoded=FocusRouteTicket.decodedStorage(data) else {return false}
+        return decoded==focusRouteTickets
+    }
+    private func commitRouteTickets(_ next:[FocusRouteTicket])->Bool {
+        guard routeTicketStorageMatchesCurrent(),let encoded=FocusRouteTicket.encodedStorage(next) else {return false}
+        defaults.set(encoded,forKey:FocusRouteTicket.storageKey)
+        guard defaults.data(forKey:FocusRouteTicket.storageKey)==encoded else {return false}
+        focusRouteTickets=next
+        return true
+    }
+    /// Mutate only the explicitly chosen local route ticket collection.
+    /// No timer, prepared route, selected task, history or playback write.
+    @discardableResult func saveRouteTicket(title:String,request:FocusRouteTicketIntent,
+                                           currentDraft:FocusDepartureDraft?)->Bool {
+        guard case .save(let plan)=request.choice,
+              request.matches(current:session,arrival:arrivalSnapshot,draft:currentDraft,tickets:focusRouteTickets),
+              let ticket=FocusRouteTicket(title:title,plan:plan),
+              let next=FocusRouteTicket.adding(ticket,to:focusRouteTickets) else {return false}
+        return commitRouteTickets(next)
+    }
+    @discardableResult func removeRouteTicket(request:FocusRouteTicketIntent,
+                                             currentDraft:FocusDepartureDraft?)->Bool {
+        guard case .reuse(let ticket)=request.choice,
+              request.matches(current:session,arrival:arrivalSnapshot,draft:currentDraft,tickets:focusRouteTickets),
+              let next=FocusRouteTicket.removing(ticket,from:focusRouteTickets) else {return false}
+        return commitRouteTickets(next)
     }
 
     /// Remember the last planned route offline without triggering playback.

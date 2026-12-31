@@ -138,6 +138,47 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.receipt("failure")
         self.assert_rejected()
 
+    def test_clock_capture_staging_preserves_original_bytes(self):
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        start = script.index("stage_clock_captures() {")
+        end = script.index("\nwind_capture_phase() {", start)
+        function = script[start:end]
+        first, second = self.directory / "first.png", self.directory / "second.png"
+        first.write_bytes(b"original first frame")
+        second.write_bytes(b"original second frame")
+        self.receipt("clock-ready")
+        self.receipt("portrait-ready")
+        result = subprocess.run(
+            ["bash","-c",function+'\nstage_clock_captures "$@"',"clock-test",
+             str(self.directory),self.pid,self.token,str(first),str(second)],
+            capture_output=True,timeout=6,check=False)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual((self.directory/"actual-clock-first.png").read_bytes(),first.read_bytes())
+        self.assertEqual((self.directory/"actual-clock-second.png").read_bytes(),second.read_bytes())
+
+    def test_clock_capture_staging_rejects_stale_or_failed_native_mount(self):
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        start = script.index("stage_clock_captures() {")
+        end = script.index("\nwind_capture_phase() {", start)
+        function = script[start:end]
+        first, second = self.directory / "first.png", self.directory / "second.png"
+        first.write_bytes(b"original first frame")
+        second.write_bytes(b"original second frame")
+        self.receipt("portrait-ready")
+        self.receipt("clock-ready",pid="wrong")
+        def run():
+            result = subprocess.run(
+                ["bash","-c",function+'\nstage_clock_captures "$@"',"clock-test",
+                 str(self.directory),self.pid,self.token,str(first),str(second)],
+                capture_output=True,timeout=6,check=False)
+            self.assertNotEqual(result.returncode,0)
+            self.assertFalse((self.directory/"actual-clock-first.png").exists())
+            self.assertFalse((self.directory/"actual-clock-second.png").exists())
+        run()
+        self.receipt("clock-ready")
+        self.receipt("failure")
+        run()
+
     def test_actual_local_movie_shell_call_requires_every_phase(self):
         # Execute the actual multi-line call. bash -n alone accepts a split
         # phase list as two syntactically valid commands.

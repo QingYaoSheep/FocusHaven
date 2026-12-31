@@ -346,6 +346,53 @@ struct AmbientSourceControl: View {
 }
 #endif
 
+#if DEBUG && targetEnvironment(simulator)
+/// Exact mounted user action for the original master setting. No fixture
+/// substitute button or hidden direct gain control.
+@MainActor private final class MixerQuickMuteMount {
+    static let shared=MixerQuickMuteMount()
+    enum Choice:Equatable {case mute,restore}
+    private struct Entry {
+        let owner:UUID
+        let choice:Choice
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private var entries:[UUID:Entry]=[:]
+    func observe(id:UUID,owner:UUID,choice:Choice,view:UIView?,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Entry(owner:owner,choice:choice,view:view,action:action)}
+        else {entries[id]=nil}
+    }
+    private func visible(_ view:UIView)->Bool {
+        guard let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              UIApplication.shared.applicationState == .active,
+              view.bounds.width>=44,view.bounds.height>=44 else {return false}
+        let frame=view.convert(view.bounds,to:window)
+        guard window.bounds.insetBy(dx:-1,dy:-1).contains(frame) else {return false}
+        var parent:UIView?=view
+        while let ancestor=parent {
+            guard !ancestor.isHidden,ancestor.alpha>0.01 else {return false}
+            if ancestor.clipsToBounds &&
+                !ancestor.convert(ancestor.bounds,to:window).insetBy(dx:-1,dy:-1).contains(frame) {return false}
+            parent=ancestor.superview
+        }
+        return true
+    }
+    private func entry(owner:UUID,choice:Choice)->Entry? {
+        let live=entries.values.filter {
+            guard $0.owner==owner,$0.choice==choice,let view=$0.view else {return false}
+            return visible(view)
+        }
+        return live.count==1 ? live.first:nil
+    }
+    func action(owner:UUID,choice:Choice)->(@MainActor ()->Bool)? {entry(owner:owner,choice:choice)?.action}
+    func view(owner:UUID,choice:Choice)->UIView? {entry(owner:owner,choice:choice)?.view}
+    var absent:Bool {entries.isEmpty}
+    var diagnostic:String {"nativeControls=\(entries.count)"}
+}
+#endif
+
 struct AmbientMixSheet:View {
     @Bindable var sound:AmbientSound
     let scene:AmbientScene
@@ -357,7 +404,9 @@ struct AmbientMixSheet:View {
     @State private var auditionAnchor=MixerAuditionOwnerAnchor()
     @State private var originalAuditionWorkspace:FocusWorkspaceMode?
     @State private var originalAuditionVisual:AmbientScene?
+    @State private var quickRestore:AmbientSound.MixerQuickRestoreRequest?
     #if DEBUG && targetEnvironment(simulator)
+    @State private var quickMuteScrollTarget:String?
     @Environment(StudyStore.self) private var auditionStudy:StudyStore?
     #endif
     private var auditionWorkspace:FocusWorkspaceMode {FocusWorkspaceMode(rawValue:auditionWorkspaceKey) ?? .focus}
@@ -386,6 +435,21 @@ struct AmbientMixSheet:View {
               auditionPhase != .background,UIApplication.shared.applicationState == .active else {return false}
         return sound.selectMixerStereoBalance(choice,request:request)
     }
+    private var quickMuteOwnerIsCurrent:Bool {
+        originalAuditionWorkspace==auditionWorkspace && originalAuditionVisual==scene &&
+            auditionAnchor.view?.window?.windowScene?.activationState == .foregroundActive &&
+            auditionPhase != .background && UIApplication.shared.applicationState == .active
+    }
+    @discardableResult private func quickMute(_ request:AmbientSound.MixerQuickMuteRequest)->Bool {
+        guard quickMuteOwnerIsCurrent,let restore=sound.muteMixerQuickly(request) else {return false}
+        quickRestore=restore
+        return true
+    }
+    @discardableResult private func quickUnmute(_ request:AmbientSound.MixerQuickRestoreRequest)->Bool {
+        guard quickMuteOwnerIsCurrent,quickRestore==request else {return false}
+        quickRestore=nil
+        return sound.restoreMixerQuickly(request)
+    }
     private var displayedVisual:AmbientScene {
         #if DEBUG
         return previewBlendVisual ?? scene
@@ -412,6 +476,7 @@ struct AmbientMixSheet:View {
     var body:some View {
         let displayedPlayback = sound.playbackControlIntent
         NavigationStack {
+            ScrollViewReader {mixScroll in
             Form {
                 Section {
                     if sound.sourcePresentation(visual:scene).stage == .playing,
@@ -469,6 +534,7 @@ struct AmbientMixSheet:View {
                     Text(setting.explanation)
                 }
                 Section("设定总音量 · "+sound.masterLevel.percentageLabel) {
+                    quickMuteControl.id("mixer-quick-mute")
                     Slider(value:$sound.volume,in:0...1).tint(scene.accent)
                         .accessibilityLabel("环境音设定总音量").accessibilityValue(sound.masterLevel.percentageLabel)
                     Button {_ = sound.performPlaybackControl(displayedPlayback,scene:scene)} label: {
@@ -482,6 +548,12 @@ struct AmbientMixSheet:View {
                 }
             }.navigationTitle("双层音景").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.confirmationAction) {Button("完成") {closeMixer()}}}
+                #if DEBUG && targetEnvironment(simulator)
+                .onChange(of:quickMuteScrollTarget) {_,target in
+                    if let target {mixScroll.scrollTo(target,anchor:.center)}
+                }
+                #endif
+            }
         }.presentationDetents([.large])
         .background(alignment:.topLeading) {
             NativeControlMountProbe(minimum:1) {id,view in
@@ -496,15 +568,19 @@ struct AmbientMixSheet:View {
             }.frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
         }
         .onAppear {openAuditionOwner()}
-        .onDisappear {sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)}
+        .onDisappear {quickRestore=nil;sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)}
         .onChange(of:auditionPhase) {_,phase in
             if phase == .active {openAuditionOwner()}
-            else {sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)}
+            else {quickRestore=nil;sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)}
         }
         .onChange(of:auditionWorkspaceKey) {_,_ in
+            quickRestore=nil
             sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)
         }
-        .onChange(of:scene) {_,_ in sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)}
+        .onChange(of:scene) {_,_ in
+            quickRestore=nil
+            sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)
+        }
         #if DEBUG
         .onChange(of:presentation) {_,value in
             // Mounted real sheet must receive the actual source projection.
@@ -526,6 +602,7 @@ struct AmbientMixSheet:View {
             #if targetEnvironment(simulator)
             if ProcessInfo.processInfo.arguments.contains("--mixer-audition-token") {
                 if ProcessInfo.processInfo.arguments.contains("--preview-stereo-balance") {await runStereoBalanceCapture()}
+                else if ProcessInfo.processInfo.arguments.contains("--preview-quick-mute") {await runQuickMuteCapture()}
                 else {await runAuditionCapture()}
                 return
             }
@@ -541,6 +618,9 @@ struct AmbientMixSheet:View {
     }
 
     private func closeMixer() {
+        // Master zero is the user's explicit setting, not a lease that
+        // automatically restores sound when the sheet closes.
+        quickRestore=nil
         sound.invalidateMixerAudition(owner:auditionOwner,relinquish:true)
         dismiss()
     }
@@ -674,6 +754,130 @@ struct AmbientMixSheet:View {
         closeMixer()
     }
 
+    @MainActor private func runQuickMuteCapture() async {
+        guard let bridge=PureControlsCaptureBridge(argument:"--mixer-audition-token",directoryPrefix:"mixer-audition-") else {return}
+        let category="MixerQuickMuteSmoke",probe=MixerQuickMuteMount.shared
+        let cabin=CabinToneSmoke.shared,musicProbe=DayTraceNativeSmoke.shared
+        let defaults=UserDefaults.standard,savedVolume=sound.volume,savedBlend=sound.blendFraction
+        let savedMasterBytes=defaults.object(forKey:"ambient.volume")
+        let savedBlendBytes=defaults.object(forKey:"ambient.blendFraction")
+        @MainActor func restoreFixtureSettings() {
+            sound.stop()
+            sound.volume=savedVolume;sound.blendFraction=savedBlend
+            if let savedMasterBytes {defaults.set(savedMasterBytes,forKey:"ambient.volume")}
+            else {defaults.removeObject(forKey:"ambient.volume")}
+            if let savedBlendBytes {defaults.set(savedBlendBytes,forKey:"ambient.blendFraction")}
+            else {defaults.removeObject(forKey:"ambient.blendFraction")}
+        }
+        @MainActor func fail(_ stage:String) {
+            let detail="stage=\(stage) request=\(sound.hasPlaybackRequest) zero=\(sound.masterLevel.isZero) \(probe.diagnostic)"
+            Logger(subsystem:"com.focushaven.study",category:category).error("actual quick mute detail: \(detail,privacy:.public)")
+            restoreFixtureSettings()
+            bridge.fail("actual quick mute rejected: "+stage,category:category)
+        }
+        guard let store=auditionStudy,!sound.hasPlaybackRequest,!sound.sleepTimer.isActive,
+              defaults.volatileDomain(forName:UserDefaults.argumentDomain)["ambient.volume"]==nil,
+              defaults.volatileDomain(forName:UserDefaults.argumentDomain)["ambient.blendFraction"]==nil,
+              sound.mixerQuickMuteRequest(owner:auditionOwner)==nil,quickRestore==nil,
+              await bridge.wait(seconds:25,condition:{
+                  musicProbe.musicID != nil && cabin.mounted?.aperture.portrait==true
+              }),let music=musicProbe.musicID,let exterior=cabin.mounted,
+              cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective),
+              bridge.publish("quick-idle-rejected") else {fail("silent-owner-or-original-window");return}
+        store.resetTimer()
+        guard store.startProgram(.classic,intention:"雨夜学习",taskSelection:.unlinked),store.session.isRunning else {
+            fail("actual independent focus start");return
+        }
+        let focus=store.session,tasks=store.tasks,arrival=store.arrivalSnapshot,goal=store.focusIntention
+        // Existing real user settings, not immutable launch arguments.
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:scene)
+        guard await bridge.wait(seconds:20,condition:{sound.previewSleepControlAudio() != nil}),
+              let original=sound.previewSleepControlAudio(),let deadline=sound.sleepTimer.deadline,
+              sound.sleepTimer.isActive else {fail("actual independent timed dual audio");return}
+        let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision,owner=auditionOwner
+        let playback=sound.playbackControlIntent
+        @MainActor func focusAndExteriorSame()->Bool {
+            store.session==focus && store.tasks==tasks && store.arrivalSnapshot==arrival &&
+                store.focusIntention==goal && musicProbe.musicID==music &&
+                cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
+        }
+        @MainActor func originalSame()->Bool {
+            focusAndExteriorSame() && sound.sleepTimer==timer && sound.sleepTimer.deadline==deadline &&
+                sound.sleepScheduleRevision==revision && sound.playbackControlIntent==playback
+        }
+        @MainActor func zeroSame()->Bool {
+            sound.previewSleepControlZeroGain(retaining:original) &&
+                defaults.double(forKey:"ambient.volume")==0 && sound.auditionChoice == .mixed &&
+                sound.stereoBalanceChoice == .center
+        }
+        @MainActor func positiveSame()->Bool {
+            sound.previewSleepControlAudio()==original &&
+                defaults.double(forKey:"ambient.volume")==original.volume
+        }
+        quickMuteScrollTarget="mixer-quick-mute"
+        guard await bridge.wait(seconds:25,condition:{
+                  originalSame() && positiveSame() && probe.action(owner:owner,choice:.mute) != nil
+              }),sound.mixerQuickMuteRequest(owner:UUID())==nil,
+              let mute=probe.action(owner:owner,choice:.mute),bridge.publish("quick-dual"),mute(),
+              await bridge.wait(seconds:20,condition:{
+                  originalSame() && zeroSame() && probe.action(owner:owner,choice:.restore) != nil
+              }),!mute(),let oldRestore=probe.action(owner:owner,choice:.restore),
+              bridge.publish("quick-muted-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("quick-muted-captured")}),
+              originalSame(),zeroSame(),probe.action(owner:owner,choice:.restore) != nil,
+              bridge.publish("quick-muted-accepted"),oldRestore(),
+              await bridge.wait(seconds:20,condition:{
+                  originalSame() && positiveSame() && probe.action(owner:owner,choice:.mute) != nil
+              }),!oldRestore(),bridge.publish("quick-restored") else {fail("native mute, capture, restore or stale action");return}
+
+        // A later genuinely different schedule may not inherit a restore
+        // token, even with the same two still-playing AV objects at zero.
+        guard let secondMute=probe.action(owner:owner,choice:.mute),secondMute(),
+              await bridge.wait(seconds:20,condition:{originalSame() && zeroSame() &&
+                  probe.action(owner:owner,choice:.restore) != nil}),
+              let staleCutoff=probe.action(owner:owner,choice:.restore),
+              sound.cancelSleepTimerKeepingSound(expectedDeadline:deadline,expectedRevision:revision),
+              !sound.sleepTimer.isActive,zeroSame(),focusAndExteriorSame(),!staleCutoff(),
+              sound.masterLevel.isZero,bridge.publish("quick-old-cutoff-rejected") else {
+            fail("actual explicit cutoff replacement rejected stale restore");return
+        }
+        // The ordinary master setter is an explicit current user choice in
+        // this fixture. It is not an old token or automatic restoration.
+        sound.volume=original.volume
+        sound.startSleepTimer(minutes:30,scene:scene)
+        let newTimer=sound.sleepTimer,newRevision=sound.sleepScheduleRevision,newPlayback=sound.playbackControlIntent
+        @MainActor func newSame()->Bool {
+            focusAndExteriorSame() && sound.sleepTimer==newTimer && sound.sleepScheduleRevision==newRevision &&
+                sound.playbackControlIntent==newPlayback
+        }
+        guard newTimer.isActive,newTimer.deadline != deadline,newRevision != revision,
+              await bridge.wait(seconds:20,condition:{newSame() && positiveSame() &&
+                  probe.action(owner:owner,choice:.mute) != nil}),
+              !staleCutoff(),bridge.publish("quick-new-cutoff"),
+              let finalMute=probe.action(owner:owner,choice:.mute),finalMute(),
+              await bridge.wait(seconds:20,condition:{newSame() && zeroSame() &&
+                  probe.action(owner:owner,choice:.restore) != nil}),
+              let staleOwner=probe.action(owner:owner,choice:.restore),
+              let view=probe.view(owner:owner,choice:.restore) else {
+            fail("new actual schedule or final zero");return
+        }
+        Task { @MainActor in
+            guard await bridge.wait(seconds:25,condition:{
+                view.window==nil && probe.absent && newSame() && zeroSame()
+            }),bridge.publish("quick-dismissed-zero"),!staleOwner(),
+                  sound.mixerQuickMuteRequest(owner:owner)==nil,newSame(),zeroSame(),
+                  bridge.publish("quick-stale-owner-rejected"),
+                  sound.performPlaybackControl(newPlayback,scene:scene),sound.previewSleepControlStopped(),
+                  focusAndExteriorSame(),bridge.publish("quick-stopped") else {
+                fail("native close must retain zero; old owner and actual stop");return
+            }
+            restoreFixtureSettings()
+            guard bridge.publish("quick-complete") else {fail("complete receipt write");return}
+        }
+        closeMixer()
+    }
+
     @MainActor private func runAuditionCapture() async {
         guard let bridge=PureControlsCaptureBridge(argument:"--mixer-audition-token",directoryPrefix:"mixer-audition-") else {return}
         let category="MixerAuditionSmoke",probe=MixerAuditionMount.shared
@@ -778,6 +982,53 @@ struct AmbientMixSheet:View {
             }
         }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             .accessibilityElement(children:.combine)
+    }
+
+    @ViewBuilder private var quickMuteControl:some View {
+        if let restore=quickRestore,sound.canRestoreMixerQuickly(restore) {
+            Button {_=quickUnmute(restore)} label: {
+                VStack(alignment:.leading,spacing:3) {
+                    Label("恢复原总音量 · "+AmbientMasterLevel(restore.originalMaster).percentageLabel,
+                          systemImage:"speaker.wave.2")
+                        .font(.subheadline.weight(.medium))
+                    Text("关闭面板仍保持0%，不会自动恢复。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityHint("仅恢复当前仍有效的原播放音量，不重启声音或改变停声时刻")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-quick-mute") {
+                        NativeControlMountProbe {id,view in
+                            MixerQuickMuteMount.shared.observe(id:id,owner:auditionOwner,choice:.restore,view:view) {
+                                quickUnmute(restore)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        } else if let request=sound.mixerQuickMuteRequest(owner:auditionOwner) {
+            Button {_=quickMute(request)} label: {
+                VStack(alignment:.leading,spacing:3) {
+                    Label("先静一下 · 0%",systemImage:"speaker.slash")
+                        .font(.subheadline.weight(.medium))
+                    Text("只设环境音0%；不暂停播放，关闭面板仍保留。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityHint("明确把环境音总音量设为0%，不影响 Apple Music、专注或助眠截止")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-quick-mute") {
+                        NativeControlMountProbe {id,view in
+                            MixerQuickMuteMount.shared.observe(id:id,owner:auditionOwner,choice:.mute,view:view) {
+                                quickMute(request)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }
     }
 
     private var stereoBalanceMenu:some View {

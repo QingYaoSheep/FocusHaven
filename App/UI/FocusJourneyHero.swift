@@ -731,8 +731,8 @@ struct WindowlineFocusReadout: View {
     }
     // Actual rest/stopover digits are still a real deadline display, but
     // no repeated rolling/blur during the quieter interval. Normal focus
-    // keeps its existing motion policy and one bounded phase transition.
-    private var digitMotion:Bool {readoutMotion && session.isStudyPhase}
+    // keeps its rail/dial motion and one bounded phase transition.
+    private var dialMotion:Bool {readoutMotion && session.isStudyPhase}
     private var updateInterval:TimeInterval {
         ReadoutRefreshPolicy.focusInterval(elaborate:elaborate && session.isStudyPhase,quiet:quiet,pure:!contextVisible)
     }
@@ -782,7 +782,7 @@ struct WindowlineFocusReadout: View {
                             }
                             if immersiveSurface,readoutVisible,signal == .resting,
                                journey.endpoint?.kind == .stopover,session.isRunning,
-                               !digitMotion,updateInterval==1,args.contains("--preview-multi-route") {
+                               !dialMotion,updateInterval==1,args.contains("--preview-multi-route") {
                                 Logger(subsystem:"com.focushaven.study",category:"MultiRouteSmoke")
                                     .notice("actual timed stopover presents calm one second clock with original cutoff")
                                     #if targetEnvironment(simulator)
@@ -1134,18 +1134,34 @@ struct WindowlineFocusReadout: View {
         let fontSize=max(28,orbit ? min(requested,ringSize*0.40):requested)
         return ZStack {
             if orbit {
-                FocusDial(progress:progress,accent:accent,active:session.isRunning,elaborate:digitMotion)
+                FocusDial(progress:progress,accent:accent,active:session.isRunning,elaborate:dialMotion)
                     .frame(width:ringSize,height:ringSize)
                     .accessibilityHidden(true)
             }
             Text(time)
                 .font(JourneyClockStyle.font(size:fontSize,compact:tight || orbit))
                 .monospacedDigit()
-                .contentTransition(digitMotion ? .numericText(countsDown:session.mode != .stopwatch):.identity)
-                .animation(digitMotion ? .easeOut(duration:0.14):nil,value:time)
+                // Keep all digits visible together, including when the
+                // enclosing journey animates. Never roll individual glyphs.
+                .contentTransition(.identity)
+                .transaction { transaction in
+                    transaction.animation=nil
+                    transaction.disablesAnimations=true
+                }
                 // Numeric time must remain on one line even at the largest
                 // accessibility size or after a stopwatch passes an hour.
                 .lineLimit(1).minimumScaleFactor(dynamicType.isAccessibilitySize ? 0.22:(orbit ? 0.32:0.43))
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if FocusClockFrameSmoke.requested,!immersiveSurface,readoutVisible,
+                       contextVisible,!quiet,phase == .active {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            FocusClockFrameSmoke.shared.observe(id:id,view:view,session:session,
+                                                               seconds:seconds,label:time)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
                 .frame(maxWidth:orbit ? ringSize*0.75:.infinity)
                 .landscapeEvidence(.clock)
                 .accessibilityLabel(session.mode == .stopwatch ? "已计时":(session.isStudyPhase ? "专注剩余时间":"休息剩余时间"))
@@ -1160,9 +1176,7 @@ struct WindowlineFocusReadout: View {
     }
 
     static func label(_ seconds:Int) -> String {
-        let value=max(0,seconds)
-        if value >= 3600 {return String(format:"%d:%02d:%02d",value/3600,value/60%60,value%60)}
-        return String(format:"%02d:%02d",value/60,value%60)
+        JourneyClockLabel.format(seconds:seconds)
     }
 }
 

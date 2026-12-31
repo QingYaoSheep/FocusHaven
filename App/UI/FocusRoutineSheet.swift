@@ -1,7 +1,7 @@
 import SwiftUI
+import UIKit
 #if DEBUG && targetEnvironment(simulator)
 import OSLog
-import UIKit
 
 private enum DepartureBoardPart:Hashable {case goal,attribution,summary,custom,action}
 private struct DepartureBoardBounds:PreferenceKey {
@@ -45,6 +45,29 @@ private struct RoutineRouteEditorRequest:Identifiable {
     #endif
 }
 
+private struct RoutineRouteTicketRequest:Identifiable {
+    let id=UUID()
+    let intent:FocusRouteTicketIntent
+    var plan:FocusRoutePlan {intent.plan}
+}
+
+/// The actual still-attached board, not merely its stored workspace key.
+@MainActor private final class RoutineRouteTicketOwner {
+    private weak var view:UIView?
+    private weak var window:UIWindow?
+    private var id:UUID?
+    func report(id:UUID,view:UIView?) {
+        if let view,let window=view.window {self.id=id;self.view=view;self.window=window}
+        else if self.id==id {clear()}
+    }
+    func clear() {id=nil;view=nil;window=nil}
+    var active:Bool {
+        guard let view,let window,view.window===window,window.isKeyWindow,!window.isHidden else {return false}
+        return UIApplication.shared.applicationState == .active &&
+            window.windowScene?.activationState == .foregroundActive
+    }
+}
+
 /// A deliberate, one-tap start ritual using the existing absolute timer.
 struct FocusRoutineSheet:View {
     @Bindable var store:StudyStore
@@ -70,6 +93,9 @@ struct FocusRoutineSheet:View {
     private var showRouteEditor:Bool {routeEditorRequest != nil}
     @State private var editor: FocusTicketEditorRequest?
     @State private var pendingDeletion: FocusTicket?
+    @State private var routeTicketRequest:RoutineRouteTicketRequest?
+    @State private var routeTicketOwner=RoutineRouteTicketOwner()
+    @AppStorage("workspace.mode") private var routeTicketWorkspace=FocusWorkspaceMode.focus.rawValue
     private var selectedTicket: FocusTicket? { store.focusTickets.first { $0.id == ticketID } }
     private var departureMinutes:Int {routeDraft?.totalMinutes ?? selectedTicket?.minutes ?? singlePlan?.minutes ?? selected.minutes}
     @AppStorage("focus.routineImmersive") private var enterImmersive=true
@@ -92,6 +118,8 @@ struct FocusRoutineSheet:View {
     @State private var customSmokeDismissed=false
     @State private var customSmokeApplyDetails="not-attempted"
     @State private var routeNameSmokeDismissed=false
+    @State private var routeTicketScrollTarget:String?
+    @State private var routeTicketHorizontalTarget:UUID?
     #endif
     private var taskSelection:FocusDepartureTaskSelection {
         if let chosenTask {return chosenTask}
@@ -123,9 +151,10 @@ struct FocusRoutineSheet:View {
                 // AX and short/keyboard-reduced windows scroll the same
                 // controls, rather than compressing text or hiding inputs.
                 let inlineAction=dynamicType.isAccessibilitySize || viewport.size.height<370
+                ScrollViewReader {boardScroll in
                 ScrollView {
                     VStack(alignment:.leading,spacing:16) {
-                        goalEntry
+                        goalEntry.id("route-ticket-board-top")
                         VStack(alignment:.leading,spacing:10) {
                             Text("这一段旅途").font(.headline)
                             departureSummary
@@ -177,11 +206,20 @@ struct FocusRoutineSheet:View {
                     if (ProcessInfo.processInfo.arguments.contains("--departure-board-token") ||
                 ProcessInfo.processInfo.arguments.contains("--completion-task-token")) {boardViewport=value}
                 }
+                .onChange(of:routeTicketScrollTarget) {_,target in
+                    if let target {boardScroll.scrollTo(target,anchor:.center)}
+                }
                 #endif
+                }
             }
             .navigationTitle("规划旅途").navigationBarTitleDisplayMode(.inline)
             .toolbar {ToolbarItem(placement:.cancellationAction) {Button("取消") {dismiss()}}}
         }.presentationDetents([.large])
+            .background(alignment:.topLeading) {
+                NativeControlMountProbe(minimum:1) {id,view in routeTicketOwner.report(id:id,view:view)}
+                    .frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .onDisappear {routeTicketOwner.clear();routeTicketRequest=nil}
             #if DEBUG && targetEnvironment(simulator)
             .task {await verifyDepartureBoard()}
             .task {await verifyDestinationCancellation()}
@@ -193,7 +231,26 @@ struct FocusRoutineSheet:View {
                     Button("保持当前计时",role:.cancel) {pendingDeparture=nil}
                 } message: { _ in Text("已记录的专注时长会保留，但当前暂停的计时或尚未走完的路线将重置。") }
             .onChange(of:scenePhase) {_,value in
-                if value == .background {pendingDeparture=nil;singleDurationRequest=nil;timeOrigin=nil}
+                if value == .background {pendingDeparture=nil;singleDurationRequest=nil;timeOrigin=nil;routeTicketRequest=nil}
+            }
+            .onChange(of:routeTicketWorkspace) {_,value in
+                if value != FocusWorkspaceMode.focus.rawValue {routeTicketRequest=nil}
+            }
+            .onChange(of:routeTicketCurrent) {_,valid in
+                if !valid {routeTicketRequest=nil}
+            }
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in
+                routeTicketRequest=nil
+            }
+            .sheet(item:$routeTicketRequest) {request in
+                if request.intent.matches(current:store.session,arrival:store.arrivalSnapshot,
+                    draft:departureDraft,tickets:store.focusRouteTickets) {
+                    FocusRouteTicketSheet(request:request,accent:scene.accent,
+                        onPrimary:{title in applyRouteTicket(request,title:title)},
+                        onCancel:{cancelRouteTicket(request.id)},
+                        onRemove:{removeRouteTicket(request)})
+                        .presentationDetents([.large])
+                }
             }
             .sheet(item:$singleDurationRequest,onDismiss:{
                 #if DEBUG && targetEnvironment(simulator)
@@ -731,12 +788,152 @@ struct FocusRoutineSheet:View {
             let details="mounted=\(bridge.received("route-name-save-mounted")) input=\(bridge.received("route-name-saved")) dismissed=\(routeNameSmokeDismissed) originalBoard=\(visibleBoardOwner()===boardOwner) sameState=\(unchanged()) child=\(saveRouteSmoke.diagnostic)"
             bridge.fail("actual named route save or protected departure state missing: "+details,category:category);return
         }
+        guard await verifyRouteTicket(bridge:bridge,plan:route,board:boardOwner) else {return}
         intention=originalDraft.intention
+        chosenTask=originalChoice
         selectProgram(.classic)
-        guard await bridge.wait(seconds:15,condition:{ready()}) else {
-            bridge.fail("original departure board did not restore after named route",category:category);return
+        journeyOptions=false
+        routeTicketScrollTarget="route-ticket-board-top"
+        guard await bridge.wait(seconds:20,condition:{ready()}) else {
+            bridge.fail("original departure board did not restore after named route and saved route ticket",category:category);return
         }
         _=bridge.publish("departure-complete")
+    }
+
+    /// The already proven native named-route editor remains the original
+    /// gate. Only afterwards exercise real native Save/Cancel/Preview/Use
+    /// and the local collection, without starting a clock or audio.
+    @MainActor private func verifyRouteTicket(bridge:PureControlsCaptureBridge,plan:FocusRoutePlan,
+                                              board:UIViewController) async->Bool {
+        let category="DepartureBoardSmoke",probe=RoutineRouteTicketNativeSmoke.shared
+        let originalTickets=store.focusRouteTickets,originalSingles=store.focusTickets
+        let original=LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)
+        let originalAudio=sound.previewSleepControlAudio(),originalSilent=sound.previewSleepControlStopped()
+        let originalRevision=sound.sleepScheduleRevision,originalPlayback=sound.playbackControlIntent
+        let originalTasks=store.tasks,originalArrival=store.arrivalSnapshot,originalGoal=store.focusIntention
+        let originalLast=store.lastRoutePlan,originalMessage=store.completionMessage,originalPulse=store.completionPulseID
+        let originalPulseAt=store.completionPulseAt
+        let defaults=UserDefaults.standard
+        let originalBytes=defaults.data(forKey:FocusRouteTicket.storageKey)
+        var fixture:FocusRouteTicket?
+        @MainActor func unchanged()->Bool {
+            LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)==original &&
+                sound.previewSleepControlAudio()==originalAudio && sound.previewSleepControlStopped()==originalSilent &&
+                sound.sleepScheduleRevision==originalRevision && sound.playbackControlIntent==originalPlayback &&
+                store.tasks==originalTasks && store.arrivalSnapshot==originalArrival && store.focusIntention==originalGoal &&
+                store.lastRoutePlan==originalLast && store.focusTickets==originalSingles &&
+                store.completionMessage==originalMessage && store.completionPulseID==originalPulse &&
+                store.completionPulseAt==originalPulseAt
+        }
+        @MainActor func boardReady()->Bool {
+            guard routeTicketOwner.active,routeTicketRequest==nil,probe.absent,
+                  let window=board.viewIfLoaded?.window,window.isKeyWindow,
+                  window.windowScene?.activationState == .foregroundActive,
+                  let root=window.rootViewController else {return false}
+            var top=root
+            while let next=top.presentedViewController {top=next}
+            return top===board && board.presentedViewController==nil && board.transitionCoordinator==nil &&
+                !board.isBeingDismissed && !board.isBeingPresented
+        }
+        @MainActor func failure(_ stage:String)->Bool {
+            let detail="stage=\(stage) board=\(boardReady()) owner=\(routeTicketOwner.active) sameState=\(unchanged()) storage=\(store.routeTicketStorageMatchesCurrent()) \(probe.diagnostic)"
+            Logger(subsystem:"com.focushaven.study",category:category).error("route ticket native detail: \(detail,privacy:.public)")
+            bridge.fail("actual route ticket rejected: "+stage,category:category)
+            return false
+        }
+        // Only remove the exact newly-created fixture from this isolated
+        // simulator. Never delete, replace or rewrite a pre-existing ticket.
+        defer {
+            if let fixture,store.focusRouteTickets==originalTickets+[fixture],
+               let draft=departureDraft,
+               let cleanup=FocusRouteTicketIntent(choice:.reuse(fixture),session:store.session,
+                   arrival:store.arrivalSnapshot,draft:draft,tickets:store.focusRouteTickets),
+               store.removeRouteTicket(request:cleanup,currentDraft:draft),
+               let data=defaults.data(forKey:FocusRouteTicket.storageKey),
+               FocusRouteTicket.decodedStorage(data)==originalTickets {
+                // Restore the exact pre-fixture bytes only after proving
+                // the newly-created ticket was the sole change.
+                if let originalBytes {defaults.set(originalBytes,forKey:FocusRouteTicket.storageKey)}
+                else if originalTickets.isEmpty {defaults.removeObject(forKey:FocusRouteTicket.storageKey)}
+            }
+        }
+        guard unchanged(),boardReady(),store.routeTicketStorageMatchesCurrent(),
+              originalTickets.count<FocusRouteTicket.maximumCount,
+              !originalTickets.contains(where:{$0.plan==plan}) else {return failure("original-library")}
+        journeyOptions=true
+        routeTicketScrollTarget=nil
+        await Task.yield()
+        routeTicketScrollTarget="route-ticket-save"
+        guard await bridge.wait(seconds:25,condition:{
+                  probe.action(.saveEntry,plan:plan) != nil && unchanged()
+              }),let openSave=probe.action(.saveEntry,plan:plan),openSave(),
+              let cancelRequest=routeTicketRequest,
+              await bridge.wait(seconds:25,condition:{probe.mounted(cancelRequest,board:board) && unchanged()}),
+              let oldSave=probe.action(.primary,requestID:cancelRequest.id,plan:plan),
+              let cancel=probe.action(.close,requestID:cancelRequest.id,plan:plan),
+              bridge.publish("route-ticket-save-open"),cancel(),
+              await bridge.wait(seconds:25,condition:{boardReady() && unchanged()}),
+              !oldSave(),store.focusRouteTickets==originalTickets,
+              defaults.data(forKey:FocusRouteTicket.storageKey)==originalBytes,
+              bridge.publish("route-ticket-cancelled") else {return failure("native-cancel")}
+        guard await bridge.wait(seconds:20,condition:{probe.action(.saveEntry,plan:plan) != nil}),
+              let freshSave=probe.action(.saveEntry,plan:plan),freshSave(),let saveRequest=routeTicketRequest,
+              await bridge.wait(seconds:25,condition:{probe.mounted(saveRequest,board:board) && unchanged()}),
+              let save=probe.action(.primary,requestID:saveRequest.id,plan:plan),save(),
+              store.focusRouteTickets.count==originalTickets.count+1,
+              let saved=store.focusRouteTickets.last,saved.plan==plan,saved.title=="多站旅途",
+              store.focusRouteTickets==originalTickets+[saved] else {return failure("native-save")}
+        fixture=saved
+        guard await bridge.wait(seconds:25,condition:{boardReady() && unchanged()}),
+              let bytes=defaults.data(forKey:FocusRouteTicket.storageKey),
+              FocusRouteTicket.decodedStorage(bytes)==originalTickets+[saved],
+              store.routeTicketStorageMatchesCurrent(),bridge.publish("route-ticket-saved") else {
+            return failure("persisted-exact-library")
+        }
+
+        // Change only the board's local draft before previewing the saved
+        // route. A valid current selected task may be chosen locally, but
+        // the recalled copy must be explicitly unlinked.
+        selectProgram(.classic)
+        if let task=store.selectedTask,let linked=FocusDepartureTaskSelection(task:task) {chosenTask=linked}
+        routeTicketScrollTarget=nil
+        routeTicketHorizontalTarget=nil
+        await Task.yield()
+        routeTicketScrollTarget="route-ticket-library"
+        routeTicketHorizontalTarget=saved.id
+        guard await bridge.wait(seconds:25,condition:{
+                  probe.action(.reuseEntry,ticketID:saved.id,plan:plan) != nil && unchanged()
+              }),let open=probe.action(.reuseEntry,ticketID:saved.id,plan:plan),open(),
+              let preview=routeTicketRequest,
+              await bridge.wait(seconds:25,condition:{probe.mounted(preview,board:board) && unchanged()}),
+              let use=probe.action(.primary,requestID:preview.id,plan:plan),
+              bridge.publish("route-ticket-preview-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("route-ticket-preview-captured")}),
+              probe.mounted(preview,board:board),unchanged(),store.focusRouteTickets==originalTickets+[saved],
+              use(),await bridge.wait(seconds:25,condition:{
+                  boardReady() && unchanged() && routeDraft==plan && intention==plan.goal &&
+                      chosenTask == .unlinked && departureDraft?.destination == .route(plan) &&
+                      departureDraft?.taskSelection == .unlinked && boardRenderedPlan == .route(plan) &&
+                      boardRenderedTask == .unlinked && boardRenderedActionMinutes==plan.totalMinutes
+              }),!use(),store.focusRouteTickets==originalTickets+[saved],
+              bridge.publish("route-ticket-prepared") else {return failure("native-preview-or-prepare")}
+
+        guard let currentDraft=departureDraft,
+              let cleanup=FocusRouteTicketIntent(choice:.reuse(saved),session:store.session,
+                  arrival:store.arrivalSnapshot,draft:currentDraft,tickets:store.focusRouteTickets),
+              store.focusRouteTickets==originalTickets+[saved],
+              store.removeRouteTicket(request:cleanup,currentDraft:currentDraft),
+              store.focusRouteTickets==originalTickets,unchanged() else {return failure("exact-fixture-cleanup")}
+        if let data=defaults.data(forKey:FocusRouteTicket.storageKey),
+           FocusRouteTicket.decodedStorage(data)==originalTickets {
+            if let originalBytes {defaults.set(originalBytes,forKey:FocusRouteTicket.storageKey)}
+            else if originalTickets.isEmpty {defaults.removeObject(forKey:FocusRouteTicket.storageKey)}
+        }
+        fixture=nil
+        guard store.routeTicketStorageMatchesCurrent(),bridge.publish("route-ticket-complete") else {
+            return failure("original-library-restored")
+        }
+        return true
     }
     #endif
 
@@ -747,7 +944,7 @@ struct FocusRoutineSheet:View {
 
     private var routeChoice: some View {
         Button {
-            if routeEditorRequest==nil {routeEditorRequest=makeRouteEditorRequest()}
+            if routeEditorRequest==nil,routeTicketRequest==nil {routeEditorRequest=makeRouteEditorRequest()}
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "tram.fill")
@@ -776,6 +973,130 @@ struct FocusRoutineSheet:View {
                 .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(routeDraft != nil ? scene.accent : .white.opacity(0.10), lineWidth: routeDraft != nil ? 1.5 : 0.75) }
         }.buttonStyle(.plain)
             .accessibilityAddTraits(routeDraft != nil ? .isSelected : [])
+    }
+
+    private var preparedRouteForTicket:FocusRoutePlan? {
+        guard let draft=departureDraft,case .route(let plan)=draft.destination,plan.isValid else {return nil}
+        return plan
+    }
+    private var routeTicketCurrent:Bool {
+        guard let request=routeTicketRequest else {return false}
+        return routineOwnerIsCurrent() && routeTicketOwner.active && store.routeTicketStorageMatchesCurrent() &&
+            request.intent.matches(current:store.session,arrival:store.arrivalSnapshot,
+                draft:departureDraft,tickets:store.focusRouteTickets)
+    }
+    @discardableResult private func openRouteTicket(_ choice:FocusRouteTicketIntent.Choice)->Bool {
+        guard routineOwnerIsCurrent(),routeTicketOwner.active,routeTicketRequest==nil,
+              pendingDeparture==nil,singleDurationRequest==nil,routeEditorRequest==nil,editor==nil,
+              pendingDeletion==nil,store.routeTicketStorageMatchesCurrent(),let draft=departureDraft,
+              let intent=FocusRouteTicketIntent(choice:choice,session:store.session,arrival:store.arrivalSnapshot,
+                draft:draft,tickets:store.focusRouteTickets) else {departureRejected=true;return false}
+        routeTicketRequest=RoutineRouteTicketRequest(intent:intent)
+        departureRejected=false
+        return true
+    }
+    private func cancelRouteTicket(_ id:UUID)->Bool {
+        guard routeTicketRequest?.id==id else {return false}
+        routeTicketRequest=nil
+        return true
+    }
+    @discardableResult private func applyRouteTicket(_ request:RoutineRouteTicketRequest,title:String)->Bool {
+        guard routeTicketRequest?.id==request.id,routeTicketCurrent else {return false}
+        switch request.intent.choice {
+        case .save:
+            guard store.saveRouteTicket(title:title,request:request.intent,currentDraft:departureDraft) else {return false}
+        case .reuse:
+            guard let next=request.intent.recalledDraft(),case .route(let plan)=next.destination else {return false}
+            // An independent draft, never an automatic start or old task link.
+            routeDraft=plan;routeReference = .now;ticketID=nil;singlePlan=nil;timeOrigin=nil
+            intention=next.intention;chosenTask = .unlinked
+        }
+        routeTicketRequest=nil
+        departureRejected=false
+        return true
+    }
+    @discardableResult private func removeRouteTicket(_ request:RoutineRouteTicketRequest)->Bool {
+        guard routeTicketRequest?.id==request.id,routeTicketCurrent,
+              store.removeRouteTicket(request:request.intent,currentDraft:departureDraft) else {return false}
+        routeTicketRequest=nil
+        return true
+    }
+
+    private var routeTicketShelf:some View {
+        VStack(alignment:.leading,spacing:8) {
+            if let plan=preparedRouteForTicket {
+                let duplicate=store.focusRouteTickets.contains(where:{$0.plan==plan})
+                Button {_=openRouteTicket(.save(plan))} label: {
+                    Label(duplicate ? "这份多站路线已收藏":"收藏这份多站路线",systemImage:"bookmark")
+                        .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                }.buttonStyle(.glass).tint(scene.accent)
+                    .disabled(duplicate || store.focusRouteTickets.count>=FocusRouteTicket.maximumCount ||
+                              !store.routeTicketStorageAvailable || store.session.isRunning)
+                    .accessibilityHint("只保存路线设定，不保存任务关联或开始专注")
+                    .id("route-ticket-save")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                            NativeControlMountProbe {id,view in
+                                RoutineRouteTicketNativeSmoke.shared.observe(id:id,part:.saveEntry,requestID:nil,
+                                    ticketID:nil,plan:plan,view:view,action:{openRouteTicket(.save(plan))})
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+            }
+            if !store.routeTicketStorageAvailable {
+                Text("多站收藏暂不可读取，原数据未改。").font(.caption).foregroundStyle(.secondary)
+            } else if !store.focusRouteTickets.isEmpty {
+                Text("多站旅票").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ScrollViewReader {shelfScroll in
+                    ScrollView(.horizontal) {
+                        HStack(spacing:10) {
+                            ForEach(store.focusRouteTickets) {ticket in routeTicketTile(ticket).id(ticket.id)}
+                        }.padding(.vertical,2)
+                    }.scrollIndicators(.hidden)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .onChange(of:routeTicketHorizontalTarget) {_,target in
+                        if let target {shelfScroll.scrollTo(target,anchor:.center)}
+                    }
+                    #endif
+                }
+            }
+            if store.focusRouteTickets.count>=FocusRouteTicket.maximumCount {
+                Text("多站收藏已满（3张），可在旅票预览中删除。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }.id("route-ticket-library")
+    }
+
+    private func routeTicketTile(_ ticket:FocusRouteTicket)->some View {
+        let plan=ticket.plan
+        let names=plan.studyMinutes.indices.map{plan.stationName(at:$0+1) ?? "第\($0+1)站"}.joined(separator:" · ")
+        return Button {_=openRouteTicket(.reuse(ticket))} label: {
+            VStack(alignment:.leading,spacing:5) {
+                Label(ticket.title,systemImage:"tram.fill").font(.subheadline.weight(.medium))
+                    .lineLimit(1).foregroundStyle(scene.accent)
+                HStack(alignment:.firstTextBaseline,spacing:4) {
+                    Text("\(plan.totalMinutes)").font(.system(size:28,weight:.light,design:.rounded)).monospacedDigit()
+                    Text("分钟计划").font(.caption).foregroundStyle(.secondary)
+                }
+                Text(names).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                Text("预览各站").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
+            }.frame(width:174,alignment:.leading).frame(minHeight:96,alignment:.leading).padding(12)
+                .background(.white.opacity(0.055),in:RoundedRectangle(cornerRadius:20))
+                .overlay {RoundedRectangle(cornerRadius:20).strokeBorder(.white.opacity(0.10),lineWidth:0.75)}
+        }.buttonStyle(.plain).disabled(store.session.isRunning)
+            .accessibilityLabel("\(ticket.title)，\(plan.studyMinutes.count)站，计划\(plan.totalMinutes)分钟，预览")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                    NativeControlMountProbe {id,view in
+                        RoutineRouteTicketNativeSmoke.shared.observe(id:id,part:.reuseEntry,requestID:nil,
+                            ticketID:ticket.id,plan:plan,view:view,action:{openRouteTicket(.reuse(ticket))})
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
     }
 
     private var ticketShelf: some View {
@@ -807,6 +1128,7 @@ struct FocusRoutineSheet:View {
                 Text("已保存 6 张票卡，编辑或删除后可新建。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            routeTicketShelf
         }
     }
 
@@ -865,7 +1187,7 @@ struct FocusRoutineSheet:View {
     }
 
     private func requestSingleDuration() {
-        guard routineOwnerIsCurrent(),pendingDeparture==nil,singleDurationRequest==nil else {return}
+        guard routineOwnerIsCurrent(),pendingDeparture==nil,singleDurationRequest==nil,routeTicketRequest==nil else {return}
         var request=RoutineSingleDurationRequest(minutes:min(240,max(1,departureMinutes)),
             originalDraft:departureDraft,session:store.session,arrival:store.arrivalSnapshot)
         #if DEBUG && targetEnvironment(simulator)
@@ -940,7 +1262,7 @@ struct FocusRoutineSheet:View {
     private func requestDeparture(_ intent:FocusDepartureIntent) {
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,timePreparationCurrent(intent,at:now),
+        guard scenePhase == .active,routeTicketRequest==nil,timePreparationCurrent(intent,at:now),
               intent.permits(current:store.session,tickets:store.focusTickets,currentDraft:departureDraft,
                              confirmed:true,at:now,tasks:store.tasks) else {
             departureRejected=true;return
@@ -953,7 +1275,7 @@ struct FocusRoutineSheet:View {
         pendingDeparture=nil
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,timePreparationCurrent(intent,at:now),
+        guard scenePhase == .active,routeTicketRequest==nil,timePreparationCurrent(intent,at:now),
               store.depart(intent,currentDraft:departureDraft,confirmed:confirmed,at:now) else {
             departureRejected=true;return
         }
@@ -962,6 +1284,249 @@ struct FocusRoutineSheet:View {
         if intent.draft.withSound {sound.startPlaybackIfIdle(scene:scene)}
         onStarted(intent.draft.enterImmersive)
         dismiss()
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+/// Native user controls, actual preview rows and exact request identity.
+@MainActor private final class RoutineRouteTicketNativeSmoke {
+    static let shared=RoutineRouteTicketNativeSmoke()
+    enum Part:Hashable {case saveEntry,reuseEntry,primary,close}
+    private struct Control {
+        let requestID:UUID?
+        let ticketID:UUID?
+        let plan:FocusRoutePlan
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private struct Summary {
+        let requestID:UUID
+        let plan:FocusRoutePlan
+        weak var view:UIView?
+    }
+    private struct Row {
+        let requestID:UUID
+        let station:Int
+        let minutes:Int
+        let name:String
+        weak var view:UIView?
+    }
+    private var controls:[Part:[UUID:Control]]=[:]
+    private var summaries:[UUID:Summary]=[:]
+    private var rows:[UUID:Row]=[:]
+    func observe(id:UUID,part:Part,requestID:UUID?,ticketID:UUID?,plan:FocusRoutePlan,
+                 view:UIView?,action:@escaping @MainActor ()->Bool) {
+        if let view {controls[part,default:[:]][id]=Control(requestID:requestID,ticketID:ticketID,
+            plan:plan,view:view,action:action)}
+        else {controls[part]?[id]=nil}
+    }
+    func summary(id:UUID,requestID:UUID,plan:FocusRoutePlan,view:UIView?) {
+        if let view {summaries[id]=Summary(requestID:requestID,plan:plan,view:view)} else {summaries[id]=nil}
+    }
+    func row(id:UUID,requestID:UUID,station:Int,minutes:Int,name:String,view:UIView?) {
+        if let view {rows[id]=Row(requestID:requestID,station:station,minutes:minutes,name:name,view:view)}
+        else {rows[id]=nil}
+    }
+    private func visible(_ view:UIView,minimum:CGFloat)->Bool {
+        guard let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              UIApplication.shared.applicationState == .active,
+              view.bounds.width>=minimum,view.bounds.height>=minimum else {return false}
+        let frame=view.convert(view.bounds,to:window)
+        guard window.bounds.insetBy(dx:-1,dy:-1).contains(frame) else {return false}
+        var parent:UIView?=view
+        while let ancestor=parent {
+            guard !ancestor.isHidden,ancestor.alpha>0.01 else {return false}
+            if ancestor.clipsToBounds &&
+                !ancestor.convert(ancestor.bounds,to:window).insetBy(dx:-1,dy:-1).contains(frame) {return false}
+            parent=ancestor.superview
+        }
+        return true
+    }
+    func action(_ part:Part,requestID:UUID?=nil,ticketID:UUID?=nil,
+                plan:FocusRoutePlan)->(@MainActor ()->Bool)? {
+        let entries=(controls[part] ?? [:]).values.filter {
+            $0.requestID==requestID && $0.ticketID==ticketID && $0.plan==plan
+        }
+        guard entries.count==1,let entry=entries.first,let view=entry.view,visible(view,minimum:44) else {return nil}
+        return entry.action
+    }
+    func mounted(_ request:RoutineRouteTicketRequest,board:UIViewController)->Bool {
+        guard summaries.count==1,let summary=summaries.values.first,
+              summary.requestID==request.id,summary.plan==request.plan,
+              let view=summary.view,visible(view,minimum:1),let window=view.window,
+              let root=window.rootViewController else {return false}
+        var top=root
+        var sawBoard=top===board
+        while let next=top.presentedViewController {top=next;sawBoard=sawBoard || top===board}
+        guard sawBoard,top !== board,let content=top.viewIfLoaded,
+              content.window===window,view.isDescendant(of:content),
+              top.transitionCoordinator==nil,!top.isBeingPresented,!top.isBeingDismissed,
+              rows.count==request.plan.studyMinutes.count,
+              action(.primary,requestID:request.id,plan:request.plan) != nil,
+              action(.close,requestID:request.id,plan:request.plan) != nil else {return false}
+        return request.plan.studyMinutes.indices.allSatisfy {index in
+            let matching=rows.values.filter{$0.requestID==request.id && $0.station==index+1}
+            guard matching.count==1,let row=matching.first,let rowView=row.view,visible(rowView,minimum:1) else {return false}
+            return row.minutes==request.plan.studyMinutes[index] &&
+                row.name==(request.plan.stationName(at:index+1) ?? "第\(index+1)站")
+        }
+    }
+    var absent:Bool {summaries.isEmpty && rows.isEmpty &&
+        (controls[.primary] ?? [:]).isEmpty && (controls[.close] ?? [:]).isEmpty}
+    var diagnostic:String {
+        "save=\(controls[.saveEntry]?.count ?? 0) reuse=\(controls[.reuseEntry]?.count ?? 0) primary=\(controls[.primary]?.count ?? 0) close=\(controls[.close]?.count ?? 0) summary=\(summaries.count) rows=\(rows.count)"
+    }
+}
+#endif
+
+/// Static itinerary preview. All station times are plan values, not a
+/// running timer or learned minutes. Explicit save/use/delete owns the
+/// original board request; Cancel and swipe have no write.
+@MainActor private struct FocusRouteTicketSheet:View {
+    let request:RoutineRouteTicketRequest
+    let accent:Color
+    let onPrimary:@MainActor (String)->Bool
+    let onCancel:@MainActor ()->Bool
+    let onRemove:@MainActor ()->Bool
+    @State private var title="多站旅途"
+    @State private var rejected=false
+    @State private var deleteRequested=false
+    private var plan:FocusRoutePlan {request.plan}
+    private var saved:FocusRouteTicket? {
+        if case .reuse(let ticket)=request.intent.choice {return ticket}
+        return nil
+    }
+    private var canApply:Bool {
+        saved != nil || FocusRouteTicket(title:title,plan:plan) != nil
+    }
+    private func confirm()->Bool {
+        guard canApply,onPrimary(title) else {rejected=true;return false}
+        return true
+    }
+    var body:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:15) {
+                if saved==nil {
+                    TextField("多站旅票名称",text:$title)
+                        .font(.system(.title3,design:.rounded).weight(.medium))
+                        .padding(12).background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:15))
+                        .accessibilityLabel("多站旅票名称")
+                    if !canApply {Text("名称最多24字，不使用换行或控制字符。").font(.caption).foregroundStyle(.secondary)}
+                }
+                summary
+                VStack(alignment:.leading,spacing:12) {
+                    ForEach(plan.studyMinutes.indices,id:\.self) {index in station(index)}
+                }.padding(14).background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:20))
+                if !plan.goal.isEmpty {
+                    Text("默认目的地").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(plan.goal).font(.subheadline).fixedSize(horizontal:false,vertical:true)
+                }
+                Text("这是计划时长。每段结束仍须手动续程；停靠不计专注。\n本地收藏不保存任务关联、历史、声音或窗景，也不进入原学习备份。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                if saved != nil {
+                    Button(role:.destructive) {deleteRequested=true} label: {
+                        Label("删除这张多站旅票",systemImage:"trash")
+                            .font(.caption).frame(minHeight:44)
+                    }
+                }
+            }.padding(20).frame(maxWidth:550,alignment:.leading).frame(maxWidth:.infinity)
+        }.scrollIndicators(.hidden).scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge:.top,spacing:0) {header}
+            .safeAreaInset(edge:.bottom,spacing:0) {primary}
+            .confirmationDialog("删除这张多站旅票？",isPresented:$deleteRequested,titleVisibility:.visible) {
+                Button("删除旅票",role:.destructive) {if !onRemove() {rejected=true}}
+                Button("取消",role:.cancel) {}
+            } message:{Text("仅移除这份本地收藏，不改变当前草稿或已完成的学习记录。")}
+            .alert("当前准备已变化或无法保存",isPresented:$rejected) {
+                Button("好",role:.cancel) {}
+            } message:{Text("请回到出发准备重新打开旅票。")}
+    }
+    private var header:some View {
+        HStack(spacing:12) {
+            Text(saved?.title ?? "收藏多站旅途").font(.system(.headline,design:.rounded))
+                .accessibilityAddTraits(.isHeader).fixedSize(horizontal:false,vertical:true)
+            Spacer(minLength:4)
+            Button {_=onCancel()} label: {
+                Text("取消").font(.subheadline.weight(.medium)).frame(minWidth:44,minHeight:44)
+            }.buttonStyle(.glass)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                        NativeControlMountProbe {id,view in
+                            RoutineRouteTicketNativeSmoke.shared.observe(id:id,part:.close,requestID:request.id,
+                                ticketID:nil,plan:plan,view:view,action:onCancel)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }.padding(.horizontal,20).padding(.vertical,5).frame(maxWidth:550)
+            .frame(maxWidth:.infinity).background(.regularMaterial)
+    }
+    private var summary:some View {
+        let study=plan.studyMinutes.reduce(0,+),stops=plan.totalMinutes-plan.studyMinutes.reduce(0,+)
+        return VStack(alignment:.leading,spacing:4) {
+            Text("\(plan.studyMinutes.count) 站 · 计划合计").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            HStack(alignment:.firstTextBaseline,spacing:5) {
+                Text("\(plan.totalMinutes)").font(.system(.largeTitle,design:.rounded).weight(.light)).monospacedDigit()
+                Text("分钟").font(.caption).foregroundStyle(.secondary)
+            }.foregroundStyle(accent)
+            Text("专注 \(study) 分钟 · 停靠 \(stops) 分钟").font(.subheadline).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                    NativeControlMountProbe(minimum:1) {id,view in
+                        RoutineRouteTicketNativeSmoke.shared.summary(id:id,requestID:request.id,plan:plan,view:view)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+    private func station(_ index:Int)->some View {
+        let name=plan.stationName(at:index+1) ?? "第\(index+1)站"
+        return HStack(alignment:.top,spacing:10) {
+            Image(systemName:index==plan.studyMinutes.count-1 ? "flag.checkered":"circle.inset.filled")
+                .foregroundStyle(accent).frame(width:22)
+            VStack(alignment:.leading,spacing:3) {
+                Text(name).font(.subheadline.weight(.medium)).fixedSize(horizontal:false,vertical:true)
+                Text("第\(index+1)站 · 专注\(plan.studyMinutes[index])分钟")
+                    .font(.caption).foregroundStyle(.secondary)
+                if index<plan.studyMinutes.count-1,plan.stopMinutes>0 {
+                    Text("之后停靠\(plan.stopMinutes)分钟").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength:0)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                    NativeControlMountProbe(minimum:1) {id,view in
+                        RoutineRouteTicketNativeSmoke.shared.row(id:id,requestID:request.id,station:index+1,
+                            minutes:plan.studyMinutes[index],name:name,view:view)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+    private var primary:some View {
+        Button {_=confirm()} label: {
+            Label(saved==nil ? "保存旅票":"使用这份路线",systemImage:saved==nil ? "bookmark":"tram")
+                .font(.headline).frame(maxWidth:.infinity,minHeight:44)
+        }.buttonStyle(.glassProminent).tint(accent).disabled(!canApply)
+            .accessibilityHint(saved==nil ? "只收藏本地路线，不开始计时":"复制为本次准备，不沿用原任务关联，不开始计时")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                    NativeControlMountProbe {id,view in
+                        RoutineRouteTicketNativeSmoke.shared.observe(id:id,part:.primary,requestID:request.id,
+                            ticketID:nil,plan:plan,view:view,action:confirm)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+            .padding(.horizontal,20).padding(.vertical,8).frame(maxWidth:550)
+            .frame(maxWidth:.infinity).background(.regularMaterial)
     }
 }
 

@@ -1010,6 +1010,28 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"utility-plan"):
             self.validate(batch=True,family="iPhone")
 
+    def test_missing_quick_mute_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-mixer-quick-mute.png").unlink()
+        with self.assertRaisesRegex(ValueError,"mixer-quick-mute"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_quick_mute_rejected(self):
+        self.fixture("FocusHaven-iPhone-mixer-quick-mute.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate()
+
+    def test_missing_saved_route_ticket_preview_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-focus-route-ticket.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-route-ticket"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_blank_saved_route_ticket_preview_rejected(self):
+        self.fixture("FocusHaven-iPhone-focus-route-ticket.png")
+        with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate()
+
     def test_missing_arrival_ticket_rejected(self):
         self.batch("iPhone")
         (self.directory / "FocusHaven-iPhone-arrival-ticket.png").unlink()

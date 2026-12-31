@@ -259,6 +259,21 @@ wind_send_phase() {
   printf '%s %s %s\n' "$pid" "$token" "$phase" > "$dir/.$phase.tmp" &&
     mv "$dir/.$phase.tmp" "$dir/$phase"
 }
+# Only copy the exact original captured bytes into this same-launch native
+# proof directory. Never generate, crop or replace a host screenshot.
+stage_clock_captures() {
+  local dir="$1" pid="$2" token="$3" first="$4" second="$5"
+  local a="$dir/actual-clock-first.png" b="$dir/actual-clock-second.png"
+  [[ "$first" != "$second" && -s "$first" && -s "$second" && ! -e "$dir/failure" ]] &&
+    cmp -s "$dir/clock-ready" <(printf '%s %s clock-ready\n' "$pid" "$token") &&
+    cmp -s "$dir/portrait-ready" <(printf '%s %s portrait-ready\n' "$pid" "$token") &&
+    [[ ! -e "$a" && ! -e "$b" ]] || return 1
+  if cp "$first" "$a.tmp" && cp "$second" "$b.tmp" &&
+     cmp -s "$first" "$a.tmp" && cmp -s "$second" "$b.tmp" &&
+     mv "$a.tmp" "$a" && mv "$b.tmp" "$b"; then return 0; fi
+  rm -f "$a.tmp" "$b.tmp" "$a" "$b"
+  return 1
+}
 wind_capture_phase() {
   local dir="$1" pid="$2" token="$3" name="$4" wait_seconds="$5"
   local target="$OUT/FocusHaven-iPhone-wind-down-$name.png"
@@ -609,6 +624,45 @@ run_mixer_audition_case() {
     passed=false
     if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
     capture_rejected_phase_log MixerAuditionSmoke "$pid" "$OUT/iPhone-mixer-audition-diagnostic.log"
+  fi
+  bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+  [[ "$passed" == true ]]
+}
+
+# Independently exercise the original master control in the real mixer.
+# No argument-domain value pins the master or blend during the two actual
+# zero/restore actions. The old audition and stereo cases remain separate.
+run_mixer_quick_mute_case() {
+  local token launch pid container folder
+  local target="$OUT/FocusHaven-iPhone-mixer-quick-mute.png" passed=true
+  token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  launch="$(bounded_host 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
+    --preview-mixer --mixer-audition-token "$token" --preview-quick-mute -workspace.mode focus -focus.quietWindow NO -focus.stillScene NO \
+    -scene.v1 rain -appearance.trainJourney YES -appearance.hdScenes YES -appearance.photoScenes YES \
+    -rain.bundledVideo YES -rain.useVideo NO -rain.useBilibili NO -appearance.economyRendering NO)" || return 1
+  echo "$launch"; pid="${launch##*: }"
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  if ! container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return 1
+  fi
+  folder="$container/tmp/mixer-audition-$token"
+  if ! wind_wait_phase "$folder" "$pid" "$token" quick-muted-ready 110 "Actual mounted quick mute" ||
+     ! bounded_host 45 xcrun simctl io "$device" screenshot "$target" ||
+     ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
+     ! wind_send_phase "$folder" "$pid" "$token" quick-muted-captured ||
+     ! wind_wait_phase "$folder" "$pid" "$token" quick-complete 150 "Actual zero master restoration and revoked owner" ||
+     ! capture_phase_receipts "$folder" "$pid" "$token" "$OUT/iPhone-mixer-quick-mute.receipts" \
+        quick-idle-rejected quick-dual quick-muted-ready quick-muted-captured quick-muted-accepted \
+        quick-restored quick-old-cutoff-rejected quick-new-cutoff quick-dismissed-zero \
+        quick-stale-owner-rejected quick-stopped quick-complete; then
+    passed=false
+    if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+    bounded_host 25 xcrun simctl io "$device" screenshot "$OUT/iPhone-mixer-quick-mute-diagnostic-unverified.png" || true
+    capture_rejected_phase_log MixerQuickMuteSmoke "$pid" "$OUT/iPhone-mixer-quick-mute-diagnostic.log"
   fi
   bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
   [[ "$passed" == true ]]
@@ -974,7 +1028,8 @@ batch_capture() {
         portrait_folder="$portrait_container/tmp/rain-portrait-$rain_portrait_token"
       fi
       if [[ -z "$portrait_folder" ]] ||
-         ! wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-ready 100 "Native portrait"; then
+         ! wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-ready 100 "Native portrait" ||
+         ! wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" clock-ready 5 "Actual complete clock"; then
         failures=$((failures+1))
         bounded_host 15 xcrun simctl io "$device" screenshot "$OUT/$family-$name-unverified.png" || true
         refresh_case_log "$category" "$pid" "$logpath" 20 || true
@@ -1191,17 +1246,25 @@ batch_capture() {
     fi
   fi
   if [[ -n "$departure_token" ]]; then
+    local route_ticket_target="$OUT/FocusHaven-$family-focus-route-ticket.png"
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
        wind_send_phase "$departure_folder" "$pid" "$departure_token" departure-captured &&
-       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 240 "Original departure board" &&
+       wind_wait_phase "$departure_folder" "$pid" "$departure_token" route-ticket-preview-ready 320 "Actual local multistation ticket preview" &&
+       bounded_host 45 xcrun simctl io "$device" screenshot "$route_ticket_target" &&
+       python3 Scripts/verify_simulator_shots.py "$route_ticket_target" --single &&
+       wind_send_phase "$departure_folder" "$pid" "$departure_token" route-ticket-preview-captured &&
+       wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 100 "Original board and route ticket restoration" &&
        capture_phase_receipts "$departure_folder" "$pid" "$departure_token" "$OUT/$family-$name.receipts" \
          departure-ready departure-captured departure-remaining-verified departure-local-time-verified \
          route-name-cancel-mounted route-name-cancelled route-name-cancel-dismissed \
-         route-name-save-mounted route-name-saved route-name-save-dismissed departure-named-route-verified departure-complete; then
+         route-name-save-mounted route-name-saved route-name-save-dismissed departure-named-route-verified \
+         route-ticket-save-open route-ticket-cancelled route-ticket-saved route-ticket-preview-ready \
+         route-ticket-preview-captured route-ticket-prepared route-ticket-complete departure-complete; then
       :
     else
       failures=$((failures+1))
       if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-board-unverified.png"; fi
+      if [[ -s "$route_ticket_target" ]]; then mv "$route_ticket_target" "$OUT/$family-focus-route-ticket-unverified.png"; fi
       capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-board-diagnostic.log"
     fi
   fi
@@ -1492,11 +1555,12 @@ batch_capture() {
         # The same strict native two-side weather comparison is checked
         # before acknowledgment as well as at the final batch gate.
         if python3 Scripts/verify_simulator_shots.py "$target" --rain-portrait-pair "$second" &&
+           stage_clock_captures "$portrait_folder" "$pid" "$rain_portrait_token" "$target" "$second" &&
            wind_send_phase "$portrait_folder" "$pid" "$rain_portrait_token" portrait-pair-captured &&
            wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" complete 35 "Native portrait"; then
-          local portrait_receipts=(portrait-ready)
+          local portrait_receipts=(clock-ready portrait-ready)
           if [[ "$portrait_retried" == true ]]; then portrait_receipts+=(portrait-retry-request portrait-retry-ready); fi
-          portrait_receipts+=(portrait-pair-captured complete)
+          portrait_receipts+=(portrait-pair-captured clock-pair-verified complete)
           if capture_phase_receipts "$portrait_folder" "$pid" "$rain_portrait_token" "$OUT/$family-$name.receipts" "${portrait_receipts[@]}"; then
             portrait_phase_complete=true
           else failures=$((failures+1)); fi
@@ -1838,6 +1902,19 @@ batch_capture() {
           mv "$OUT/FocusHaven-$family-$name-second.png" "$OUT/$family-$name-second-unverified.png"
         fi
       fi
+      # Archive concrete same-PID recognition/bounds or refusal even when
+      # the later unified log query cannot return. Diagnostics never pass
+      # a rejected native pair or replace its actual screenshot receipts.
+      local clock_diagnostics="$OUT/$family-$name-clock-diagnostic.log"
+      local clock_detail clock_phase
+      for clock_phase in clock-pair-verified failure; do
+        if [[ "$clock_phase" == failure ]]; then clock_detail="$portrait_folder/failure-detail"
+        else clock_detail="$portrait_folder/diagnostic-$clock_phase"; fi
+        if [[ -s "$clock_detail" ]] &&
+           [[ "$(head -n 1 "$clock_detail")" == "$pid $rain_portrait_token $clock_phase" ]]; then
+          cat "$clock_detail" >> "$clock_diagnostics" || true
+        fi
+      done
       if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
         echo "Standalone portrait unified-log diagnostic unavailable; actual renderer pair receipt is independent."
       fi
@@ -2389,6 +2466,7 @@ while IFS=$'\t' read -r family device state model; do
         -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35
       if ! run_mixer_audition_case; then failures=$((failures+1)); fi
       if ! run_mixer_stereo_case; then failures=$((failures+1)); fi
+      if ! run_mixer_quick_mute_case; then failures=$((failures+1)); fi
       batch_capture focus-routine 6 DepartureBoardSmoke "actual departure goal 25 minute selection and action remained together in the first safe viewport without starting time or audio" --preview-focus-routine
       # Actual deadline regression with short screen recording, never just a mock.
       completion_task_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
