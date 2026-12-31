@@ -171,6 +171,26 @@ struct FocusPrimaryControlIntent: Equatable {
     }
 }
 
+/// Read-only alternate perspective on the existing single countdown.
+struct FocusElapsedPerspective:Equatable {
+    let session:FocusSession
+    init?(session:FocusSession,at now:Date) {
+        guard session.mode == .countdown,session.activeRoute==nil,session.isRunning,
+              session.isStudyPhase,!session.finishedCountdown,
+              now.timeIntervalSinceReferenceDate.isFinite,
+              let start=session.startedAt,start.timeIntervalSinceReferenceDate.isFinite,start<=now,
+              let cutoff=session.deadline,cutoff.timeIntervalSinceReferenceDate.isFinite,now<cutoff,
+              session.duration.isFinite,session.duration>0,session.duration<=240*60,
+              session.elapsed.isFinite,session.elapsed>=0,
+              session.elapsedAt(now).isFinite,session.elapsedAt(now)<session.duration else {return nil}
+        self.session=session
+    }
+    func seconds(current:FocusSession,at now:Date)->Int? {
+        guard current==session,FocusElapsedPerspective(session:current,at:now)==self else {return nil}
+        return Int(current.elapsedAt(now).rounded(.down))
+    }
+}
+
 /// An explicit lengthening of the same running, single countdown. No
 /// new clock, default field, rest or route; the existing countdownMinutes
 /// is the actual current total and is reused by the existing Repeat action.

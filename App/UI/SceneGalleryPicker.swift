@@ -1,6 +1,54 @@
 import SwiftUI
 import UIKit
 
+#if DEBUG && targetEnvironment(simulator)
+/// Actual first-view decoded thumbnail branches and the native entry/close
+/// controls. No test-only gallery, fake photo, or hidden button invocation.
+@MainActor final class SceneGalleryFirstLookSmoke {
+    static let shared=SceneGalleryFirstLookSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--preview-window-glance")}
+    private struct Photo {
+        weak var view:UIView?
+        let scene:AmbientScene
+        let selected:Bool
+    }
+    private struct Action {
+        weak var view:UIView?
+        let action:@MainActor ()->Void
+    }
+    private var photos:[UUID:Photo]=[:]
+    private var entries:[UUID:Action]=[:]
+    private var closes:[UUID:Action]=[:]
+    func photo(id:UUID,view:UIView?,scene:AmbientScene,selected:Bool) {
+        if let view {photos[id]=Photo(view:view,scene:scene,selected:selected)}
+        else {photos[id]=nil}
+    }
+    func entry(id:UUID,view:UIView?,action:@escaping @MainActor ()->Void) {
+        if let view {entries[id]=Action(view:view,action:action)} else {entries[id]=nil}
+    }
+    func close(id:UUID,view:UIView?,action:@escaping @MainActor ()->Void) {
+        if let view {closes[id]=Action(view:view,action:action)} else {closes[id]=nil}
+    }
+    private func visibleAction(_ actions:[UUID:Action])->(@MainActor ()->Void)? {
+        guard actions.count==1,let item=actions.values.first,let view=item.view,
+              view.window?.isKeyWindow==true,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item.action
+    }
+    var openAction:(@MainActor ()->Void)? {visibleAction(entries)}
+    var closeAction:(@MainActor ()->Void)? {visibleAction(closes)}
+    var dismissed:Bool {photos.isEmpty && closes.isEmpty}
+    var firstLookReady:Bool {
+        guard closeAction != nil else {return false}
+        let visible=photos.values.filter {item in
+            guard let view=item.view else {return false}
+            return view.window?.isKeyWindow==true && NativeSmokeScrollVisibility.visible(view)
+        }
+        return visible.contains(where:{$0.scene == .rain && $0.selected}) &&
+            visible.contains(where:{$0.scene == .window && !$0.selected})
+    }
+}
+#endif
+
 /// Small, verified photographic stills. Loading previews never starts a video decoder.
 @MainActor enum SceneThumbnailCache {
     private static let cache: NSCache<NSString,UIImage> = {
@@ -36,6 +84,15 @@ struct SceneThumbnailTile: View {
                 if let photo=SceneThumbnailCache.image(scene,highDefinition:hd) {
                     Image(uiImage:photo).resizable().scaledToFill()
                         .frame(width:size.width,height:size.height).clipped()
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if !compact,SceneGalleryFirstLookSmoke.requested {
+                                NativeControlMountProbe {id,view in
+                                    SceneGalleryFirstLookSmoke.shared.photo(id:id,view:view,scene:scene,selected:selected)
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
                 } else {
                     LinearGradient(colors:[scene.accent.opacity(0.40),.black],startPoint:.top,endPoint:.bottom)
                 }
@@ -275,6 +332,32 @@ struct SceneGalleryPicker: View {
                     reduceMotion:sourceReduceMotion,economy:sourceEconomy,lowPower:sourceLowPower,
                     thermalPressure:sourceThermal == .serious || sourceThermal == .critical))
     }
+    private var sceneChoiceGrid:some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("选择窗景").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button {hdScenes.toggle()} label: {
+                    Label(hdScenes ? "高清已开启":"标准画质",systemImage:hdScenes ? "4k.tv.fill":"tv")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal,8).frame(minHeight:44)
+                }.buttonStyle(.glass).accessibilityLabel("切换场景高清画质")
+            }
+            GlassEffectContainer(spacing:10) {
+                LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
+                    ForEach(AmbientScene.allCases) { scene in
+                        Button {
+                            withAnimation(motion ? .spring(response:0.40,dampingFraction:1) : nil) { select(scene) }
+                        } label: {
+                            SceneThumbnailTile(scene:scene,selected:selected==scene,motion:motion,
+                                               selectionNamespace:selectionGlass)
+                        }.buttonStyle(.plain).accessibilityLabel(scene.title)
+                            .accessibilityAddTraits(selected==scene ? .isSelected:[])
+                    }
+                }
+            }
+        }
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -296,6 +379,11 @@ struct SceneGalleryPicker: View {
                             }.buttonStyle(.glass)
                         }
                     } else {
+                    sceneChoiceGrid
+                    if showsTrainChoice {
+                        Text("车厢与专注显示").font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                    }
                     if showsTrainChoice,let readingLampOn,let onReadingLamp {
                         Button {onReadingLamp(readingLampOn)} label: {
                             Label(readingLampOn ? "关闭车内夜读灯":"开启车内夜读灯",
@@ -308,8 +396,8 @@ struct SceneGalleryPicker: View {
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
                                 if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
-                                    NativeControlMountProbe {id,view in
-                                        CabinReadingLampNativeSmoke.shared.observe(id:id,on:readingLampOn,mounted:view != nil,action:onReadingLamp)
+                                    NativeScrollableControlProbe {id,view in
+                                        CabinReadingLampNativeSmoke.shared.observe(id:id,on:readingLampOn,view:view,action:onReadingLamp)
                                     }.allowsHitTesting(false).accessibilityHidden(true)
                                 }
                             }
@@ -327,7 +415,7 @@ struct SceneGalleryPicker: View {
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
                                 if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
-                                    NativeControlMountProbe {id,view in
+                                    NativeScrollableControlProbe {id,view in
                                         CabinRainGlassNativeSmoke.shared.observe(id:id,on:rainGlassOn,view:view,action:onRainGlass)
                                     }.allowsHitTesting(false).accessibilityHidden(true)
                                 }
@@ -383,27 +471,6 @@ struct SceneGalleryPicker: View {
                             #endif
                         }
                     }
-                    HStack {
-                        Spacer()
-                        Button {hdScenes.toggle()} label: {
-                            Label(hdScenes ? "高清已开启":"标准画质",systemImage:hdScenes ? "4k.tv.fill":"tv")
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal,8).padding(.vertical,6)
-                        }.buttonStyle(.glass).accessibilityLabel("切换场景高清画质")
-                    }
-                    GlassEffectContainer(spacing:10) {
-                        LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
-                            ForEach(AmbientScene.allCases) { scene in
-                                Button {
-                                    withAnimation(motion ? .spring(response:0.40,dampingFraction:1) : nil) { select(scene) }
-                                } label: {
-                                    SceneThumbnailTile(scene:scene,selected:selected==scene,motion:motion,
-                                                       selectionNamespace:selectionGlass)
-                                }.buttonStyle(.plain).accessibilityLabel(scene.title)
-                                    .accessibilityAddTraits(selected==scene ? .isSelected:[])
-                            }
-                        }
-                    }
                     if still {
                         Text("静景保留原来源及画幅：已选本地影片用真实单帧，读取或不可用时使用内置静态照片；关闭即可恢复。")
                             .font(.caption2).foregroundStyle(.secondary)
@@ -445,7 +512,22 @@ struct SceneGalleryPicker: View {
                 }.padding(16)
             }.scrollIndicators(.hidden)
                 .navigationTitle("沉浸场景").navigationBarTitleDisplayMode(.inline)
-                .toolbar {ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
+                .toolbar {
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button {dismiss()} label: {
+                            Text("完成").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        }
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if SceneGalleryFirstLookSmoke.requested {
+                                NativeControlMountProbe {id,view in
+                                    SceneGalleryFirstLookSmoke.shared.close(id:id,view:view,action:{dismiss()})
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
+                    }
+                }
         }.frame(idealWidth:460,idealHeight:550)
         .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) {_ in
             sourceLowPower=ProcessInfo.processInfo.isLowPowerModeEnabled

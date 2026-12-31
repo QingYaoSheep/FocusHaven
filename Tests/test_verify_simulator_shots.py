@@ -25,7 +25,7 @@ class ScreenshotGateTests(unittest.TestCase):
                 draw.rectangle((110,45,490,105),fill=(150,150,150))
                 draw.rectangle((190,340,410,365),fill=(150,150,150))
                 draw.rectangle((110,665,490,745),fill=(150,150,150))
-            elif "sleep-lights-out" in name:
+            elif "sleep-lights-out" in name or "sleep-untimed-black" in name:
                 draw=ImageDraw.Draw(image)
                 draw.rectangle((110,45,490,105),fill=(150,150,150))
                 draw.rectangle((110,665,490,745),fill=(150,150,150))
@@ -522,6 +522,27 @@ class ScreenshotGateTests(unittest.TestCase):
         image.save(self.directory / "FocusHaven-iPhone-day-trace.png")
         with self.assertRaisesRegex(ValueError,"portrait"):
             self.validate(batch=True,family="iPhone")
+
+    def test_missing_untimed_black_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-sleep-untimed-black.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-untimed-black"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_untimed_black_requires_visible_controls_and_black_center(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-sleep-untimed-black.png"
+        self.fixture(path.name)
+        with self.assertRaisesRegex(ValueError,"missing lights-out visible controls"):
+            verify_capture(path)
+        self.fixture(path.name,patterned=True)
+        verify_capture(path)
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((100,230,500,500),fill=(100,105,110))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"black lights-out"):
+            verify_capture(path)
 
     def test_missing_lights_out_rejected(self):
         self.batch("iPhone")
@@ -1197,6 +1218,36 @@ class ScreenshotGateTests(unittest.TestCase):
         b=Image.new("RGB",(800,600),(40,50,60))
         with self.assertRaisesRegex(ValueError,"native portrait pair"):
             verify_local_movie_still_pair(a,b)
+
+    def test_missing_scene_first_gallery_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-focus-gallery-first-look.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-gallery-first-look"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_scene_first_gallery_wrong_orientation_is_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-focus-gallery-first-look.png"
+        image=Image.new("RGB",(800,600),(30,30,30))
+        ImageDraw.Draw(image).rectangle((50,50,400,440),fill=(160,160,160))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"actual portrait"):
+            verify_capture(path)
+
+    def test_missing_elapsed_perspective_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-focus-elapsed.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-elapsed"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_elapsed_perspective_wrong_orientation_is_rejected(self):
+        from verify_simulator_shots import verify_capture
+        path=self.directory/"FocusHaven-iPhone-focus-elapsed.png"
+        image=Image.new("RGB",(800,600),(30,30,30))
+        ImageDraw.Draw(image).rectangle((50,50,400,440),fill=(160,160,160))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"actual portrait"):
+            verify_capture(path)
 
     def test_missing_extension_confirmation_or_active_capture_is_required(self):
         for suffix in ("focus-extension","focus-extension-active"):

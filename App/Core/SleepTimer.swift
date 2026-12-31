@@ -182,6 +182,13 @@ enum SleepUntimedRestPolicy {
     static func mayEnter(timer:SleepTimerState,awaitingResume:Bool,ownerActive:Bool,blocked:Bool)->Bool {
         ownerActive && !awaitingResume && mayDisplay(timer:timer,blocked:blocked)
     }
+    /// Black is a temporary appearance within this existing no-cutoff
+    /// presentation, not a timer or a second stored quiet preference.
+    static func mayDarken(timer:SleepTimerState,awaitingResume:Bool,ownerActive:Bool,
+                          sitting:Bool,completed:Bool)->Bool {
+        sitting && !completed && mayEnter(timer:timer,awaitingResume:awaitingResume,
+                                            ownerActive:ownerActive,blocked:false)
+    }
 }
 
 /// The pure night toolbar offers one stop, never a hidden audio start.

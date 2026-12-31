@@ -119,13 +119,21 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
     static let shared=CabinReadingLampNativeSmoke()
     private struct Mount {
         let on:Bool
+        weak var view:UIView?
         let action:@MainActor (Bool)->Void
     }
     private var mounts:[UUID:Mount]=[:]
-    func observe(id:UUID,on:Bool,mounted:Bool,action:@escaping @MainActor (Bool)->Void) {
-        mounts[id]=mounted ? Mount(on:on,action:action):nil
+    func observe(id:UUID,on:Bool,view:UIView?,action:@escaping @MainActor (Bool)->Void) {
+        if let view {mounts[id]=Mount(on:on,view:view,action:action)} else {mounts[id]=nil}
     }
-    func ready(on:Bool)->Bool {mounts.count==1 && mounts.values.first?.on==on}
+    func reveal(on:Bool)->Bool {
+        guard mounts.count==1,let item=mounts.values.first,item.on==on,let view=item.view else {return false}
+        return NativeSmokeScrollVisibility.reveal(view) && NativeSmokeScrollVisibility.visible(view)
+    }
+    func ready(on:Bool)->Bool {
+        guard mounts.count==1,let item=mounts.values.first,item.on==on,let view=item.view else {return false}
+        return NativeSmokeScrollVisibility.visible(view)
+    }
     var absent:Bool {mounts.isEmpty}
     func choose(on:Bool)->Bool {
         guard ready(on:on),let action=mounts.values.first?.action else {return false}
@@ -147,12 +155,13 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
         else {mounts[id]=nil}
     }
     var absent:Bool {mounts.isEmpty}
+    func reveal(on:Bool)->Bool {
+        guard mounts.count==1,let entry=mounts.values.first,entry.on==on,let view=entry.view else {return false}
+        return NativeSmokeScrollVisibility.reveal(view) && NativeSmokeScrollVisibility.visible(view)
+    }
     func ready(on:Bool)->Bool {
-        guard mounts.count==1,let entry=mounts.values.first,entry.on==on,
-              let view=entry.view,let window=view.window,
-              window.windowScene?.activationState == .foregroundActive,
-              view.bounds.width>=44,view.bounds.height>=44 else {return false}
-        return window.bounds.insetBy(dx:-1,dy:-1).contains(view.convert(view.bounds,to:window))
+        guard mounts.count==1,let entry=mounts.values.first,entry.on==on,let view=entry.view else {return false}
+        return NativeSmokeScrollVisibility.visible(view)
     }
     func choose(on:Bool)->Bool {
         guard ready(on:on),let entry=mounts.values.first else {return false}
@@ -1385,6 +1394,59 @@ struct ImmersiveView: View {
         guard bridge.publish("complete") else {
             bridge.fail("could not preserve actual restored focus evidence",category:category);return
         }
+        if UIDevice.current.userInterfaceIdiom == .phone,SceneGalleryFirstLookSmoke.requested {
+            await verifyGalleryFirstLook(bridge:bridge)
+        }
+    }
+
+    @MainActor private func verifyGalleryFirstLook(bridge:PureControlsCaptureBridge) async {
+        let category="FocusStageSmoke"
+        guard await bridge.wait(seconds:120,condition:{bridge.received("gallery-first-look-start")}),
+              bridge.received("complete") else {return}
+        let gallery=SceneGalleryFirstLookSmoke.shared,cabin=CabinToneSmoke.shared,native=WindowGlanceNativeSmoke.shared
+        let focus=store.session,arrival=store.arrivalSnapshot,task=store.selectedTask,tasks=store.tasks,goal=store.focusIntention
+        let sleep=sound.sleepTimer,revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
+        let originalPlan=planPresentation,originalWide=widePlanVisible,originalChrome=showChrome,originalDetails=soundDetails
+        guard scene == .rain,!quiet,!still,!useRainVideo,!useBilibili,trainJourney,
+              !showSceneGallery,visibleChrome,coverIsPresented,actionWindow.foreground,
+              let exterior=cabin.mounted,let musicOwner=native.musicOwner,let window=actionWindow.window,
+              let cover=window.rootViewController?.presentedViewController,
+              window.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true,
+              let audio=sound.previewSleepControlAudio(),sleep.isActive,
+              let open=gallery.openAction,gallery.dismissed else {
+            bridge.fail("actual first-look initial gallery or original exterior/two clocks missing",category:category);return
+        }
+        @MainActor func unchanged()->Bool {
+            store.session==focus && store.arrivalSnapshot==arrival && store.selectedTask==task &&
+                store.tasks==tasks && store.focusIntention==goal && sound.sleepTimer==sleep &&
+                sound.sleepScheduleRevision==revision && sound.playbackControlIntent==playback &&
+                sound.previewSleepControlAudio()==audio && scene == .rain && !quiet && !still &&
+                !useRainVideo && !useBilibili && trainJourney && native.musicOwner==musicOwner &&
+                planPresentation==originalPlan && widePlanVisible==originalWide && showChrome==originalChrome &&
+                soundDetails==originalDetails && coverIsPresented && cover.viewIfLoaded?.window===window &&
+                window.rootViewController?.presentedViewController===cover &&
+                cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
+        }
+        open()
+        guard await bridge.wait(seconds:25,condition:{
+                  showSceneGallery && gallery.firstLookReady && unchanged() &&
+                      cover.presentedViewController?.viewIfLoaded?.window===window &&
+                      WindowSourceStatusSmoke.shared.matches(.bundledAdaptive,animatedPhoto:true,titleIncludes:"摄影＋动态雨雾")
+              }),bridge.publish("gallery-first-look-ready"),
+              await bridge.wait(seconds:85,condition:{bridge.received("gallery-first-look-captured")}),
+              showSceneGallery,gallery.firstLookReady,unchanged(),
+              cover.presentedViewController?.viewIfLoaded?.window===window,
+              bridge.publish("gallery-first-look-accepted"),let close=gallery.closeAction else {
+            bridge.fail("actual first look did not show both primary photographic scene choices",category:category);return
+        }
+        close()
+        guard await bridge.wait(seconds:30,condition:{
+                  !showSceneGallery && gallery.dismissed && unchanged() && actionWindow.foreground &&
+                      cover.presentedViewController==nil && cover.transitionCoordinator==nil &&
+                      native.singleTimeline(glance:false) && previewFocusDockMounted
+              }),bridge.publish("gallery-first-look-complete") else {
+            bridge.fail("actual gallery close changed the original scene, clocks, audio or native cabin",category:category);return
+        }
     }
 
     @MainActor private func verifyWindowGlance(bridge:PureControlsCaptureBridge,originalSleep:SleepTimerState,
@@ -1557,9 +1619,14 @@ struct ImmersiveView: View {
                     guard ordinaryReady(landscape),readingLampActive==displayed,readingLampAvailable,
                           !showSceneGallery,lampProbe.absent,galleryCleared() else {return false}
                     showSceneGallery=true
-                    guard await bridge.wait(seconds:25,condition:{
-                        showSceneGallery && lampProbe.ready(on:displayed) &&
+                    // Prove the actual first-view source before scrolling
+                    // it offscreen. The same real scene/state must persist
+                    // while UIKit reveals the original 44pt lamp control.
+                    guard await bridge.wait(seconds:12,condition:{
+                        showSceneGallery && unchanged() &&
                             WindowSourceStatusSmoke.shared.matches(.bundledAdaptive,animatedPhoto:true,titleIncludes:"摄影＋动态雨雾")
+                    }),await bridge.wait(seconds:13,condition:{
+                        showSceneGallery && unchanged() && lampProbe.reveal(on:displayed) && lampProbe.ready(on:displayed)
                     }),
                           readingLampActive==displayed,unchanged(),
                           (displayed || bridge.publish(landscape ? "source-rain-landscape":"source-rain-portrait")),
@@ -1634,11 +1701,14 @@ struct ImmersiveView: View {
                     guard ordinaryReady(landscape,expectedStill:expectedStill),rainGlassActive==displayed,
                           rainGlassAvailable,!showSceneGallery,glassProbe.absent,galleryCleared(),glassMedia(displayed) else {return false}
                     showSceneGallery=true
-                    guard await bridge.wait(seconds:25,condition:{
-                        showSceneGallery && glassProbe.ready(on:displayed) &&
+                    guard await bridge.wait(seconds:12,condition:{
+                        showSceneGallery && unchanged(expectedStill:expectedStill) &&
                             WindowSourceStatusSmoke.shared.matches(expectedStill ? .stillPhoto:.bundledAdaptive,
                                 videoSuppressed:expectedStill ? false:nil,animatedPhoto:!expectedStill,
                                 titleIncludes:expectedStill ? "静景 · 内置照片":"摄影＋动态雨雾")
+                    }),await bridge.wait(seconds:13,condition:{
+                        showSceneGallery && unchanged(expectedStill:expectedStill) &&
+                            glassProbe.reveal(on:displayed) && glassProbe.ready(on:displayed)
                     }),
                           rainGlassActive==displayed,unchanged(expectedStill:expectedStill),
                           (!expectedStill || displayed || bridge.publish("source-rain-static-portrait")),
@@ -2045,6 +2115,15 @@ struct ImmersiveView: View {
         }.buttonStyle(.plain)
             .accessibilityLabel("切换沉浸背景")
             .accessibilityValue(quiet ? "静听模式":(still ? "静态照片":(online == nil ? scene.title : "B 站雨声")))
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if SceneGalleryFirstLookSmoke.requested {
+                    NativeControlMountProbe {id,view in
+                        SceneGalleryFirstLookSmoke.shared.entry(id:id,view:view,action:{showSceneGallery=true})
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
             .popover(isPresented:$showSceneGallery,arrowEdge:.top) {
                 SceneGalleryPicker(selected:scene,online:online != nil,
                     hasLocal:RainVideoStorage.url(for:rainVideoFilename) != nil,

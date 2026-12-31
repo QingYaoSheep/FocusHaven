@@ -1289,6 +1289,70 @@ struct WorkspacePreviewFlags {
     }
 
     #if targetEnvironment(simulator)
+    @MainActor private func verifyElapsedPerspectiveAfterPortrait() async {
+        let category="RainOrientationSmoke"
+        guard let bridge=PureControlsCaptureBridge(argument:"--standalone-rain-portrait-token",
+                                                    directoryPrefix:"rain-portrait-"),
+              await bridge.wait(seconds:300,condition:{bridge.received("elapsed-start")}),
+              bridge.received("complete"),bridge.received("clock-pair-verified") else {return}
+        // Only after the original native pair has been archived establish
+        // a new actual single Countdown. The prior pair also allowed a
+        // Pomodoro phase; never pretend it was a single Countdown.
+        store.resetTimer();store.setMode(.countdown)
+        store.configure(focus:25,rest:5,countdown:25)
+        store.toggleTimer()
+        guard store.session.mode == .countdown,store.session.isRunning,
+              store.session.activeRoute==nil,store.session.countdownMinutes==25 else {
+            bridge.fail("elapsed perspective independent actual countdown setup rejected",category:category);return
+        }
+        guard sound.prepareMixerPreview(scene:scene) else {
+            bridge.fail("elapsed perspective real audio setup rejected",category:category);return
+        }
+        sound.startSleepTimer(minutes:30,scene:scene)
+        let focus=store.session,sleep=sound.sleepTimer,revision=sound.sleepScheduleRevision
+        let native=FocusElapsedPerspectiveNativeSmoke.shared
+        guard sleep.isActive,FocusElapsedPerspective(session:focus,at:.now) != nil,
+              await bridge.wait(seconds:15,condition:{sound.previewSleepControlAudio() != nil}),
+              let audio=sound.previewSleepControlAudio(),
+              store.session==focus,sound.sleepTimer==sleep,sound.sleepScheduleRevision==revision else {
+            bridge.fail("elapsed perspective actual original timer and dual natural players missing",category:category);return
+        }
+        // Capture the real stabilized audio request, not an intermediate
+        // player-start state from before the actual dual AV readiness.
+        let playback=sound.playbackControlIntent
+        @MainActor func unchanged()->Bool {
+            workspaceKey==FocusWorkspaceMode.focus.rawValue && !immersive &&
+            sceneKey==AmbientScene.rain.rawValue && !focusQuiet && !focusStill && !useRainVideo && !useBilibili &&
+            store.session==focus && FocusElapsedPerspective(session:focus,at:.now) != nil &&
+            sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision &&
+            sound.playbackControlIntent==playback && sound.previewSleepControlAudio()==audio
+        }
+        guard await bridge.wait(seconds:10,condition:{unchanged() && native.restored(session:focus)}),
+              let open=native.action(session:focus,elapsed:false),open(),
+              await bridge.wait(seconds:15,condition:{unchanged() && native.ready(session:focus)}),
+              !open(),bridge.publish("elapsed-ready"),
+              await bridge.wait(seconds:70,condition:{bridge.received("elapsed-captured")}),
+              unchanged() else {
+            bridge.fail("elapsed perspective actual native open/duplicate refusal or capture missing",category:category);return
+        }
+        let args=ProcessInfo.processInfo.arguments
+        guard let index=args.firstIndex(of:"--standalone-rain-portrait-token"),index+1<args.count,
+              UUID(uuidString:args[index+1]) != nil else {
+            bridge.fail("elapsed capture token missing",category:category);return
+        }
+        let file=FileManager.default.temporaryDirectory.appendingPathComponent("rain-portrait-"+args[index+1])
+            .appendingPathComponent("actual-clock-elapsed.png")
+        defer {try? FileManager.default.removeItem(at:file)}
+        guard await native.verify(file:file,session:focus),unchanged(),
+              bridge.publish("elapsed-ocr-verified"),
+              let close=native.action(session:focus,elapsed:true),close(),
+              await bridge.wait(seconds:10,condition:{unchanged() && native.restored(session:focus)}),
+              !close(),bridge.publish("elapsed-restored"),
+              bridge.publish("elapsed-complete") else {
+            bridge.fail("elapsed native OCR, original timers/source, restored view or stale callback rejection not proved",category:category);return
+        }
+    }
+
     @MainActor private func verifyActualRainLandscape() async ->Bool {
         let category="RainOrientationSmoke"
         guard let bridge=PureControlsCaptureBridge(argument:"--rain-landscape-token",directoryPrefix:"rain-landscape-"),
@@ -2286,6 +2350,9 @@ struct WorkspacePreviewFlags {
                         #if targetEnvironment(simulator)
                         if ProcessInfo.processInfo.arguments.contains("--rain-landscape-token") {
                             guard await verifyActualRainLandscape() else {return}
+                        }
+                        if ProcessInfo.processInfo.arguments.contains("--standalone-rain-portrait-token") {
+                            await verifyElapsedPerspectiveAfterPortrait()
                         }
                         if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") {
                             await verifyCabinLightingAfterCapture(landscape:rainLandscape)

@@ -16,16 +16,16 @@ def required_batch_shots(family=None):
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed",
             "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp",
-            "focus-destination-only", "focus-destination-only-landscape", "focus-seat-away",
+            "focus-destination-only", "focus-destination-only-landscape", "focus-seat-away", "focus-gallery-first-look",
             "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "sleep-bedroom-curtain", "sleep-bedroom-curtain-landscape-clear", "sleep-bedroom-curtain-landscape",
             "soundscapes", "mixer", "mixer-audition", "mixer-stereo-balance", "mixer-quick-mute", "focus-routine", "focus-routine-running", "focus-route-ticket",
-            "batch-completion-final", "arrival-ticket", "focus-extension", "focus-extension-active", "homeward", "arrival-rest", "sleep-lights-out", "sleep-untimed", "sleep-ordinary-untimed", "day-trace", "completed-route", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
+            "batch-completion-final", "arrival-ticket", "focus-extension", "focus-extension-active", "homeward", "arrival-rest", "sleep-lights-out", "sleep-untimed", "sleep-untimed-black", "sleep-ordinary-untimed", "day-trace", "completed-route", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
             "multi-route-editor-landscape", "immersive-plan-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace", "coast-portrait", "coast-landscape",
-            "rain-landscape", "rain-portrait", "rain-portrait-second",
+            "rain-landscape", "rain-portrait", "rain-portrait-second", "focus-elapsed",
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
             "train-landscape-night", "train-portrait-night", "train-landscape-seat-left", "train-portrait-seat-left",
             "local-movie-fit", "local-movie-train", "local-movie-still", "local-movie-still-second", "local-movie-inspection",
@@ -109,7 +109,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape","-coast-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-focus-extension","-focus-extension-active")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-focus-extension","-focus-extension-active","-focus-elapsed")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -124,7 +124,7 @@ def verify_capture(path: Path):
             content=ImageStat.Stat(im.crop((int(w*l),int(h*t),int(w*r),int(h*b))))
             if max(content.stddev)<=6:
                 raise ValueError(f"{path.name}: missing visible leave-seat status, controls or music")
-    elif path.stem.endswith("sleep-lights-out"):
+    elif path.stem.endswith(("sleep-lights-out","sleep-untimed-black")):
         # Actual toolbar and music summary are permitted only at the
         # top/bottom. No scenery, timer, or decorative content in the centre.
         middle=ImageStat.Stat(im.crop((int(w*.03),int(h*.20),int(w*.97),int(h*.80))))

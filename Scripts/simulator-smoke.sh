@@ -796,7 +796,7 @@ batch_capture() {
   fi
   if [[ "$name" == rain-portrait ]]; then
     if ! rain_portrait_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
-    set -- "$@" --standalone-rain-portrait-token "$rain_portrait_token"
+    set -- "$@" --standalone-rain-portrait-token "$rain_portrait_token" -ambient.volume 0.36 -ambient.blendFraction 0.35 -appearance.immersiveDial journey
   fi
   if [[ "$name" == immersive-clean || "$name" == sleep-sanctuary ]]; then
     if ! pure_controls_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
@@ -1567,6 +1567,30 @@ batch_capture() {
           portrait_receipts+=(portrait-pair-captured clock-pair-verified complete)
           if capture_phase_receipts "$portrait_folder" "$pid" "$rain_portrait_token" "$OUT/$family-$name.receipts" "${portrait_receipts[@]}"; then
             portrait_phase_complete=true
+            # The original actual weather/OCR pair and all prior phase
+            # receipts are already archived. The separate new perspective
+            # cannot promote or demote those original screenshots.
+            local elapsed_target="$OUT/FocusHaven-iPhone-focus-elapsed.png"
+            local elapsed_copy="$portrait_folder/actual-clock-elapsed.png"
+            if wind_send_phase "$portrait_folder" "$pid" "$rain_portrait_token" elapsed-start &&
+               wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" elapsed-ready 45 "Actual elapsed perspective" &&
+               bounded_host 45 xcrun simctl io "$device" screenshot "$elapsed_target" &&
+               python3 Scripts/verify_simulator_shots.py "$elapsed_target" --single &&
+               [[ ! -e "$elapsed_copy" ]] &&
+               cp "$elapsed_target" "$elapsed_copy.tmp" &&
+               cmp -s "$elapsed_target" "$elapsed_copy.tmp" &&
+               mv "$elapsed_copy.tmp" "$elapsed_copy" &&
+               wind_send_phase "$portrait_folder" "$pid" "$rain_portrait_token" elapsed-captured &&
+               wind_wait_phase "$portrait_folder" "$pid" "$rain_portrait_token" elapsed-complete 35 "Actual elapsed restore" &&
+               capture_phase_receipts "$portrait_folder" "$pid" "$rain_portrait_token" "$OUT/$family-focus-elapsed.receipts" \
+                 elapsed-start elapsed-ready elapsed-captured elapsed-ocr-verified elapsed-restored elapsed-complete; then
+              echo "Actual elapsed perspective and original independent timers and dual audio verified"
+            else
+              failures=$((failures+1))
+              if [[ -s "$elapsed_target" ]]; then mv "$elapsed_target" "${elapsed_target%.png}-unverified.png"; fi
+              rm -f "$elapsed_copy.tmp" "$elapsed_copy"
+              capture_rejected_phase_log "$category" "$pid" "$OUT/$family-focus-elapsed-diagnostic.log"
+            fi
           else failures=$((failures+1)); fi
         else failures=$((failures+1)); fi
       elif [[ "$name" == train-portrait ]]; then
@@ -1843,6 +1867,22 @@ batch_capture() {
           "$glass_clear" "$glass_portrait" "$glass_landscape" "$destination_portrait" "$destination_landscape" "$seat_away"; do
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
         done
+      elif [[ "$family" == iPhone ]]; then
+        local gallery_target="$OUT/FocusHaven-iPhone-focus-gallery-first-look.png"
+        if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look-start &&
+           wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look-ready 35 "Actual scene-first gallery" &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$gallery_target" &&
+           python3 Scripts/verify_simulator_shots.py "$gallery_target" --single &&
+           wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look-captured &&
+           wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look-complete 45 "Actual gallery close" &&
+           capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-focus-gallery-first-look.receipts" \
+             gallery-first-look-start gallery-first-look-ready gallery-first-look-captured gallery-first-look-accepted gallery-first-look-complete; then
+          echo "Actual scene-first gallery and original focus/sleep/audio/media verified"
+        else
+          failures=$((failures+1))
+          if [[ -s "$gallery_target" ]]; then mv "$gallery_target" "${gallery_target%.png}-unverified.png"; fi
+          capture_rejected_phase_log "$category" "$pid" "$OUT/$family-focus-gallery-first-look-diagnostic.log"
+        fi
       fi
       if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
         echo "Clean focus unified-log diagnostic unavailable; exact actual native receipts remain required."
@@ -1906,6 +1946,25 @@ batch_capture() {
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape.png" "$breathing_target"; do
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
         done
+      elif [[ "$family" == iPhone ]]; then
+        # Original sleep, untimed and ordinary-night receipts/captures are
+        # already archived; this independent black option cannot certify them.
+        local untimed_black="$OUT/FocusHaven-iPhone-sleep-untimed-black.png"
+        if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-black-start &&
+           wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-black-ready 75 "Actual untimed blackout" &&
+           bounded_host 45 xcrun simctl io "$device" screenshot "$untimed_black" &&
+           python3 Scripts/verify_simulator_shots.py "$untimed_black" --single &&
+           wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-black-captured &&
+           wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" untimed-black-complete 155 "Actual restore and new cutoff" &&
+           capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-sleep-untimed-black.receipts" \
+             untimed-black-start untimed-black-ready untimed-black-captured untimed-black-accepted \
+             untimed-black-restored untimed-black-stopped untimed-black-restarted untimed-black-real-cutoff untimed-black-complete; then
+          echo "Actual untimed blackout media release, original audio and real cutoff override verified"
+        else
+          failures=$((failures+1))
+          if [[ -s "$untimed_black" ]]; then mv "$untimed_black" "${untimed_black%.png}-unverified.png"; fi
+          capture_rejected_phase_log "$category" "$pid" "$OUT/$family-sleep-untimed-black-diagnostic.log"
+        fi
       fi
       if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
         echo "Sleep sanctuary unified-log diagnostic unavailable; exact native receipts remain required."

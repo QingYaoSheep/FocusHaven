@@ -922,6 +922,7 @@ struct WindowlineFocusReadout: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @ScaledMetric(relativeTo:.largeTitle) private var scale:CGFloat=1
+    @State private var elapsedPerspective:FocusElapsedPerspective?
     #if DEBUG
     @State private var didInvokeHomewardPreview=false
     #endif
@@ -1033,7 +1034,7 @@ struct WindowlineFocusReadout: View {
                             .foregroundStyle(.white.opacity(0.82))
                     }
                 }
-                clock(seconds:session.displaySeconds(at:now),progress:progress)
+                journeyClock(at:now,progress:progress)
                 switch effectiveStyle {
                 case .journey:
                     let open=remainingAction(at:now)
@@ -1074,6 +1075,9 @@ struct WindowlineFocusReadout: View {
             }.frame(maxWidth:.infinity,alignment:.center)
             }
         }
+        .onChange(of:session) {_,_ in elapsedPerspective=nil}
+        .onChange(of:elapsedPerspectiveAvailable) {_,available in if !available {elapsedPerspective=nil}}
+        .onDisappear {elapsedPerspective=nil}
         #if DEBUG && targetEnvironment(simulator)
         .modifier(WindowGlanceTimelineMount(enabled:immersiveSurface,glance:windowGlance))
         #endif
@@ -1341,7 +1345,56 @@ struct WindowlineFocusReadout: View {
         }
     }
 
-    private func clock(seconds:Int,progress:Double) -> some View {
+    // A generous existing clock hit area, not a second clock or mode.
+    // Keep the smallest responsive layout and pure readout unchanged.
+    private var elapsedPerspectiveAvailable:Bool {
+        contextVisible && readoutVisible && phase == .active && !quiet && !windowGlance &&
+            !tight && effectiveStyle == .journey
+    }
+
+    private func selectElapsedPerspective(_ displayed:FocusElapsedPerspective,wasElapsed:Bool)->Bool {
+        guard elapsedPerspectiveAvailable,displayed.seconds(current:session,at:.now) != nil,
+              (elapsedPerspective==displayed)==wasElapsed else {return false}
+        elapsedPerspective=wasElapsed ? nil:displayed
+        return true
+    }
+
+    @ViewBuilder private func journeyClock(at now:Date,progress:Double)->some View {
+        if elapsedPerspectiveAvailable,let displayed=FocusElapsedPerspective(session:session,at:now),
+           let studied=displayed.seconds(current:session,at:now) {
+            let elapsed=elapsedPerspective==displayed
+            let seconds=elapsed ? studied:session.displaySeconds(at:now)
+            Button {
+                _=selectElapsedPerspective(displayed,wasElapsed:elapsed)
+            } label: {
+                VStack(spacing:1) {
+                    clock(seconds:seconds,progress:progress,showsElapsed:elapsed)
+                    Label(elapsed ? "已专注 · 查看剩余":"剩余 · 查看已专注",systemImage:"arrow.left.arrow.right")
+                        .font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.74))
+                        .multilineTextAlignment(.center)
+                }.frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityElement(children:.ignore)
+                .accessibilityLabel(elapsed ? "本段已专注时间":"专注剩余时间")
+                .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
+                .accessibilityHint(elapsed ? "点按恢复剩余时间":"点按查看本段已专注时间，倒计时继续")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if FocusElapsedPerspectiveNativeSmoke.requested,!immersiveSurface {
+                        NativeControlMountProbe {id,view in
+                            FocusElapsedPerspectiveNativeSmoke.shared.control(id:id,view:view,displayed:displayed,elapsed:elapsed) {
+                                selectElapsedPerspective(displayed,wasElapsed:elapsed)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        } else {
+            clock(seconds:session.displaySeconds(at:now),progress:progress)
+        }
+    }
+
+    private func clock(seconds:Int,progress:Double,showsElapsed:Bool=false) -> some View {
         let time=Self.label(seconds)
         let orbit=effectiveStyle == .orbit
         let ringSize=min(tight ? 106:202,max(82,clockSize*1.95))
@@ -1368,7 +1421,7 @@ struct WindowlineFocusReadout: View {
                 .lineLimit(1).minimumScaleFactor(dynamicType.isAccessibilitySize ? 0.22:(orbit ? 0.32:0.43))
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
-                    if FocusClockFrameSmoke.requested,!immersiveSurface,readoutVisible,
+                    if !showsElapsed,FocusClockFrameSmoke.requested,!immersiveSurface,readoutVisible,
                        contextVisible,!quiet,phase == .active {
                         NativeControlMountProbe(minimum:1) {id,view in
                             FocusClockFrameSmoke.shared.observe(id:id,view:view,session:session,
@@ -1377,16 +1430,25 @@ struct WindowlineFocusReadout: View {
                     }
                 }
                 .background {
-                    if FocusCountdownExtensionNativeSmoke.requested,immersiveSurface,readoutVisible,contextVisible,!quiet {
+                    if !showsElapsed,FocusCountdownExtensionNativeSmoke.requested,immersiveSurface,readoutVisible,contextVisible,!quiet {
                         NativeControlMountProbe(minimum:1) {id,view in
                             FocusCountdownExtensionNativeSmoke.shared.clock(id:id,view:view,session:session,seconds:seconds,text:time)
                         }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
                 #endif
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if FocusElapsedPerspectiveNativeSmoke.requested,showsElapsed,!immersiveSurface {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            FocusElapsedPerspectiveNativeSmoke.shared.readout(id:id,view:view,session:session,seconds:seconds,text:time)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
                 .frame(maxWidth:orbit ? ringSize*0.75:.infinity)
                 .landscapeEvidence(.clock)
-                .accessibilityLabel(session.mode == .stopwatch ? "已计时":(session.isStudyPhase ? "专注剩余时间":"休息剩余时间"))
+                .accessibilityLabel(showsElapsed ? "本段已专注时间":(session.mode == .stopwatch ? "已计时":(session.isStudyPhase ? "专注剩余时间":"休息剩余时间")))
                  .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
         }
         .frame(maxWidth:.infinity,minHeight:orbit ? ringSize:max(40,clockSize*0.88))

@@ -85,7 +85,7 @@ import Vision
     /// The files are byte-for-byte copies of the real host screenshots.
     /// Vision looks only inside the actual native text bounds. A cropped,
     /// missing, overlapping or unrecognizable value fails closed.
-    nonisolated private static func recognize(_ file:URL,rect:CGRect,pixels:CGSize)->String? {
+    nonisolated fileprivate static func recognize(_ file:URL,rect:CGRect,pixels:CGSize)->String? {
         guard let source=CGImageSourceCreateWithURL(file as CFURL,nil),
               let image=CGImageSourceCreateImageAtIndex(source,0,nil),
               abs(CGFloat(image.width)-pixels.width)<=1,
@@ -123,6 +123,87 @@ import Vision
         }
         Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
             .notice("actual mounted complete clock pair \(firstLabel,privacy:.public) → \(secondLabel,privacy:.public), same deadline and native text")
+        return true
+    }
+}
+
+/// Separate from the original descending-clock pair, archived before the
+/// host requests this optional perspective. Native controls/actions and
+/// text bounds come from the actual displayed SwiftUI clock.
+@MainActor final class FocusElapsedPerspectiveNativeSmoke {
+    static let shared=FocusElapsedPerspectiveNativeSmoke()
+    static var requested:Bool {FocusClockFrameSmoke.requested}
+    private struct Control {
+        let displayed:FocusElapsedPerspective
+        let elapsed:Bool
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private struct Readout {
+        let session:FocusSession
+        let owner:ObjectIdentifier
+        let rect:CGRect
+        let pixels:CGSize
+        weak var view:UIView?
+        var labels:Set<String>
+    }
+    private var controls:[UUID:Control]=[:]
+    private var readouts:[UUID:Readout]=[:]
+    func control(id:UUID,view:UIView?,displayed:FocusElapsedPerspective,elapsed:Bool,
+                 action:@escaping @MainActor ()->Bool) {
+        controls[id]=view.map{Control(displayed:displayed,elapsed:elapsed,view:$0,action:action)}
+    }
+    func action(session:FocusSession,elapsed:Bool)->(@MainActor ()->Bool)? {
+        guard controls.count==1,let mounted=controls.values.first,
+              mounted.displayed.session==session,mounted.elapsed==elapsed,
+              let view=mounted.view,let window=view.window,
+              window.rootViewController?.presentedViewController==nil,
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return mounted.action
+    }
+    func readout(id:UUID,view:UIView?,session:FocusSession,seconds:Int,text:String) {
+        guard let view,let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController==nil,
+              let projected=FocusElapsedPerspective(session:session,at:.now)?.seconds(current:session,at:.now),
+              abs(projected-seconds)<=1,text==JourneyClockLabel.format(seconds:seconds),
+              window.bounds.width>0,window.bounds.height>window.bounds.width else {
+            readouts[id]=nil;return
+        }
+        let geometry=view.convert(view.bounds,to:window)
+        let scale=window.traitCollection.displayScale
+        guard scale.isFinite,scale>0,window.bounds.contains(geometry),
+              geometry.width>20,geometry.height>20 else {readouts[id]=nil;return}
+        let rect=CGRect(x:(geometry.minX-window.bounds.minX)/window.bounds.width,
+                        y:(geometry.minY-window.bounds.minY)/window.bounds.height,
+                        width:geometry.width/window.bounds.width,height:geometry.height/window.bounds.height)
+        let pixels=CGSize(width:window.bounds.width*scale,height:window.bounds.height*scale)
+        let owner=ObjectIdentifier(window)
+        if var original=readouts[id],original.owner==owner,original.session==session,
+           original.rect==rect,original.pixels==pixels {
+            original.labels.insert(text);readouts[id]=original
+        } else {
+            readouts[id]=Readout(session:session,owner:owner,rect:rect,pixels:pixels,view:view,labels:[text])
+        }
+    }
+    func ready(session:FocusSession)->Bool {
+        guard action(session:session,elapsed:true) != nil,readouts.count==1,
+              let actual=readouts.values.first,actual.session==session,actual.labels.count>=2,
+              let view=actual.view,NativeSmokeScrollVisibility.visible(view) else {return false}
+        return true
+    }
+    func restored(session:FocusSession)->Bool {
+        action(session:session,elapsed:false) != nil && readouts.isEmpty
+    }
+    func verify(file:URL,session:FocusSession) async->Bool {
+        guard ready(session:session),let entry=readouts.first else {return false}
+        let id=entry.key,original=entry.value,rect=original.rect,pixels=original.pixels
+        let label=await Task.detached(priority:.utility) {
+            FocusClockFrameSmoke.recognize(file,rect:rect,pixels:pixels)
+        }.value
+        guard !Task.isCancelled,ready(session:session),let actual=readouts[id],
+              actual.owner==original.owner,actual.rect==rect,actual.pixels==pixels,
+              let label,original.labels.contains(label) else {return false}
         return true
     }
 }
