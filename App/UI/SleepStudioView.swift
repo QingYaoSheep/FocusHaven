@@ -1301,7 +1301,7 @@ private struct ClosedEyesVisualMount:ViewModifier {
     func body(content:Content)->some View {
         content.onAppear {
             let args=ProcessInfo.processInfo.arguments
-            if enabled && (args.contains("--preview-wind-down") || args.contains("--preview-sleep-running")) {
+            if enabled && (args.contains("--preview-wind-down") || args.contains("--preview-sleep-running") || args.contains("--preview-snow-sill")) {
                 ClosedEyesVisualSmoke.shared.observe(part,id:id,visible:true)
             }
         }.onDisappear {ClosedEyesVisualSmoke.shared.observe(part,id:id,visible:false)}
@@ -1338,6 +1338,11 @@ private struct ClosedEyesVisualMount:ViewModifier {
         guard playbackMounts.count==1,let item=playbackMounts.values.first,item.playback==playback,
               let view=item.view,NativeSmokeScrollVisibility.visible(view) else {return nil}
         return item.action
+    }
+    var diagnostic:String {
+        let toggles=mounts.values.map{"black=\($0.black) action=\($0.playback.action) "+NativeSmokeScrollVisibility.describe($0.view)}
+        let playback=playbackMounts.values.map{"action=\($0.playback.action) "+NativeSmokeScrollVisibility.describe($0.view)}
+        return "toggles=\(mounts.count) playbackMounts=\(playbackMounts.count) [\(toggles.joined(separator:" | "))] [\(playback.joined(separator:" | "))]"
     }
     var absent:Bool {mounts.isEmpty && playbackMounts.isEmpty}
 }
@@ -1752,7 +1757,9 @@ struct SleepImmersiveView:View {
                         #endif
                     if !quiet {
                         WindowlineSceneScrim(sleeping:true)
-                        SleepDimmingLayer(sound:sound)
+                        SleepDimmingLayer(sound:sound,bedroomSillComposition:
+                            SnowBedroomPolicy.enabled(sceneKey:scene.rawValue,sleep:true,selected:snowBedroom,quiet:quiet)
+                                && !still ? room:nil)
                     }
                 } else if untimedBlackActive && !curtainVisible {
                     Color.black.ignoresSafeArea().transition(.identity).accessibilityHidden(true)
@@ -1882,6 +1889,7 @@ struct SleepImmersiveView:View {
             #if DEBUG && targetEnvironment(simulator)
             .task {await runWindDownCapture()}
             .task {await runPureSleepCapture()}
+            .task {await runSnowSillCapture()}
             #endif
             .sheet(isPresented:$presetLibrary) {
                 ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.sleep)
@@ -1904,6 +1912,84 @@ struct SleepImmersiveView:View {
     #if DEBUG && targetEnvironment(simulator)
     /// The fixture changes only when the host confirms a verified capture.
     /// Time and audio still finish naturally on the existing SleepTimer.
+    @MainActor private func runSnowSillCapture() async {
+        guard SnowSillDimSmoke.requested,
+              let bridge=PureControlsCaptureBridge(argument:"--snow-sill-token",directoryPrefix:"snow-sill-") else {return}
+        let category="SnowSillSmoke",media=SnowBedroomSmoke.shared,shade=SnowSillDimSmoke.shared
+        let defaults=UserDefaults.standard,keys=["sleep.autoDim","sleep.dimFinal","sleep.dimLead"]
+        let saved=keys.map{defaults.object(forKey:$0)}
+        let bedroomBefore=snowBedroom,stillBefore=still,quietBefore=manualQuiet
+        defer {
+            for (key,value) in zip(keys,saved) {
+                if let value {defaults.set(value,forKey:key)} else {defaults.removeObject(forKey:key)}
+            }
+            snowBedroom=bedroomBefore;still=stillBefore;manualQuiet=quietBefore
+        }
+        defaults.set(false,forKey:"sleep.autoDim")
+        defaults.set(0.78,forKey:"sleep.dimFinal");defaults.set(5,forKey:"sleep.dimLead")
+        snowBedroom=false;still=false;manualQuiet=false
+        guard await bridge.wait(seconds:35,condition:{
+                  focusSnapshot().isRunning && media.plainReady && lightsOutOwnerActive && coverIsPresented
+              }),scene == .snow,!economy,!reduceMotion,!curtainVisible,!closedEyes,!lightsOut,
+              !sound.sleepTimer.isActive,sound.previewSleepControlStopped(),
+              media.rememberOriginal(),sound.prepareMixerPreview(scene:.snow) else {
+            bridge.fail("actual independent snow source or original focus missing",category:category);return
+        }
+        let originalFocus=focusSnapshot()
+        sound.volume=0.36;sound.blendFraction=0.35
+        snowBedroom=true
+        guard sound.startSleepTimer(relative:SleepRelativeStartDraft(revision:sound.sleepScheduleRevision,minutes:3),scene:scene),
+              let cutoff=sound.sleepTimer.deadline,
+              await bridge.wait(seconds:20,condition:{media.framedReady && sound.previewSleepControlAudio() != nil}),
+              let audio=sound.previewSleepControlAudio(),
+              let music=ClosedEyesVisualSmoke.shared.single(.musicOwner) else {
+            bridge.fail("actual new framed snow or real 3-minute dual playback missing",category:category);return
+        }
+        let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
+        let configuredBase=dim,originalVolume=sound.volume,originalBlend=sound.blendFraction
+        let originalScene=sceneKey,originalPrimary=sound.overrideScene,originalLayer=sound.layerScene
+        @MainActor func unchanged()->Bool {
+            focusSnapshot()==originalFocus && sound.sleepTimer==timer && sound.sleepTimer.deadline==cutoff &&
+                sound.sleepScheduleRevision==revision && sound.playbackControlIntent==playback && sound.previewSleepControlAudio()==audio &&
+                sound.volume==originalVolume && sound.blendFraction==originalBlend && sound.overrideScene==originalPrimary &&
+                sound.layerScene==originalLayer && sceneKey==originalScene && dim==configuredBase &&
+                snowBedroom && !manualQuiet && !still && !curtainVisible && !closedEyes && !lightsOut &&
+                lightsOutOwnerActive && coverIsPresented && media.framedReady &&
+                ClosedEyesVisualSmoke.shared.single(.musicOwner)==music
+        }
+        @MainActor func matches(_ enabled:Bool)->Bool {
+            guard unchanged(),defaults.bool(forKey:"sleep.autoDim")==enabled,
+                  let viewport=media.mountedViewportFrame,let opening=media.mountedOpening,
+                  let composition=media.mountedComposition,composition == .windowAbove else {return false}
+            return shade.sample(viewport:viewport,opening:opening,composition:composition,enabled:enabled,base:configuredBase,final:0.78)
+        }
+        guard await bridge.wait(seconds:20,condition:{matches(false)}),
+              bridge.publish("sill-clear-ready"),
+              await bridge.wait(seconds:60,condition:{bridge.received("sill-clear-captured")}),
+              matches(false),bridge.publish("sill-clear-accepted") else {
+            bridge.fail("actual original steady global dim or clear sill rejected: "+shade.diagnostic,category:category);return
+        }
+        // Use the actual existing auto-dim configuration. Same absolute
+        // timer and current source; no advancing clock or replacement video.
+        defaults.set(true,forKey:"sleep.autoDim")
+        guard await bridge.wait(seconds:20,condition:{matches(true)}),
+              bridge.publish("sill-dim-ready"),
+              await bridge.wait(seconds:60,condition:{bridge.received("sill-dim-captured")}),
+              matches(true),bridge.publish("sill-dim-accepted") else {
+            bridge.fail("actual existing dim sample, same source or exact sill region rejected: "+shade.diagnostic,category:category);return
+        }
+        defaults.set(false,forKey:"sleep.autoDim")
+        guard await bridge.wait(seconds:20,condition:{matches(false)}),
+              bridge.publish("sill-restored"),
+              let stop=sound.pureStopIntent,stop.includesSchedule,sound.performPureStop(stop),
+              await bridge.wait(seconds:20,condition:{sound.previewSleepControlStopped() && !sound.sleepTimer.isActive}),
+              focusSnapshot()==originalFocus,sceneKey==originalScene,
+              ClosedEyesVisualSmoke.shared.single(.musicOwner)==music,
+              bridge.publish("sill-complete") else {
+            bridge.fail("actual original global dim restoration or explicit real stop rejected: "+shade.diagnostic,category:category);return
+        }
+    }
+
     @MainActor private func runWindDownCapture() async {
         guard ProcessInfo.processInfo.arguments.contains("--preview-wind-down"),
               let bridge=WindDownCaptureBridge() else {return}
@@ -3119,18 +3205,33 @@ struct SleepImmersiveView:View {
                 probe.absent(.untimedBlack) && probe.single(.scene) != nil && probe.absent(.clock) &&
                 probe.absent(.periodic) && probe.hasUntimedAction(.stop) && control.action(black:false,playback:stop) != nil
         }
+        @MainActor func rejectBlack(_ stage:String) {
+            let timing="timer=\(sound.sleepTimer==originalTimer) revision=\(sound.sleepScheduleRevision==revision) playback=\(sound.playbackControlIntent==stop) audio=\(sound.previewSleepControlAudio()==activeAudio)"
+            let state="base=\(baseUnchanged()) focus=\(focusSnapshot()==originalFocus) scene=\(sceneKey==originalScene) owner=\(lightsOutOwnerActive && coverIsPresented) music=\(probe.single(.musicOwner)==music)"
+            let mount="sitting=\(untimedRestActive) requested=\(untimedBlackRequested) black=\(untimedBlackActive) blackMount=\(probe.single(.untimedBlack) != nil) sceneAbsent=\(probe.absent(.scene)) clockAbsent=\(probe.absent(.clock)) periodicAbsent=\(probe.absent(.periodic)) dockAbsent=\(!previewSleepDockMounted) restore=\(probe.single(.untimedRestore) != nil) exit=\(probe.single(.untimedExit) != nil) stopLabel=\(probe.hasUntimedAction(.stop))"
+            let controls="toggleVisible=\(control.action(black:untimedBlackActive,playback:stop) != nil) stopVisible=\(control.playbackAction(stop) != nil) "+control.diagnostic
+            bridge.fail("actual untimed black \(stage): \(timing); \(state); \(mount); \(controls); \(media.blackoutDiagnostic)",category:category)
+        }
         guard unchanged(),stop.action == .stop,!stop.includesSchedule,media.sameOriginalPlainReady,
-              let darken=control.action(black:false,playback:stop),darken(),
-              await bridge.wait(seconds:20,condition:{blackReady()}),
-              !darken(),bridge.publish("untimed-black-ready"),
-              await bridge.wait(seconds:120,condition:{bridge.received("untimed-black-captured")}),
-              blackReady(),bridge.publish("untimed-black-accepted"),
-              let restore=control.action(black:true,playback:stop),restore(),
+              let darken=control.action(black:false,playback:stop),darken() else {
+            rejectBlack("entry intent or original actual media");return
+        }
+        guard await bridge.wait(seconds:20,condition:{blackReady()}),
+              !darken(),bridge.publish("untimed-black-ready") else {
+            rejectBlack("first actual darken mount/teardown or stale intent");return
+        }
+        guard await bridge.wait(seconds:120,condition:{bridge.received("untimed-black-captured")}),
+              blackReady(),bridge.publish("untimed-black-accepted") else {
+            rejectBlack("capture acknowledgement or unchanged black");return
+        }
+        guard let restore=control.action(black:true,playback:stop),restore(),
               await bridge.wait(seconds:25,condition:{sceneRestored()}),
-              !restore(),bridge.publish("untimed-black-restored"),media.rememberOriginal(),
-              let secondDarken=control.action(black:false,playback:stop),secondDarken(),
+              !restore(),bridge.publish("untimed-black-restored"),media.rememberOriginal() else {
+            rejectBlack("explicit restore or replacement native media");return
+        }
+        guard let secondDarken=control.action(black:false,playback:stop),secondDarken(),
               await bridge.wait(seconds:20,condition:{blackReady()}) else {
-            bridge.fail("actual untimed black capture/restore did not retain original timers, dual audio or media teardown",category:category);return
+            rejectBlack("second actual darken");return
         }
         // The same original untimed button remains genuinely actionable
         // on black. Only explicit Stop/Play may replace these audio players.

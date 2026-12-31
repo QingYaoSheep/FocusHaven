@@ -1464,6 +1464,29 @@ struct WindowlineFocusReadout: View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+/// Only the actual existing visible immersive primary button supplies
+/// this intent, never the dashboard underneath the full-screen cover.
+@MainActor final class PauseCabinPrimarySmoke {
+    static let shared=PauseCabinPrimarySmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--preview-pause-cabin")}
+    private struct Mount {
+        weak var view:UIView?
+        let intent:FocusPrimaryControlIntent
+        let invoke:@MainActor ()->Bool
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,view:UIView?,intent:FocusPrimaryControlIntent,invoke:@escaping @MainActor ()->Bool) {
+        if let view {mounts[id]=Mount(view:view,intent:intent,invoke:invoke)} else {mounts[id]=nil}
+    }
+    func action(_ intent:FocusPrimaryControlIntent)->(@MainActor ()->Bool)? {
+        guard mounts.count==1,let item=mounts.values.first,item.intent==intent,let view=item.view,
+              view.window?.isKeyWindow==true,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item.invoke
+    }
+}
+#endif
+
 /// These callbacks go back to the same StudyStore from either workspace.
 struct WindowlineFocusActions:View {
     let session:FocusSession
@@ -1479,6 +1502,7 @@ struct WindowlineFocusActions:View {
     var previewUpcomingStudyMount=false
     var resetPreviewDeadline:Date?=nil
     var onExtendCountdown:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?=nil
+    var previewPauseCabinMount=false
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
@@ -1605,9 +1629,14 @@ struct WindowlineFocusActions:View {
             #endif
     }
 
+    @discardableResult private func applyDisplayedPrimary(_ displayed:FocusPrimaryControlIntent)->Bool {
+        resetRejected=false
+        return onPrimary(displayed)
+    }
+
     private var primaryAction:some View {
         let displayed=FocusPrimaryControlIntent(session:session)
-        return Button {resetRejected=false;_ = onPrimary(displayed)} label: {
+        return Button {_=applyDisplayedPrimary(displayed)} label: {
             FocusMomentLabel(title:displayed.action.title,symbol:displayed.action.symbol,elaborate:elaborate)
                 .font(.headline).lineLimit(dynamicType.isAccessibilitySize ? nil:1)
                 .minimumScaleFactor(dynamicType.isAccessibilitySize ? 1:0.72)
@@ -1617,6 +1646,17 @@ struct WindowlineFocusActions:View {
             .tint(FocusJourneyMomentStyle.tint(FocusJourney(session:session,intention:nil,taskTitle:nil,at:.now).signal,accent:accent))
             .foregroundStyle(.black)
             .landscapeEvidence(.primary)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if previewPauseCabinMount,PauseCabinPrimarySmoke.requested {
+                    NativeControlMountProbe {id,view in
+                        PauseCabinPrimarySmoke.shared.observe(id:id,view:view,intent:displayed) {
+                            applyDisplayedPrimary(displayed)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
             #if DEBUG
             .onChange(of:displayed,initial:true) {_,actual in
                 if ProcessInfo.processInfo.arguments.contains("--completion-task-token") {

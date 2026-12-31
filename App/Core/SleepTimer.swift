@@ -1200,6 +1200,16 @@ enum SleepWindDownPolicy {
         let end=max(initial,min(0.85,max(0,final.isFinite ? final:initial)))
         return (initial,end)
     }
+    /// A small additional attenuation of the real interior sill only.
+    /// It derives from the already rendered global dim value, not another
+    /// time calculation, schedule, or user preference.
+    static func sillAttenuation(visual:SleepWindDownVisual,base:Double,final:Double,enabled:Bool,eligible:Bool)->Double {
+        guard eligible,enabled,visual.dim.isFinite else {return 0}
+        let range=normalizedRange(base:base,final:final)
+        guard range.end>range.initial else {return 0}
+        let progress=min(1,max(0,(visual.dim-range.initial)/(range.end-range.initial)))
+        return 0.42*progress
+    }
     static func hasEffectiveDimming(base:Double,final:Double,enabled:Bool)->Bool {
         let range=normalizedRange(base:base,final:final)
         return enabled && range.end>range.initial

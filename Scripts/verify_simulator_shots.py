@@ -15,6 +15,8 @@ def required_batch_shots(family=None):
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
             "wind-down-active", "wind-down-curtain", "wind-down-dismissed", "sleep-stop-receipt",
+            "sleep-bedroom-sill-clear", "sleep-bedroom-sill-dim",
+            "focus-pause-cabin-running", "focus-pause-cabin-paused", "focus-pause-cabin-resumed",
             "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp",
             "focus-destination-only", "focus-destination-only-landscape", "focus-seat-away", "focus-gallery-first-look",
             "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
@@ -109,7 +111,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape","-coast-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -498,6 +500,94 @@ def verify_half_curtain_capture(clear,closed):
             raise ValueError("half-curtain: clear centre or untouched room changed")
 
 
+def pause_cabin_regions(image):
+    w,h=image.size
+    if w>=h:
+        raise ValueError("pause-cabin: expected native portrait")
+    aw=min(w*.86,h*.74*.78)
+    ah=min(h*.74,aw/.61)
+    x,y=(w-aw)/2,(h-ah)*.32
+    # Actual required 440pt portrait, strictly inside the Canvas rim's
+    # 5...22pt width bounds. The native proof verifies the aperture itself.
+    rim=min(w,h)*.033
+    left=x-rim*.70
+    rw=rim*.42
+    top=y+ah*.16
+    rh=ah*.18
+    targets=[]
+    unchanged=[]
+    for lx in (left,w-left-rw):
+        targets.append((int(lx+rw*.24),int(top+rh*.36),int(lx+rw*.76),int(top+rh*.64)))
+        unchanged.append((int(lx+rw*.24),int(y+ah*.37),int(lx+rw*.76),int(y+ah*.41)))
+    exterior=(int(x+aw*.18),int(y+ah*.25),int(x+aw*.29),int(y+ah*.36))
+    return targets,unchanged,exterior
+
+
+def verify_pause_cabin(running,paused,resumed):
+    if running.size!=paused.size or running.size!=resumed.size:
+        raise ValueError("pause-cabin: expected same actual native viewport")
+    targets,unchanged,exterior=pause_cabin_regions(running)
+    def mean(image,box): return ImageStat.Stat(image.crop(box)).mean
+    def warmth(rgb): return rgb[0]-rgb[2]
+    for box in targets:
+        before,held,after=(mean(image,box) for image in (running,paused,resumed))
+        if warmth(held)-warmth(before)<4 or warmth(held)-warmth(after)<4:
+            raise ValueError("pause-cabin: real warm stationary reflection missing")
+        if max(abs(a-b) for a,b in zip(before,after))>5:
+            raise ValueError("pause-cabin: original trim did not restore")
+        if max(held)>175:
+            raise ValueError("pause-cabin: excessive bright trim")
+    for box in unchanged:
+        before,held,after=(mean(image,box) for image in (running,paused,resumed))
+        if max(abs(a-b) for a,b in zip(before,held))>5 or max(abs(a-b) for a,b in zip(before,after))>5:
+            raise ValueError("pause-cabin: unrelated interior changed")
+    for image in (running,paused,resumed):
+        if max(ImageStat.Stat(image.crop(exterior)).stddev)<2:
+            raise ValueError("pause-cabin: original native rain texture missing")
+    print("pause-cabin: local warm pause and original material restore verified")
+
+
+def snow_sill_regions(image):
+    # Native portrait viewport and the exact existing windowAbove opening.
+    w,h=image.size
+    if w/h>.60:
+        raise ValueError("snow-sill: expected native tall bedroom")
+    aw=min(w*.84,h*.33*1.28)
+    ah=aw/1.28
+    x,y=(w-aw)/2,h*.14
+    # On the required 440pt iPhone viewport the original Canvas's
+    # width-dependent depth lies strictly inside its 5...14pt bounds.
+    # The native receipt separately checks the actual measured geometry.
+    depth=aw*.023
+    top=y+ah+depth*1.02
+    rh=depth*.68
+    def roi(left,right):
+        return (int(x+aw*left),int(top+rh*.27),int(x+aw*right),int(top+rh*.73))
+    return roi(.20,.80),(roi(.025,.055),roi(.945,.975))
+
+
+def verify_snow_sill_pair(clear,dimmed):
+    if clear.size!=dimmed.size:
+        raise ValueError("snow-sill: expected same native viewport")
+    target,controls=snow_sill_regions(clear)
+    def ratio(box):
+        before=ImageStat.Stat(clear.crop(box).convert("L")).mean[0]
+        after=ImageStat.Stat(dimmed.crop(box).convert("L")).mean[0]
+        if before<8 or after<2:
+            raise ValueError("snow-sill: actual visible warm sill texture required")
+        return after/before
+    references=[ratio(box) for box in controls]
+    global_change=sum(references)/len(references)
+    local_change=ratio(target)
+    if not .20<=global_change<=.99 or max(references)-min(references)>.10:
+        raise ValueError("snow-sill: same surrounding global dim required")
+    if local_change>=min(references)*.93:
+        raise ValueError("snow-sill: additional local attenuation missing")
+    if local_change<=global_change*.45:
+        raise ValueError("snow-sill: excessive local blackout")
+    print(f"snow-sill: actual global {global_change:.3f}, local {local_change:.3f}")
+
+
 def verify_snow_bedroom_landscape(image):
     # The actual landscape handshake independently proves the window and
     # primary control bounds and continuing original decoded player. Keep
@@ -564,6 +654,13 @@ def verify(directory: Path, *, batch=False, family=None):
             verify_snow_bedroom(*(image.convert("RGB") for image in (original,dynamic,still,second)))
         with Image.open(captures[prefix+"sleep-bedroom-landscape.png"]) as landscape:
             verify_snow_bedroom_landscape(landscape.convert("RGB"))
+        with Image.open(captures[prefix+"sleep-bedroom-sill-clear.png"]) as clear, \
+             Image.open(captures[prefix+"sleep-bedroom-sill-dim.png"]) as dimmed:
+            verify_snow_sill_pair(clear.convert("RGB"),dimmed.convert("RGB"))
+        with Image.open(captures[prefix+"focus-pause-cabin-running.png"]) as running, \
+             Image.open(captures[prefix+"focus-pause-cabin-paused.png"]) as paused, \
+             Image.open(captures[prefix+"focus-pause-cabin-resumed.png"]) as resumed:
+            verify_pause_cabin(running.convert("RGB"),paused.convert("RGB"),resumed.convert("RGB"))
         for clear_name,closed_name in (
                 ("sleep-bedroom-still-second","sleep-bedroom-curtain"),
                 ("sleep-bedroom-curtain-landscape-clear","sleep-bedroom-curtain-landscape")):
@@ -582,6 +679,9 @@ if __name__ == "__main__":
     parser.add_argument("--reading-lamp-capture",type=Path,help="Verify actual local cabin light against the same native unlit glance before acknowledgment")
     parser.add_argument("--rain-glass-capture",type=Path,help="Verify sparse actual near-glass marks against the same original static portrait before acknowledgment")
     parser.add_argument("--half-curtain-capture",type=Path,help="Verify actual same-native static half curtain pair")
+    parser.add_argument("--snow-sill-pair",type=Path,help="Verify actual local sill attenuation against surrounding global dim")
+    parser.add_argument("--pause-cabin-pair",nargs=2,type=Path,metavar=("PAUSED","RESUMED"),
+                        help="Verify actual pause reflection and original cabin restore")
     parser.add_argument("--snow-bedroom-captures",nargs=3,type=Path,metavar=("DYNAMIC","STILL","SECOND"),
                         help="Strictly check the actual same-process bedroom phase captures before acknowledgment")
     args = parser.parse_args()
@@ -595,6 +695,18 @@ if __name__ == "__main__":
                 with Image.open(path) as source:
                     images.append(source.convert("RGB"))
             verify_snow_bedroom(*images)
+        elif args.pause_cabin_pair is not None:
+            paths=(args.directory,*args.pause_cabin_pair)
+            images=[]
+            for path in paths:
+                verify_capture(path)
+                with Image.open(path) as source: images.append(source.convert("RGB"))
+            verify_pause_cabin(*images)
+        elif args.snow_sill_pair is not None:
+            verify_capture(args.directory)
+            verify_capture(args.snow_sill_pair)
+            with Image.open(args.directory) as clear,Image.open(args.snow_sill_pair) as dimmed:
+                verify_snow_sill_pair(clear.convert("RGB"),dimmed.convert("RGB"))
         elif args.half_curtain_capture is not None:
             verify_capture(args.directory)
             verify_capture(args.half_curtain_capture)

@@ -3152,6 +3152,13 @@ struct WorkspacePreviewFlags {
                 } else {presetLibrary=true}
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--preview-snow-sill"), !flags.didPrepareSleepWorkspacePreview {
+            flags.didPrepareSleepWorkspacePreview=true
+            // The independent actual foreground sleep fixture needs a real
+            // running focus interval, not another timer or a faked date.
+            store.resetTimer();store.setMode(.countdown)
+            store.configure(focus:25,rest:5,countdown:25);store.toggleTimer()
+        }
         if ProcessInfo.processInfo.arguments.contains("--preview-sleep-running"), !flags.didPrepareSleepWorkspacePreview {
             flags.didPrepareSleepWorkspacePreview=true
             Task { @MainActor in

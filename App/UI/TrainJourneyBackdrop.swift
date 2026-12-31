@@ -31,6 +31,7 @@ extension EnvironmentValues {
         let perspective:TrainSeatPerspective
         var readingLamp=false
         var rainGlass=false
+        var pauseReflection=false
     }
     private var cabinID:UUID?
     private(set) var mounted:Mounted?
@@ -79,7 +80,7 @@ extension EnvironmentValues {
     }
     func captureBaseline(tone:TrainCabinTone,landscape:Bool,perspective:TrainSeatPerspective = .rightSeat)->Bool {
         guard let mounted,mounted.tone==tone,mounted.perspective==perspective,!mounted.readingLamp,!mounted.rainGlass,
-              mounted.aperture.portrait != landscape else {return false}
+              !mounted.pauseReflection,mounted.aperture.portrait != landscape else {return false}
         if landscape {
             guard videoReady(aperture:mounted.aperture,light:tone.mood.rawValue),
                   let view=currentView,let player=currentPlayer,let layer=currentLayer else {return false}
@@ -91,8 +92,10 @@ extension EnvironmentValues {
         return true
     }
     func matches(tone:TrainCabinTone,aperture:TrainJourneyPolicy.Aperture,landscape:Bool,
-                 perspective:TrainSeatPerspective = .rightSeat,readingLamp:Bool=false,rainGlass:Bool=false)->Bool {
-        guard mounted==Mounted(tone:tone,aperture:aperture,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass) else {return false}
+                 perspective:TrainSeatPerspective = .rightSeat,readingLamp:Bool=false,rainGlass:Bool=false,
+                 pauseReflection:Bool=false)->Bool {
+        guard mounted==Mounted(tone:tone,aperture:aperture,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass,
+                               pauseReflection:pauseReflection) else {return false}
         if landscape {
             guard let baselineView,let baselinePlayer,let baselineLayer,
                   baselineView === currentView,baselinePlayer === currentPlayer,baselineLayer === currentLayer else {return false}
@@ -144,6 +147,7 @@ struct FocusJourneyBackdrop:View {
     var readingLamp=false
     var rainGlass=false
     var coastalWindow=false
+    var pauseReflection=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("appearance.trainSeatPerspective") private var seatPerspectiveKey=TrainSeatPerspective.rightSeat.rawValue
     @AppStorage("rain.useVideo") private var useLocal=false
@@ -187,7 +191,8 @@ struct FocusJourneyBackdrop:View {
             } else if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                                                     localVideo:useLocal,onlineVideo:useOnline) {
                 TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone,perspective:perspective,
-                    readingLamp:immersiveSurface && readingLamp,rainGlass:immersiveSurface && rainGlass) {SceneBackdrop(scene:scene,quiet:false,still:still)}
+                    readingLamp:immersiveSurface && readingLamp,rainGlass:immersiveSurface && rainGlass,
+                    pauseReflection:immersiveSurface && pauseReflection && !readingLamp) {SceneBackdrop(scene:scene,quiet:false,still:still)}
             } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
@@ -204,13 +209,14 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     let readingLamp:Bool
     let rainGlass:Bool
     let panoramic:Bool
+    let pauseReflection:Bool
     let exterior:Exterior
     #if DEBUG
     @State private var debugCabinID=UUID()
     private var tracksActualCabin:Bool {
         let args=ProcessInfo.processInfo.arguments
         return args.contains("--cabin-tone-token") ||
-            (immersiveSurface && (args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
+            (immersiveSurface && (args.contains("--preview-pause-cabin") || args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
                                   args.contains("--preview-coastal-window") || args.contains("--completion-task-token"))) ||
             (!immersiveSurface && (args.contains("--day-trace-token") || args.contains("--mixer-audition-token")))
     }
@@ -224,9 +230,11 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         #endif
     }
     init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,
-         readingLamp:Bool=false,rainGlass:Bool=false,panoramic:Bool=false,@ViewBuilder exterior:()->Exterior) {
+         readingLamp:Bool=false,rainGlass:Bool=false,panoramic:Bool=false,pauseReflection:Bool=false,
+         @ViewBuilder exterior:()->Exterior) {
         self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective
-        self.readingLamp=readingLamp;self.rainGlass=rainGlass;self.panoramic=panoramic;self.exterior=exterior()
+        self.readingLamp=readingLamp;self.rainGlass=rainGlass;self.panoramic=panoramic
+        self.pauseReflection=pauseReflection;self.exterior=exterior()
     }
 
     var body:some View {
@@ -266,10 +274,10 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                     .onAppear {
                         if tracksActualCabin {
                             CabinToneSmoke.shared.observeCabin(id:debugCabinID,
-                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass))
+                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass,pauseReflection:pauseReflection))
                         }
                     }
-                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass)) {_,value in
+                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass,pauseReflection:pauseReflection)) {_,value in
                         if tracksActualCabin {
                             CabinToneSmoke.shared.updateCabin(id:debugCabinID,value:value)
                         }
@@ -438,6 +446,17 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         if rainGlass {drawRainGlass(glass,window:window)}
         if perspective.showsSeat {seat(ctx,size:size,window:window,portrait:portrait)}
         if readingLamp {readingLight(ctx,size:size,window:window,rim:rim)}
+        if pauseReflection && !readingLamp {
+            // A calm pair of reflected warm edges on the existing trim.
+            // Static current pause only, not a simulated moving train.
+            let warm=pigment(0.73,0.49,0.28).opacity(0.48)
+            for region in TrainPauseReflectionPolicy.regions(width:Double(w),height:Double(h)) {
+                let rect=CGRect(x:CGFloat(region.x),y:CGFloat(region.y),width:CGFloat(region.width),height:CGFloat(region.height))
+                ctx.fill(Path(roundedRect:rect,cornerRadius:rect.width*0.45),
+                    with:.linearGradient(Gradient(colors:[.clear,warm,warm,.clear]),
+                        startPoint:CGPoint(x:rect.midX,y:rect.minY),endPoint:CGPoint(x:rect.midX,y:rect.maxY)))
+            }
+        }
     }
 
     /// Faint near-glass water beads and short gravity streaks. The

@@ -2936,6 +2936,54 @@ import Foundation
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:true,completedAt:midnight,dismissedAt:nil),true,"new completed event may display curtain")
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:true,completedAt:midnight,dismissedAt:midnight),false,"dismissed event never repeats")
         assertEqual(SleepWindDownPolicy.curtainVisible(enabled:false,completedAt:midnight,dismissedAt:nil),false,"curtain requires opt-in")
+        // Pause cue is a projection of the current presentation's own
+        // real accepted single-countdown pause, never idle or an old owner.
+        var pauseCabinTest=FocusSession()
+        pauseCabinTest.changeMode(.countdown,at:midnight)
+        pauseCabinTest.configure(focus:25,rest:5,countdown:25,at:midnight)
+        assertEqual(TrainPauseReflectionPolicy.canArm(session:pauseCabinTest,at:midnight,owner:true),false,"idle cannot arm pause reflection")
+        pauseCabinTest.start(at:midnight)
+        assertEqual(TrainPauseReflectionPolicy.canArm(session:pauseCabinTest,at:midnight.addingTimeInterval(2),owner:true),true,"current actual running pause allowed")
+        assertEqual(TrainPauseReflectionPolicy.canArm(session:pauseCabinTest,at:midnight.addingTimeInterval(2),owner:false),false,"no normal foreground owner")
+        pauseCabinTest.pause(at:midnight.addingTimeInterval(3))
+        let actualPauseCabin=pauseCabinTest
+        assertEqual(TrainPauseReflectionPolicy.visible(paused:actualPauseCabin,current:pauseCabinTest,owner:true),true,"own exact actual pause")
+        assertEqual(TrainPauseReflectionPolicy.visible(paused:nil,current:pauseCabinTest,owner:true),false,"restored or external pause cannot invent this presentation receipt")
+        assertEqual(TrainPauseReflectionPolicy.visible(paused:actualPauseCabin,current:pauseCabinTest,owner:false),false,"quiet or invalid visual owner suppresses pause reflection")
+        pauseCabinTest.start(at:midnight.addingTimeInterval(10))
+        assertEqual(TrainPauseReflectionPolicy.visible(paused:actualPauseCabin,current:pauseCabinTest,owner:true),false,"actual resumed timer invalidates old pause")
+        for (w,h) in [(440.0,956.0),(956.0,440.0)] {
+            let pauseCabinRegions=TrainPauseReflectionPolicy.regions(width:w,height:h)
+            assertEqual(pauseCabinRegions.count,2,"two actual symmetric warm trim regions")
+            if let opening=TrainJourneyPolicy.aperture(width:w,height:h) {
+                for region in pauseCabinRegions {
+                    assertEqual(region.x+region.width<opening.x || region.x>opening.x+opening.width,true,"pause light never enters original rain aperture")
+                    assertEqual(region.y>=opening.y && region.y+region.height<=opening.y+opening.height,true,"bounded original trim")
+                }
+            }
+        }
+        assertEqual(TrainPauseReflectionPolicy.regions(width:0,height:956).isEmpty,true,"invalid cabin geometry cannot render cue")
+        // The local sill is derived only from the original global dim
+        // projection, and its geometry cannot cover the original window.
+        let sillRestingVisual=SleepWindDownPolicy.visual(base:0.24,final:0.78,enabled:true,fadeMinutes:5,remaining:301,completed:false)
+        let sillDimmingVisual=SleepWindDownPolicy.visual(base:0.24,final:0.78,enabled:true,fadeMinutes:5,remaining:150,completed:false)
+        let sillFinishedVisual=SleepWindDownPolicy.visual(base:0.24,final:0.78,enabled:true,fadeMinutes:5,remaining:nil,completed:true)
+        assertEqual(SleepWindDownPolicy.sillAttenuation(visual:sillRestingVisual,base:0.24,final:0.78,enabled:true,eligible:true),0,"no extra light change before real fade")
+        let sillHalf=SleepWindDownPolicy.sillAttenuation(visual:sillDimmingVisual,base:0.24,final:0.78,enabled:true,eligible:true)
+        assertEqual(abs(sillHalf-0.21)<0.0001,true,"same existing eased global dim sample")
+        assertEqual(SleepWindDownPolicy.sillAttenuation(visual:sillFinishedVisual,base:0.24,final:0.78,enabled:true,eligible:true),0.42,"bounded actual completed shade")
+        assertEqual(SleepWindDownPolicy.sillAttenuation(visual:sillDimmingVisual,base:0.24,final:0.78,enabled:false,eligible:true),0,"disabled original dim adds no sill attenuation")
+        assertEqual(SleepWindDownPolicy.sillAttenuation(visual:sillDimmingVisual,base:0.24,final:0.78,enabled:true,eligible:false),0,"quiet/static/reduced motion or nonbedroom adds no sill attenuation")
+        assertEqual(SleepWindDownPolicy.sillAttenuation(visual:sillDimmingVisual,base:0.78,final:0.24,enabled:true,eligible:true),0,"constant effective global dim adds no local change")
+        for (width,height,composition) in [(440.0,956.0,SnowBedroomPolicy.Composition.windowAbove),(956.0,440.0,.windowBeside),(1024.0,1366.0,.original)] {
+            if let opening=SnowBedroomPolicy.aperture(width:width,height:height,composition:composition),
+               let sill=SnowBedroomPolicy.sillRegion(width:width,height:height,composition:composition) {
+                assertEqual(sill.y>opening.y+opening.height,true,"extra dim never enters existing exterior")
+                assertEqual(sill.x>=opening.x && sill.x+sill.width<=opening.x+opening.width,true,"local gradient stays within sill")
+                assertEqual(sill.y+sill.height<=height,true,"actual viewport contains entire gradient")
+            } else {fatalError("actual tested bedroom viewport must have a sill")}
+        }
+        assertEqual(SnowBedroomPolicy.sillRegion(width:0,height:956,composition:.windowAbove),nil,"invalid viewport cannot draw local light")
         // The receipt represents the true scheduled cutoff, never a measured
         // stop time or an inferred history. Pending requests/players and an
         // unreconciled expired timer all fail closed.

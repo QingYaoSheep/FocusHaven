@@ -355,6 +355,15 @@ enum RainVideoStorage {
         coastalLayers.remove(ObjectIdentifier(layer))
         if self.layer===layer {filename=nil;view=nil;self.layer=nil;player=nil}
     }
+    /// Actual source and native geometry for a rejected coastal proof.
+    /// No new player or fabricated readiness value.
+    func coastDiagnostic(aperture:TrainJourneyPolicy.Aperture?,original:Identity)->String {
+        let identity=ready(filename:"ocean-live-loop.mp4")
+        let geometry=coastReady(aperture:aperture)
+        let frame=view.flatMap {item in item.window.map{item.convert(item.bounds,to:$0)}}
+        let layerInfo="layerBounds=\(String(describing:layer?.bounds)) videoRect=\(String(describing:layer?.videoRect))"
+        return "coastalLayers=\(coastalLayers.count) nativeFirstFrame=\(identity != nil) sameIdentity=\(identity==original) exactGeometry=\(geometry != nil) exactSame=\(geometry==original) frame=\(String(describing:frame)) \(layerInfo)"
+    }
     func coastReady(aperture:TrainJourneyPolicy.Aperture?)->Identity? {
         guard coastalLayers.count==1,let identity=ready(filename:"ocean-live-loop.mp4"),
               coastalLayers.contains(identity.layer),let view,let layer,let window=view.window,
@@ -1364,7 +1373,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
         }
         let cabinArgs=ProcessInfo.processInfo.arguments
         if ((cabinArgs.contains("--cabin-tone-token") && cabinArgs.contains("--preview-rain-landscape")) ||
-            (trainGlanceExterior && cabinArgs.contains("--preview-window-glance"))),
+            (trainGlanceExterior && (cabinArgs.contains("--preview-window-glance") || cabinArgs.contains("--preview-pause-cabin")))),
            trainApertureEvidence != nil,
            ["rain-landscape-live-loop.mp4","rain-live-loop.mp4"].contains(url.lastPathComponent),
            let player=context.coordinator.player {
@@ -1423,7 +1432,8 @@ struct RainVideoBackdrop: UIViewRepresentable {
             SnowBedroomSmoke.shared.removeVideo(layer:uiView.playerLayer)
         }
         if ProcessInfo.processInfo.arguments.contains("--cabin-tone-token") ||
-           ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
+           ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
+           ProcessInfo.processInfo.arguments.contains("--preview-pause-cabin") {
             CabinToneSmoke.shared.removeVideo(layer:uiView.playerLayer)
         }
         #endif

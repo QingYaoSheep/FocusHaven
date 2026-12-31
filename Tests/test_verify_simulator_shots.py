@@ -8,7 +8,7 @@ import unittest
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Scripts"))
-from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair, train_window_regions, verify_local_movie_still_pair, rain_glass_regions, verify_rain_glass_capture, half_curtain_regions, verify_half_curtain_capture
+from verify_simulator_shots import required_batch_shots, verify, verify_rain_portrait_pair, train_window_regions, verify_local_movie_still_pair, rain_glass_regions, verify_rain_glass_capture, half_curtain_regions, verify_half_curtain_capture, snow_sill_regions, verify_snow_sill_pair, pause_cabin_regions, verify_pause_cabin
 
 
 class ScreenshotGateTests(unittest.TestCase):
@@ -18,6 +18,33 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
+        if patterned and name.endswith(("-focus-pause-cabin-running.png","-focus-pause-cabin-paused.png","-focus-pause-cabin-resumed.png")):
+            image=Image.new("RGB",(600,1300),(45,52,58))
+            draw=ImageDraw.Draw(image)
+            draw.rectangle((65,210,535,990),fill=(30,80,45))
+            draw.rectangle((110,295,165,650),fill=(85,125,90))
+            draw.rectangle((230,390,410,530),fill=(220,220,220))
+            targets,controls,exterior=pause_cabin_regions(image)
+            draw.rectangle(exterior,fill=(45,100,55))
+            l,t,r,b=exterior
+            draw.rectangle((l,t,(l+r)//2,b),fill=(80,135,85))
+            for box in controls:
+                draw.rectangle(box,fill=(45,52,58))
+            for box in targets:
+                draw.rectangle(box,fill=(80,60,42) if name.endswith("-paused.png") else (45,52,58))
+            image.save(self.directory/name)
+            return
+        if patterned and name.endswith(("-sleep-bedroom-sill-clear.png","-sleep-bedroom-sill-dim.png")):
+            dimmed=name.endswith("-sill-dim.png")
+            image=Image.new("RGB",(600,1300),(54,44,37) if dimmed else (80,65,55))
+            draw=ImageDraw.Draw(image)
+            draw.rectangle((70,190,530,530),fill=(105,128,145) if dimmed else (158,190,215))
+            draw.rectangle((100,240,300,490),fill=(36,38,40) if dimmed else (54,57,60))
+            target,_=snow_sill_regions(image)
+            if dimmed:
+                draw.rectangle(target,fill=(42,34,29))
+            image.save(self.directory/name)
+            return
         image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-focus-window-glance-landscape-glass.png","-focus-destination-only-landscape.png","-sleep-bedroom-landscape.png","-sleep-bedroom-curtain-landscape.png","-sleep-bedroom-curtain-landscape-clear.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png","-coast-landscape.png")) else (600, 800), color)
         if patterned:
             if "focus-seat-away" in name:
@@ -142,6 +169,63 @@ class ScreenshotGateTests(unittest.TestCase):
     def validate(self, *, batch=False, family=None):
         with redirect_stdout(StringIO()):
             verify(self.directory, batch=batch, family=family)
+
+    def test_missing_pause_cabin_restore_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-focus-pause-cabin-resumed.png").unlink()
+        with self.assertRaisesRegex(ValueError,"focus-pause-cabin-resumed"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_pause_cabin_requires_warm_local_cue_and_real_restore(self):
+        images=[]
+        for suffix in ("running","paused","resumed"):
+            name=f"FocusHaven-iPhone-focus-pause-cabin-{suffix}.png"
+            self.fixture(name,patterned=True)
+            with Image.open(self.directory/name) as source:
+                images.append(source.convert("RGB"))
+        running,paused,resumed=images
+        verify_pause_cabin(running,paused,resumed)
+        with self.assertRaisesRegex(ValueError,"warm stationary reflection"):
+            verify_pause_cabin(running,running,resumed)
+        # A nonrestored material remains unaccepted even when the real
+        # Pause produced the required warm local reflection.
+        incorrectly_restored=resumed.copy()
+        targets,controls,_=pause_cabin_regions(resumed)
+        ImageDraw.Draw(incorrectly_restored).rectangle(targets[0],fill=(66,51,47))
+        with self.assertRaisesRegex(ValueError,"original trim did not restore"):
+            verify_pause_cabin(running,paused,incorrectly_restored)
+        contaminated=paused.copy()
+        ImageDraw.Draw(contaminated).rectangle(controls[0],fill=(90,80,60))
+        with self.assertRaisesRegex(ValueError,"unrelated interior changed"):
+            verify_pause_cabin(running,contaminated,resumed)
+
+    def test_missing_snow_sill_pair_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-sleep-bedroom-sill-dim.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-bedroom-sill-dim"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_snow_sill_requires_local_change_not_just_global_dim(self):
+        self.fixture("FocusHaven-iPhone-sleep-bedroom-sill-clear.png",patterned=True)
+        self.fixture("FocusHaven-iPhone-sleep-bedroom-sill-dim.png",patterned=True)
+        with Image.open(self.directory/"FocusHaven-iPhone-sleep-bedroom-sill-clear.png") as source:
+            clear=source.convert("RGB")
+        with Image.open(self.directory/"FocusHaven-iPhone-sleep-bedroom-sill-dim.png") as source:
+            dimmed=source.convert("RGB")
+        verify_snow_sill_pair(clear,dimmed)
+        target,controls=snow_sill_regions(dimmed)
+        global_only=dimmed.copy()
+        ImageDraw.Draw(global_only).rectangle(target,fill=(54,44,37))
+        with self.assertRaisesRegex(ValueError,"additional local attenuation"):
+            verify_snow_sill_pair(clear,global_only)
+        inconsistent=dimmed.copy()
+        ImageDraw.Draw(inconsistent).rectangle(controls[0],fill=(80,65,55))
+        with self.assertRaisesRegex(ValueError,"surrounding global dim"):
+            verify_snow_sill_pair(clear,inconsistent)
+        overdark=dimmed.copy()
+        ImageDraw.Draw(overdark).rectangle(target,fill=(4,4,4))
+        with self.assertRaisesRegex(ValueError,"excessive local blackout"):
+            verify_snow_sill_pair(clear,overdark)
 
     def test_missing_quiet_stop_receipt_is_required(self):
         self.batch("iPhone")

@@ -175,6 +175,8 @@ extension EnvironmentValues {
     }
     var stillMountIdentity:UUID? {framedStillReady ? photoID:nil}
     var mountedOpening:SnowBedroomPolicy.Aperture? {surface?.opening}
+    var mountedViewportFrame:CGRect? {surface?.viewportFrame}
+    var mountedComposition:SnowBedroomPolicy.Composition? {surface?.composition}
     var framedStillReady:Bool {
         guard let opening=surface?.opening,let surfaceID,foregroundID==surfaceID,
               let photo,photo.name=="photo-snow-landscape",
@@ -187,6 +189,9 @@ extension EnvironmentValues {
     }
     // The temporary full-screen blackout is stronger than quiet framing:
     // no actual bedroom/exterior owner, photo or AV exists at all.
+    var blackoutDiagnostic:String {
+        "surfaceID=\(surfaceID != nil) surface=\(surface != nil) foreground=\(foregroundID != nil) photoID=\(photoID != nil) photo=\(photo != nil) economyPhoto=\(economyPhotoView != nil) nativeView=\(view != nil) layer=\(layer != nil) player=\(player != nil) apertureSize=\(expectedSize != nil) releasedOriginal=\(releasedOriginal) plainReady=\(plainReady) replacementReady=\(lightsOutReplacementReady)"
+    }
     var lightsOutUnloaded:Bool {
         surfaceID==nil && surface==nil && foregroundID==nil && photoID==nil && photo==nil &&
             view==nil && layer==nil && player==nil && expectedSize==nil && releasedOriginal

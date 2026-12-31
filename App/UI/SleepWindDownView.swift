@@ -122,10 +122,69 @@ import OSLog
 }
 #endif
 
+#if DEBUG && targetEnvironment(simulator)
+/// Actual native shade and sill gradient measurements. Only the existing
+/// dim schedule produces samples; this observer creates no clock or view.
+@MainActor final class SnowSillDimSmoke {
+    static let shared=SnowSillDimSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--preview-snow-sill")}
+    private struct Shade {
+        weak var view:UIView?
+        let visual:SleepWindDownVisual
+    }
+    private struct Sill {
+        weak var view:UIView?
+        let region:SnowBedroomPolicy.SillRegion
+        let attenuation:Double
+    }
+    private var shades:[UUID:Shade]=[:]
+    private var sills:[UUID:Sill]=[:]
+    func shade(id:UUID,view:UIView?,visual:SleepWindDownVisual) {
+        if let view {shades[id]=Shade(view:view,visual:visual)} else {shades[id]=nil}
+    }
+    func sill(id:UUID,view:UIView?,region:SnowBedroomPolicy.SillRegion,attenuation:Double) {
+        if let view {sills[id]=Sill(view:view,region:region,attenuation:attenuation)} else {sills[id]=nil}
+    }
+    private func frame(_ view:UIView)->CGRect? {
+        guard let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>0,view.bounds.height>0 else {return nil}
+        return view.convert(view.bounds,to:window)
+    }
+    private func sameFrame(_ a:CGRect,_ b:CGRect)->Bool {
+        abs(a.minX-b.minX)<=2.5 && abs(a.minY-b.minY)<=2.5 &&
+            abs(a.width-b.width)<=2.5 && abs(a.height-b.height)<=2.5
+    }
+    func sample(viewport:CGRect,opening:SnowBedroomPolicy.Aperture,
+                composition:SnowBedroomPolicy.Composition,enabled:Bool,base:Double,final:Double)->Bool {
+        guard shades.count==1,let shade=shades.values.first,let shadeView=shade.view,
+              let shadeFrame=frame(shadeView),sameFrame(shadeFrame,viewport) else {return false}
+        if !enabled {
+            return shade.visual.stage == .resting && abs(shade.visual.dim-base)<0.001 && sills.isEmpty
+        }
+        guard shade.visual.stage == .dimming,sills.count==1,let sill=sills.values.first,
+              let view=sill.view,let actual=frame(view),
+              let expected=SnowBedroomPolicy.sillRegion(width:Double(viewport.width),height:Double(viewport.height),composition:composition),
+              sill.region==expected else {return false}
+        let target=CGRect(x:viewport.minX+CGFloat(expected.x),y:viewport.minY+CGFloat(expected.y),
+                          width:CGFloat(expected.width),height:CGFloat(expected.height))
+        let exterior=CGRect(x:viewport.minX+CGFloat(opening.x),y:viewport.minY+CGFloat(opening.y),
+                            width:CGFloat(opening.width),height:CGFloat(opening.height))
+        let alpha=SleepWindDownPolicy.sillAttenuation(visual:shade.visual,base:base,final:final,enabled:enabled,eligible:true)
+        return alpha>=0.10 && abs(sill.attenuation-alpha)<0.001 && sameFrame(actual,target) &&
+            actual.minY>exterior.maxY && !actual.intersects(exterior)
+    }
+    var diagnostic:String {
+        "shades=\(shades.count) visual=\(String(describing:shades.values.first?.visual)) sills=\(sills.count) region=\(String(describing:sills.values.first?.region)) alpha=\(String(describing:sills.values.first?.attenuation))"
+    }
+}
+#endif
+
 /// The background gradually darkens from the one shared sound deadline.
 /// No UIScreen brightness change, system settings or separate wake timer.
 struct SleepDimmingLayer:View {
     @Bindable var sound:AmbientSound
+    var bedroomSillComposition:SnowBedroomPolicy.Composition?=nil
     @AppStorage("appearance.sleepDim") private var base=0.24
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimFinal") private var final=0.78
@@ -184,10 +243,59 @@ struct SleepDimmingLayer:View {
     private func shade(remaining:Double?,completed:Bool)->some View {
         let visual=SleepWindDownPolicy.visual(base:base,final:final,enabled:autoDim,fadeMinutes:lead,
                                                remaining:remaining,completed:completed)
-        return Color.black.opacity(visual.dim)
-            .animation(MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,
-                                                    lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
-                       ? .easeInOut(duration:0.8):nil,value:visual.dim)
+        let local=SleepWindDownPolicy.sillAttenuation(visual:visual,base:base,final:final,enabled:autoDim,
+            eligible:bedroomSillComposition != nil && phase == .active && !reduceMotion && !economy &&
+                cinematic && !ProcessInfo.processInfo.isLowPowerModeEnabled)
+        return ZStack {
+            // Preserve the existing global darkness and its exact animation.
+            Color.black.opacity(visual.dim)
+                .animation(MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,
+                                                        lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
+                           ? .easeInOut(duration:0.8):nil,value:visual.dim)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if SnowSillDimSmoke.requested {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            SnowSillDimSmoke.shared.shade(id:id,view:view,visual:visual)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+            if let composition=bedroomSillComposition,local>0 {
+                SnowBedroomSillShade(composition:composition,attenuation:local)
+            }
+        }
+    }
+}
+
+/// The existing dimmer owns this tiny, noninteractive gradient. Its
+/// geometry is entirely inside the physical sill, never the exterior.
+private struct SnowBedroomSillShade:View {
+    let composition:SnowBedroomPolicy.Composition
+    let attenuation:Double
+    var body:some View {
+        GeometryReader {geometry in
+            if let region=SnowBedroomPolicy.sillRegion(width:Double(geometry.size.width),
+                                                       height:Double(geometry.size.height),composition:composition) {
+                LinearGradient(stops:[.init(color:.clear,location:0),
+                                      .init(color:.black.opacity(attenuation),location:0.20),
+                                      .init(color:.black.opacity(attenuation),location:0.80),
+                                      .init(color:.clear,location:1)],
+                               startPoint:.top,endPoint:.bottom)
+                    .frame(width:CGFloat(region.width),height:CGFloat(region.height))
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if SnowSillDimSmoke.requested {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                SnowSillDimSmoke.shared.sill(id:id,view:view,region:region,attenuation:attenuation)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+                    .position(x:CGFloat(region.x+region.width/2),y:CGFloat(region.y+region.height/2))
+                    .transition(.identity)
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

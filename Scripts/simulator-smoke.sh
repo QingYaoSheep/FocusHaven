@@ -296,6 +296,102 @@ wind_capture_phase() {
   echo "Wind-down screenshot failed strict single-image validation: $name" >&2
   return 1
 }
+# Independent native snow sill proof: the original snow bedroom and
+# effective dim groups must already have their accepted archives.
+run_pause_cabin_case() {
+  # The prior genuine running/paused focus archive and original rain cabin
+  # image must already exist; the independent fixture does not use the new gallery.
+  [[ -s "$OUT/iPhone-immersive-clean.receipts" && -s "$OUT/FocusHaven-iPhone-immersive-clean.png" ]] &&
+    grep -Eq '^[0-9]+ [0-9a-f-]+ complete$' "$OUT/iPhone-immersive-clean.receipts" || return 1
+  local token launch pid container folder running paused resumed passed=false
+  token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  launch="$(bounded_host 45 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
+    --preview-immersive --preview-pause-cabin --pause-cabin-token "$token" \
+    -scene.v1 rain -rain.useVideo NO -rain.useBilibili NO -appearance.trainJourney YES \
+    -appearance.photoScenes YES -appearance.hdScenes YES -rain.bundledVideo YES \
+    -appearance.economyRendering NO -focus.stillScene NO -appearance.immersivePlan NO \
+    -appearance.immersiveDial journey -appearance.rainLighting overcast)" || return 1
+  echo "$launch"; pid="${launch##*: }"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  container="$(bounded_host 30 xcrun simctl get_app_container "$device" "$BUNDLE" data)" || return 1
+  folder="$container/tmp/pause-cabin-$token"
+  running="$OUT/FocusHaven-iPhone-focus-pause-cabin-running.png"
+  paused="$OUT/FocusHaven-iPhone-focus-pause-cabin-paused.png"
+  resumed="$OUT/FocusHaven-iPhone-focus-pause-cabin-resumed.png"
+  if wind_wait_phase "$folder" "$pid" "$token" pause-cabin-running-ready 80 "Actual running original cabin" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$running" &&
+     python3 Scripts/verify_simulator_shots.py "$running" --single &&
+     wind_send_phase "$folder" "$pid" "$token" pause-cabin-running-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" pause-cabin-paused-ready 45 "Actual native Pause cabin" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$paused" &&
+     python3 Scripts/verify_simulator_shots.py "$paused" --single &&
+     wind_send_phase "$folder" "$pid" "$token" pause-cabin-paused-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" pause-cabin-resumed-ready 45 "Actual native Resume cabin" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$resumed" &&
+     python3 Scripts/verify_simulator_shots.py "$running" --pause-cabin-pair "$paused" "$resumed" &&
+     wind_send_phase "$folder" "$pid" "$token" pause-cabin-resumed-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" pause-cabin-complete 190 "Actual landscape AV, portrait return and quiet invalidation" &&
+     capture_phase_receipts "$folder" "$pid" "$token" "$OUT/pause-cabin.receipts" \
+       pause-cabin-running-ready pause-cabin-running-captured pause-cabin-paused-ready pause-cabin-paused-captured \
+       pause-cabin-paused-accepted pause-cabin-resumed-ready pause-cabin-resumed-captured pause-cabin-resumed-accepted \
+       pause-cabin-landscape-held pause-cabin-landscape-restored pause-cabin-portrait-returned \
+       pause-cabin-quiet-cleared pause-cabin-complete; then
+    passed=true
+  else
+    local target
+    for target in "$running" "$paused" "$resumed"; do
+      if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+    done
+    bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/iPhone-pause-cabin-diagnostic-unverified.png" || true
+    capture_rejected_phase_log PauseCabinSmoke "$pid" "$OUT/pause-cabin-diagnostic.log"
+  fi
+  bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+  [[ "$passed" == true ]]
+}
+
+run_snow_sill_case() {
+  [[ -s "$OUT/iPhone-sleep-sanctuary.receipts" &&
+     -s "$OUT/FocusHaven-iPhone-sleep-bedroom.png" &&
+     -s "$OUT/FocusHaven-iPhone-night-timeline-steady.png" &&
+     -s "$OUT/iPhone-night-timeline-adjustment.receipts" ]] &&
+    grep -Eq '^[0-9]+ [0-9a-f-]+ snow-bedroom-complete$' "$OUT/iPhone-sleep-sanctuary.receipts" || return 1
+  local token launch pid container folder clear shaded passed=false
+  token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  launch="$(bounded_host 45 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
+    --preview-sleep-immersive --preview-snow-bedroom --preview-snow-sill --snow-sill-token "$token" \
+    -scene.v1 snow -appearance.photoScenes YES -appearance.liveSceneVideos YES -appearance.economyRendering NO \
+    -appearance.cinematicMotion YES -appearance.sleepDim 0.24 -sleep.nightWindowLead 0 -sleep.blankOnComplete NO)" || return 1
+  echo "$launch"; pid="${launch##*: }"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  container="$(bounded_host 30 xcrun simctl get_app_container "$device" "$BUNDLE" data)" || return 1
+  folder="$container/tmp/snow-sill-$token"
+  clear="$OUT/FocusHaven-iPhone-sleep-bedroom-sill-clear.png"
+  shaded="$OUT/FocusHaven-iPhone-sleep-bedroom-sill-dim.png"
+  if wind_wait_phase "$folder" "$pid" "$token" sill-clear-ready 85 "Actual clear bedroom sill" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$clear" &&
+     python3 Scripts/verify_simulator_shots.py "$clear" --single &&
+     wind_send_phase "$folder" "$pid" "$token" sill-clear-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" sill-clear-accepted 20 "Actual unchanged clear sill" &&
+     wind_wait_phase "$folder" "$pid" "$token" sill-dim-ready 30 "Actual original dimmer and local sill" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$shaded" &&
+     python3 Scripts/verify_simulator_shots.py "$clear" --snow-sill-pair "$shaded" &&
+     wind_send_phase "$folder" "$pid" "$token" sill-dim-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" sill-complete 50 "Actual original dim state and explicit stop" &&
+     capture_phase_receipts "$folder" "$pid" "$token" "$OUT/snow-sill.receipts" \
+       sill-clear-ready sill-clear-captured sill-clear-accepted sill-dim-ready sill-dim-captured sill-dim-accepted sill-restored sill-complete; then
+    passed=true
+  else
+    local target
+    for target in "$clear" "$shaded"; do
+      if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+    done
+    bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/iPhone-snow-sill-diagnostic-unverified.png" || true
+    capture_rejected_phase_log SnowSillSmoke "$pid" "$OUT/snow-sill-diagnostic.log"
+  fi
+  bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+  [[ "$passed" == true ]]
+}
+
 run_wind_down_case() {
   local wind_token wind_launch wind_pid wind_container dir marker
   wind_token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
@@ -2012,6 +2108,7 @@ batch_capture() {
         else
           failures=$((failures+1))
           if [[ -s "$untimed_black" ]]; then mv "$untimed_black" "${untimed_black%.png}-unverified.png"; fi
+          bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-sleep-untimed-black-diagnostic-unverified.png" || true
           capture_rejected_phase_log "$category" "$pid" "$OUT/$family-sleep-untimed-black-diagnostic.log"
         fi
       fi
@@ -2601,6 +2698,8 @@ while IFS=$'\t' read -r family device state model; do
       # Real cutoff, black completion curtain and recovery, each bound to
       # a same-process state acknowledgement after its actual verified frame.
       if ! run_wind_down_case; then failures=$((failures+1)); fi
+      if ! run_snow_sill_case; then failures=$((failures+1)); fi
+      if ! run_pause_cabin_case; then failures=$((failures+1)); fi
       batch_capture soundscapes 7 SoundscapeSmoke "preset applied without playback" --preview-soundscapes
       batch_capture mixer 7 MixerSmoke "mixer sheet verified playback and remains mounted" --preview-mixer \
         -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35

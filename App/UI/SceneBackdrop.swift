@@ -680,7 +680,7 @@ private struct CinematicVideoSurface<Poster:View>:View {
         .onChange(of:frameFullyPresented && !imported && scene == .rain ? rainLight.rawValue:"",initial:true) {_,light in
             let args=ProcessInfo.processInfo.arguments
             if (args.contains("--cabin-tone-token") && args.contains("--preview-rain-landscape")) ||
-                (trainGlanceExterior && args.contains("--preview-window-glance")) {
+                (trainGlanceExterior && (args.contains("--preview-window-glance") || args.contains("--preview-pause-cabin"))) {
                 CabinToneSmoke.shared.observeVideoLight(light.isEmpty ? nil:light)
             }
         }

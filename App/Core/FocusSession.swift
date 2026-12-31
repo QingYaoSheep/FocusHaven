@@ -1403,6 +1403,41 @@ enum TrainJourneyPolicy {
     }
 }
 
+/// A quiet visual cue for an explicitly paused, actual single countdown.
+/// No inference of real train motion or a newly scheduled stop.
+enum TrainPauseReflectionPolicy {
+    struct Region:Equatable {
+        let x:Double
+        let y:Double
+        let width:Double
+        let height:Double
+    }
+    static func canArm(session:FocusSession,at now:Date,owner:Bool)->Bool {
+        guard owner,session.mode == .countdown,session.activeRoute==nil,session.isRunning,
+              session.isStudyPhase,!session.finishedCountdown,
+              let intent=FocusPureControlIntent(session:session),intent.action == .pause else {return false}
+        return intent.permits(current:session,at:now)
+    }
+    static func visible(paused:FocusSession?,current:FocusSession,owner:Bool)->Bool {
+        guard owner,let paused,paused==current,current.mode == .countdown,current.activeRoute==nil,
+              !current.isRunning,current.isStudyPhase,!current.finishedCountdown,
+              current.elapsed.isFinite,current.elapsed>0,current.elapsed<current.duration else {return false}
+        return FocusPureControlIntent(session:current)?.action == .resume
+    }
+    /// Two symmetric static interior reflections entirely outside the
+    /// actual aperture; mirroring the existing seat does not mirror media.
+    static func regions(width:Double,height:Double)->[Region] {
+        guard let opening=TrainJourneyPolicy.aperture(width:width,height:height) else {return []}
+        let rim=max(5,min(22,min(width,height)*0.033))
+        let x=opening.x-rim*0.70,y=opening.y+opening.height*0.16
+        let w=rim*0.42,h=opening.height*0.18
+        let right=width-x-w
+        guard x>=0,right+w<=width,x+w<opening.x,right>opening.x+opening.width,
+              y>=0,y+h<=height,w>0,h>0 else {return []}
+        return [Region(x:x,y:y,width:w,height:h),Region(x:right,y:y,width:w,height:h)]
+    }
+}
+
 /// The bedroom is an explicit sleep-only presentation of the existing snow
 /// recording. The proportion is deliberately horizontal even in a tall room;
 /// it preserves the original landscape footage instead of filling a tall crop.
@@ -1422,6 +1457,24 @@ enum SnowBedroomPolicy {
         let width:Double
         let height:Double
         let cornerRadius:Double
+    }
+    /// Within the real perspective sill, entirely below the original
+    /// rounded exterior aperture. The same viewport and composition drive
+    /// both the bedroom Canvas and its existing dimmer's local reflection.
+    struct SillRegion:Equatable {
+        let x:Double
+        let y:Double
+        let width:Double
+        let height:Double
+    }
+    static func sillRegion(width:Double,height:Double,composition:Composition)->SillRegion? {
+        guard let opening=aperture(width:width,height:height,composition:composition) else {return nil}
+        let depth=min(14,max(5,opening.width*0.023))
+        let region=SillRegion(x:opening.x+opening.width*0.08,y:opening.y+opening.height+depth*1.02,
+                              width:opening.width*0.84,height:depth*0.68)
+        guard region.x>=0,region.y>opening.y+opening.height,region.width>0,region.height>0,
+              region.x+region.width<=width,region.y+region.height<=height else {return nil}
+        return region
     }
     static func enabled(sceneKey:String,sleep:Bool,selected:Bool,quiet:Bool)->Bool {
         sleep && sceneKey=="snow" && selected && !quiet

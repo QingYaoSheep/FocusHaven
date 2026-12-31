@@ -365,6 +365,27 @@ struct SceneGalleryPicker: View {
             }
         }
     }
+    private var galleryHeader:some View {
+        HStack(spacing:12) {
+            Text("沉浸场景").font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength:8)
+            Button {dismiss()} label: {
+                Text("完成").font(.subheadline.weight(.semibold))
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if SceneGalleryFirstLookSmoke.requested {
+                        NativeControlMountProbe {id,view in
+                            SceneGalleryFirstLookSmoke.shared.close(id:id,view:view,action:{dismiss()})
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }.padding(.horizontal,16).padding(.vertical,4)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -527,23 +548,12 @@ struct SceneGalleryPicker: View {
                     }
                 }.padding(16)
             }.scrollIndicators(.hidden)
-                .navigationTitle("沉浸场景").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement:.confirmationAction) {
-                        Button {dismiss()} label: {
-                            Text("完成").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                        }
-                        #if DEBUG && targetEnvironment(simulator)
-                        .background {
-                            if SceneGalleryFirstLookSmoke.requested {
-                                NativeControlMountProbe {id,view in
-                                    SceneGalleryFirstLookSmoke.shared.close(id:id,view:view,action:{dismiss()})
-                                }.allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        #endif
-                    }
-                }
+                // Keep the original one explicit dismiss action in a real
+                // fixed header, outside the scrollable photograph choices.
+                // The simulator showed all four native cards but the
+                // system toolbar had no mounted 44pt close-control probe.
+                .safeAreaInset(edge:.top,spacing:0) {galleryHeader}
+                .toolbar(.hidden,for:.navigationBar)
         }.frame(idealWidth:460,idealHeight:550)
         .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) {_ in
             sourceLowPower=ProcessInfo.processInfo.isLowPowerModeEnabled

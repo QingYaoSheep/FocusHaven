@@ -32,6 +32,10 @@ struct PreviewVisibleDockMount: ViewModifier {
         else {controls[id]=nil}
     }
     var absent:Bool {controls.isEmpty}
+    var diagnostic:String {
+        let entries=controls.values.map{"on=\($0.on) "+NativeSmokeScrollVisibility.describe($0.view)}
+        return "coastControls=\(controls.count) [\(entries.joined(separator:" | "))]"
+    }
     func reveal(on:Bool)->Bool {
         guard controls.count==1,let item=controls.values.first,item.on==on,let view=item.view else {return false}
         return NativeSmokeScrollVisibility.reveal(view) && NativeSmokeScrollVisibility.visible(view)
@@ -99,13 +103,13 @@ struct WindowGlanceTimelineMount:ViewModifier {
         content.onAppear {
             let args=ProcessInfo.processInfo.arguments
             if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
-                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") {
+                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") || args.contains("--preview-pause-cabin") {
                 WindowGlanceNativeSmoke.shared.appearTimeline(id:id,glance:glance)
             }
         }.onChange(of:glance) {_,value in
             let args=ProcessInfo.processInfo.arguments
             if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
-                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") {
+                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") || args.contains("--preview-pause-cabin") {
                 WindowGlanceNativeSmoke.shared.updateTimeline(id:id,glance:value)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.disappearTimeline(id:id)}
@@ -131,7 +135,7 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
         content.onAppear {
             let args=ProcessInfo.processInfo.arguments
             if args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
-                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") {
+                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") || args.contains("--preview-pause-cabin") {
                 WindowGlanceNativeSmoke.shared.music(id:id,visible:true)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.music(id:id,visible:false)}
@@ -395,6 +399,21 @@ struct ImmersiveView: View {
     // Only this live cover owns the user's deliberate alternate layout.
     // Original pure/plan/filter/scene preferences are never written.
     @State private var cabinReadout:FocusCabinReadoutChoice?
+    // Exact ephemeral receipt of this presentation's own accepted ordinary
+    // Pause. A different session, owner or visual state cannot rearm it.
+    @State private var pausedCabinSession:FocusSession?
+    private var pauseCabinOwner:Bool {
+        coverIsPresented && visibleChrome && cabinReadout==nil && actionWindow.foreground &&
+            actionWindow.window?.isKeyWindow==true && actionWindow.window?.isHidden==false &&
+            scenePhase == .active && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+            !presetLibrary && !showSceneGallery && continuationRequest==nil && quickTaskDraft==nil &&
+            remainingRouteRequest==nil && arrivalTicketRequest==nil && !readingLampActive &&
+            TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:sceneKey,
+                                                localVideo:useRainVideo,onlineVideo:useBilibili)
+    }
+    private var pausedCabinReflection:Bool {
+        TrainPauseReflectionPolicy.visible(paused:pausedCabinSession,current:store.session,owner:pauseCabinOwner)
+    }
     private var windowGlanceRequested:Bool {cabinReadout == .clock}
     private var destinationOnlyRequested:Bool {
         if case .destination? = cabinReadout {return true}
@@ -521,7 +540,8 @@ struct ImmersiveView: View {
                     Color.black.ignoresSafeArea().transition(.identity).accessibilityHidden(true)
                 } else {
                     FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still,
-                                         readingLamp:readingLampActive,rainGlass:rainGlassActive,coastalWindow:coastalWindowActive)
+                                         readingLamp:readingLampActive,rainGlass:rainGlassActive,coastalWindow:coastalWindowActive,
+                                         pauseReflection:pausedCabinReflection)
                         .transition(.identity)
                     if !quiet { WindowlineSceneScrim(sleeping:false) }
                 }
@@ -609,12 +629,13 @@ struct ImmersiveView: View {
             if let window=note.object as? UIWindow,window===actionWindow.window {
                 if destinationOnlyRequested || seatAwayRequested || (coastalWindowRequested && windowGlanceRequested) {cabinReadout=nil}
                 arrivalTicketRequest=nil
+                pausedCabinSession=nil
             }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIWindow.didBecomeHiddenNotification)) {note in
             if let window=note.object as? UIWindow,window===actionWindow.window {
                 if destinationOnlyRequested || seatAwayRequested || (coastalWindowRequested && windowGlanceRequested) {cabinReadout=nil}
-                arrivalTicketRequest=nil
+                arrivalTicketRequest=nil;pausedCabinSession=nil
             }
         }
         .onChange(of:readingLampAvailable) {_,available in
@@ -639,6 +660,7 @@ struct ImmersiveView: View {
         #if DEBUG && targetEnvironment(simulator)
         .task {await runPureFocusCapture()}
         .task {await runCoastalWindowCapture()}
+        .task {await runPauseCabinCapture()}
         #endif
         .sheet(isPresented:Binding(get:{quickTaskDraft != nil},set:{if !$0 {quickTaskDraft=nil}})) {
             if let draft=quickTaskDraft {
@@ -659,6 +681,12 @@ struct ImmersiveView: View {
                 #endif
             }
         }
+        .onChange(of:store.session) {_,current in
+            if pausedCabinSession != current {pausedCabinSession=nil}
+        }
+        .onChange(of:pauseCabinOwner) {_,valid in
+            if !valid {pausedCabinSession=nil}
+        }
         .onChange(of:quickTaskWorkspaceKey) {_,value in
             if value != FocusWorkspaceMode.focus.rawValue {
                 quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil
@@ -678,7 +706,7 @@ struct ImmersiveView: View {
             if !valid {arrivalTicketRequest=nil}
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in
-            arrivalTicketRequest=nil
+            arrivalTicketRequest=nil;pausedCabinSession=nil
         }
         .onChange(of:sceneKey) {_,_ in arrivalTicketRequest=nil}
         .sheet(item:$arrivalTicketRequest) {request in
@@ -1117,6 +1145,162 @@ struct ImmersiveView: View {
         return bridge.publish("plan-task-complete")
     }
 
+    @MainActor private func runPauseCabinCapture() async {
+        guard PauseCabinPrimarySmoke.requested,
+              let bridge=PureControlsCaptureBridge(argument:"--pause-cabin-token",directoryPrefix:"pause-cabin-") else {return}
+        let category="PauseCabinSmoke",controls=PauseCabinPrimarySmoke.shared
+        let cabin=CabinToneSmoke.shared,native=WindowGlanceNativeSmoke.shared
+        let oldQuiet=quiet
+        defer {quiet=oldQuiet}
+        quiet=false
+        guard await bridge.wait(seconds:35,condition:{pauseCabinOwner && cabin.mounted != nil && native.musicOwner != nil}),
+              scene == .rain,!still,!readingLampActive,!rainGlassActive,
+              let exterior=cabin.mounted,exterior.aperture.portrait,
+              cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective),
+              let music=native.musicOwner,sound.prepareMixerPreview(scene:.rain) else {
+            bridge.fail("actual original rain cabin or immersive owner unavailable",category:category);return
+        }
+        store.resetTimer();store.setMode(.countdown)
+        store.configure(focus:25,rest:5,countdown:25)
+        let task=StudyTask(title:"复习本段练习")
+        store.addTask(task);store.selectTask(task.id);store.toggleTimer()
+        store.focusIntention="完成本段练习"
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:.rain)
+        guard let started=store.session.startedAt,store.session.isRunning,
+              await bridge.wait(seconds:20,condition:{
+                  sound.previewSleepControlAudio() != nil && Date.now.timeIntervalSince(started)>=2 &&
+                      controls.action(FocusPrimaryControlIntent(session:store.session)) != nil
+              }),let audio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive else {
+            bridge.fail("actual running single focus, dual audio or original primary unavailable",category:category);return
+        }
+        let running=store.session,sleep=sound.sleepTimer,revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
+        let arrival=store.arrivalSnapshot,tasks=store.tasks,goal=store.focusIntention,selected=store.selectedTask
+        let sceneBefore=sceneKey,volume=sound.volume,blend=sound.blendFraction
+        let originalPlan=planPresentation,originalWide=widePlanVisible,originalDetails=soundDetails
+        @MainActor func common()->Bool {
+            sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision && sound.playbackControlIntent==playback &&
+                sound.previewSleepControlAudio()==audio && sound.volume==volume && sound.blendFraction==blend &&
+                store.arrivalSnapshot==arrival && store.tasks==tasks && store.focusIntention==goal && store.selectedTask==selected &&
+                store.selectedTask?.id==task.id && sceneKey==sceneBefore && !still && !readingLampActive && !rainGlassActive &&
+                planPresentation==originalPlan && widePlanVisible==originalWide && soundDetails==originalDetails &&
+                native.musicOwner==music && native.singleTimeline(glance:false) && coverIsPresented && actionWindow.foreground
+        }
+        @MainActor func originalMedia(_ lit:Bool)->Bool {
+            common() && pauseCabinOwner && pausedCabinReflection==lit &&
+                cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,
+                              perspective:exterior.perspective,pauseReflection:lit)
+        }
+        let pauseIntent=FocusPrimaryControlIntent(session:running)
+        guard pauseIntent.action == .pause,store.session==running,originalMedia(false),
+              bridge.publish("pause-cabin-running-ready"),
+              await bridge.wait(seconds:70,condition:{bridge.received("pause-cabin-running-captured")}),
+              store.session==running,originalMedia(false),
+              let pause=controls.action(pauseIntent),pause(),
+              let actualEnd=store.session.history?.last?.end else {
+            bridge.fail("actual running original or explicit native Pause failed",category:category);return
+        }
+        var expectedPause=running
+        expectedPause.pause(at:actualEnd)
+        let paused=store.session,resumeIntent=FocusPrimaryControlIntent(session:store.session)
+        guard paused==expectedPause,paused.history?.last?.taskID==task.id,paused.elapsed>0,
+              resumeIntent.action == .resume,!pause(),
+              await bridge.wait(seconds:25,condition:{
+                  self.store.session==paused && originalMedia(true) && controls.action(resumeIntent) != nil
+              }),bridge.publish("pause-cabin-paused-ready"),
+              await bridge.wait(seconds:70,condition:{bridge.received("pause-cabin-paused-captured")}),
+              store.session==paused,originalMedia(true),bridge.publish("pause-cabin-paused-accepted"),
+              let resume=controls.action(resumeIntent),resume(),let resumedAt=store.session.startedAt else {
+            bridge.fail("actual pause history, same source, warm reflection or visible Resume failed",category:category);return
+        }
+        var expectedResume=paused
+        expectedResume.start(at:resumedAt)
+        let resumed=store.session
+        guard resumed==expectedResume,!resume(),
+              await bridge.wait(seconds:25,condition:{self.store.session==resumed && originalMedia(false)}),
+              pausedCabinSession==nil,bridge.publish("pause-cabin-resumed-ready"),
+              await bridge.wait(seconds:70,condition:{bridge.received("pause-cabin-resumed-captured")}),
+              store.session==resumed,originalMedia(false),bridge.publish("pause-cabin-resumed-accepted") else {
+            bridge.fail("actual resume did not restore material and exact recorded focus",category:category);return
+        }
+        // The original portrait is the real decoded photo/weather. Also
+        // prove the original landscape AV view/layer/player stays identical
+        // across real Pause and Resume, without restarting that decoder.
+        guard let window=actionWindow.window,let root=window.rootViewController,
+              let cover=root.presentedViewController,let windowScene=window.windowScene else {
+            bridge.fail("actual native orientation owner missing",category:category);return
+        }
+        root.setNeedsUpdateOfSupportedInterfaceOrientations();cover.setNeedsUpdateOfSupportedInterfaceOrientations()
+        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:.landscape)) {error in
+            Logger(subsystem:"com.focushaven.study",category:category).error("actual pause cabin landscape denied: \(error.localizedDescription,privacy:.public)")
+        }
+        guard await bridge.wait(seconds:35,condition:{
+                  windowScene.effectiveGeometry.interfaceOrientation.isLandscape && self.store.session==resumed && common() &&
+                      !pausedCabinReflection && cabin.mounted?.aperture.portrait==false &&
+                      cabin.captureBaseline(tone:exterior.tone,landscape:true,perspective:exterior.perspective)
+              }),let landscape=cabin.mounted,
+              let landscapePause=controls.action(FocusPrimaryControlIntent(session:resumed)),landscapePause(),
+              let landscapeEnd=store.session.history?.last?.end else {
+            bridge.fail("actual landscape original AV or real Pause unavailable",category:category);return
+        }
+        var exactLandscapePause=resumed
+        exactLandscapePause.pause(at:landscapeEnd)
+        let landscapePaused=store.session
+        guard landscapePaused==exactLandscapePause,!landscapePause(),
+              await bridge.wait(seconds:25,condition:{
+                  common() && self.store.session==landscapePaused && pausedCabinReflection &&
+                      cabin.matches(tone:landscape.tone,aperture:landscape.aperture,landscape:true,
+                                    perspective:landscape.perspective,pauseReflection:true)
+              }),bridge.publish("pause-cabin-landscape-held"),
+              let landscapeResume=controls.action(FocusPrimaryControlIntent(session:landscapePaused)),landscapeResume(),
+              let landscapeStarted=store.session.startedAt else {
+            bridge.fail("landscape Pause lost original native source or exact focus record",category:category);return
+        }
+        var exactLandscapeResume=landscapePaused
+        exactLandscapeResume.start(at:landscapeStarted)
+        let afterLandscape=store.session
+        guard afterLandscape==exactLandscapeResume,!landscapeResume(),
+              await bridge.wait(seconds:25,condition:{
+                  common() && self.store.session==afterLandscape && !pausedCabinReflection &&
+                      cabin.matches(tone:landscape.tone,aperture:landscape.aperture,landscape:true,
+                                    perspective:landscape.perspective)
+              }),bridge.publish("pause-cabin-landscape-restored") else {
+            bridge.fail("landscape Resume did not retain actual original AV",category:category);return
+        }
+        root.setNeedsUpdateOfSupportedInterfaceOrientations();cover.setNeedsUpdateOfSupportedInterfaceOrientations()
+        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:.portrait)) {error in
+            Logger(subsystem:"com.focushaven.study",category:category).error("actual pause cabin portrait denied: \(error.localizedDescription,privacy:.public)")
+        }
+        guard await bridge.wait(seconds:35,condition:{
+                  windowScene.effectiveGeometry.interfaceOrientation.isPortrait && self.store.session==afterLandscape && common() &&
+                      cabin.mounted?.aperture==exterior.aperture &&
+                      cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective)
+              }),bridge.publish("pause-cabin-portrait-returned") else {
+            bridge.fail("actual original portrait source return failed",category:category);return
+        }
+        // Another real explicit pause followed by existing quiet invalidates
+        // the local cue. Returning the scene must never rearm an old Pause.
+        let secondIntent=FocusPrimaryControlIntent(session:afterLandscape)
+        guard let second=controls.action(secondIntent),second(),
+              await bridge.wait(seconds:20,condition:{originalMedia(true)}) else {
+            bridge.fail("second real pause or warm cue missing",category:category);return
+        }
+        let lastPaused=store.session
+        quiet=true
+        guard await bridge.wait(seconds:25,condition:{
+                  !pausedCabinReflection && pausedCabinSession==nil && cabin.measuredExteriorReleased
+              }),common(),store.session==lastPaused,!second(),bridge.publish("pause-cabin-quiet-cleared") else {
+            bridge.fail("actual quiet retained pause reflection or changed real state",category:category);return
+        }
+        quiet=false
+        guard await bridge.wait(seconds:25,condition:{
+                  !pausedCabinReflection && pausedCabinSession==nil && self.store.session==lastPaused &&
+                      cabin.mounted?.pauseReflection==false && cabin.photoReady(aperture:exterior.aperture,light:exterior.tone.mood.rawValue)
+              }),common(),bridge.publish("pause-cabin-complete") else {
+            bridge.fail("quiet return rearmed an old pause or failed to restore rain",category:category);return
+        }
+    }
+
     @MainActor private func runCoastalWindowCapture() async {
         guard ProcessInfo.processInfo.arguments.contains("--preview-coastal-window"),
               let bridge=PureControlsCaptureBridge(argument:"--standard-video-token",directoryPrefix:"standard-video-") else {return}
@@ -1275,11 +1459,24 @@ struct ImmersiveView: View {
             unchanged() && framed() && visibleChrome && cabinReadout==nil &&
                 native.singleTimeline(glance:false) && previewFocusDockMounted && cleared()
         }
+        @MainActor func rejectCoast(_ stage:String) {
+            let layout="show=\(showSceneGallery) cleared=\(cleared()) visibleChrome=\(visibleChrome) ticketAbsent=\(cabinReadout==nil) timeline=\(native.singleTimeline(glance:false)) dock=\(previewFocusDockMounted) requested=\(coastalWindowRequested) active=\(coastalWindowActive)"
+            let owner="foreground=\(actionWindow.foreground) key=\(window.isKeyWindow) hidden=\(window.isHidden) phase=\(scenePhase) orientation=\(sceneWindow.effectiveGeometry.interfaceOrientation.rawValue) window=\(window.bounds) accessibility=\(dynamicType.isAccessibilitySize) eligible=\(coastalGlanceAvailable)"
+            let state="unchanged=\(unchanged()) focus=\(store.session==focus) sleep=\(sound.sleepTimer==sleep) audio=\(sound.previewSleepControlAudio()==audio) music=\(native.musicOwner==music) framed=\(framed())"
+            let exterior=String(describing:cabin.mounted?.aperture)
+            let mediaStatus=media.coastDiagnostic(aperture:cabin.mounted?.aperture,original:originalPlayer)
+            bridge.fail("actual coastal gallery \(stage): \(layout); \(owner); \(state); aperture=\(exterior); \(mediaStatus); \(coast.diagnostic)",category:category)
+        }
         showSceneGallery=true
-        guard await bridge.wait(seconds:25,condition:{showSceneGallery && unchanged() && coast.reveal(on:false)}),
-              coast.choose(on:false),await bridge.wait(seconds:30,condition:{normal() && coastalGlanceAvailable}),
+        guard await bridge.wait(seconds:25,condition:{showSceneGallery && unchanged() && coast.reveal(on:false)}) else {
+            rejectCoast("entry mount or original state");return
+        }
+        guard coast.choose(on:false) else {
+            rejectCoast("explicit framed choice rejected");return
+        }
+        guard await bridge.wait(seconds:30,condition:{normal() && coastalGlanceAvailable}),
               bridge.publish("coast-glance-original") else {
-            bridge.fail("actual coastal gallery could not restore the same existing framed player",category:category);return
+            rejectCoast("framed restore or eligible compact layout");return
         }
         @MainActor func enter()->Bool {
             guard let action=glance.action(.entry,reveal:true),showSceneGallery,unchanged(),framed() else {return false}
@@ -2536,11 +2733,21 @@ struct ImmersiveView: View {
         return store.extendCountdown(request,minutes:minutes)
     }
 
+    @MainActor private func performCabinPrimary(_ displayed:FocusPrimaryControlIntent)->Bool {
+        let arm=displayed.action == .pause && TrainPauseReflectionPolicy.canArm(session:store.session,at:.now,owner:pauseCabinOwner)
+        let accepted=store.performPrimaryControl(displayed)
+        if accepted {
+            let current=store.session
+            pausedCabinSession=arm && TrainPauseReflectionPolicy.visible(paused:current,current:current,owner:pauseCabinOwner) ? current:nil
+        }
+        return accepted
+    }
+
     @MainActor private var focusDockActions:WindowlineFocusActions {
         let extensionAction:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?
         if quiet {extensionAction=nil} else {extensionAction=performFocusCountdownExtension}
         return WindowlineFocusActions(session:store.session,accent:scene.accent,elaborate:elaborateMotion,
-            onPrimary:{store.performPrimaryControl($0)},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
+            onPrimary:{request in performCabinPrimary(request)},onReset:{store.resetTimer(ifUnchanged:$0,confirmed:$1)},onSkipRest:{store.performRestSkip($0)},
             onAdvanceStop:{store.endStopoverEarly(ifUnchanged:$0,confirmed:$1)},
             onAdjustUpcomingStudy:{request,minutes in
                 guard coverIsPresented,actionWindow.foreground,
@@ -2567,7 +2774,7 @@ struct ImmersiveView: View {
                 #endif
                 #endif
             },previewUpcomingStudyMount:true,
-            onExtendCountdown:extensionAction)
+            onExtendCountdown:extensionAction,previewPauseCabinMount:true)
     }
 
     private var focusDockContents:some View {
