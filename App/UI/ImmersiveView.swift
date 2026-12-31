@@ -45,12 +45,14 @@ struct WindowGlanceTimelineMount:ViewModifier {
     func body(content:Content)->some View {
         content.onAppear {
             let args=ProcessInfo.processInfo.arguments
-            if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") {
+            if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
+                args.contains("--completion-task-token") {
                 WindowGlanceNativeSmoke.shared.appearTimeline(id:id,glance:glance)
             }
         }.onChange(of:glance) {_,value in
             let args=ProcessInfo.processInfo.arguments
-            if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") {
+            if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
+                args.contains("--completion-task-token") {
                 WindowGlanceNativeSmoke.shared.updateTimeline(id:id,glance:value)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.disappearTimeline(id:id)}
@@ -75,7 +77,8 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
     func body(content:Content)->some View {
         content.onAppear {
             let args=ProcessInfo.processInfo.arguments
-            if args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") {
+            if args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
+                args.contains("--completion-task-token") {
                 WindowGlanceNativeSmoke.shared.music(id:id,visible:true)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.music(id:id,visible:false)}
@@ -138,10 +141,15 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
         if let view {actions[id]=Entry(view:view,action:action)} else {actions[id]=nil}
     }
     var ready:Bool {
-        guard actions.count==1,let view=actions.values.first?.view,let window=view.window,
-              window.windowScene?.activationState == .foregroundActive,
-              view.bounds.width>=44,view.bounds.height>=44 else {return false}
-        return window.bounds.insetBy(dx:-1,dy:-1).contains(view.convert(view.bounds,to:window))
+        guard actions.count==1,let view=actions.values.first?.view else {return false}
+        return NativeSmokeScrollVisibility.visible(view)
+    }
+    func reveal()->Bool {
+        guard actions.count==1,let view=actions.values.first?.view else {return false}
+        return NativeSmokeScrollVisibility.reveal(view)
+    }
+    var diagnostic:String {
+        "entries=\(actions.count) "+NativeSmokeScrollVisibility.describe(actions.values.first?.view)
     }
     var absent:Bool {actions.isEmpty}
     func choose()->Bool {guard ready,let action=actions.values.first?.action else {return false};return action()}
@@ -287,6 +295,7 @@ struct ImmersiveView: View {
     // reflow or keyboard resize must not replace an in-progress draft.
     @State private var continuationRequest:FocusSession?
     @State private var remainingRouteRequest:RouteRemainingRequest?
+    @State private var arrivalTicketRequest:FocusArrivalTicketRequest?
     // Fixed device idiom, never a changing orientation/size class. The
     // native phone full-screen editor supports true rotation; iPad keeps
     // the existing medium/large sheet for a short note.
@@ -503,12 +512,16 @@ struct ImmersiveView: View {
         .animation(nil,value:cabinReadout)
         .onDisappear {if destinationOnlyRequested || seatAwayRequested {cabinReadout=nil}}
         .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {note in
-            if destinationOnlyRequested || seatAwayRequested,
-               let window=note.object as? UIWindow,window===actionWindow.window {cabinReadout=nil}
+            if let window=note.object as? UIWindow,window===actionWindow.window {
+                if destinationOnlyRequested || seatAwayRequested {cabinReadout=nil}
+                arrivalTicketRequest=nil
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIWindow.didBecomeHiddenNotification)) {note in
-            if destinationOnlyRequested || seatAwayRequested,
-               let window=note.object as? UIWindow,window===actionWindow.window {cabinReadout=nil}
+            if let window=note.object as? UIWindow,window===actionWindow.window {
+                if destinationOnlyRequested || seatAwayRequested {cabinReadout=nil}
+                arrivalTicketRequest=nil
+            }
         }
         .onChange(of:readingLampAvailable) {_,available in
             if !available {readingLampRequested=false}
@@ -541,16 +554,33 @@ struct ImmersiveView: View {
             }
         }
         .onChange(of:quickTaskWorkspaceKey) {_,value in
-            if value != FocusWorkspaceMode.focus.rawValue {quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil}
+            if value != FocusWorkspaceMode.focus.rawValue {
+                quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil
+            }
         }
         .onChange(of:scenePhase) {_,value in
             if value != .active,(destinationOnlyRequested || seatAwayRequested) {cabinReadout=nil}
-            if value == .background {quickTaskDraft=nil;remainingRouteRequest=nil}
+            if value == .background {quickTaskDraft=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil}
         }
         .onChange(of:coverIsPresented) {_,value in
-            if !value {quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil}
+            if !value {quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil}
         }
-        .onChange(of:quiet) {_,enabled in if enabled {remainingRouteRequest=nil}}
+        .onChange(of:quiet) {_,enabled in
+            if enabled {remainingRouteRequest=nil;arrivalTicketRequest=nil}
+        }
+        .onChange(of:arrivalTicketCurrent) {_,valid in
+            if !valid {arrivalTicketRequest=nil}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in
+            arrivalTicketRequest=nil
+        }
+        .onChange(of:sceneKey) {_,_ in arrivalTicketRequest=nil}
+        .sheet(item:$arrivalTicketRequest) {request in
+            if request.matches(current:store.session,arrival:store.arrivalSnapshot) {
+                FocusArrivalTicketSheet(ticket:request.ticket,requestID:request.id)
+                    .presentationDetents([.large])
+            }
+        }
         .sheet(item:$remainingRouteRequest) {request in
             RouteRemainingSheet(request:request,accent:scene.accent,current:{store.session})
                 .presentationDetents([.large])
@@ -1524,18 +1554,29 @@ struct ImmersiveView: View {
                 return cover.presentedViewController==nil && cover.transitionCoordinator==nil &&
                     !cover.isBeingDismissed && !cover.isBeingPresented
             }
+            @MainActor func destinationDiagnostic(_ stage:String)->Bool {
+                let detail="stage=\(stage) chrome=\(visibleChrome) gallery=\(showSceneGallery) available=\(destinationOnlyAvailable) requested=\(destinationOnlyRequested) active=\(destinationOnlyActive) galleryCleared=\(nativeGalleryCleared()) noTimeline=\(native.noTimeline) dock=\(previewFocusDockMounted) pauseMounted=\(pureFocusMounted == .pause) unchanged=\(unchanged()) probe=\(probe.diagnostic)"
+                Logger(subsystem:"com.focushaven.study",category:category).error("destination-only native detail: \(detail,privacy:.public)")
+                return false
+            }
             @MainActor func chooseDestination(_ snapshot:FocusSession) async->Bool {
                 guard visibleChrome,!showSceneGallery,cabinReadout==nil,destinationOnlyAvailable,
-                      store.session==snapshot else {return false}
+                      store.session==snapshot else {return destinationDiagnostic("before-gallery")}
                 showSceneGallery=true
-                guard await bridge.wait(seconds:25,condition:{probe.ready}),
-                      probe.choose(),
-                      await bridge.wait(seconds:25,condition:{
-                          destinationOnlyActive && destinationOnlyRequested && probe.absent &&
-                              nativeGalleryCleared() && native.noTimeline && !previewFocusDockMounted &&
-                              pureFocusMounted == .pause
-                      }) else {return false}
-                return store.session==snapshot
+                // This real control follows several rows in a medium-height
+                // scrolling gallery. Reveal it through the existing UIKit
+                // ScrollView before demanding its full native hit geometry.
+                guard await bridge.wait(seconds:25,condition:{
+                    showSceneGallery && store.session==snapshot && probe.reveal() && probe.ready
+                }) else {return destinationDiagnostic("gallery-visible")}
+                guard probe.choose() else {return destinationDiagnostic("explicit-action")}
+                guard await bridge.wait(seconds:25,condition:{
+                    destinationOnlyActive && destinationOnlyRequested && probe.absent &&
+                        nativeGalleryCleared() && native.noTimeline && !previewFocusDockMounted &&
+                        pureFocusMounted == .pause
+                }) else {return destinationDiagnostic("dismiss-and-zero-timeline")}
+                guard store.session==snapshot else {return destinationDiagnostic("same-session")}
+                return true
             }
             @MainActor func zeroClockLayout(_ landscape:Bool)->Bool {
                 guard orientation(landscape),native.noTimeline,
@@ -1563,20 +1604,27 @@ struct ImmersiveView: View {
             @MainActor func captureDestination(_ landscape:Bool) async->Bool {
                 let stage=landscape ? "destination-only-landscape":"destination-only-portrait"
                 guard await bridge.wait(seconds:55,condition:{phase(landscape)}),
-                      let exterior=cabin.mounted,await chooseDestination(originalFocus) else {return false}
+                      let exterior=cabin.mounted else {return destinationDiagnostic(stage+"-original")}
+                guard await chooseDestination(originalFocus) else {return false}
                 @MainActor func ready()->Bool {
                     destinationOnlyActive && unchanged() && native.musicOwner==musicOwner &&
                         native.noTimeline && !previewFocusDockMounted && pureFocusMounted == .pause &&
                         zeroClockLayout(landscape) &&
                         cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,perspective:exterior.perspective)
                 }
-                guard await bridge.wait(seconds:25,condition:{ready()}),bridge.publish(stage+"-ready"),
+                guard await bridge.wait(seconds:25,condition:{ready()}) else {
+                    let layoutDetail="orientation=\(orientation(landscape)) layout=\(zeroClockLayout(landscape)) musicSame=\(native.musicOwner==musicOwner) cabinSame=\(cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,perspective:exterior.perspective)) glanceFrames=\(previewGlanceFrames.count) planFrames=\(previewPlanFrames.count)"
+                    Logger(subsystem:"com.focushaven.study",category:category).error("destination-only layout detail: \(layoutDetail,privacy:.public)")
+                    return destinationDiagnostic(stage+"-layout")
+                }
+                guard bridge.publish(stage+"-ready"),
                       await bridge.wait(seconds:100,condition:{bridge.received(stage+"-captured")}),
-                      ready(),bridge.publish(stage+"-accepted") else {return false}
+                      ready(),bridge.publish(stage+"-accepted") else {return destinationDiagnostic(stage+"-capture")}
                 restoreWindowGlance()
-                return await bridge.wait(seconds:30,condition:{ordinaryReady(landscape) && native.musicOwner==musicOwner &&
+                guard await bridge.wait(seconds:30,condition:{ordinaryReady(landscape) && native.musicOwner==musicOwner &&
                     cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:landscape,perspective:exterior.perspective)}) &&
-                    bridge.publish(stage+"-restored")
+                    bridge.publish(stage+"-restored") else {return destinationDiagnostic(stage+"-restore")}
+                return true
             }
             guard await captureDestination(false),requestOrientation(true),await captureDestination(true),
                   requestOrientation(false),await bridge.wait(seconds:45,condition:{phase(false)}),
@@ -1663,11 +1711,30 @@ struct ImmersiveView: View {
         #endif
     }
 
+    private var arrivalTicketOwnerValid:Bool {
+        coverIsPresented && actionWindow.foreground && scenePhase != .background &&
+            actionWindow.window?.isKeyWindow==true && actionWindow.window?.isHidden==false &&
+            quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue && visibleChrome && !quiet &&
+            !presetLibrary && !showSceneGallery && continuationRequest==nil && quickTaskDraft==nil &&
+            remainingRouteRequest==nil
+    }
+    private var arrivalTicketCurrent:Bool {
+        arrivalTicketOwnerValid &&
+            arrivalTicketRequest?.matches(current:store.session,arrival:store.arrivalSnapshot)==true
+    }
+    @discardableResult private func requestArrivalTicket(_ receipt:FocusArrivalSnapshot,_ displayed:FocusSession)->Bool {
+        guard arrivalTicketOwnerValid,arrivalTicketRequest==nil,displayed==store.session,
+              store.arrivalSnapshot==receipt,let request=FocusArrivalTicketRequest(receipt:receipt,session:displayed),
+              request.matches(current:store.session,arrival:store.arrivalSnapshot) else {return false}
+        arrivalTicketRequest=request
+        return true
+    }
+
     private func requestRemainingRoute(_ displayed:FocusSession) {
         guard coverIsPresented,actionWindow.foreground,
               quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,!quiet,
               !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
-              remainingRouteRequest==nil,displayed==store.session,
+              remainingRouteRequest==nil,arrivalTicketRequest==nil,displayed==store.session,
               let snapshot=FocusRouteRemainingSnapshot(session:store.session,at:.now) else {return}
         remainingRouteRequest=RouteRemainingRequest(snapshot:snapshot,completed:store.currentCompletedRouteReceipt)
     }
@@ -1960,28 +2027,33 @@ struct ImmersiveView: View {
         WindowlineFocusReadout(session:store.session,intention:store.focusIntention,
             taskTitle:store.selectedTask?.title,accent:scene.accent,quiet:quiet,elaborate:elaborateMotion && !windowGlance,
             style:dialStyle,completion:store.completionMessage,arrival:store.arrivalSnapshot,
-            sleepActive:sound.sleepTimer.isActive,onPrepareSleep:onPrepareSleep,pulseID:store.completionPulseID,
+            sleepActive:sound.sleepTimer.isActive,onPrepareSleep:{receipt in
+                guard arrivalTicketRequest==nil else {return}
+                onPrepareSleep(receipt)
+            },pulseID:store.completionPulseID,
             pulseAt:store.completionPulseAt,
             clockSize:windowGlance ? 38:max(39,min(146,size.width*(showChrome ? 0.23:0.28),size.height*0.35)),
             tight:tight,contextVisible:showChrome && !windowGlance,immersiveSurface:true,onPrepareDestination:{intent in
-                guard visibleChrome,!presetLibrary,continuationRequest==nil else {return}
+                guard visibleChrome,!presetLibrary,continuationRequest==nil,arrivalTicketRequest==nil else {return}
                 onPrepareDestination(intent)
             },onwardChoices:store.onwardDepartureOptions,onShortDeparture:{request in
                 guard coverIsPresented,actionWindow.foreground,
                       quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,
-                      visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil else {return}
+                      visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
+                      arrivalTicketRequest==nil else {return}
                 _=store.departAfterArrival(request)
             },windowGlance:windowGlance,departurePulse:store.departurePulse,
             departureOwnerVisible:coverIsPresented && actionWindow.foreground && !presetLibrary &&
-                continuationRequest==nil && !showSceneGallery && quickTaskDraft==nil && remainingRouteRequest==nil,
+                continuationRequest==nil && !showSceneGallery && quickTaskDraft==nil && remainingRouteRequest==nil &&
+                arrivalTicketRequest==nil,
             onOpenRemaining:requestRemainingRoute,hasCompletedRouteReceipt:store.currentCompletedRouteReceipt != nil,
             arrivalRestChoices:availableArrivalRestChoices?() ?? [],
             onPrepareArrivalRest:{request in
                 guard coverIsPresented,actionWindow.foreground,quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,
                       visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
-                      remainingRouteRequest==nil else {return}
+                      remainingRouteRequest==nil,arrivalTicketRequest==nil else {return}
                 onPrepareArrivalRest?(request)
-            })
+            },onOpenArrivalTicket:requestArrivalTicket)
         .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion && !windowGlance))
     }
 

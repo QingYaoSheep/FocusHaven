@@ -447,6 +447,81 @@ enum RainVideoStorage {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+/// A separate fixture probe for controls inside actual scrolling content.
+/// Unlike the production owner probe, it can observe an attached off-screen
+/// child solely to scroll it into view. A real action still requires an
+/// entirely visible 44pt control in the current foreground native window.
+@MainActor struct NativeScrollableControlProbe:UIViewRepresentable {
+    let report:(UUID,UIView?)->Void
+    final class Probe:UIView {
+        let identity=UUID()
+        var report:((UUID,UIView?)->Void)?
+        func observe() {
+            guard window != nil,bounds.width>=44,bounds.height>=44 else {
+                report?(identity,nil);return
+            }
+            report?(identity,self)
+        }
+        override func didMoveToWindow() {super.didMoveToWindow();observe()}
+        override func layoutSubviews() {super.layoutSubviews();observe()}
+    }
+    func makeUIView(context:Context)->Probe {
+        let view=Probe();view.report=report
+        view.isUserInteractionEnabled=false;view.backgroundColor = .clear
+        return view
+    }
+    func updateUIView(_ view:Probe,context:Context) {view.report=report;view.observe()}
+    static func dismantleUIView(_ view:Probe,coordinator:()) {
+        view.report?(view.identity,nil);view.report=nil
+    }
+}
+
+/// Only real UIKit scrolling; never call an action on a clipped target.
+@MainActor enum NativeSmokeScrollVisibility {
+    private static func foregroundWindow(_ view:UIView)->UIWindow? {
+        guard let window=view.window,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>=44,view.bounds.height>=44 else {return nil}
+        return window
+    }
+    static func visible(_ view:UIView)->Bool {
+        guard let window=foregroundWindow(view),!view.isHidden,view.alpha>0.01 else {return false}
+        let frame=view.convert(view.bounds,to:window)
+        guard window.bounds.insetBy(dx:-1,dy:-1).contains(frame) else {return false}
+        var parent=view.superview
+        while let ancestor=parent {
+            guard !ancestor.isHidden,ancestor.alpha>0.01 else {return false}
+            if ancestor.clipsToBounds &&
+                !ancestor.convert(ancestor.bounds,to:window).insetBy(dx:-1,dy:-1).contains(frame) {return false}
+            parent=ancestor.superview
+        }
+        return true
+    }
+    static func reveal(_ view:UIView)->Bool {
+        if visible(view) {return true}
+        guard let window=foregroundWindow(view),!view.isHidden else {return false}
+        var parent=view.superview
+        while let ancestor=parent {
+            guard ancestor.window===window,!ancestor.isHidden,ancestor.alpha>0.01 else {return false}
+            if let scroll=ancestor as? UIScrollView,scroll.isScrollEnabled {
+                let target=view.convert(view.bounds,to:scroll)
+                scroll.scrollRectToVisible(target,animated:false)
+                scroll.layoutIfNeeded()
+            }
+            parent=ancestor.superview
+        }
+        // Layout or an animation may settle only on a later polling turn.
+        return visible(view)
+    }
+    static func describe(_ view:UIView?)->String {
+        guard let view else {return "no-view"}
+        guard let window=view.window else {return "no-window"}
+        let frame=view.convert(view.bounds,to:window)
+        return "bounds=\(view.bounds) frame=\(frame) window=\(window.bounds) visible=\(visible(view)) foreground=\(window.windowScene?.activationState == .foregroundActive)"
+    }
+}
+#endif
+
 /// A weak actual native owner for the user's one explicit inspection.
 @MainActor private final class LocalMovieInspectionOwner {
     private weak var view:UIView?

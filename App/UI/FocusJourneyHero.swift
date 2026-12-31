@@ -399,6 +399,225 @@ struct RouteRemainingSheet:View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+/// Actual receipt entry, anonymous visible ticket and Close. Never install a
+/// replacement timer or accept a screenshot of an unmounted design fixture.
+@MainActor final class FocusArrivalTicketNativeSmoke {
+    static let shared=FocusArrivalTicketNativeSmoke()
+    private struct Entry {
+        let receipt:FocusArrivalSnapshot
+        let session:FocusSession
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private struct Summary {
+        let requestID:UUID
+        let ticket:FocusArrivalTicket
+        weak var view:UIView?
+    }
+    private struct Close {
+        let requestID:UUID
+        weak var view:UIView?
+        let action:@MainActor ()->Void
+    }
+    private var entries:[UUID:Entry]=[:]
+    private var summaries:[UUID:Summary]=[:]
+    private var closes:[UUID:Close]=[:]
+    func entry(id:UUID,receipt:FocusArrivalSnapshot,session:FocusSession,view:UIView?,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Entry(receipt:receipt,session:session,view:view,action:action)}
+        else {entries[id]=nil}
+    }
+    func summary(id:UUID,requestID:UUID,ticket:FocusArrivalTicket,view:UIView?) {
+        if let view {summaries[id]=Summary(requestID:requestID,ticket:ticket,view:view)}
+        else {summaries[id]=nil}
+    }
+    func closeControl(id:UUID,requestID:UUID,view:UIView?,action:@escaping @MainActor ()->Void) {
+        if let view {closes[id]=Close(requestID:requestID,view:view,action:action)}
+        else {closes[id]=nil}
+    }
+    func openAction(receipt:FocusArrivalSnapshot,session:FocusSession)->(@MainActor ()->Bool)? {
+        guard entries.count==1,let entry=entries.values.first,
+              entry.receipt==receipt,entry.session==session,let view=entry.view,
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return entry.action
+    }
+    func mounted(_ ticket:FocusArrivalTicket)->UUID? {
+        guard summaries.count==1,closes.count==1,let summary=summaries.values.first,
+              let close=closes.values.first,summary.requestID==close.requestID,summary.ticket==ticket,
+              let summaryView=summary.view,let closeView=close.view,let window=summaryView.window,
+              window.windowScene?.activationState == .foregroundActive,window===closeView.window,
+              !window.isHidden,summaryView.bounds.width>0,summaryView.bounds.height>0,
+              window.bounds.insetBy(dx:-1,dy:-1).contains(summaryView.convert(summaryView.bounds,to:window)),
+              NativeSmokeScrollVisibility.visible(closeView) else {return nil}
+        return summary.requestID
+    }
+    func close(_ ticket:FocusArrivalTicket,requestID:UUID)->Bool {
+        guard mounted(ticket)==requestID,let action=closes.values.first?.action else {return false}
+        action();return true
+    }
+    var absent:Bool {summaries.isEmpty && closes.isEmpty}
+    var diagnostic:String {"entries=\(entries.count) summaries=\(summaries.count) closes=\(closes.count)"}
+}
+#endif
+
+/// Original static receipt artwork, derived solely from actual completed
+/// countdown minutes. No live media, title, date, user data or time reader.
+struct FocusArrivalTicketSheet:View {
+    let ticket:FocusArrivalTicket
+    let requestID:UUID
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @ScaledMetric(relativeTo:.largeTitle) private var numberSize:CGFloat=68
+    private let backdrop=Color(red:0.035,green:0.09,blue:0.10)
+    private let paper=Color(red:0.96,green:0.95,blue:0.89)
+    private let ink=Color(red:0.08,green:0.19,blue:0.18)
+    private let secondaryInk=Color(red:0.30,green:0.38,blue:0.35)
+
+    var body:some View {
+        GeometryReader {geometry in
+            ScrollView {
+                VStack(spacing:18) {
+                    // One real summary subtree, selected from actual sheet
+                    // width. Never mount a hidden alternative for measurement.
+                    if dynamicType.isAccessibilitySize || geometry.size.width<520 {
+                        verticalTicket
+                    } else {
+                        horizontalTicket
+                    }
+                    Text("仅显示本段自然抵达的专注时长，不显示任务或目标，也不代表作业已经完成。")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.72))
+                        .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                }
+                .padding(22).frame(maxWidth:650).frame(maxWidth:.infinity)
+                .padding(.top,14)
+            }
+            .scrollIndicators(.hidden)
+            .safeAreaInset(edge:.top,spacing:0) {header}
+        }
+        .background(backdrop.ignoresSafeArea())
+    }
+
+    private var header:some View {
+        HStack(spacing:10) {
+            Text("到站纪念票").font(.system(.headline,design:.rounded))
+                .foregroundStyle(.white).accessibilityAddTraits(.isHeader)
+            Spacer(minLength:4)
+            Button {dismiss()} label: {
+                Text("完成").font(.subheadline.weight(.medium))
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.glass).foregroundStyle(.white)
+                .accessibilityLabel("关闭到站纪念票")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if ProcessInfo.processInfo.arguments.contains("--completion-task-token") {
+                        NativeControlMountProbe {id,view in
+                            FocusArrivalTicketNativeSmoke.shared.closeControl(id:id,requestID:requestID,view:view,action:{dismiss()})
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }.padding(.horizontal,22).padding(.vertical,5).frame(maxWidth:650)
+            .frame(maxWidth:.infinity).background(backdrop)
+    }
+
+    private var horizontalTicket:some View {
+        HStack(spacing:20) {
+            ArrivalTicketWindowArt().frame(width:174,height:218)
+            Rectangle().fill(secondaryInk.opacity(0.25)).frame(width:1,height:190).accessibilityHidden(true)
+            summary.fixedSize(horizontal:true,vertical:false)
+        }
+        .padding(19).frame(minWidth:460)
+        .background(paper,in:RoundedRectangle(cornerRadius:26))
+    }
+    private var verticalTicket:some View {
+        VStack(alignment:.leading,spacing:17) {
+            ArrivalTicketWindowArt().frame(height:150)
+            summary
+            Rectangle().fill(secondaryInk.opacity(0.25)).frame(height:1).accessibilityHidden(true)
+            Text("WINDOWLINE · 静屿").font(.system(.caption2,design:.rounded).weight(.semibold))
+                .tracking(1.5).foregroundStyle(secondaryInk).accessibilityHidden(true)
+        }
+        .padding(18).frame(maxWidth:360,alignment:.leading)
+        .background(paper,in:RoundedRectangle(cornerRadius:26))
+    }
+    private var summary:some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("一段专注，抵达。").font(.system(.headline,design:.rounded))
+                .foregroundStyle(ink).fixedSize(horizontal:false,vertical:true)
+            VStack(alignment:.leading,spacing:0) {
+                Text(ticket.minutes.formatted())
+                    .font(.system(size:numberSize,weight:.medium,design:.rounded))
+                    .monospacedDigit().foregroundStyle(ink)
+                    .minimumScaleFactor(0.75)
+                Text("分钟 · 专注").font(.system(.subheadline,design:.rounded).weight(.medium))
+                    .foregroundStyle(secondaryInk)
+            }
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel("本段完成 \(ticket.minutes) 分钟专注")
+            Label("自然到站",systemImage:"checkmark.circle.fill")
+                .font(.system(.subheadline,design:.rounded).weight(.semibold))
+                .foregroundStyle(ink)
+        }
+        .frame(maxWidth:.infinity,alignment:.leading)
+        #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if ProcessInfo.processInfo.arguments.contains("--completion-task-token") {
+                NativeControlMountProbe(minimum:1) {id,view in
+                    FocusArrivalTicketNativeSmoke.shared.summary(id:id,requestID:requestID,ticket:ticket,view:view)
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        #endif
+    }
+}
+
+/// Static illustrative train window in the ticket, not the selected live
+/// scene and never a second Canvas, media asset, player or animation.
+private struct ArrivalTicketWindowArt:View {
+    var body:some View {
+        GeometryReader {proxy in
+            let width=proxy.size.width,height=proxy.size.height
+            ZStack {
+                RoundedRectangle(cornerRadius:20).fill(Color(red:0.12,green:0.22,blue:0.21))
+                ZStack {
+                    LinearGradient(colors:[Color(red:0.10,green:0.27,blue:0.28),
+                                           Color(red:0.40,green:0.57,blue:0.46)],
+                                   startPoint:.topLeading,endPoint:.bottomTrailing)
+                    hills(width:width,height:height,levels:[0.52,0.42,0.55,0.33,0.49],
+                          color:Color(red:0.25,green:0.43,blue:0.38))
+                    hills(width:width,height:height,levels:[0.68,0.56,0.70,0.53,0.61],
+                          color:Color(red:0.13,green:0.30,blue:0.28))
+                    Path {path in
+                        let positions:[CGFloat]=[0.23,0.40,0.57,0.73]
+                        for fraction in positions {
+                            path.move(to:CGPoint(x:width*fraction,y:height*0.19))
+                            path.addLine(to:CGPoint(x:width*(fraction-0.12),y:height*0.46))
+                        }
+                    }.stroke(Color.white.opacity(0.18),style:StrokeStyle(lineWidth:1,lineCap:.round))
+                }.clipShape(RoundedRectangle(cornerRadius:14)).padding(10)
+                Path {path in
+                    path.move(to:CGPoint(x:width*0.17,y:height*0.78))
+                    path.addLine(to:CGPoint(x:width*0.83,y:height*0.78))
+                }.stroke(Color.white.opacity(0.72),style:StrokeStyle(lineWidth:1,lineCap:.round))
+                Circle().fill(Color.white.opacity(0.85)).frame(width:6,height:6)
+                    .position(x:width*0.17,y:height*0.78)
+                Circle().fill(Color(red:0.83,green:0.95,blue:0.78)).frame(width:12,height:12)
+                    .overlay {Circle().strokeBorder(.white,lineWidth:1)}
+                    .position(x:width*0.83,y:height*0.78)
+            }
+        }.accessibilityHidden(true)
+    }
+    private func hills(width:CGFloat,height:CGFloat,levels:[CGFloat],color:Color)->some View {
+        Path {path in
+            path.move(to:CGPoint(x:0,y:height))
+            for (index,level) in levels.enumerated() {
+                path.addLine(to:CGPoint(x:width*CGFloat(index)/CGFloat(levels.count-1),y:height*level))
+            }
+            path.addLine(to:CGPoint(x:width,y:height));path.closeSubpath()
+        }.fill(color)
+    }
+}
+
 /// The homepage composes the same pure readout and actions used in fullscreen.
 struct WindowlineFocusHero: View {
     let session: FocusSession
@@ -481,6 +700,7 @@ struct WindowlineFocusReadout: View {
     var hasCompletedRouteReceipt=false
     var arrivalRestChoices:[ArrivalRestRequest]=[]
     var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
+    var onOpenArrivalTicket:(@MainActor (FocusArrivalSnapshot,FocusSession)->Bool)?=nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -738,12 +958,37 @@ struct WindowlineFocusReadout: View {
         let time=result.completedAt.formatted(date:Calendar.current.isDateInToday(result.completedAt) ? .omitted:.abbreviated,
                                               time:.shortened)
         let credit=result.durationScopeTitle
-        return Text("\(result.displayTitle) · \(credit) \(result.durationSeconds/60) 分钟 · \(time)")
-            .font(.caption.weight(.medium)).foregroundStyle(accent)
-            .multilineTextAlignment(.center)
-            .lineLimit(dynamicType.isAccessibilitySize ? nil:2)
-            .accessibilityLabel("\(result.displayTitle)，\(credit) \(TimerAccessibilityText.duration(seconds:result.durationSeconds))，完成于 \(time)")
-            .onAppear {
+        let caption="\(result.displayTitle) · \(credit) \(result.durationSeconds/60) 分钟 · \(time)"
+        let spoken="\(result.displayTitle)，\(credit) \(TimerAccessibilityText.duration(seconds:result.durationSeconds))，完成于 \(time)"
+        let displayed=session
+        return Group {
+            if immersiveSurface,readoutVisible,contextVisible,!quiet,!windowGlance,
+               FocusArrivalTicket(receipt:result,session:displayed) != nil,let onOpenArrivalTicket {
+                Button {_=onOpenArrivalTicket(result,displayed)} label: {
+                    Label(caption,systemImage:"ticket")
+                        .font(.caption.weight(.medium)).foregroundStyle(accent)
+                        .multilineTextAlignment(.center).lineLimit(dynamicType.isAccessibilitySize ? nil:2)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(spoken)
+                    .accessibilityHint("查看本段匿名到站纪念票，不改变计时或声音")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if ProcessInfo.processInfo.arguments.contains("--completion-task-token") {
+                            NativeControlMountProbe {id,view in
+                                FocusArrivalTicketNativeSmoke.shared.entry(id:id,receipt:result,session:displayed,view:view) {
+                                    onOpenArrivalTicket(result,displayed)
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+            } else {
+                Text(caption).font(.caption.weight(.medium)).foregroundStyle(accent)
+                    .multilineTextAlignment(.center).lineLimit(dynamicType.isAccessibilitySize ? nil:2)
+                    .accessibilityLabel(spoken)
+            }
+        }.onAppear {
                 #if DEBUG
                 if immersiveSurface,ProcessInfo.processInfo.arguments.contains("--preview-completion"),
                    result.kind == .countdown,result.isCurrent(for:session),session.finishedCountdown,
@@ -779,7 +1024,7 @@ struct WindowlineFocusReadout: View {
                             guard let bridge=PureControlsCaptureBridge(argument:"--completion-task-token",directoryPrefix:"completion-task-"),
                                   !bridge.received("destination-action-mounted"),
                                   bridge.publish("destination-action-mounted"),
-                                  await bridge.wait(seconds:220,condition:{bridge.received("destination-proceed")}) else {return}
+                                  await bridge.wait(seconds:300,condition:{bridge.received("destination-proceed")}) else {return}
                             onPrepareDestination(intent)
                         }
                     }

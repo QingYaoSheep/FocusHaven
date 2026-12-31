@@ -100,6 +100,14 @@ class ScreenshotGateTests(unittest.TestCase):
             # Independent stable centre and exterior texture.
             for x,y,r,b in untouched:
                 draw.rectangle((x,y,r-1,b-1),fill=(76,57,43))
+        if patterned and name.endswith("-arrival-ticket.png"):
+            # Synthetic gate fixture only; actual production proof still
+            # needs the native request, summary, capture ACK and Close.
+            image=Image.new("RGB",image.size,(9,23,25))
+            draw=ImageDraw.Draw(image)
+            draw.rectangle((65,125,535,490),fill=(245,242,227))
+            draw.rectangle((88,143,512,270),fill=(33,91,82))
+            draw.rectangle((120,320,245,365),fill=(20,48,46))
         if patterned and name.endswith("-local-movie-inspection.png"):
             image=Image.new("RGB",image.size,(16,20,24))
             draw=ImageDraw.Draw(image)
@@ -1001,6 +1009,31 @@ class ScreenshotGateTests(unittest.TestCase):
         (self.directory / "FocusHaven-iPhone-utility-plan.png").unlink()
         with self.assertRaisesRegex(ValueError,"utility-plan"):
             self.validate(batch=True,family="iPhone")
+
+    def test_missing_arrival_ticket_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-arrival-ticket.png").unlink()
+        with self.assertRaisesRegex(ValueError,"arrival-ticket"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_arrival_ticket_requires_paper_and_window(self):
+        name="FocusHaven-iPhone-arrival-ticket.png"
+        self.fixture(name,patterned=True)
+        self.validate()
+        for missing in ("paper","window"):
+            with self.subTest(missing=missing):
+                self.fixture(name,patterned=True)
+                with Image.open(self.directory/name) as source:
+                    image=source.copy()
+                draw=ImageDraw.Draw(image)
+                if missing=="paper":
+                    draw.rectangle((65,125,535,490),fill=(9,23,25))
+                    draw.rectangle((88,143,512,270),fill=(33,91,82))
+                else:
+                    draw.rectangle((88,143,512,270),fill=(245,242,227))
+                image.save(self.directory/name)
+                with self.assertRaisesRegex(ValueError,"arrival-ticket"):
+                    self.validate()
 
     def test_missing_homeward_rejected_even_with_other_iphone_images(self):
         self.batch("iPhone")

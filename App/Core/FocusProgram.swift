@@ -989,6 +989,37 @@ struct FocusArrivalSnapshot: Equatable {
     }
 }
 
+/// Anonymous, ephemeral display data from the genuine current natural
+/// completion of one countdown. The sheet receives no goal, task, history,
+/// date, identifier or other private content. Multi-stage totals use their
+/// separate existing completed-journey receipt.
+struct FocusArrivalTicket:Equatable {
+    let minutes:Int
+    init?(receipt:FocusArrivalSnapshot,session:FocusSession) {
+        guard receipt.kind == .countdown,session.activeRoute==nil,
+              receipt.permitsHomeward(for:session),
+              (60...(240*60)).contains(receipt.focusSeconds),receipt.focusSeconds % 60 == 0 else {return nil}
+        minutes=receipt.focusSeconds/60
+    }
+}
+
+/// The stable presentation owner keeps the exact old receipt and session
+/// privately; only the anonymous projection is passed to the visual sheet.
+struct FocusArrivalTicketRequest:Identifiable,Equatable {
+    let id=UUID()
+    let ticket:FocusArrivalTicket
+    private let receipt:FocusArrivalSnapshot
+    private let session:FocusSession
+    init?(receipt:FocusArrivalSnapshot,session:FocusSession) {
+        guard let ticket=FocusArrivalTicket(receipt:receipt,session:session) else {return nil}
+        self.ticket=ticket;self.receipt=receipt;self.session=session
+    }
+    func matches(current:FocusSession,arrival:FocusArrivalSnapshot?)->Bool {
+        current==session && arrival==receipt &&
+            FocusArrivalTicket(receipt:receipt,session:current)==ticket
+    }
+}
+
 /// A navigation decision only. The Dashboard owns actual presentation, and
 /// must ask again after its cover dismisses. No timer or playback is changed.
 enum FocusHomewardNavigation {

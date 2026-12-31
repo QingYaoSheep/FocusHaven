@@ -601,21 +601,38 @@ struct WorkspacePreviewFlags {
         guard marker.mounted(preset.id),marker.choose(preset.id) else {
             log.error("actual mounted night preparation native menu action unavailable or rejected");return false
         }
+        let previousDim=original.dropFirst().map{$0 as? NSObject}
+        // Dismissal and SwiftUI's bound preferences may settle on different
+        // main-run-loop turns. Require every original exact predicate
+        // together within the same existing finite window.
+        @MainActor func mismatches()->[String] {
+            let currentDim=keys.dropFirst().map{defaults.object(forKey:$0) as? NSObject}
+            let currentManual=defaults.object(forKey:"appearance.sleepDim") as? Double
+            let checks:[(String,Bool)]=[
+                ("sheetDismissed",!presetLibrary),("nativeDetached",!marker.stillAttached(preset.id)),
+                ("silent",sound.previewSleepControlStopped()),
+                ("sameTimer",sound.sleepTimer==originalTimer),("noDeadline",sound.sleepTimer.deadline==nil),
+                ("revision",sound.sleepScheduleRevision==revision &+ 1),
+                ("duration",defaults.integer(forKey:"sleep.durationMinutes")==preset.sleepMinutes),
+                ("fade",sound.sleepFadeSeconds==preset.fadeSeconds),("legacyDim",currentDim==previousDim),
+                ("source",sound.overrideScene==source),("layer",sound.layerScene==layer),
+                ("volume",sound.volume==master),("blend",sound.blendFraction==blend),
+                ("nightLead",sound.sleepNightWindowMinutes==nightLead),("manualDim",currentManual==manual),
+                ("boundScene",scene.rawValue==preset.sceneKey),
+                ("storedScene",defaults.string(forKey:"scene.v1")==preset.sceneKey),
+                ("workspace",workspaceKey==FocusWorkspaceMode.sleep.rawValue),
+                ("focus",store.session==focusBefore)
+            ]
+            return checks.filter{!$0.1}.map{$0.0}
+        }
         for _ in 0..<50 {
-            if !presetLibrary && !marker.stillAttached(preset.id) {break}
+            if mismatches().isEmpty {break}
             do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
         }
-        let previousDim=original.dropFirst().map{$0 as? NSObject}
-        let currentDim=keys.dropFirst().map{defaults.object(forKey:$0) as? NSObject}
-        let currentManual=defaults.object(forKey:"appearance.sleepDim") as? Double
-        guard !presetLibrary,!marker.stillAttached(preset.id),sound.previewSleepControlStopped(),sound.sleepTimer==originalTimer,
-              sound.sleepScheduleRevision==revision &+ 1,
-              defaults.integer(forKey:"sleep.durationMinutes")==preset.sleepMinutes,
-              sound.sleepFadeSeconds==preset.fadeSeconds,currentDim==previousDim,
-              sound.overrideScene==source,sound.layerScene==layer,sound.volume==master,sound.blendFraction==blend,
-              sound.sleepNightWindowMinutes==nightLead,currentManual==manual,
-              scene.rawValue==preset.sceneKey,store.session==focusBefore else {
-            log.error("mounted night preparation did not dismiss or preserve exact original silent state");return false
+        let failed=mismatches()
+        guard failed.isEmpty else {
+            let fields=failed.joined(separator:",")
+            log.error("mounted night preparation did not dismiss or preserve exact original silent state; failed fields: \(fields,privacy:.public)");return false
         }
         log.notice("actual mounted selective night preparation applied duration and fade while preserving legacy dim and idle state")
         return true
@@ -662,16 +679,56 @@ struct WorkspacePreviewFlags {
         guard await bridge.wait(seconds:12,condition:{sound.previewSleepControlAudio() != nil}),
               let audio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive else {return false}
         let sleep=sound.sleepTimer
+        let revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
         @MainActor func unchanged()->Bool {
             original.matches(current:store.session,arrival:store.arrivalSnapshot) &&
-                sound.sleepTimer==sleep && sound.previewSleepControlAudio()==audio &&
+                sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision &&
+                sound.playbackControlIntent==playback && sound.previewSleepControlAudio()==audio &&
                 sceneKey==sceneBefore && workspaceKey==workspaceBefore
         }
+        // The original natural completion capture and recording have already
+        // been accepted. This new read-only ticket must use the very same
+        // receipt and existing two real players and cutoff.
+        let native=WindowGlanceNativeSmoke.shared,ticketProbe=FocusArrivalTicketNativeSmoke.shared
+        guard let ticket=FocusArrivalTicket(receipt:receipt,session:store.session),ticket.minutes==1,
+              await bridge.wait(seconds:20,condition:{
+                  ticketProbe.openAction(receipt:receipt,session:store.session) != nil &&
+                      native.musicOwner != nil && native.normalTimelineOwner != nil
+              }),let ticketAction=ticketProbe.openAction(receipt:receipt,session:store.session),
+              let musicOwner=native.musicOwner,let timelineOwner=native.normalTimelineOwner else {
+            bridge.fail("actual completed countdown ticket entry or original readout/music owner missing",category:"TaskBoundarySmoke");return false
+        }
+        @MainActor func sameTicketState()->Bool {
+            unchanged() && immersive && !focusRoutine && native.musicOwner==musicOwner &&
+                native.normalTimelineOwner==timelineOwner
+        }
+        @MainActor func ticketFailure(_ phase:String)->Bool {
+            let detail="phase=\(phase) exactState=\(unchanged()) immersive=\(immersive) musicSame=\(native.musicOwner==musicOwner) timelineSame=\(native.normalTimelineOwner==timelineOwner) \(ticketProbe.diagnostic)"
+            Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke").error("arrival ticket native detail: \(detail,privacy:.public)")
+            bridge.fail("actual anonymous arrival ticket rejected: "+phase,category:"TaskBoundarySmoke")
+            return false
+        }
+        guard sameTicketState(),ticketProbe.absent,bridge.publish("arrival-ticket-entry"),ticketAction(),
+              await bridge.wait(seconds:25,condition:{ticketProbe.mounted(ticket) != nil && sameTicketState()}),
+              let ticketID=ticketProbe.mounted(ticket),!ticketAction(),ticketProbe.mounted(ticket)==ticketID,
+              sameTicketState(),bridge.publish("arrival-ticket-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("arrival-ticket-captured")}),
+              sameTicketState(),ticketProbe.mounted(ticket)==ticketID,
+              bridge.publish("arrival-ticket-accepted") else {return ticketFailure("mount-capture-or-duplicate")}
+        guard ticketProbe.close(ticket,requestID:ticketID),
+              await bridge.wait(seconds:25,condition:{
+                  ticketProbe.absent && sameTicketState() &&
+                      ticketProbe.openAction(receipt:receipt,session:store.session) != nil
+              }),sameTicketState(),bridge.publish("arrival-ticket-closed") else {return ticketFailure("close-original-owner")}
         guard unchanged(),bridge.publish("destination-proceed"),
               await bridge.wait(seconds:110,condition:{bridge.received("destination-complete")}),
               unchanged(),!immersive,!focusRoutine,
               bridge.publish("destination-audio-verified") else {
             bridge.fail("actual destination open and cancel changed real terminal, sleep cutoff or dual sound",category:"TaskBoundarySmoke");return false
+        }
+        guard !ticketAction(),ticketProbe.absent,unchanged(),
+              bridge.publish("arrival-ticket-old-owner-rejected"),bridge.publish("arrival-ticket-complete") else {
+            return ticketFailure("revoked-cover-action")
         }
         Logger(subsystem:"com.focushaven.study",category:"TaskBoundarySmoke")
             .notice("actual terminal new destination navigation preserved original receipt history and active sleep with both original players")

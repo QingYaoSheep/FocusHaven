@@ -1906,6 +1906,20 @@ import Foundation
         assertEqual(timer.history?.allSatisfy{$0.taskID==task},true,"receipt does not change task attribution")
         assertEqual(arrived.isCurrent(for:timer),true,"terminal checkpoint remains visible")
         assertEqual(arrived.permitsHomeward(for:timer),true,"completed countdown can choose homeward")
+        let anonymousBaseline=timer
+        guard let anonymousTicket=FocusArrivalTicket(receipt:arrived,session:timer),
+              let anonymousRequest=FocusArrivalTicketRequest(receipt:arrived,session:timer) else {
+            fatalError("actual natural countdown anonymous ticket missing")
+        }
+        assertEqual(anonymousTicket.minutes,1,"anonymous ticket uses genuine completed study minutes excluding pause")
+        assertEqual(Mirror(reflecting:anonymousTicket).children.compactMap{$0.label},["minutes"],
+                    "anonymous visual projection stores no task, goal, date, history, path or identity")
+        assertEqual(anonymousRequest.ticket,anonymousTicket,"owner supplies only anonymous projection")
+        assertEqual(anonymousRequest.matches(current:timer,arrival:arrived),true,"exact current natural receipt")
+        assertEqual(anonymousRequest.matches(current:timer,arrival:selectedArrival),false,"same duration different receipt cannot authorize old ticket")
+        assertEqual(anonymousRequest.matches(current:timer,arrival:nil),false,"lost receipt rejects old ticket")
+        assertEqual(FocusArrivalTicket(receipt:arrived,session:running),nil,"running countdown has no natural ticket")
+        assertEqual(timer,anonymousBaseline,"anonymous ticket is read-only")
         func navigation(_ current:FocusArrivalSnapshot?,workspace:FocusWorkspaceMode = .focus,
                         cover:Bool=false,foreground:Bool=true,pending:Bool=false)->FocusHomewardNavigation.Decision {
             FocusHomewardNavigation.decision(requested:arrived,current:current,session:timer,
@@ -1952,6 +1966,7 @@ import Foundation
         var changed=timer
         changed.selectTask(UUID(),at:base.addingTimeInterval(101))
         assertEqual(destination(changed,arrival:arrived,cover:false,after:true),false,"new task selection makes old exact navigation stale")
+        assertEqual(anonymousRequest.matches(current:changed,arrival:arrived),false,"changed actual session rejects old ticket owner")
         assertEqual(FocusDestinationNavigationIntent(receipt:arrived,session:running),nil,"active original cannot offer new destination")
         assertEqual(timer,navigationBefore,"destination eligibility never mutates real history or receipt")
         assertEqual(FocusHomewardNavigation.title(sleepActive:true),"回到当前夜旅","active sleep uses return wording")
@@ -1961,6 +1976,7 @@ import Foundation
         assertEqual(timer,completed,"repeated tick does not change history")
         timer.start(at:base.addingTimeInterval(121))
         assertEqual(arrived.isCurrent(for:timer),false,"new departure invalidates old receipt")
+        assertEqual(anonymousRequest.matches(current:timer,arrival:arrived),false,"new departure rejects old ticket")
         assertEqual(navigation(arrived),.unavailable,"new timer protected from stale homeward request")
         assertEqual(destination(timer,arrival:arrived,cover:false,after:true),false,"new departure rejects previous destination navigation")
         timer.pause(at:base.addingTimeInterval(125))
@@ -1979,6 +1995,7 @@ import Foundation
         assertEqual(study?.permitsHomeward(for:pomodoro),false,"nonterminal Pomodoro cannot offer homeward")
         if let study {
             assertEqual(FocusDestinationNavigationIntent(receipt:study,session:pomodoro),nil,"Pomodoro phase cannot offer terminal destination")
+            assertEqual(FocusArrivalTicket(receipt:study,session:pomodoro),nil,"nonterminal Pomodoro cannot offer single countdown ticket")
         }
         let rest=receipt(&pomodoro,at:base.addingTimeInterval(120),foreground:true)
         assertEqual(rest?.kind,.pomodoroRest,"actual rest transition")
@@ -2014,6 +2031,9 @@ import Foundation
         assertEqual(final?.displayTitle,"旅途抵达","true terminal journey arrival retained")
         assertEqual(final?.durationScopeTitle,"末站专注","terminal receipt explicitly scopes minutes to final station")
         assertEqual(final?.permitsHomeward(for:route),true,"genuine final route may choose homeward")
+        if let final {
+            assertEqual(FocusArrivalTicket(receipt:final,session:route),nil,"final multi-route must not mislabel last-station credit as whole-trip ticket")
+        }
         assertEqual(recorded(route),120,"existing history is the only total credit")
 
         var stopwatch=FocusSession()

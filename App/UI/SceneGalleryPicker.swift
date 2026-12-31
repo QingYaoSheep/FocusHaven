@@ -355,7 +355,7 @@ struct SceneGalleryPicker: View {
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
                                 if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") {
-                                    NativeControlMountProbe {id,view in
+                                    NativeScrollableControlProbe {id,view in
                                         DestinationOnlyNativeSmoke.shared.observe(id:id,view:view,action:onDestinationOnly)
                                     }.allowsHitTesting(false).accessibilityHidden(true)
                                 }

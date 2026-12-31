@@ -138,6 +138,48 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.receipt("failure")
         self.assert_rejected()
 
+    def test_actual_local_movie_shell_call_requires_every_phase(self):
+        # Execute the actual multi-line call. bash -n alone accepts a split
+        # phase list as two syntactically valid commands.
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        anchor = 'capture_phase_receipts "$movie_folder" "$pid" "$local_movie_token"'
+        self.assertEqual(script.count(anchor), 1)
+        start = script.index(anchor)
+        end = script.index("; then", start)
+        call = script[start:end]
+        phases = (
+            "captured", "local-cabin-captured", "local-source-status",
+            "local-inspection-ready", "local-inspection-captured",
+            "local-inspection-accepted", "local-inspection-revoked",
+            "local-inspection-complete", "local-still-fit-verified",
+            "local-still-ready", "local-still-captured",
+            "local-still-quiet-verified", "local-still-complete",
+        )
+        for phase in phases:
+            self.receipt(phase)
+        target = self.directory / "iPhone-local-movie-still.receipts"
+        command = (
+            self.function + "\n"
+            'movie_folder="$1"; pid="$2"; local_movie_token="$3"; OUT="$4"; family=iPhone\n'
+            "if " + call + "; then exit 0; else exit 1; fi"
+        )
+        def run():
+            return subprocess.run(
+                ["bash", "-c", command, "local-movie-test",
+                 str(self.directory), self.pid, self.token, str(self.directory)],
+                text=True, capture_output=True, timeout=6, check=False
+            )
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(target.read_bytes(), b"".join(
+            (self.directory / phase).read_bytes() for phase in phases))
+        for phase in phases:
+            with self.subTest(missing=phase):
+                (self.directory / phase).unlink()
+                self.assertNotEqual(run().returncode, 0)
+                self.assertFalse(target.exists())
+                self.receipt(phase)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,8 +71,26 @@ import OSLog
     func ready(part:Part,displayed:Bool)->Bool {
         guard let mounted=controls[part],mounted.count==1,let control=mounted.values.first,
               control.displayed==displayed,let view=control.view else {return false}
-        return rect(view,minimum:44) != nil
+        return rect(view,minimum:44) != nil && NativeSmokeScrollVisibility.visible(view)
     }
+    func reveal(part:Part,displayed:Bool)->Bool {
+        guard let mounted=controls[part],mounted.count==1,let control=mounted.values.first,
+              control.displayed==displayed,let view=control.view else {return false}
+        return NativeSmokeScrollVisibility.reveal(view)
+    }
+    func attachedID(part:Part,displayed:Bool)->UUID? {
+        guard let mounted=controls[part],mounted.count==1,let item=mounted.first,
+              item.value.displayed==displayed,let view=item.value.view,let window=view.window,
+              window.windowScene?.activationState == .foregroundActive,
+              view.bounds.width>=44,view.bounds.height>=44 else {return nil}
+        return item.key
+    }
+    func diagnostic(part:Part,displayed:Bool)->String {
+        let mounted=controls[part] ?? [:]
+        let item=mounted.values.first
+        return "entries=\(mounted.count) displayedMatches=\(item?.displayed==displayed) "+NativeSmokeScrollVisibility.describe(item?.view)
+    }
+    var phaseDiagnostic:String {"timelines=\(timelines.count) cues=\(cues.count) clocks=\(clocks.count)"}
     func choose(part:Part,displayed:Bool)->Bool {
         guard ready(part:part,displayed:displayed),let action=controls[part]?.values.first?.action else {return false}
         return action(displayed)
@@ -954,7 +972,7 @@ struct SleepSessionControls:View {
             #if DEBUG && targetEnvironment(simulator)
             .background {
                 if nativeBreathingEvidence,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
-                    NativeControlMountProbe {id,view in
+                    NativeScrollableControlProbe {id,view in
                         SleepBreathingNativeSmoke.shared.control(part:.toggle,id:id,displayed:displayed,view:view,action:chooseBreathingCue)
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
@@ -2861,24 +2879,50 @@ struct SleepImmersiveView:View {
             guard breathing,chrome,!nightDetails,!economy,!closedEyes,!lightsOut,unchanged() else {return nil}
             return probe.phase(expectedSeconds:SleepRoutine.displaySeconds(timer.remaining(at:.now)))
         }
+        @MainActor func preferenceDiagnostic(_ stage:String,part:SleepBreathingNativeSmoke.Part,displayed:Bool)->Bool {
+            let detail="stage=\(stage) breathing=\(breathing) details=\(nightDetails) unchanged=\(unchanged()) absent=\(probe.absent) probe=\(probe.diagnostic(part:part,displayed:displayed)) \(probe.phaseDiagnostic)"
+            Logger(subsystem:"com.focushaven.study",category:category).error("breathing native detail: \(detail,privacy:.public)")
+            return false
+        }
         @MainActor func setPreference(from old:Bool) async->Bool {
             guard unchanged(),breathing==old,!nightDetails,
-                  probe.choose(part:.details,displayed:false),
                   await bridge.wait(seconds:25,condition:{
-                      nightDetails && probe.ready(part:.toggle,displayed:old) && probe.absent
-                  }),
-                  unchanged(),probe.choose(part:.toggle,displayed:old),
+                      !nightDetails && probe.reveal(part:.details,displayed:false) &&
+                          probe.ready(part:.details,displayed:false)
+                  }),unchanged(),probe.choose(part:.details,displayed:false) else {
+                return preferenceDiagnostic("open-details",part:.details,displayed:false)
+            }
+            // Expanding the real options can switch the layout to its
+            // existing ScrollView. The target must actually be revealed.
+            guard await bridge.wait(seconds:25,condition:{
+                      nightDetails && probe.reveal(part:.toggle,displayed:old) &&
+                          probe.ready(part:.toggle,displayed:old) && probe.absent
+                  }),unchanged(),probe.choose(part:.toggle,displayed:old) else {
+                return preferenceDiagnostic("visible-toggle-and-action",part:.toggle,displayed:old)
+            }
+            guard await bridge.wait(seconds:25,condition:{
+                      breathing != old && probe.ready(part:.toggle,displayed:!old) && probe.absent
+                  }),let verifiedToggle=probe.attachedID(part:.toggle,displayed:!old) else {
+                return preferenceDiagnostic("actual-preference",part:.toggle,displayed:!old)
+            }
+            // The first native control may now be outside the viewport.
+            // Keep both original visible-control proofs in order, not by
+            // demanding two distant controls fit a short viewport at once.
+            guard await bridge.wait(seconds:25,condition:{
+                      nightDetails && probe.reveal(part:.details,displayed:true) &&
+                          probe.ready(part:.details,displayed:true) && probe.absent &&
+                          probe.attachedID(part:.toggle,displayed:!old)==verifiedToggle
+                  }),unchanged(),probe.choose(part:.details,displayed:true),
                   await bridge.wait(seconds:25,condition:{
-                      breathing != old && probe.ready(part:.toggle,displayed:!old) &&
-                          probe.ready(part:.details,displayed:true) && probe.absent
-                  }),
-                  unchanged(),probe.choose(part:.details,displayed:true),
-                  await bridge.wait(seconds:25,condition:{!nightDetails && probe.ready(part:.details,displayed:false)}),
-                  unchanged() else {return false}
+                      !nightDetails && probe.reveal(part:.details,displayed:false) &&
+                          probe.ready(part:.details,displayed:false)
+                  }),unchanged() else {
+                return preferenceDiagnostic("close-details-and-restore",part:.details,displayed:false)
+            }
             return true
         }
-        guard await setPreference(from:false),breathing,
-              await bridge.wait(seconds:14,condition:{phase()?.sample.phase == .inhale}),
+        guard await setPreference(from:false),breathing else {return reject("native-toggle")}
+        guard await bridge.wait(seconds:14,condition:{phase()?.sample.phase == .inhale}),
               let inhale=phase(),inhale.sample.phase == .inhale,
               await bridge.wait(seconds:14,condition:{
                   guard let current=phase(),current.id==inhale.id else {return false}
@@ -2886,7 +2930,10 @@ struct SleepImmersiveView:View {
               }),let exhale=phase(),exhale.id==inhale.id,exhale.sample.phase == .exhale,
               bridge.publish("breathing-both-real-phases"),bridge.publish("breathing-ready"),
               await bridge.wait(seconds:100,condition:{bridge.received("breathing-captured")}),
-              phase() != nil,bridge.publish("breathing-accepted") else {return reject("native-toggle-phase-geometry-or-capture")}
+              phase() != nil,bridge.publish("breathing-accepted") else {
+            _=preferenceDiagnostic("phase-geometry-or-capture",part:.details,displayed:false)
+            return reject("native-phase-geometry-or-capture")
+        }
         // Real economy mode keeps the static fallback only; no audio or
         // clock changes. Then test existing pure and closed-eye layouts.
         economy=true
@@ -3260,7 +3307,7 @@ struct SleepImmersiveView:View {
             #if DEBUG && targetEnvironment(simulator)
             .background {
                 if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
-                    NativeControlMountProbe {id,view in
+                    NativeScrollableControlProbe {id,view in
                         SleepBreathingNativeSmoke.shared.control(part:.details,id:id,displayed:displayed,view:view,action:chooseNightDetails)
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }

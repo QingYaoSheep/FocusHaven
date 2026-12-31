@@ -1425,7 +1425,7 @@ batch_capture() {
            wind_send_phase "$movie_folder" "$pid" "$local_movie_token" local-still-captured &&
            wind_wait_phase "$movie_folder" "$pid" "$local_movie_token" local-still-complete 90 "Actual own static cabin" &&
            capture_phase_receipts "$movie_folder" "$pid" "$local_movie_token" "$OUT/$family-local-movie-still.receipts" \
-             captured local-cabin-captured local-source-status local-inspection-ready local-inspection-captured local-inspection-accepted
+             captured local-cabin-captured local-source-status local-inspection-ready local-inspection-captured local-inspection-accepted \
              local-inspection-revoked local-inspection-complete local-still-fit-verified local-still-ready local-still-captured local-still-quiet-verified local-still-complete; then
           :
         else
@@ -2418,8 +2418,16 @@ while IFS=$'\t' read -r family device state model; do
           if mkdir -p "$completion_task_folder" &&
              printf '%s %s captured\n' "$completion_pid" "$completion_task_token" > "$completion_task_folder/.captured.tmp" &&
              mv "$completion_task_folder/.captured.tmp" "$completion_task_folder/captured" &&
+             wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-ticket-ready 80 "Actual anonymous arrival ticket" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$OUT/FocusHaven-iPhone-arrival-ticket.png" &&
+             python3 Scripts/verify_simulator_shots.py "$OUT/FocusHaven-iPhone-arrival-ticket.png" --single &&
+             wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-ticket-captured &&
+             wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-ticket-closed 40 "Actual anonymous arrival ticket closed" &&
              wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" destination-complete 140 "Actual terminal destination" &&
              wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" destination-audio-verified 20 "Actual terminal destination" &&
+             wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-ticket-complete 20 "Actual anonymous arrival ticket old owner rejection" &&
+             capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-arrival-ticket.receipts" \
+               arrival-ticket-entry arrival-ticket-ready arrival-ticket-captured arrival-ticket-accepted arrival-ticket-closed arrival-ticket-old-owner-rejected arrival-ticket-complete &&
              capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-destination.receipts" \
                destination-action-mounted captured destination-proceed destination-cover-cleared destination-board-mounted destination-complete destination-audio-verified &&
              wait_for_marker TaskBoundarySmoke "$completion_pid" "task boundary fixture kept exact independent sleep and both original sound players" "$OUT/batch-completion-task-boundary.log" 60 &&
@@ -2439,7 +2447,14 @@ while IFS=$'\t' read -r family device state model; do
                 failures=$((failures+1))
               fi
             done
-          else failures=$((failures+1)); fi
+          else
+            # The separate ticket image is canonical only if its entire
+            # actual same-process action/capture/close/stale-owner proof passed.
+            if [[ ! -s "$OUT/batch-arrival-ticket.receipts" && -f "$OUT/FocusHaven-iPhone-arrival-ticket.png" ]]; then
+              mv "$OUT/FocusHaven-iPhone-arrival-ticket.png" "$OUT/iPhone-arrival-ticket-unverified.png"
+            fi
+            failures=$((failures+1))
+          fi
         else failures=$((failures+1)); fi
         xcrun simctl terminate "$device" "$BUNDLE" || true
       else failures=$((failures+1)); fi

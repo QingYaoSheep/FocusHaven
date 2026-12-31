@@ -20,7 +20,7 @@ def required_batch_shots(family=None):
             "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "sleep-bedroom-curtain", "sleep-bedroom-curtain-landscape-clear", "sleep-bedroom-curtain-landscape",
             "soundscapes", "mixer", "mixer-audition", "mixer-stereo-balance", "focus-routine", "focus-routine-running",
-            "batch-completion-final", "homeward", "arrival-rest", "sleep-lights-out", "sleep-untimed", "sleep-ordinary-untimed", "day-trace", "completed-route", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
+            "batch-completion-final", "arrival-ticket", "homeward", "arrival-rest", "sleep-lights-out", "sleep-untimed", "sleep-ordinary-untimed", "day-trace", "completed-route", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
             "multi-route-editor-landscape", "immersive-plan-landscape",
             "focus-ticket", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
@@ -77,6 +77,30 @@ def verify_local_movie_inspection_diagrams(im):
         raise ValueError("local-movie-inspection: fit/fill picture geometry does not preserve the actual landscape source")
 
 
+def verify_arrival_ticket(im):
+    # Native same-process receipt proves the displayed actual study value,
+    # the exact live owner, and the close action. Independently require the
+    # real ticket paper and its original static teal window illustration.
+    w,h=im.size
+    region=im.crop((int(w*.08),int(h*.10),int(w*.92),int(h*.82)))
+    r,g,b=region.split()
+    paper=ImageChops.multiply(
+        ImageChops.multiply(r.point(lambda v:255 if 216<=v<=255 else 0),
+                            g.point(lambda v:255 if 205<=v<=250 else 0)),
+        b.point(lambda v:255 if 180<=v<=241 else 0))
+    window=ImageChops.multiply(
+        ImageChops.multiply(r.point(lambda v:255 if 18<=v<=115 else 0),
+                            g.point(lambda v:255 if 48<=v<=165 else 0)),
+        b.point(lambda v:255 if 43<=v<=150 else 0))
+    pixels=region.width*region.height
+    for name,mask,minimum in (("warm paper",paper,.115),("teal window",window,.035)):
+        bbox=mask.getbbox()
+        if (bbox is None or mask.histogram()[255]/pixels<minimum or
+                bbox[2]-bbox[0]<w*.30 or bbox[3]-bbox[1]<h*.055):
+            raise ValueError(f"arrival-ticket: missing actual {name} illustration")
+    print("arrival-ticket: real warm paper and teal window areas verified")
+
+
 def verify_capture(path: Path):
     with Image.open(path) as source:
         im = source.convert("RGB")
@@ -85,7 +109,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -132,6 +156,8 @@ def verify_capture(path: Path):
                     raise ValueError(f"{path.name}: expected black quiet-mode background (margin {top:.2f}–{bottom:.2f})")
     if path.stem.endswith("local-movie-inspection"):
         verify_local_movie_inspection_diagrams(im)
+    if path.stem.endswith("arrival-ticket"):
+        verify_arrival_ticket(im)
     print(f"{path.name}: {im.size}, screenshot verified")
 
 
