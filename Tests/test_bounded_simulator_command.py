@@ -266,43 +266,153 @@ class NativeReceiptHostTests(unittest.TestCase):
 
     def test_actual_bedroom_details_receipts_require_original_and_new_phases(self):
         script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
-        start = script.index("sleep_receipts+=(snow-original-ready")
-        end = script.index(")\n      fi", start) + 1
-        actual_phase_array = script[start:end]
-        result = subprocess.run(
-            ["bash", "-c", "sleep_receipts=()\n" + actual_phase_array +
-             '\nprintf "%s\\n" "${sleep_receipts[@]}"'],
-            text=True, capture_output=True, timeout=6, check=True)
-        self.phases = tuple(result.stdout.splitlines())
-        retained = ("snow-bedroom-portrait-accepted", "bedroom-details-ready",
-                    "bedroom-details-captured", "bedroom-details-accepted",
-                    "bedroom-details-scrolled", "bedroom-details-restored",
-                    "half-curtain-portrait-dynamic", "snow-bedroom-landscape-ready")
-        index = self.phases.index(retained[0])
-        self.assertEqual(self.phases[index:index+len(retained)], retained)
-        self.assertIn("snow-bedroom-complete", self.phases)
-        self.assertIn("snow-bedroom-quiet-accepted", self.phases)
-        for phase in self.phases:
+        old_anchor = 'capture_phase_receipts "$folder" "$pid" "$token" "$OUT/$family-sleep-bedroom-original.receipts"'
+        new_anchor = 'capture_phase_receipts "$folder" "$pid" "$token" "$OUT/$family-sleep-bedroom-details.receipts"'
+        def actual_call(anchor):
+            self.assertEqual(script.count(anchor), 1)
+            start = script.index(anchor)
+            return script[start:script.index("; then",start)]
+        old_call,new_call=actual_call(old_anchor),actual_call(new_anchor)
+        old_phases=tuple(old_call.split('"$OUT/$family-sleep-bedroom-original.receipts"',1)[1].replace("\\\n","").split())
+        new_phases=("bedroom-details-start","bedroom-details-baseline","bedroom-details-ready",
+                    "bedroom-details-captured","bedroom-details-accepted","bedroom-details-scrolled",
+                    "bedroom-details-restored","bedroom-details-unframed","bedroom-details-complete")
+        self.assertIn("snow-bedroom-portrait-accepted",old_phases)
+        self.assertIn("snow-bedroom-quiet-accepted",old_phases)
+        self.assertEqual(old_phases[-1],"snow-bedroom-complete")
+        self.assertFalse(set(old_phases)&set(new_phases))
+        self.assertEqual(tuple(new_call.split('"$OUT/$family-sleep-bedroom-details.receipts"',1)[1].replace("\\\n","").split()),new_phases)
+        for phase in old_phases + new_phases:
             self.receipt(phase)
-        self.assertEqual(self.aggregate().returncode, 0)
-        for phase in retained:
+        def run(call):
+            command=self.function+'\nfolder="$1"; pid="$2"; token="$3"; OUT="$4"; family=iPhone\n'+call
+            return subprocess.run(["bash","-c",command,"bedroom-test",str(self.directory),self.pid,
+                                   self.token,str(self.directory)],text=True,capture_output=True,timeout=6)
+        old_target=self.directory/"iPhone-sleep-bedroom-original.receipts"
+        new_target=self.directory/"iPhone-sleep-bedroom-details.receipts"
+        self.assertEqual(run(old_call).returncode,0)
+        accepted_old=old_target.read_bytes()
+        self.assertEqual(run(new_call).returncode,0)
+        for phase in new_phases:
             with self.subTest(missing=phase):
-                (self.directory / phase).unlink()
-                self.assert_rejected()
+                (self.directory/phase).unlink()
+                self.assertNotEqual(run(new_call).returncode,0)
+                self.assertFalse(new_target.exists())
+                self.assertEqual(old_target.read_bytes(),accepted_old)
                 self.receipt(phase)
-        self.receipt("bedroom-details-scrolled", token="stale")
-        self.assert_rejected()
+        self.receipt("bedroom-details-scrolled",token="stale")
+        self.assertNotEqual(run(new_call).returncode,0)
+        self.assertEqual(old_target.read_bytes(),accepted_old)
+        (self.directory/"snow-bedroom-quiet-accepted").unlink()
+        self.assertNotEqual(run(old_call).returncode,0)
+        self.assertFalse(old_target.exists())
 
-        # Keep the product's measured fallback and one real existing Stop;
-        # Linux host semantics do not pretend to be SwiftUI measurements.
-        sleep = (ROOT / "App/UI/SleepStudioView.swift").read_text()
-        self.assertIn("if roomBottom != nil,bedroomDetailsAvailable", sleep)
-        self.assertIn("expandedBedroomDetails(diameter:CGFloat(SnowBedroomPolicy.detailsClockDiameter))", sleep)
-        self.assertIn("ordinarySleepContent(size:size,wideAndShort:wideAndShort)", sleep)
-        self.assertIn("sleepDock(maxHeight:nil,bedroom:true,includesDetails:false)", sleep)
-        self.assertIn("if nightDetails && includesDetails {sleepNightDetailsContent()}", sleep)
-        self.assertIn("!stopView.isDescendant(of:scroll)", sleep)
-        self.assertIn("NativeSmokeScrollVisibility.visible(stopView)", sleep)
+        # Source contracts only: actual app geometry still requires native proof.
+        sleep=(ROOT/"App/UI/SleepStudioView.swift").read_text()
+        self.assertIn("if roomBottom != nil,bedroomDetailsAvailable",sleep)
+        self.assertIn("expandedBedroomDetails(diameter:CGFloat(SnowBedroomPolicy.detailsClockDiameter))",sleep)
+        self.assertIn("ordinarySleepContent(size:size,wideAndShort:wideAndShort)",sleep)
+        self.assertIn("sleepDock(maxHeight:nil,bedroom:true,includesDetails:false)",sleep)
+        self.assertIn("if nightDetails && includesDetails {sleepNightDetailsContent()}",sleep)
+        self.assertIn("!stopView.isDescendant(of:scroll)",sleep)
+        self.assertIn("NativeSmokeScrollVisibility.visible(stopView)",sleep)
+
+    def test_independent_bedroom_rejection_interrupts_only_its_own_wait(self):
+        script=(ROOT/"Scripts/simulator-smoke.sh").read_text()
+        start=script.index("wind_wait_phase() {")
+        end=script.index("\ncapture_rejected_phase_log()",start)
+        wait=script[start:end]
+        for phase in ("bedroom-details-ready","bedroom-details-complete","snow-bedroom-complete"):
+            self.receipt(phase)
+            for stale in (False, True):
+                self.receipt("bedroom-details-rejected",token="stale" if stale else self.token)
+                result=subprocess.run(["bash","-c",wait+'\nwind_wait_phase "$@"',"wait-test",
+                    str(self.directory),self.pid,self.token,phase,"2","native"],
+                    text=True,capture_output=True,timeout=5)
+                expected=phase=="snow-bedroom-complete" or stale
+                self.assertEqual(result.returncode==0,expected)
+
+    def test_independent_sill_predecessor_requires_complete_same_launch_archives(self):
+        script=(ROOT/"Scripts"/"simulator-smoke.sh").read_text()
+        start=script.index("verify_independent_bedroom_predecessor() {")
+        end=script.index("\nrun_snow_sill_case()",start)
+        actual=script[start:end]
+        anchor='capture_phase_receipts "$folder" "$pid" "$token" "$OUT/$family-sleep-bedroom-original.receipts"'
+        start=script.index(anchor)
+        call=script[start:script.index("; then",start)]
+        phases=tuple(call.split('"$OUT/$family-sleep-bedroom-original.receipts"',1)[1].replace("\\\n","").split())
+        bedroom=self.directory/"iPhone-sleep-bedroom-original.receipts"
+        sanctuary=self.directory/"iPhone-sleep-original.receipts"
+        original=("sleep-original-ready","original-captured","sleep-original-accepted","snow-original-ready")
+        def write(path,seq,token=None):
+            path.write_text("".join(f"{self.pid} {token or self.token} {phase}\n" for phase in seq))
+        for suffix in ("bedroom","bedroom-landscape","bedroom-still","bedroom-still-second",
+                       "bedroom-curtain","bedroom-curtain-landscape-clear","bedroom-curtain-landscape"):
+            (self.directory/f"FocusHaven-iPhone-sleep-{suffix}.png").write_bytes(b"portable file fixture")
+        def run():
+            return subprocess.run(["bash","-c",actual+'\nOUT="$1"; verify_independent_bedroom_predecessor',
+                                    "sill-test",str(self.directory)],text=True,capture_output=True,timeout=6)
+        write(bedroom,phases)
+        write(sanctuary,original)
+        self.assertEqual(run().returncode,0)
+        write(sanctuary,original[:-1]+("original-retry-request","original-retry-ready",original[-1]))
+        self.assertEqual(run().returncode,0)
+        for bad in (phases[:-1], phases+("bedroom-details-rejected",), phases[:3]+phases[4:]):
+            write(bedroom,bad)
+            self.assertNotEqual(run().returncode,0)
+        write(bedroom,phases)
+        write(sanctuary,original,token="deadbeef-1234-4321-9876-123456789abd")
+        self.assertNotEqual(run().returncode,0)
+        write(sanctuary,original)
+        (self.directory/"FocusHaven-iPhone-sleep-bedroom-curtain-landscape.png").unlink()
+        self.assertNotEqual(run().returncode,0)
+
+    def test_actual_host_capture_one_retry_only_for_command_failure(self):
+        script=(ROOT/"Scripts/simulator-smoke.sh").read_text()
+        start=script.index("capture_ready_portrait_host_retry() {")
+        end=script.index("\ncapture_independent_bedroom_details()",start)
+        actual=script[start:end]
+        harness=r'''
+device=simulator
+attempts=0
+scenario="$1"
+shift
+bounded_host() {
+  attempts=$((attempts+1))
+  echo "capture $attempts budget=$1"
+  if [[ "$attempts" == 1 && "$scenario" != ok && "$scenario" != pixel ]]; then
+    if [[ "$scenario" == late ]]; then SECONDS=$((SECONDS+65)); else SECONDS=$((SECONDS+45)); fi
+    return 124
+  fi
+  [[ "$scenario" != second-fails ]]
+}
+python3() {
+  echo pixel-check
+  [[ "$scenario" != pixel ]]
+}
+wind_send_phase() { echo "request $4 pid=$2 token=$3"; }
+wind_wait_phase() {
+  echo "recheck $4 pid=$2 token=$3"
+  [[ "$scenario" != stale ]]
+}
+''' + actual + '''
+if capture_ready_portrait_host_retry "$@" 80; then outcome=success; else outcome=failed; fi
+printf 'outcome=%s attempts=%s\n' "$outcome" "$attempts"
+printf 'receipt=%s\n' "${capture_ready_receipts[@]}"
+'''
+        for scenario,outcome,attempts,recheck in (
+            ("ok","success",1,False),("pixel","failed",1,False),
+            ("retry","success",2,True),("late","failed",1,False),
+            ("stale","failed",1,True),("second-fails","failed",2,True)):
+            with self.subTest(scenario=scenario):
+                result=subprocess.run(["bash","-c",harness,"retry-test",scenario,
+                    str(self.directory),self.pid,self.token,"pair-portrait",str(self.directory/"frame.png")],
+                    text=True,capture_output=True,timeout=6,check=True)
+                self.assertIn(f"outcome={outcome} attempts={attempts}",result.stdout)
+                self.assertEqual("request pair-portrait-retry-request" in result.stdout,recheck)
+                if scenario=="retry":
+                    self.assertIn("capture 2 budget=20",result.stdout)
+                    self.assertIn("receipt=pair-portrait-retry-ready",result.stdout)
 
 
 class NativeQualityContractTests(unittest.TestCase):

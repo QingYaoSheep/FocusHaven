@@ -204,6 +204,12 @@ wind_wait_phase() {
       fi
       return 1
     fi
+    if [[ "$phase" == bedroom-details-ready || "$phase" == bedroom-details-complete ]] &&
+       [[ -s "$dir/bedroom-details-rejected" ]] &&
+       [[ "$(cat "$dir/bedroom-details-rejected")" == "$pid $token bedroom-details-rejected" ]]; then
+      echo "$label independent bedroom details rejected (PID $pid)" >&2
+      return 1
+    fi
     if [[ -s "$dir/$phase" ]] && [[ "$(cat "$dir/$phase")" == "$pid $token $phase" ]]; then
       echo "$label app verified $phase (PID $pid)"
       return 0
@@ -352,12 +358,45 @@ run_pause_cabin_case() {
   [[ "$passed" == true ]]
 }
 
+# A later independent case can fail after every old bedroom receipt
+# and old original capture has already been strictly archived. Require
+# those complete verbatim same-launch archives, not a partial marker.
+verify_independent_bedroom_predecessor() {
+  local bedroom="$OUT/iPhone-sleep-bedroom-original.receipts"
+  local sanctuary="$OUT/iPhone-sleep-original.receipts"
+  local pid token first phase suffix
+  [[ -s "$bedroom" && -s "$sanctuary" ]] || return 1
+  read -r pid token first < "$bedroom" || return 1
+  [[ "$pid" =~ ^[0-9]+$ && "$token" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+  local old_phases=(snow-bedroom-dynamic-ready snow-bedroom-dynamic-captured snow-bedroom-portrait-accepted
+    half-curtain-portrait-dynamic snow-bedroom-landscape-ready snow-bedroom-landscape-captured
+    snow-bedroom-landscape-accepted half-curtain-landscape-dynamic snow-bedroom-still-ready snow-bedroom-still-captured
+    snow-bedroom-still-accepted half-curtain-portrait-on-ready half-curtain-portrait-on-captured
+    half-curtain-portrait-on-accepted half-curtain-portrait-restored
+    half-curtain-landscape-off-ready half-curtain-landscape-off-captured half-curtain-landscape-off-accepted
+    half-curtain-landscape-on-ready half-curtain-landscape-on-captured half-curtain-landscape-on-accepted half-curtain-landscape-restored
+    half-curtain-lights-out-released half-curtain-lights-out-restored
+    half-curtain-quiet-released snow-bedroom-quiet-accepted snow-bedroom-complete)
+  cmp -s "$bedroom" <(for phase in "${old_phases[@]}"; do printf '%s %s %s\n' "$pid" "$token" "$phase"; done) || return 1
+  local original=(sleep-original-ready original-captured sleep-original-accepted)
+  if ! cmp -s "$sanctuary" <(for phase in "${original[@]}" snow-original-ready; do printf '%s %s %s\n' "$pid" "$token" "$phase"; done); then
+    cmp -s "$sanctuary" <(for phase in "${original[@]}" original-retry-request original-retry-ready snow-original-ready; do printf '%s %s %s\n' "$pid" "$token" "$phase"; done) || return 1
+  fi
+  for suffix in bedroom bedroom-landscape bedroom-still bedroom-still-second bedroom-curtain bedroom-curtain-landscape-clear bedroom-curtain-landscape; do
+    [[ -s "$OUT/FocusHaven-iPhone-sleep-$suffix.png" ]] || return 1
+  done
+}
+
 run_snow_sill_case() {
-  [[ -s "$OUT/iPhone-sleep-sanctuary.receipts" &&
-     -s "$OUT/FocusHaven-iPhone-sleep-bedroom.png" &&
+  [[ -s "$OUT/FocusHaven-iPhone-sleep-bedroom.png" &&
      -s "$OUT/FocusHaven-iPhone-night-timeline-steady.png" &&
-     -s "$OUT/iPhone-night-timeline-adjustment.receipts" ]] &&
-    grep -Eq '^[0-9]+ [0-9a-f-]+ snow-bedroom-complete$' "$OUT/iPhone-sleep-sanctuary.receipts" || return 1
+     -s "$OUT/iPhone-night-timeline-adjustment.receipts" ]] || return 1
+  if [[ -s "$OUT/iPhone-sleep-sanctuary.receipts" ]] &&
+     grep -Eq '^[0-9]+ [0-9a-f-]+ snow-bedroom-complete$' "$OUT/iPhone-sleep-sanctuary.receipts"; then
+    : # Original complete predecessor unchanged.
+  elif ! verify_independent_bedroom_predecessor; then
+    return 1
+  fi
   local token launch pid container folder clear shaded passed=false
   token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
   launch="$(bounded_host 45 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
@@ -564,14 +603,17 @@ capture_sleep_breathing() {
     bounded_host 45 xcrun simctl io "$device" screenshot "$target" &&
     python3 Scripts/verify_simulator_shots.py "$target" --single &&
     wind_send_phase "$folder" "$pid" "$token" breathing-captured &&
-    wind_wait_phase "$folder" "$pid" "$token" breathing-restored 260 "Actual static/pure/closed cue suppression and explicit off"
+    wind_wait_phase "$folder" "$pid" "$token" breathing-restored 260 "Actual static/pure/closed cue suppression and explicit off" &&
+    capture_phase_receipts "$folder" "$pid" "$token" "$OUT/$family-sleep-breathing-original.receipts" \
+      breathing-both-real-phases breathing-ready breathing-captured breathing-accepted \
+      breathing-economy-static breathing-pure-hidden breathing-closed-hidden breathing-restored &&
+    sleep_breathing_archived=true
 }
 
 capture_snow_bedroom() {
   local folder="$1" pid="$2" token="$3" original="$4"
   if [[ "$family" != iPhone || "$name" != sleep-sanctuary ]]; then return 0; fi
   local dynamic="$OUT/FocusHaven-iPhone-sleep-bedroom.png"
-  local details="$OUT/FocusHaven-iPhone-sleep-bedroom-details.png"
   local landscape="$OUT/FocusHaven-iPhone-sleep-bedroom-landscape.png"
   local still="$OUT/FocusHaven-iPhone-sleep-bedroom-still.png"
   local second="$OUT/FocusHaven-iPhone-sleep-bedroom-still-second.png"
@@ -582,11 +624,6 @@ capture_snow_bedroom() {
      bounded_host 45 xcrun simctl io "$device" screenshot "$dynamic" &&
      python3 Scripts/verify_simulator_shots.py "$dynamic" --single &&
      wind_send_phase "$folder" "$pid" "$token" snow-bedroom-dynamic-captured &&
-     wind_wait_phase "$folder" "$pid" "$token" bedroom-details-ready 45 "Actual bedroom clock, cutoff and fixed Stop outside the aperture" &&
-     bounded_host 45 xcrun simctl io "$device" screenshot "$details" &&
-     python3 Scripts/verify_simulator_shots.py "$dynamic" --snow-bedroom-details "$details" &&
-     wind_send_phase "$folder" "$pid" "$token" bedroom-details-captured &&
-     wind_wait_phase "$folder" "$pid" "$token" bedroom-details-restored 65 "Actual deep scroll with unchanged fixed Stop, then explicit collapse" &&
      wind_wait_phase "$folder" "$pid" "$token" half-curtain-portrait-dynamic 85 "Same original portrait AV with temporary curtain" &&
      wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-landscape-ready 55 "Snow bedroom landscape" &&
      bounded_host 45 xcrun simctl io "$device" screenshot "$landscape" &&
@@ -618,7 +655,18 @@ capture_snow_bedroom() {
      wind_wait_phase "$folder" "$pid" "$token" half-curtain-lights-out-released 100 "Actual blackout tears down selected curtain" &&
      wind_wait_phase "$folder" "$pid" "$token" half-curtain-lights-out-restored 55 "Actual blackout restoration stays open" &&
      wind_wait_phase "$folder" "$pid" "$token" half-curtain-quiet-released 75 "Actual quiet tears down room and curtain" &&
-     wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-complete 80 "Snow bedroom"; then
+     wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-complete 80 "Snow bedroom" &&
+     capture_phase_receipts "$folder" "$pid" "$token" "$OUT/$family-sleep-bedroom-original.receipts" \
+       snow-bedroom-dynamic-ready snow-bedroom-dynamic-captured snow-bedroom-portrait-accepted \
+       half-curtain-portrait-dynamic snow-bedroom-landscape-ready snow-bedroom-landscape-captured \
+       snow-bedroom-landscape-accepted half-curtain-landscape-dynamic snow-bedroom-still-ready snow-bedroom-still-captured \
+       snow-bedroom-still-accepted half-curtain-portrait-on-ready half-curtain-portrait-on-captured \
+       half-curtain-portrait-on-accepted half-curtain-portrait-restored \
+       half-curtain-landscape-off-ready half-curtain-landscape-off-captured half-curtain-landscape-off-accepted \
+       half-curtain-landscape-on-ready half-curtain-landscape-on-captured half-curtain-landscape-on-accepted half-curtain-landscape-restored \
+       half-curtain-lights-out-released half-curtain-lights-out-restored \
+       half-curtain-quiet-released snow-bedroom-quiet-accepted snow-bedroom-complete; then
+    sleep_bedroom_archived=true
     return 0
   fi
   # A rejected landscape remains the real native scene only briefly so
@@ -631,13 +679,82 @@ capture_snow_bedroom() {
     wind_send_phase "$folder" "$pid" "$token" snow-bedroom-diagnostic-captured || true
   fi
   local failed
-  for failed in "$dynamic" "$details" "$landscape" "$still" "$second" "$curtain" "$curtain_landscape_clear" "$curtain_landscape"; do
+  for failed in "$dynamic" "$landscape" "$still" "$second" "$curtain" "$curtain_landscape_clear" "$curtain_landscape"; do
     if [[ -s "$failed" ]]; then mv "$failed" "${failed%.png}-unverified.png"; fi
   done
   return 1
 }
 
+# Only a host screenshot command failure can request a fresh, same-PID
+# capture. Pixel validation failure never retries. The app independently
+# rechecks actual owner/source/state and its original absolute ACK deadline.
+capture_ready_portrait_host_retry() {
+  local folder="$1" pid="$2" token="$3" prefix="$4" target="$5" ack_seconds="$6"
+  local host_until=$((SECONDS+ack_seconds-5)) remaining budget
+  capture_ready_receipts=("$prefix-ready")
+  if bounded_host 45 xcrun simctl io "$device" screenshot "$target"; then
+    python3 Scripts/verify_simulator_shots.py "$target" --single
+    return $?
+  fi
+  if [[ -s "$target" ]]; then mv "$target" "${target%.png}-first-unverified.png"; fi
+  remaining=$((host_until-SECONDS))
+  if (( remaining < 25 )); then
+    echo "Original $prefix ACK window insufficient for host retry (PID $pid)" >&2
+    return 1
+  fi
+  wind_send_phase "$folder" "$pid" "$token" "$prefix-retry-request" &&
+    wind_wait_phase "$folder" "$pid" "$token" "$prefix-retry-ready" 8 "Actual $prefix host retry" || return 1
+  remaining=$((host_until-SECONDS))
+  budget=20
+  if (( remaining < budget )); then budget=$remaining; fi
+  if (( budget < 1 )); then return 1; fi
+  capture_ready_receipts+=("$prefix-retry-request" "$prefix-retry-ready")
+  bounded_host "$budget" xcrun simctl io "$device" screenshot "$target" &&
+    python3 Scripts/verify_simulator_shots.py "$target" --single
+}
+
+capture_independent_bedroom_details() {
+  local folder="$1" pid="$2" token="$3"
+  if [[ "$family" != iPhone || "$name" != sleep-sanctuary ]]; then return 0; fi
+  local original="$OUT/FocusHaven-iPhone-sleep-bedroom.png"
+  local target="$OUT/FocusHaven-iPhone-sleep-bedroom-details.png"
+  if [[ "$sleep_bedroom_archived" == true ]] &&
+     wind_send_phase "$folder" "$pid" "$token" bedroom-details-start &&
+     wind_wait_phase "$folder" "$pid" "$token" bedroom-details-ready 85 "Actual new bedroom details and fixed Stop" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$target" &&
+     python3 Scripts/verify_simulator_shots.py "$original" --snow-bedroom-details "$target" &&
+     wind_send_phase "$folder" "$pid" "$token" bedroom-details-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" bedroom-details-complete 75 "Actual deep scroll, collapse and current AV return" &&
+     [[ ! -e "$folder/bedroom-details-rejected" ]] &&
+     capture_phase_receipts "$folder" "$pid" "$token" "$OUT/$family-sleep-bedroom-details.receipts" \
+       bedroom-details-start bedroom-details-baseline bedroom-details-ready bedroom-details-captured bedroom-details-accepted \
+       bedroom-details-scrolled bedroom-details-restored bedroom-details-unframed bedroom-details-complete; then
+    sleep_bedroom_details_archived=true
+    return 0
+  fi
+  # The new case is still a mandatory failure, even when the actual app
+  # can return safely to run the remaining old sleep evidence.
+  failures=$((failures+1))
+  if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+  wind_send_phase "$folder" "$pid" "$token" bedroom-details-host-abort || true
+  bounded_host 15 xcrun simctl io "$device" screenshot "$OUT/$family-bedroom-details-diagnostic-unverified.png" || true
+  wind_send_phase "$folder" "$pid" "$token" bedroom-details-diagnostic-captured || true
+  local detail="$folder/diagnostic-bedroom-details-rejected"
+  if [[ -s "$detail" ]] && [[ "$(head -n 1 "$detail")" == "$pid $token bedroom-details-rejected" ]]; then
+    cp "$detail" "$OUT/$family-bedroom-details-diagnostic-$pid.txt" || true
+  fi
+  if wind_wait_phase "$folder" "$pid" "$token" bedroom-details-rejected-restored 65 "Actual safe return after rejected new details"; then
+    if [[ -s "$detail" ]] && [[ "$(head -n 1 "$detail")" == "$pid $token bedroom-details-rejected" ]]; then
+      cp "$detail" "$OUT/$family-bedroom-details-diagnostic-$pid.txt" || true
+    fi
+    echo "New bedroom details failed; original actual scene and controls restored for remaining old cases."
+    return 0
+  fi
+  return 1
+}
+
 run_local_movie_pair_case() {
+  local capture_ready_receipts=(pair-portrait-ready)
   local token launch pid container folder passed=true
   local vertical="$OUT/FocusHaven-iPhone-local-movie-pair-portrait.png"
   local horizontal="$OUT/FocusHaven-iPhone-local-movie-pair-landscape.png"
@@ -665,8 +782,7 @@ run_local_movie_pair_case() {
         -t 4 -an -c:v libx264 -pix_fmt yuv420p -threads 2 -movflags +faststart "$folder/horizontal.mp4" ||
      ! wind_send_phase "$folder" "$pid" "$token" pair-source-ready ||
      ! wind_wait_phase "$folder" "$pid" "$token" pair-portrait-ready 150 "Actual paired portrait native video" ||
-     ! bounded_host 45 xcrun simctl io "$device" screenshot "$vertical" ||
-     ! python3 Scripts/verify_simulator_shots.py "$vertical" --single ||
+     ! capture_ready_portrait_host_retry "$folder" "$pid" "$token" pair-portrait "$vertical" 80 ||
      ! wind_send_phase "$folder" "$pid" "$token" pair-portrait-captured ||
      ! wind_wait_phase "$folder" "$pid" "$token" pair-landscape-ready 85 "Actual companion landscape video with old AV released" ||
      ! bounded_host 45 xcrun simctl io "$device" screenshot "$horizontal" ||
@@ -674,7 +790,7 @@ run_local_movie_pair_case() {
      ! wind_send_phase "$folder" "$pid" "$token" pair-landscape-captured ||
      ! wind_wait_phase "$folder" "$pid" "$token" pair-complete 210 "Actual paired static/black/return and explicit unlink" ||
      ! capture_phase_receipts "$folder" "$pid" "$token" "$OUT/iPhone-local-movie-pair.receipts" \
-        pair-source-ready pair-invalid-stale-rejected pair-copied pair-primary-protected pair-portrait-ready \
+        pair-source-ready pair-invalid-stale-rejected pair-copied pair-primary-protected "${capture_ready_receipts[@]}" \
         pair-portrait-captured pair-portrait-accepted pair-landscape-ready pair-landscape-captured \
         pair-landscape-accepted pair-still pair-black pair-returned pair-unlinked pair-complete; then
     passed=false
@@ -905,7 +1021,7 @@ batch_capture() {
   local name="$1" delay="$2" category="$3" expected="$4"
   shift 4
   local target="$OUT/FocusHaven-$family-$name.png"
-  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false portrait_retried=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false ticket_token="" ticket_folder="" ticket_phase_complete=false
+  local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false portrait_retried=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false sleep_breathing_archived=false sleep_bedroom_archived=false sleep_bedroom_details_archived=false ticket_token="" ticket_folder="" ticket_phase_complete=false
   local rain_landscape_token="" landscape_folder="" landscape_retried=false landscape_phase_complete=false landscape_lighting_complete=false
   local homeward_token="" homeward_folder="" homeward_phase_complete=false
   if [[ "$category" == HomewardSmoke ]]; then
@@ -1164,7 +1280,19 @@ batch_capture() {
   elif [[ "$category" == LocalMovieSmoke ]]; then
     logpath="$OUT/$family-$name.log"
     if ! wait_for_marker "$category" "$pid" "$expected" "$logpath" 85; then
-      failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      # Exact same-launch progress files only diagnose the unresolved
+      # fixture. They never substitute for its real original native marker.
+      local trace_container trace_dir trace_phase trace_file
+      if [[ -n "$local_movie_token" ]] && trace_container="$(bounded_host 15 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+        trace_dir="$trace_container/tmp/local-movie-$local_movie_token"
+        for trace_phase in local-launch-entered local-first-copy-start local-first-copy-ready local-mixer-setup local-mixer-prepared local-audio-wait local-audio-ready local-invalid-copy-start local-invalid-copy-rejected local-stale-copy-start local-stale-copy-rejected local-revocation-copy-start local-revocation-copy-rejected local-accepted-copy-start local-accepted-copy-ready local-framing-cycle-ready; do
+          trace_file="$trace_dir/diagnostic-$trace_phase"
+          if [[ -s "$trace_file" ]] && [[ "$(head -n 1 "$trace_file")" == "$pid $local_movie_token $trace_phase" ]]; then
+            cat "$trace_file" >> "$OUT/$family-$name-progress-$pid.txt"
+          fi
+        done
+      fi
+      failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
     sleep 2
   elif [[ "$category" == RainOrientationSmoke ]]; then
@@ -1453,9 +1581,14 @@ batch_capture() {
          wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" original-captured &&
          { [[ "$name" != sleep-sanctuary ]] ||
            { wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-original-accepted 90 "Original sleep sanctuary" &&
+             { local original_sleep_receipts=(sleep-original-ready original-captured sleep-original-accepted)
+               if [[ "$sleep_original_retried" == true ]]; then original_sleep_receipts+=(original-retry-request original-retry-ready); fi
+               if [[ "$family" == iPhone ]]; then original_sleep_receipts+=(snow-original-ready); fi
+               capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-sleep-original.receipts" "${original_sleep_receipts[@]}"; } &&
              sleep_original_complete=true; }; } &&
          capture_sleep_breathing "$pure_folder" "$pid" "$pure_controls_token" "$breathing_target" &&
          capture_snow_bedroom "$pure_folder" "$pid" "$pure_controls_token" "$target" &&
+         capture_independent_bedroom_details "$pure_folder" "$pid" "$pure_controls_token" &&
          { [[ "$name" != sleep-sanctuary ]] ||
            { wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" closed-eyes-ready 125 "Actual closed eyes" &&
              { { bounded_host 45 xcrun simctl io "$device" screenshot "$closed_target" &&
@@ -1541,7 +1674,9 @@ batch_capture() {
         if [[ -s "$pure_target" ]]; then mv "$pure_target" "$OUT/$family-$pure_name-unverified.png"; fi
         if [[ -s "$stress_target" ]]; then mv "$stress_target" "${stress_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$closed_target" ]]; then mv "$closed_target" "${closed_target%.png}-unverified.png"; fi
-        if [[ "$name" == sleep-sanctuary && -s "$breathing_target" ]]; then mv "$breathing_target" "${breathing_target%.png}-unverified.png"; fi
+        if [[ "$name" == sleep-sanctuary && "$sleep_breathing_archived" != true && -s "$breathing_target" ]]; then
+          mv "$breathing_target" "${breathing_target%.png}-unverified.png"
+        fi
         if [[ "$name" == sleep-sanctuary && -s "$lights_target" ]]; then mv "$lights_target" "${lights_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$appointment_target" ]]; then mv "$appointment_target" "${appointment_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$untimed_target" ]]; then mv "$untimed_target" "${untimed_target%.png}-unverified.png"; fi
@@ -2079,14 +2214,14 @@ batch_capture() {
         done
       elif [[ "$family" == iPhone ]]; then
         local gallery_target="$OUT/FocusHaven-iPhone-focus-gallery-first-look.png"
+        local capture_ready_receipts=(gallery-first-look-ready)
         if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look-start &&
            wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look-ready 35 "Actual scene-first gallery" &&
-           bounded_host 45 xcrun simctl io "$device" screenshot "$gallery_target" &&
-           python3 Scripts/verify_simulator_shots.py "$gallery_target" --single &&
+           capture_ready_portrait_host_retry "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look "$gallery_target" 85 &&
            wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look-captured &&
            wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-first-look-complete 45 "Actual gallery close" &&
            capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-focus-gallery-first-look.receipts" \
-             gallery-first-look-start gallery-first-look-ready gallery-first-look-captured gallery-first-look-accepted gallery-first-look-complete; then
+             gallery-first-look-start "${capture_ready_receipts[@]}" gallery-first-look-captured gallery-first-look-accepted gallery-first-look-complete; then
           echo "Actual scene-first gallery and original focus/sleep/audio/media verified"
           local artwork_upright="$OUT/FocusHaven-iPhone-focus-gallery-artwork-upright.png"
           local artwork_wide="$OUT/FocusHaven-iPhone-focus-gallery-artwork-wide.png"
@@ -2167,8 +2302,7 @@ batch_capture() {
         sleep_receipts+=(snow-original-ready breathing-both-real-phases breathing-ready breathing-captured breathing-accepted
           breathing-economy-static breathing-pure-hidden breathing-closed-hidden breathing-restored
           snow-bedroom-dynamic-ready snow-bedroom-dynamic-captured
-          snow-bedroom-portrait-accepted bedroom-details-ready bedroom-details-captured bedroom-details-accepted
-          bedroom-details-scrolled bedroom-details-restored half-curtain-portrait-dynamic snow-bedroom-landscape-ready snow-bedroom-landscape-captured
+          snow-bedroom-portrait-accepted half-curtain-portrait-dynamic snow-bedroom-landscape-ready snow-bedroom-landscape-captured
           snow-bedroom-landscape-accepted half-curtain-landscape-dynamic snow-bedroom-still-ready snow-bedroom-still-captured
           snow-bedroom-still-accepted half-curtain-portrait-on-ready half-curtain-portrait-on-captured
           half-curtain-portrait-on-accepted half-curtain-portrait-restored
@@ -2213,6 +2347,14 @@ batch_capture() {
           "$OUT/FocusHaven-$family-sleep-bedroom-details.png" "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain.png" "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape-clear.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape.png" "$breathing_target"; do
+          # Keep only independently complete, strictly archived same-PID
+          # prior groups. A partial/rejected new group never certifies them.
+          case "$rejected" in
+            "$target") if [[ "$sleep_original_complete" == true ]]; then continue; fi ;;
+            "$breathing_target") if [[ "$sleep_breathing_archived" == true ]]; then continue; fi ;;
+            *-sleep-bedroom-details.png) if [[ "$sleep_bedroom_details_archived" == true ]]; then continue; fi ;;
+            *-sleep-bedroom*.png) if [[ "$sleep_bedroom_archived" == true ]]; then continue; fi ;;
+          esac
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
         done
       elif [[ "$family" == iPhone ]]; then

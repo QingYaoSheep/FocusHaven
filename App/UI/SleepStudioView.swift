@@ -425,7 +425,9 @@ struct SleepStudioView:View {
     }
     func proof(window:UIWindow,intent:AmbientPlaybackControlIntent,timer:SleepTimerState,
                revision:UInt64,detailsView:UIView)->Proof? {
+        proofFailure="timer or endpoint"
         guard let deadline=timer.deadline,let endpoint=JourneyEndpoint.sleep(timer) else {return nil}
+        proofFailure="foreground owner, unique live mounts"
         guard window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
               let cover=window.rootViewController?.presentedViewController,let coverView=cover.viewIfLoaded,
               coverView.window===window,!cover.isBeingDismissed,!cover.isBeingPresented,cover.presentedViewController==nil,
@@ -433,14 +435,16 @@ struct SleepStudioView:View {
               let stop=stops.first,let cancel=cancels.first,let viewport=viewports.first,
               let clock=clocks.first,let cutoff=cutoffs.first,let volume=volumes.first,
               let stopView=stop.value.view,let cancelView=cancel.value.view,let viewportView=viewport.value.view,
-              let clockView=clock.value.view,let cutoffView=cutoff.value.view,let volumeView=volume.value.view,
-              clock.value.fontPoints>=38,clock.value.seconds>0,
+              let clockView=clock.value.view,let cutoffView=cutoff.value.view,let volumeView=volume.value.view else {return nil}
+        proofFailure="clock seconds=\(clock.value.seconds) expected=\(SleepRoutine.displaySeconds(timer.remaining(at:.now))) font=\(clock.value.fontPoints) labelMatch=\(clock.value.text==SleepRoutine.label(seconds:Double(clock.value.seconds))) cutoffDate=\(cutoff.value.date==deadline) cutoffText=\(cutoff.value.text==endpoint.label(relativeTo:.now))"
+        guard clock.value.fontPoints>=38,clock.value.seconds>0,
               clock.value.text==SleepRoutine.label(seconds:Double(clock.value.seconds)),
               abs(clock.value.seconds-SleepRoutine.displaySeconds(timer.remaining(at:.now)))<=2,
               cutoff.value.date==deadline,cutoff.value.text==endpoint.label(relativeTo:.now),
               stop.value.fixed,stop.value.intent==intent,intent.includesSchedule,intent.action == .stop,
-              cancel.value.deadline==deadline,cancel.value.revision==revision,
-              [stopView,cancelView,viewportView,clockView,cutoffView,detailsView,volumeView].allSatisfy({$0.window===window && $0.isDescendant(of:coverView)}),
+              cancel.value.deadline==deadline,cancel.value.revision==revision else {return nil}
+        proofFailure="same cover/window, visible controls and clock/cutoff geometry; clockBounds=\(clockView.bounds) cutoffBounds=\(cutoffView.bounds) detail=\(NativeSmokeScrollVisibility.describe(detailsView))"
+        guard [stopView,cancelView,viewportView,clockView,cutoffView,detailsView,volumeView].allSatisfy({$0.window===window && $0.isDescendant(of:coverView)}),
               NativeSmokeScrollVisibility.visible(stopView),NativeSmokeScrollVisibility.visible(viewportView),
               NativeSmokeScrollVisibility.visible(detailsView),NativeSmokeScrollVisibility.visible(volumeView),
               visibleText(clockView,window:window),visibleText(cutoffView,window:window),
@@ -456,6 +460,7 @@ struct SleepStudioView:View {
         let cutoffRect=cutoffView.convert(cutoffView.bounds,to:window)
         let detailsRect=detailsView.convert(detailsView.bounds,to:window)
         let volumeRect=volumeView.convert(volumeView.bounds,to:window)
+        proofFailure="fixed controls/scroll geometry clock=\(clockRect) cutoff=\(cutoffRect) stop=\(stopRect) details=\(detailsRect) volume=\(volumeRect) nativeScroll=\(scrollRect) viewport=\(viewportRect)"
         guard !clockView.isDescendant(of:scroll),!cutoffView.isDescendant(of:scroll),
               !detailsView.isDescendant(of:scroll),!volumeView.isDescendant(of:scroll),
               detailsRect.minY>=stopRect.maxY-1,volumeRect.minY>=stopRect.maxY-1,
@@ -472,6 +477,7 @@ struct SleepStudioView:View {
               window.bounds.insetBy(dx:-1,dy:-1).contains(viewportRect) else {return nil}
         let visible=NativeSmokeScrollVisibility.visible(cancelView) &&
             viewportRect.insetBy(dx:-1,dy:-1).contains(cancelView.convert(cancelView.bounds,to:window))
+        proofFailure="actual measured proof ready; cancelVisible=\(visible)"
         return Proof(stopID:stop.key,cancelID:cancel.key,viewportID:viewport.key,clockID:clock.key,cutoffID:cutoff.key,
                      detailsOwner:ObjectIdentifier(detailsView),volumeID:volume.key,
                      scrollOwner:ObjectIdentifier(scroll),stopRect:stopRect,viewportRect:viewportRect,
@@ -483,8 +489,10 @@ struct SleepStudioView:View {
               ObjectIdentifier(scroll)==expected.scrollOwner,!expected.cancelVisible else {return false}
         return NativeSmokeScrollVisibility.reveal(view)
     }
+    private(set) var proofFailure="not evaluated"
     var diagnostic:String {
-        "fixedStop=\(stops.count) clock=\(clocks.count) cutoff=\(cutoffs.count) volume=\(volumes.count) detailsViewport=\(viewports.count) deepCancel=\(cancels.count); "
+        "fixedStop=\(stops.count) clock=\(clocks.count) cutoff=\(cutoffs.count) volume=\(volumes.count) detailsViewport=\(viewports.count) deepCancel=\(cancels.count); stage=\(proofFailure); "
+            + "clock=\(NativeSmokeScrollVisibility.describe(clocks.values.first?.view)); cutoff=\(NativeSmokeScrollVisibility.describe(cutoffs.values.first?.view)); volume=\(NativeSmokeScrollVisibility.describe(volumes.values.first?.view)); "
             + "stop=\(NativeSmokeScrollVisibility.describe(stops.values.first?.view)); viewport=\(NativeSmokeScrollVisibility.describe(viewports.values.first?.view)); cancel=\(NativeSmokeScrollVisibility.describe(cancels.values.first?.view))"
     }
 }
@@ -533,6 +541,7 @@ struct SleepClockFace:View {
     var closedEyesEvidence=false
     var breathingVisible=true
     var allowsUntimedStatus=true
+    var expandedBedroomDetails=false
     var nativeBedroomDetailsEvidence=false
     @AppStorage("appearance.sleepDim") private var baseDim=0.24
     @AppStorage("sleep.dimFinal") private var finalDim=0.78
@@ -550,6 +559,10 @@ struct SleepClockFace:View {
     private var digitMotion:Bool {
         ReadoutRefreshPolicy.animatesReadout(elaborate:elaborate,quiet:quiet,pure:pure)
     }
+    // The existing compact clock keeps its 160pt vertical diameter.
+    // Give the expanded-only five-digit text and actual cutoff the same
+    // horizontal space as the ordinary 208pt bedroom clock; no smaller font.
+    private var readoutWidth:CGFloat {expandedBedroomDetails ? max(diameter,208):diameter}
     private var ordinaryReadout:SleepOrdinaryReadout {
         .resolve(active:sound.sleepTimer.isActive,completed:sound.sleepCompletedAt != nil,
                  allowsStatus:allowsUntimedStatus,playing:sound.isPlaying,awaitingResume:sound.isAwaitingResume)
@@ -579,7 +592,7 @@ struct SleepClockFace:View {
                 face(seconds:sound.sleepCompletedAt != nil ? 0:Double(minutes*60),
                      remaining:sound.sleepCompletedAt != nil ? 0:1)
             }
-        }.frame(width:diameter,height:dynamicType.isAccessibilitySize ? nil:diameter)
+        }.frame(width:readoutWidth,height:dynamicType.isAccessibilitySize ? nil:diameter)
             .frame(minHeight:diameter)
             #if DEBUG && targetEnvironment(simulator)
             .modifier(ClosedEyesVisualMount(part:.clock,enabled:closedEyesEvidence))
@@ -731,7 +744,7 @@ struct SleepClockFace:View {
                         #endif
                 }
             }.padding(18)
-        }.frame(width:diameter-24,height:dynamicType.isAccessibilitySize ? nil:diameter-24)
+        }.frame(width:readoutWidth-24,height:dynamicType.isAccessibilitySize ? nil:diameter-24)
             .frame(minHeight:diameter-24)
             .accessibilityElement(children:.ignore)
             .accessibilityLabel("助眠计时器")
@@ -3286,10 +3299,8 @@ struct SleepImmersiveView:View {
         log.notice("bedroom snow actual original silent player and native window aperture progressed without replacing player")
         log.notice("bedroom portrait actual clock and primary control separated below native window")
         guard bridge.publish("snow-bedroom-portrait-accepted") else {return false}
-        // The old portrait/window/clock/primary gate passed independently.
-        // Exercise the actual existing details command and its real scroll
-        // viewport before continuing every original curtain/orientation gate.
-        guard await verifyBedroomDetails(bridge:bridge,focus:focus,sleep:sleep,audio:audio) else {return false}
+        // The complete original bedroom group is independent of later
+        // expanded-details testing. Finish all its original gates first.
         guard await verifyDynamicCurtain(false) else {
             bridge.fail("half curtain portrait did not retain real original exterior and menu",category:category);return false
         }
@@ -3442,12 +3453,70 @@ struct SleepImmersiveView:View {
         return bridge.publish("snow-bedroom-complete")
     }
 
+    @MainActor private func verifyIndependentBedroomDetails(bridge:PureControlsCaptureBridge,focus:FocusSession,
+                                                              sleep:SleepTimerState,audio:AmbientSound.SleepControlAudioEvidence) async->Bool {
+        let room=SnowBedroomSmoke.shared,details=SleepBreathingNativeSmoke.shared,visual=ClosedEyesVisualSmoke.shared
+        let category="SleepWorkspaceSmoke"
+        guard await bridge.wait(seconds:90,condition:{bridge.received("bedroom-details-start")}),
+              bridge.received("snow-bedroom-complete"),!nightDetails,!snowBedroom,!quiet,!still,
+              room.rememberOriginal(),let music=visual.single(.musicOwner),let sceneID=visual.single(.scene) else {return false}
+        let revision=sound.sleepScheduleRevision,intent=sound.playbackControlIntent
+        @MainActor func sameCurrentContext()->Bool {
+            focusSnapshot()==focus && sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision &&
+                sound.playbackControlIntent==intent && sound.previewSleepControlAudio()==audio &&
+                scene == .snow && chrome && !quiet && !still && !closedEyes && !lightsOut && !curtainVisible &&
+                coverIsPresented && lightsOutOwnerActive && visual.single(.musicOwner)==music &&
+                visual.single(.scene)==sceneID
+        }
+        // The old group released its earlier decoder. Start the new
+        // independent case with the actual *current* unframed single AV,
+        // never claim its identity survived the earlier quiet transition.
+        guard sameCurrentContext(),bridge.publish("bedroom-details-baseline") else {return false}
+        toggleSnowBedroom()
+        guard await bridge.wait(seconds:30,condition:{
+                  snowBedroom && room.framedReady && room.layoutReady(landscape:false) && sameCurrentContext()
+              }) else {return false}
+        let verified=await verifyBedroomDetails(bridge:bridge,focus:focus,sleep:sleep,audio:audio)
+        // Rejected new evidence is independent only if an actual close and
+        // return preserve the original real business and current AV state.
+        // No synthetic reset, assignment to details or new timer.
+        if nightDetails {
+            guard sameCurrentContext(),
+                  await bridge.wait(seconds:20,condition:{details.reveal(part:.details,displayed:true) && details.ready(part:.details,displayed:true)}),
+                  details.choose(part:.details,displayed:true),
+                  await bridge.wait(seconds:25,condition:{
+                      !nightDetails && room.framedReady && room.layoutReady(landscape:false) && sameCurrentContext()
+                  }) else {return false}
+        }
+        guard !nightDetails,room.framedReady,room.layoutReady(landscape:false),sameCurrentContext() else {return false}
+        toggleSnowBedroom()
+        guard await bridge.wait(seconds:30,condition:{
+                  !snowBedroom && room.sameOriginalPlainReady && sameCurrentContext() &&
+                      SnowBedroomDetailsNativeSmoke.shared.absent
+              }) else {return false}
+        if verified {
+            return bridge.publish("bedroom-details-unframed") && bridge.publish("bedroom-details-complete")
+        }
+        Logger(subsystem:"com.focushaven.study",category:category)
+            .error("independent bedroom details rejected; actual ordinary scene and real controls safely restored")
+        return bridge.publish("bedroom-details-rejected-restored")
+    }
+
     @MainActor private func verifyBedroomDetails(bridge:PureControlsCaptureBridge,focus:FocusSession,
                                                    sleep:SleepTimerState,audio:AmbientSound.SleepControlAudioEvidence) async->Bool {
         let category="SleepWorkspaceSmoke",room=SnowBedroomSmoke.shared,details=SleepBreathingNativeSmoke.shared
         let native=SnowBedroomDetailsNativeSmoke.shared,visual=ClosedEyesVisualSmoke.shared
-        @MainActor func reject(_ reason:String)->Bool {
-            bridge.fail("bedroom details "+reason+"; "+native.diagnostic+"; "+room.captureDiagnostic(landscape:false),category:category)
+        @MainActor func reject(_ reason:String) async->Bool {
+            let log=Logger(subsystem:"com.focushaven.study",category:category)
+            log.error("bedroom details rejected: \(reason,privacy:.public)")
+            log.error("bedroom details native measurements: \(native.diagnostic,privacy:.public)")
+            log.error("bedroom details actual original media: \(room.captureDiagnostic(landscape:false),privacy:.public)")
+            // Preserve this actual rejected presentation briefly for its
+            // separate diagnostic, never a successful capture receipt.
+            bridge.diagnostic("bedroom-details-rejected",reason+"\n"+native.diagnostic+"\n"+room.captureDiagnostic(landscape:false))
+            if bridge.publish("bedroom-details-rejected") {
+                _=await bridge.wait(seconds:22,condition:{bridge.received("bedroom-details-diagnostic-captured")})
+            }
             return false
         }
         guard !nightDetails,native.absent,room.framedReady,room.layoutReady(landscape:false),
@@ -3456,7 +3525,7 @@ struct SleepImmersiveView:View {
               let deadline=sleep.deadline,deadline>Date.now,
               let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
                   .first(where:{$0.activationState == .foregroundActive})?.windows.first(where:{$0.isKeyWindow}),
-              window.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true else {return reject("original native bedroom or owner missing")}
+              window.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true else {return await reject("original native bedroom or owner missing")}
         let revision=sound.sleepScheduleRevision,intent=sound.playbackControlIntent
         let originalScene=sceneKey,originalDim=dim,originalDuration=minutes,originalVolume=sound.volume,originalBlend=sound.blendFraction
         let originalFade=sound.sleepFadeSeconds
@@ -3478,9 +3547,12 @@ struct SleepImmersiveView:View {
                 room.layoutReady(landscape:false) && defaults.bool(forKey:"sleep.breathing")==originalBreathing &&
                 settingsKeys.map({defaults.object(forKey:$0) as? NSObject})==settings
         }
+        var actualFailure="not evaluated"
         @MainActor func actual()->SnowBedroomDetailsNativeSmoke.Proof? {
-            guard nightDetails,unchanged(),let detailView=details.visibleView(part:.details,displayed:true),
-                  let proof=native.proof(window:window,intent:intent,timer:sleep,revision:revision,detailsView:detailView),
+            actualFailure="details=\(nightDetails) unchanged=\(unchanged()) focus=\(focusSnapshot()==focus) timer=\(sound.sleepTimer==sleep) rev=\(sound.sleepScheduleRevision==revision) audio=\(sound.previewSleepControlAudio()==audio) sceneOwner=\(visual.single(.scene)==sceneID) music=\(visual.single(.musicOwner)==music) clock=\(visual.single(.clock) != nil) periodic=\(visual.single(.periodic) != nil) layout=\(room.layoutReady(landscape:false))"
+            guard nightDetails,unchanged(),let detailView=details.visibleView(part:.details,displayed:true) else {return nil}
+            actualFailure="native measured proof"
+            guard let proof=native.proof(window:window,intent:intent,timer:sleep,revision:revision,detailsView:detailView),
                   proof.clockRect.minY>exterior.maxY+1,proof.cutoffRect.minY>exterior.maxY+1,
                   proof.stopRect.minY>exterior.maxY+1,proof.viewportRect.minY>=proof.stopRect.maxY,
                   proof.viewportRect.minY>exterior.maxY+1 else {return nil}
@@ -3494,10 +3566,12 @@ struct SleepImmersiveView:View {
               await bridge.wait(seconds:25,condition:{actual()?.cancelVisible==false}),
               let before=actual(),!before.cancelVisible,
               bridge.publish("bedroom-details-ready"),
-              await bridge.wait(seconds:90,condition:{bridge.received("bedroom-details-captured")}),
+              await bridge.wait(seconds:90,condition:{
+                  bridge.received("bedroom-details-captured") || bridge.received("bedroom-details-host-abort")
+              }),bridge.received("bedroom-details-captured"),!bridge.received("bedroom-details-host-abort"),
               let captured=actual(),captured.sameControls(as:before),!captured.cancelVisible,
               abs(captured.offset-before.offset)<1,bridge.publish("bedroom-details-accepted") else {
-            return reject("measured fixed original controls and actual expanded capture missing")
+            return await reject("measured fixed original controls and actual expanded capture missing: "+actualFailure)
         }
         // Scroll the actual deep existing cancel-only button into view;
         // do not activate it or alter any real timing or audio state.
@@ -3513,7 +3587,7 @@ struct SleepImmersiveView:View {
                   !nightDetails && native.absent && unchanged() && details.ready(part:.details,displayed:false) &&
                       native.originalStopRect(window:window,intent:intent).map{$0.minY>exterior.maxY+1}==true
               }),bridge.publish("bedroom-details-restored") else {
-            return reject("actual settings scroll, always-visible Stop, or explicit collapse missing")
+            return await reject("actual settings scroll, always-visible Stop, or explicit collapse missing")
         }
         return true
     }
@@ -4489,6 +4563,10 @@ struct SleepImmersiveView:View {
                   unchangedPreferences() else {
                 bridge.fail("bedroom did not preserve genuine focus and night state",category:category);return
             }
+            guard await verifyIndependentBedroomDetails(bridge:bridge,focus:originalFocus,sleep:originalSleep,audio:audio),
+                  unchangedPreferences(),sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio else {
+                bridge.fail("independent bedroom details did not safely return original focus and night state",category:category);return
+            }
         }
         guard await verifyBedsideVolume(.active,bridge:bridge,originalFocus:originalFocus,originalSleep:originalSleep,originalAudio:audio),
               unchangedPreferences(),sound.previewSleepControlAudio()==audio else {
@@ -4866,6 +4944,7 @@ struct SleepImmersiveView:View {
                 elaborate:elaborate,quiet:quiet,diameter:max(112,diameter),windowline:true,pure:!chrome,closedEyesEvidence:true,
                 breathingVisible:coverIsPresented && sleepCoverPresented && untimedRestWorkspace==FocusWorkspaceMode.sleep.rawValue &&
                     chrome && !nightDetails && !presetLibrary && !mixerLibrary && masterVolumeRequest==nil,
+                expandedBedroomDetails:nativeBedroomDetailsEvidence,
                 nativeBedroomDetailsEvidence:nativeBedroomDetailsEvidence)
         }.frame(maxWidth:.infinity)
         #if DEBUG

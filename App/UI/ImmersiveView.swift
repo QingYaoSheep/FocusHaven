@@ -2420,9 +2420,23 @@ struct ImmersiveView: View {
               }),bridge.publish("gallery-first-look-ready") else {
             bridge.fail("actual first look ready rejected: "+detail(),category:category);return
         }
-        guard await bridge.wait(seconds:85,condition:{bridge.received("gallery-first-look-captured")}),
-              showSceneGallery,gallery.firstLookReady,unchanged(),
-              cover.presentedViewController?.viewIfLoaded?.window===window,
+        let firstLookAckDeadline=Date.now.addingTimeInterval(85)
+        @MainActor func actualFirstLookReady()->Bool {
+            showSceneGallery && gallery.firstLookReady && unchanged() && gallery.closeAction != nil &&
+                cover.presentedViewController?.viewIfLoaded?.window===window &&
+                WindowSourceStatusSmoke.shared.matches(.bundledAdaptive,animatedPhoto:true,titleIncludes:"摄影＋动态雨雾")
+        }
+        guard await bridge.wait(seconds:85,condition:{
+                  if bridge.received("gallery-first-look-retry-request"),!bridge.received("gallery-first-look-retry-ready") {
+                      guard firstLookAckDeadline.timeIntervalSinceNow>=25,actualFirstLookReady(),
+                            bridge.publish("gallery-first-look-retry-ready") else {
+                          bridge.fail("actual first look changed or original ACK time insufficient for host retry: "+detail(),category:category)
+                          return true
+                      }
+                  }
+                  return bridge.received("gallery-first-look-captured") || bridge.received("failure")
+              }),!bridge.received("failure"),Date.now<=firstLookAckDeadline,
+              bridge.received("gallery-first-look-captured"),actualFirstLookReady(),
               bridge.publish("gallery-first-look-accepted"),let close=gallery.closeAction else {
             bridge.fail("actual first look capture or visible close rejected: "+detail(),category:category);return
         }

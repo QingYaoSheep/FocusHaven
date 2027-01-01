@@ -1930,6 +1930,16 @@ struct WorkspacePreviewFlags {
             focusQuiet=false;focusStill=false
             Task { @MainActor in
                 let log=Logger(subsystem:"com.focushaven.study",category:"LocalMovieSmoke")
+                #if targetEnvironment(simulator)
+                let launchTrace=PureControlsCaptureBridge(argument:"--local-movie-token",directoryPrefix:"local-movie-")
+                #endif
+                @MainActor func trace(_ phase:String,_ detail:String) {
+                    log.notice("local movie native progress \(phase,privacy:.public): \(detail,privacy:.public)")
+                    #if targetEnvironment(simulator)
+                    launchTrace?.diagnostic(phase,detail)
+                    #endif
+                }
+                trace("local-launch-entered","actual existing fixture launched")
                 var activeWindow: UIWindowScene?
                 for _ in 0..<40 {
                     guard !Task.isCancelled else {return}
@@ -1954,23 +1964,28 @@ struct WorkspacePreviewFlags {
                     // Only this fixture-generated app copy is ever explicitly
                     // retired by the following checks. Do not delete any prior
                     // selection from another launch or any bundled original.
+                    trace("local-first-copy-start","existing bundled silent fixture")
                     let previousFixture=try await RainVideoStorage.prepareMovie(from:source)
                     guard !Task.isCancelled,RainVideoStorage.url(for:previousFixture) != nil else {
                         try? RainVideoStorage.fileStore().removeOwnedCopy(previousFixture)
                         return
                     }
+                    trace("local-first-copy-ready","actual verified owned copy exists")
                     rainVideoFilename=previousFixture
                     store.resetTimer()
                     store.setMode(.countdown)
                     store.configure(focus:25,rest:5,countdown:25)
                     store.toggleTimer()
+                    trace("local-mixer-setup","actual focusRunning=\(store.session.isRunning)")
                     guard sound.prepareMixerPreview(scene:scene) else {
                         log.error("local movie fixture distinct sound sources unavailable");return
                     }
+                    trace("local-mixer-prepared","actual existing mixer setup returned")
                     sound.volume=0.36;sound.blendFraction=0.35
                     sound.startSleepTimer(minutes:30,scene:scene)
                     let focusBefore=store.session,sleepBefore=sound.sleepTimer
                     let requestedBefore=sound.hasPlaybackRequest,playingBefore=sound.isPlaying
+                    trace("local-audio-wait","focus=\(focusBefore.isRunning) sleep=\(sleepBefore.isActive) request=\(requestedBefore) playing=\(playingBefore)")
                     var mountedAudio=sound.previewSleepControlAudio()
                     for _ in 0..<20 {
                         guard mountedAudio==nil else {break}
@@ -1982,6 +1997,7 @@ struct WorkspacePreviewFlags {
                           let audioBefore=mountedAudio else {
                         log.error("local movie fixture independent timers or actual two sound players not active");return
                     }
+                    trace("local-audio-ready","actual dual AV and both original clocks")
                     let files=try RainVideoStorage.fileStore()
                     let beforeNames=Set(try FileManager.default.contentsOfDirectory(atPath:files.directory.path))
                     let invalid=FileManager.default.temporaryDirectory.appendingPathComponent("focushaven-invalid-"+UUID().uuidString+".mp4")
@@ -1989,6 +2005,7 @@ struct WorkspacePreviewFlags {
                     defer { try? FileManager.default.removeItem(at:invalid) }
                     let coordinator=RainVideoFileCoordinator.shared
                     var rejectedCommit=false
+                    trace("local-invalid-copy-start","actual invalid owned-copy rejection")
                     do {
                         _=try await coordinator.replace(from:invalid,expected:previousFixture,removeConfirmed:true,
                                                         authorized:{_ in true}) { _ in
@@ -2004,6 +2021,8 @@ struct WorkspacePreviewFlags {
                           sound.hasPlaybackRequest == requestedBefore,sound.isPlaying == playingBefore else {
                         log.error("failed actual local movie replacement changed selection files or independent state");return
                     }
+                    trace("local-invalid-copy-rejected","actual previous files and state preserved")
+                    trace("local-stale-copy-start","actual stale selected pointer rejection")
                     do {
                         _=try await coordinator.replace(from:source,expected:"",removeConfirmed:true,
                                                         authorized:{_ in true}) { _ in
@@ -2019,6 +2038,7 @@ struct WorkspacePreviewFlags {
                     // authorized callback. Revoke that selection after an
                     // actual shared framing change, then restore the old
                     // preference. The earlier intent still cannot commit.
+                    trace("local-stale-copy-rejected","actual prior owned selection retained")
                     let originalSelection=LocalMovieSelectionSnapshot.capture()
                     guard originalSelection.filename==previousFixture else {
                         log.error("local movie fixture shared selection not current");return
@@ -2030,6 +2050,7 @@ struct WorkspacePreviewFlags {
                     coordinator.claimImportIntent(staleID)
                     var revokedCandidate:String?
                     var actualRevocation=false
+                    trace("local-revocation-copy-start","real verified copy then revocation")
                     do {
                         _=try await coordinator.replace(from:source,expected:previousFixture,removeConfirmed:stale.removeConfirmed,
                             authorized:{candidate in
@@ -2066,6 +2087,7 @@ struct WorkspacePreviewFlags {
                           sound.sleepTimer==sleepBefore,sound.previewSleepControlAudio()==audioBefore else {
                         log.error("revoked verified copy changed prior files selection or actual independent state");return
                     }
+                    trace("local-revocation-copy-rejected","actual revoked uncommitted copy removed with original state")
                     log.notice("actual verified local candidate revoked after shared choice changed then restored; only uncommitted copy removed")
                     log.notice("revoked local import kept exact shared selection focus sleep and both original sound players")
 
@@ -2075,6 +2097,7 @@ struct WorkspacePreviewFlags {
                           accepted.beginCopy(id:acceptedID,current:originalSelection,eligible:true) else {return}
                     coordinator.claimImportIntent(acceptedID)
                     let probe=LocalMovieGeometrySmoke.shared
+                    trace("local-accepted-copy-start","actual explicit replacement begins")
                     let warning=try await coordinator.replace(from:source,expected:previousFixture,removeConfirmed:accepted.removeConfirmed,
                         authorized:{_ in coordinator.currentImportIntentID==acceptedID &&
                             accepted.permits(id:acceptedID,phase:.copy,current:.capture(),eligible:true)}) { name in
@@ -2096,6 +2119,7 @@ struct WorkspacePreviewFlags {
                           sound.previewSleepControlAudio()==audioBefore else {
                         log.error("actual local movie commit or explicit old fixture removal failed");return
                     }
+                    trace("local-accepted-copy-ready","actual verified replacement committed; awaiting real native frame")
                     log.notice("actual local movie transaction kept old copy on failure and stale intent then committed verified replacement")
                     guard await probe.wait(for:1) else {log.error("actual complete local movie frame not verified");return}
                     localMoviePresentationKey=LocalMoviePresentation.fill.rawValue
@@ -2109,6 +2133,7 @@ struct WorkspacePreviewFlags {
                           sound.previewSleepControlAudio()==audioBefore else {
                         log.error("local frame change mutated independent state");return
                     }
+                    trace("local-framing-cycle-ready","actual complete fill and restore same state")
                     log.notice("actual local movie framing cycle kept focus sleep and audio unchanged")
                     guard await waitForLocalMovieFitCapture() else {
                         log.error("host did not capture actual complete local movie frame");return

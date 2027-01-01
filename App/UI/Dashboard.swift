@@ -1381,11 +1381,24 @@ struct Dashboard: View {
                 nativeCover() && nativeScene.effectiveGeometry.interfaceOrientation.isPortrait &&
                     independentSame() && probe.ready(filename:primary,format:pair.primaryFormat) != nil
             }),let originalVideo=probe.ready(filename:primary,format:pair.primaryFormat),
-                  bridge.publish("pair-portrait-ready"),
-                  await bridge.wait(seconds:80,condition:{bridge.received("pair-portrait-captured")}),
-                  nativeCover(),nativeScene.effectiveGeometry.interfaceOrientation.isPortrait,independentSame(),
-                  probe.ready(filename:primary,format:pair.primaryFormat)==originalVideo,
-                  bridge.publish("pair-portrait-accepted") else {fail("actual portrait native asset/frame/owner capture failed");return}
+                  bridge.publish("pair-portrait-ready") else {fail("actual portrait native asset/frame/owner unavailable");return}
+            let portraitAckDeadline=Date.now.addingTimeInterval(80)
+            @MainActor func actualPairPortraitReady()->Bool {
+                nativeCover() && nativeScene.effectiveGeometry.interfaceOrientation.isPortrait && independentSame() &&
+                    probe.ready(filename:primary,format:pair.primaryFormat)==originalVideo
+            }
+            guard await bridge.wait(seconds:80,condition:{
+                if bridge.received("pair-portrait-retry-request"),!bridge.received("pair-portrait-retry-ready") {
+                    guard portraitAckDeadline.timeIntervalSinceNow>=25,actualPairPortraitReady(),
+                          bridge.publish("pair-portrait-retry-ready") else {
+                        fail("actual portrait pair changed or original ACK time insufficient for host retry");return true
+                    }
+                }
+                return bridge.received("pair-portrait-captured") || bridge.received("failure")
+            }),!bridge.received("failure"),Date.now<=portraitAckDeadline,bridge.received("pair-portrait-captured"),
+                  actualPairPortraitReady(),bridge.publish("pair-portrait-accepted") else {
+                fail("actual portrait native asset/frame/owner capture failed");return
+            }
             requestDirection(.landscapeRight)
             guard await bridge.wait(seconds:55,condition:{
                 guard let video=probe.ready(filename:pair.companion,format:pair.companionFormat) else {return false}
