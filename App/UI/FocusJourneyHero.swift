@@ -1304,8 +1304,8 @@ struct WindowlineFocusReadout: View {
                         NativeScrollableControlProbe {id,view in
                             FocusArrivalTaskNativeSmoke.shared.observe(id:id,view:view,request:request) {
                                 onCompleteArrivalTask(request)
-                            }.allowsHitTesting(false).accessibilityHidden(true)
-                        }
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
                 #endif
