@@ -3981,6 +3981,22 @@ import Foundation
         assertEqual(JourneyClockLabel.matchesCapturedCountdown(first:"14:00",second:"14:00",samples:nativeClockSamples),false,"identical real readouts cannot pass")
         assertEqual(JourneyClockLabel.matchesCapturedCountdown(first:"13:59",second:"14:00",samples:nativeClockSamples),false,"reverse sample order fails")
         assertEqual(JourneyClockLabel.matchesCapturedCountdown(first:"14:02",second:"13:59",samples:[842,839]),false,"no consecutive actual mounted values fails")
+        let elapsedCropCanvas=CGRect(x:0,y:0,width:712,height:309)
+        let elapsedLeft=(text:"00:",rect:CGRect(x:27,y:68,width:320,height:152))
+        let elapsedRight=(text:"03",rect:CGRect(x:357,y:69,width:300,height:151))
+        let elapsedObserved:Set<String>=["00:02","00:03","00:04"]
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,elapsedRight],canvas:elapsedCropCanvas,observed:elapsedObserved),"00:03","all actual adjacent OCR fragments form one mounted label")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedRight,elapsedLeft],canvas:elapsedCropCanvas,observed:elapsedObserved),"00:03","geometry determines order, not Vision array order")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,elapsedRight],canvas:elapsedCropCanvas,observed:["00:04"]),nil,"different actual observed label fails")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft],canvas:elapsedCropCanvas,observed:elapsedObserved),nil,"missing fragment fails")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,elapsedRight,elapsedRight],canvas:elapsedCropCanvas,observed:elapsedObserved),nil,"ambiguous third observation fails")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,(text:"03",rect:CGRect(x:345,y:69,width:300,height:151))],canvas:elapsedCropCanvas,observed:elapsedObserved),nil,"overlapping fragments fail")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,(text:"03",rect:CGRect(x:380,y:69,width:300,height:151))],canvas:elapsedCropCanvas,observed:elapsedObserved),nil,"unrelated far fragment fails")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,(text:"03",rect:CGRect(x:357,y:95,width:300,height:151))],canvas:elapsedCropCanvas,observed:elapsedObserved),nil,"different baseline fails")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([(text:"00",rect:elapsedLeft.rect),elapsedRight],canvas:elapsedCropCanvas,observed:elapsedObserved),nil,"no inferred colon")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([(text:"0O:",rect:elapsedLeft.rect),elapsedRight],canvas:elapsedCropCanvas,observed:elapsedObserved),nil,"no character correction")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,(text:"63",rect:elapsedRight.rect)],canvas:elapsedCropCanvas,observed:["00:63"]),nil,"invalid seconds are not a clock")
+        assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,(text:"03",rect:CGRect(x:357,y:69,width:370,height:151))],canvas:elapsedCropCanvas,observed:elapsedObserved),nil,"outside original crop fails")
         assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:MotionPolicy.allowsElaborate(enabled:true,reduceMotion:true,economy:false,lowPower:false),
                                                         quiet:false,pure:false),false,"reduce motion controls continuous readout")
         assertEqual(ReadoutRefreshPolicy.animatesReadout(elaborate:MotionPolicy.allowsElaborate(enabled:true,reduceMotion:false,economy:true,lowPower:false),

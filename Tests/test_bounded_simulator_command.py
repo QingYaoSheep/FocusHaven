@@ -418,6 +418,85 @@ printf 'receipt=%s\n' "${capture_ready_receipts[@]}"
 class NativeQualityContractTests(unittest.TestCase):
     """Portable shell control-flow and source contracts; not native proof."""
 
+    def test_pair_source_prevalidation_requires_exact_silent_native_dimensions(self):
+        import json
+        import os
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        start = script.index("validate_pair_source_probe() {")
+        end = script.index("\nprepare_pair_source() {", start)
+        helper = script[start:end]
+        valid={"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p",
+               "width":180,"height":320,"r_frame_rate":"24/1","avg_frame_rate":"24/1",
+               "nb_read_frames":"96","duration":"4.000000"}
+        for label,stream,extra,format_duration in (
+            ("actual-contract",valid,[],"4.000000"),
+            ("audio",valid,[{"codec_type":"audio"}],"4.000000"),
+            ("wrong-axis",dict(valid,width=320,height=180),[],"4.000000"),
+            ("wrong-codec",dict(valid,codec_name="hevc"),[],"4.000000"),
+            ("wrong-rate",dict(valid,r_frame_rate="30/1"),[],"4.000000"),
+            ("wrong-frames",dict(valid,nb_read_frames="95"),[],"4.000000"),
+            ("wrong-duration",dict(valid,duration="3.900000"),[],"4.000000"),
+            ("wrong-container-duration",valid,[],"4.200000"),
+        ):
+            with self.subTest(case=label):
+                data=json.dumps({"streams":[stream]+extra,"format":{"duration":format_duration}})
+                result=subprocess.run(["bash","-c",helper+'\nvalidate_pair_source_probe "$1" 180 320',
+                                       "pair-probe",data],text=True,capture_output=True,timeout=6,
+                                      env=dict(os.environ,PYTHONOPTIMIZE="1"))
+                self.assertEqual(result.returncode==0,label=="actual-contract")
+        body=script[script.index("run_local_movie_pair_case() {"):script.index("run_completed_route_case() {")]
+        self.assertLess(body.index("prepare_pair_source "),body.index("xcrun simctl launch"))
+        self.assertLess(body.index('cmp -s "$source_dir/horizontal.mp4"'),body.index("pair-source-ready"))
+
+    def test_token_pad_plan_requires_original_shared_checked_and_after_capture(self):
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        start = script.index("run_original_pad_plan_proof() {")
+        end = script.index("\nwind_send_phase() {", start)
+        helper = script[start:end]
+        harness = r'''
+device=simulator
+BUNDLE=com.focushaven.study
+OUT="$1"
+case_kind="$2"
+pid=31415
+token=01234567-89ab-cdef-0123-456789abcdef
+target="$OUT/native.png"
+folder="$OUT/tmp/immersive-pad-plan-$token"
+mkdir -p "$folder"
+printf '%s %s plan-shared-checked\n' "$pid" "$token" > "$folder/plan-shared-checked"
+if [[ "$case_kind" == wrong-shared ]]; then
+  printf '%s %s plan-shared-checked\n' 31416 "$token" > "$folder/plan-shared-checked"
+fi
+bounded_host() {
+  shift
+  if [[ "$*" == *get_app_container* ]]; then printf '%s\n' "$OUT"; return 0; fi
+  if [[ "$*" == *screenshot* ]]; then echo capture; printf 'original' > "$target"; return 0; fi
+  if [[ "$*" == *verify_simulator_shots.py* ]]; then [[ "$case_kind" != bad-pixels ]]; return $?; fi
+  return 1
+}
+wind_wait_phase() {
+  echo "wait $4"
+  if [[ "$4" == plan-original-ready ]]; then [[ "$case_kind" != missing-ready ]]; return $?; fi
+  [[ "$4" == plan-original-complete && "$case_kind" != missing-complete ]]
+}
+wind_send_phase() { echo "ack $4"; }
+capture_phase_receipts() {
+  [[ "$1" == "$folder" && "$2" == "$pid" && "$3" == "$token" &&
+     "$5 $6 $7 $8" == "plan-shared-checked plan-original-ready plan-original-captured plan-original-complete" &&
+     "$case_kind" != wrong-final ]]
+}
+''' + helper + r'''
+if run_original_pad_plan_proof "$pid" "$token" "$target"; then echo accepted; else echo rejected; fi
+'''
+        for case_kind in ("current", "wrong-shared", "missing-ready", "bad-pixels", "missing-complete", "wrong-final"):
+            with self.subTest(case_kind=case_kind), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(["bash", "-c", harness, "pad-proof", directory, case_kind],
+                                        text=True, capture_output=True, timeout=6, check=True)
+                self.assertIn("accepted" if case_kind == "current" else "rejected", result.stdout)
+                self.assertEqual("capture" in result.stdout, case_kind not in ("wrong-shared", "missing-ready"))
+                self.assertEqual("ack plan-original-captured" in result.stdout,
+                                 case_kind not in ("wrong-shared", "missing-ready", "bad-pixels"))
+
     def test_non_token_plan_requires_its_pid_marker_before_capture(self):
         script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
         start = script.index('        if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]] &&\n'

@@ -490,9 +490,23 @@ struct SleepStudioView:View {
         return NativeSmokeScrollVisibility.reveal(view)
     }
     private(set) var proofFailure="not evaluated"
+    private func describeText(_ view:UIView?)->String {
+        guard let view,let window=view.window else {return "no-text-window"}
+        let rect=view.convert(view.bounds,to:window)
+        var parent=view.superview,blockedBy="none"
+        while let ancestor=parent {
+            if ancestor.isHidden || ancestor.alpha<=0.01 {blockedBy="hidden-or-transparent-ancestor";break}
+            if ancestor.clipsToBounds &&
+                !ancestor.convert(ancestor.bounds,to:window).insetBy(dx:-1,dy:-1).contains(rect) {
+                blockedBy="clipping-ancestor";break
+            }
+            parent=ancestor.superview
+        }
+        return "bounds=\(view.bounds) frame=\(rect) window=\(window.bounds) textVisible=\(visibleText(view,window:window)) blockedBy=\(blockedBy)"
+    }
     var diagnostic:String {
         "fixedStop=\(stops.count) clock=\(clocks.count) cutoff=\(cutoffs.count) volume=\(volumes.count) detailsViewport=\(viewports.count) deepCancel=\(cancels.count); stage=\(proofFailure); "
-            + "clock=\(NativeSmokeScrollVisibility.describe(clocks.values.first?.view)); cutoff=\(NativeSmokeScrollVisibility.describe(cutoffs.values.first?.view)); volume=\(NativeSmokeScrollVisibility.describe(volumes.values.first?.view)); "
+            + "clock=\(describeText(clocks.values.first?.view)); cutoff=\(describeText(cutoffs.values.first?.view)); volume=\(NativeSmokeScrollVisibility.describe(volumes.values.first?.view)); "
             + "stop=\(NativeSmokeScrollVisibility.describe(stops.values.first?.view)); viewport=\(NativeSmokeScrollVisibility.describe(viewports.values.first?.view)); cancel=\(NativeSmokeScrollVisibility.describe(cancels.values.first?.view))"
     }
 }
@@ -637,7 +651,7 @@ struct SleepClockFace:View {
                 .rotationEffect(.degrees(-90))
                 .animation(elaborate ? .easeInOut(duration:0.26):nil,value:remaining)
             }
-            VStack(spacing:7) {
+            VStack(spacing:expandedBedroomDetails ? 4:7) {
                 Image(systemName:"moon.stars.fill").font(.system(size:25,weight:.light))
                     .foregroundStyle(scene.accent)
                 if let title=ordinaryReadout.title {
@@ -676,6 +690,7 @@ struct SleepClockFace:View {
                     #endif
                     .font(JourneyClockStyle.font(size:diameter*(windowline ? 0.33:0.22),compact:!windowline))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                    .layoutPriority(expandedBedroomDetails ? 1:0)
                     #if DEBUG && targetEnvironment(simulator)
                     .background {
                         if nativeBedroomDetailsEvidence,SnowBedroomDetailsNativeSmoke.requested {
@@ -743,7 +758,7 @@ struct SleepClockFace:View {
                         }
                         #endif
                 }
-            }.padding(18)
+            }.padding(.horizontal,18).padding(.vertical,expandedBedroomDetails ? 5:18)
         }.frame(width:readoutWidth-24,height:dynamicType.isAccessibilitySize ? nil:diameter-24)
             .frame(minHeight:diameter-24)
             .accessibilityElement(children:.ignore)

@@ -266,6 +266,37 @@ capture_phase_receipts() {
   mv "$output.tmp" "$output" || return 1
   cat "$output"
 }
+# One original iPad photo, real app receipt, and host acknowledgement
+# share the old 45-second marker budget; no extra wait or screenshot retry.
+run_original_pad_plan_proof() {
+  local pid="$1" token="$2" target="$3" container folder remaining
+  local deadline=$((SECONDS+45))
+  [[ "$pid" =~ ^[0-9]+$ && -n "$token" ]] || return 1
+  container="$(bounded_host 25 xcrun simctl get_app_container "$device" "$BUNDLE" data)" || return 1
+  folder="$container/tmp/immersive-pad-plan-$token"
+  remaining=$((deadline-SECONDS))
+  if (( remaining > 0 )) &&
+     wind_wait_phase "$folder" "$pid" "$token" plan-original-ready "$remaining" "Actual iPad original plan" &&
+     remaining=$((deadline-SECONDS)) && (( remaining > 0 )) &&
+     cmp -s "$folder/plan-shared-checked" <(printf '%s %s plan-shared-checked\n' "$pid" "$token") &&
+     bounded_host "$remaining" xcrun simctl io "$device" screenshot "$target" &&
+     remaining=$((deadline-SECONDS)) && (( remaining > 0 )) &&
+     bounded_host "$remaining" python3 Scripts/verify_simulator_shots.py "$target" --single &&
+     wind_send_phase "$folder" "$pid" "$token" plan-original-captured &&
+     remaining=$((deadline-SECONDS)) && (( remaining > 0 )) &&
+     wind_wait_phase "$folder" "$pid" "$token" plan-original-complete "$remaining" "Actual iPad original plan after capture" &&
+     (( SECONDS < deadline )) &&
+     capture_phase_receipts "$folder" "$pid" "$token" "$OUT/iPad-immersive-plan.receipts" \
+       plan-shared-checked plan-original-ready plan-original-captured plan-original-complete; then
+    return 0
+  fi
+  if [[ -s "$folder/failure-detail" ]] &&
+     [[ "$(head -n 1 "$folder/failure-detail")" == "$pid $token failure" ]]; then
+    cp "$folder/failure-detail" "$OUT/iPad-immersive-plan-diagnostic.txt" || true
+    cat "$folder/failure-detail"
+  fi
+  return 1
+}
 wind_send_phase() {
   local dir="$1" pid="$2" token="$3" phase="$4"
   printf '%s %s %s\n' "$pid" "$token" "$phase" > "$dir/.$phase.tmp" &&
@@ -753,33 +784,73 @@ capture_independent_bedroom_details() {
   return 1
 }
 
+# Generate the same silent native geometry test clips before launching the
+# app, so a real AV/rendering workload cannot contend with fixture encoding.
+# Each source retains its original 30-second total budget including probe.
+validate_pair_source_probe() {
+  python3 -c 'import json,sys
+data=json.loads(sys.argv[1]); width,height=map(int,sys.argv[2:4])
+streams=data["streams"]
+if len(streams)!=1: raise ValueError("expected exactly one silent video stream")
+v=streams[0]
+if not (v["codec_type"]=="video" and v["codec_name"]=="h264" and v["pix_fmt"]=="yuv420p"): raise ValueError("wrong encoded video format")
+if not (v["width"]==width and v["height"]==height): raise ValueError("wrong native fixture axis")
+if not (v["r_frame_rate"]=="24/1" and v["avg_frame_rate"]=="24/1" and int(v["nb_read_frames"])==96): raise ValueError("wrong actual frame count or rate")
+if not (abs(float(v["duration"])-4.0)<0.001 and abs(float(data["format"]["duration"])-4.0)<0.001): raise ValueError("wrong duration")' "$1" "$2" "$3"
+}
+prepare_pair_source() {
+  local output="$1" width="$2" height="$3" remaining probe
+  local deadline=$((SECONDS+30))
+  bounded_host 30 ffmpeg -hide_banner -loglevel error -f lavfi -i "testsrc2=size=${width}x${height}:rate=24" \
+    -t 4 -an -c:v libx264 -pix_fmt yuv420p -threads 2 -movflags +faststart "$output" || return 1
+  remaining=$((deadline-SECONDS))
+  (( remaining > 0 )) && [[ -s "$output" ]] || return 1
+  probe="$(bounded_host "$remaining" ffprobe -v error -count_frames -show_streams -show_format -of json "$output")" || return 1
+  (( SECONDS < deadline )) && validate_pair_source_probe "$probe" "$width" "$height" &&
+    (( SECONDS < deadline ))
+}
+
 run_local_movie_pair_case() {
   local capture_ready_receipts=(pair-portrait-ready)
-  local token launch pid container folder passed=true
+  local token launch pid container folder source_dir passed=true
   local vertical="$OUT/FocusHaven-iPhone-local-movie-pair-portrait.png"
   local horizontal="$OUT/FocusHaven-iPhone-local-movie-pair-landscape.png"
   token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+  source_dir="$(mktemp -d "${TMPDIR:-/tmp}/FocusHaven-pair.XXXXXX")" || return 1
+  if ! prepare_pair_source "$source_dir/vertical.mp4" 180 320; then
+    echo "Actual portrait geometry fixture encoding or prevalidation failed before app launch" >&2
+    rm -rf "$source_dir"
+    return 1
+  fi
+  if ! prepare_pair_source "$source_dir/horizontal.mp4" 320 180; then
+    echo "Actual landscape geometry fixture encoding or prevalidation failed before app launch" >&2
+    rm -rf "$source_dir"
+    return 1
+  fi
+  echo "Actual both silent geometry fixtures prevalidated before app launch"
   launch="$(bounded_host 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
     --movie-pair-token "$token" -workspace.mode focus \
     -scene.v1 rain -appearance.trainJourney YES -appearance.hdScenes YES -appearance.photoScenes YES \
-    -rain.bundledVideo YES -appearance.economyRendering NO -appearance.immersivePlan NO)" || return 1
+    -rain.bundledVideo YES -appearance.economyRendering NO -appearance.immersivePlan NO)" || { rm -rf "$source_dir"; return 1; }
   echo "$launch"; pid="${launch##*: }"
   if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
     bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    rm -rf "$source_dir"
     return 1
   fi
   if ! container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
     bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    rm -rf "$source_dir"
     return 1
   fi
   folder="$container/tmp/movie-pair-$token"
   # Original synthetic, silent geometry fixtures only; no user or external
   # content, no app asset changes. Both native dimensions are actually encoded.
   if ! mkdir -p "$folder" ||
-     ! bounded_host 30 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=180x320:rate=24 \
-        -t 4 -an -c:v libx264 -pix_fmt yuv420p -threads 2 -movflags +faststart "$folder/vertical.mp4" ||
-     ! bounded_host 30 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 \
-        -t 4 -an -c:v libx264 -pix_fmt yuv420p -threads 2 -movflags +faststart "$folder/horizontal.mp4" ||
+     ! cp "$source_dir/vertical.mp4" "$folder/vertical.mp4" ||
+     ! cp "$source_dir/horizontal.mp4" "$folder/horizontal.mp4" ||
+     ! cmp -s "$source_dir/vertical.mp4" "$folder/vertical.mp4" ||
+     ! cmp -s "$source_dir/horizontal.mp4" "$folder/horizontal.mp4" ||
      ! wind_send_phase "$folder" "$pid" "$token" pair-source-ready ||
      ! wind_wait_phase "$folder" "$pid" "$token" pair-portrait-ready 150 "Actual paired portrait native video" ||
      ! capture_ready_portrait_host_retry "$folder" "$pid" "$token" pair-portrait "$vertical" 80 ||
@@ -816,6 +887,7 @@ run_local_movie_pair_case() {
     fi
     capture_rejected_phase_log MoviePairSmoke "$pid" "$OUT/iPhone-local-movie-pair-diagnostic.log"
   fi
+  rm -rf "$source_dir"
   bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
   [[ "$passed" == true ]]
 }
@@ -2803,10 +2875,14 @@ while IFS=$'\t' read -r family device state model; do
     if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-scene-gallery); fi
     if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-immersive-plan); fi
     plan_resize_token=""
+    pad_plan_token=""
     plan_receipts_verified=false
     if [[ "$family" == iPhone && "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
       plan_resize_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
       immersive_args+=(--immersive-plan-resize-token "$plan_resize_token")
+    elif [[ "$family" == iPad && "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then
+      pad_plan_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+      immersive_args+=(--immersive-pad-plan-proof-token "$pad_plan_token")
     fi
     if [[ "$family" == iPhone && "${FOCUSHAVEN_COMPLETION_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-completion); fi
     if launch="$(xcrun simctl launch "$device" "$BUNDLE" "${immersive_args[@]}")"; then
@@ -2839,6 +2915,11 @@ while IFS=$'\t' read -r family device state model; do
             capture_rejected_phase_log ImmersivePlanSmoke "$scene_pid" "$OUT/$family-immersive-plan-diagnostic.log"
           fi
         else failures=$((failures+1)); fi
+      elif [[ -n "$pad_plan_token" ]]; then
+        if ! run_original_pad_plan_proof "$scene_pid" "$pad_plan_token" "$target"; then
+          failures=$((failures+1))
+          if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+        fi
       else
         # The non-token path still requires the original shared checkoff.
         # Verify before the possibly slow screenshot, not by a stale

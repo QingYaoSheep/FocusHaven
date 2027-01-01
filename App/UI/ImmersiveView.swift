@@ -141,6 +141,7 @@ struct PreviewVisibleDockMount: ViewModifier {
     var noTimeline:Bool {timelines.isEmpty}
     func music(id:UUID,visible:Bool) {if visible {musicOwners.insert(id)} else {musicOwners.remove(id)}}
     var musicOwner:UUID? {musicOwners.count==1 ? musicOwners.first:nil}
+    var musicOwnerCount:Int {musicOwners.count}
 }
 struct WindowGlanceTimelineMount:ViewModifier {
     let enabled:Bool
@@ -185,7 +186,8 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
             let args=ProcessInfo.processInfo.arguments
             if args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
                 args.contains("--completion-task-token") || args.contains("--preview-coastal-window") ||
-                args.contains("--preview-snow-train-window") || args.contains("--preview-pause-cabin") {
+                args.contains("--preview-snow-train-window") || args.contains("--preview-pause-cabin") ||
+                args.contains("--immersive-pad-plan-proof-token") {
                 WindowGlanceNativeSmoke.shared.music(id:id,visible:true)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.music(id:id,visible:false)}
@@ -349,6 +351,7 @@ private struct PlanCaptureProbe:ViewModifier {
     func body(content:Content)->some View {
         content.background {
             if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
+                ProcessInfo.processInfo.arguments.contains("--immersive-pad-plan-proof-token") ||
                 ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
                 ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {
                 GeometryReader {geometry in
@@ -740,6 +743,7 @@ struct ImmersiveView: View {
             #if DEBUG && targetEnvironment(simulator)
             .onPreferenceChange(PlanCaptureFrames.self) {actual in
                 if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
+                ProcessInfo.processInfo.arguments.contains("--immersive-pad-plan-proof-token") ||
                     ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
                     ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {previewPlanFrames=actual}
             }
@@ -750,6 +754,7 @@ struct ImmersiveView: View {
             }
             .onChange(of:geometry.frame(in:.global),initial:true) {_,actual in
                 if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
+                ProcessInfo.processInfo.arguments.contains("--immersive-pad-plan-proof-token") ||
                     ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
                     ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ||
                     ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") {previewPlanViewport=actual}
@@ -982,6 +987,10 @@ struct ImmersiveView: View {
                                 if bridge.publish("plan-shared-checked") {
                                     await verifyPlanContinuity(bridge:bridge,checkedTask:physics.id)
                                 } else {bridge.fail("original shared task checkbox evidence unavailable",category:"ImmersivePlanSmoke")}
+                            } else if let bridge=PureControlsCaptureBridge(argument:"--immersive-pad-plan-proof-token",directoryPrefix:"immersive-pad-plan-") {
+                                if bridge.publish("plan-shared-checked") {
+                                    await verifyOriginalPadPlan(bridge:bridge,taskIDs:Set([math.id,physics.id,english.id]),checkedTask:physics.id)
+                                } else {bridge.fail("original shared task checkbox evidence unavailable",category:"ImmersivePlanSmoke")}
                             }
                             #endif
                         }
@@ -1159,6 +1168,58 @@ struct ImmersiveView: View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyOriginalPadPlan(bridge:PureControlsCaptureBridge,taskIDs:Set<UUID>,checkedTask:UUID) async {
+        let category="ImmersivePlanSmoke",native=WindowGlanceNativeSmoke.shared
+        let originalFocus=store.session,originalArrival=store.arrivalSnapshot,originalTasks=store.tasks
+        let originalSleep=sound.sleepTimer,originalPlayback=sound.playbackControlIntent
+        let originalAudio=sound.previewSleepControlAudio(),originalScene=scene
+        let originalQuiet=quiet,originalStill=still,originalWide=widePlanVisible
+        let originalSource=sound.overrideScene,originalLayer=sound.layerScene
+        let originalVolume=sound.volume,originalBlend=sound.blendFraction,originalFade=sound.sleepFadeSeconds
+        let originalSchedule=sound.sleepScheduleRevision
+        @MainActor func unchanged()->Bool {
+            store.session==originalFocus && store.arrivalSnapshot==originalArrival && store.tasks==originalTasks &&
+                sound.sleepTimer==originalSleep && sound.playbackControlIntent==originalPlayback &&
+                sound.previewSleepControlAudio()==originalAudio && scene==originalScene && quiet==originalQuiet && still==originalStill &&
+                sound.overrideScene==originalSource && sound.layerScene==originalLayer &&
+                sound.volume==originalVolume && sound.blendFraction==originalBlend && sound.sleepFadeSeconds==originalFade &&
+                sound.sleepScheduleRevision==originalSchedule && widePlanVisible==originalWide
+        }
+        func separated(_ first:CGRect,_ second:CGRect)->Bool {
+            let overlap=first.intersection(second)
+            return overlap.isNull || overlap.width<=2 || overlap.height<=2
+        }
+        @MainActor func mounted()->Bool {
+            let panels=previewPlanFrames.filter{$0.area == .panel}
+            let stages=previewPlanFrames.filter{$0.area == .stage}
+            let music=previewPlanFrames.filter{$0.area == .music}
+            guard UIDevice.current.userInterfaceIdiom == .pad,coverIsPresented,showChrome,
+                  actionWindow.currentCoverOwner(requiresStable:true) != nil,
+                  let window=actionWindow.window,window.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true,
+                  window.bounds.height>window.bounds.width,previewPlanViewport.width>=700,
+                  planPresentation.requested==true,planPresentation.filter == .today,
+                  store.tasks.count==3,Set(store.tasks.map(\.id))==taskIDs,
+                  Set(store.tasks.filter(\.isDone).map(\.id))==Set([checkedTask]),
+                  panels.count==1,stages.count==1,music.count==1,
+                  let panel=panels.first,let stage=stages.first?.rect,let player=music.first?.rect,
+                  panel.filter == .today,panel.completed==Set([checkedTask]),
+                  panel.rect.width>0,panel.rect.height>0,stage.width>0,stage.height>0,
+                  player.width>0,player.height>0,previewPlanViewport.height>0 else {return false}
+            let safe=previewPlanViewport.insetBy(dx:-2,dy:-2)
+            return safe.contains(panel.rect) && safe.contains(stage) && safe.contains(player) &&
+                separated(panel.rect,stage) && separated(panel.rect,player) && separated(stage,player)
+        }
+        guard await bridge.wait(seconds:25,condition:{mounted() && unchanged() && native.musicOwner != nil}),
+              let owner=actionWindow.currentCoverOwner(requiresStable:true),let music=native.musicOwner,
+              bridge.publish("plan-original-ready"),
+              await bridge.wait(seconds:45,condition:{bridge.received("plan-original-captured")}),
+              mounted(),unchanged(),actionWindow.currentCoverOwner(requiresStable:true)==owner,
+              native.musicOwner==music,bridge.publish("plan-original-complete") else {
+            let detail="actual iPad original shared plan or capture unavailable: mounted=\(mounted()) unchanged=\(unchanged()) owner=\(actionWindow.currentCoverOwner(requiresStable:true) != nil) music=\(native.musicOwner != nil) tasks=\(store.tasks.count) checked=\(store.tasks.filter(\.isDone).count) viewport=\(previewPlanViewport) frames=\(previewPlanFrames.count)"
+            bridge.fail(detail,category:category);return
+        }
+    }
+
     @MainActor private func verifyPlanContinuity(bridge:PureControlsCaptureBridge,checkedTask:UUID) async {
         let category="ImmersivePlanSmoke"
         let log=Logger(subsystem:"com.focushaven.study",category:category)
@@ -2130,8 +2191,22 @@ struct ImmersiveView: View {
             let originalGoal=store.focusIntention,originalTask=store.selectedTask,originalTasks=store.tasks
             let originalArrival=store.arrivalSnapshot,revision=sound.sleepScheduleRevision
             let originalPlan=planPresentation,originalWide=widePlanVisible,originalDetails=soundDetails
-            guard let musicOwner=native.musicOwner,paused.activeRoute==nil else {
-                bridge.fail("actual single paused stage or original MusicKit owner unavailable for leave seat",category:category);return
+            guard paused.activeRoute==nil,store.session==paused,!paused.isRunning,unaffected() else {
+                bridge.fail("actual single paused stage unavailable for leave seat: route=\(paused.activeRoute != nil) pausedSame=\(store.session==paused) running=\(paused.isRunning) unchanged=\(unaffected())",category:category);return
+            }
+            // Pure/AX restoration can replace the SwiftUI mount briefly.
+            // Restore normal chrome before requiring one current real owner,
+            // using eight seconds from the existing 35-second ready budget.
+            showChrome=true
+            guard await bridge.wait(seconds:8,condition:{
+                store.session==paused && unaffected() && store.focusIntention==originalGoal &&
+                    store.selectedTask==originalTask && store.tasks==originalTasks &&
+                    store.arrivalSnapshot==originalArrival && sound.sleepScheduleRevision==revision &&
+                    planPresentation==originalPlan && widePlanVisible==originalWide && soundDetails==originalDetails &&
+                    coverIsPresented && actionWindow.currentCoverOwner(requiresStable:true) != nil &&
+                    native.musicOwner != nil
+            }),let musicOwner=native.musicOwner else {
+                bridge.fail("actual paused leave-seat owner unavailable: musicMounts=\(native.musicOwnerCount) cover=\(coverIsPresented) nativeCover=\(actionWindow.currentCoverOwner(requiresStable:true) != nil) foreground=\(actionWindow.foreground) pausedSame=\(store.session==paused) unchanged=\(unaffected())",category:category);return
             }
             @MainActor func samePaused()->Bool {
                 store.session==paused && store.session.activeRoute==nil && !store.session.isRunning &&
@@ -2184,8 +2259,7 @@ struct ImmersiveView: View {
                     restore.rect.intersection(resume.rect).isEmpty && restore.rect.intersection(exit.rect).isEmpty &&
                     exit.rect.intersection(resume.rect).isEmpty
             }
-            showChrome=true
-            guard await bridge.wait(seconds:35,condition:{normalReady(false)}),
+            guard await bridge.wait(seconds:27,condition:{normalReady(false)}),
                   !requestSeatAway(displayed:original),entry.choose(.enter),
                   await bridge.wait(seconds:35,condition:{awayReady(false)}),
                   bridge.publish("seat-away-portrait-ready"),

@@ -107,9 +107,10 @@ import Vision
     /// Elapsed uses the very same native normalized Text region and
     /// byte-for-byte original PNG. Crop its exact pixels in memory before
     /// Vision, rather than asking full-screen OCR to infer context beyond
-    /// that region. No rescale, enhancement, text correction or relaxed
-    /// recognition count; the separate countdown pair is unchanged.
-    nonisolated fileprivate static func recognizeElapsedCrop(_ file:URL,rect:CGRect,pixels:CGSize)->(label:String?,detail:String) {
+    /// that region. No rescale, enhancement or text correction; the
+    /// separate countdown pair is unchanged. Exactly two raw fragments
+    /// are allowed only by the strict same-line, observed-label contract.
+    nonisolated fileprivate static func recognizeElapsedCrop(_ file:URL,rect:CGRect,pixels:CGSize,observed:Set<String>)->(label:String?,detail:String) {
         guard let source=CGImageSourceCreateWithURL(file as CFURL,nil),
               let image=CGImageSourceCreateImageAtIndex(source,0,nil),
               abs(CGFloat(image.width)-pixels.width)<=1,
@@ -134,11 +135,24 @@ import Vision
         do {try VNImageRequestHandler(cgImage:crop,options:[:]).perform([request])}
         catch {return (nil,cropDetail+" native-crop-vision-error")}
         let count=request.results?.count ?? 0
-        guard let recognized=request.results,recognized.count==1,
-              let candidate=recognized.first?.topCandidates(1).first else {
-            return (nil,cropDetail+" native-crop-observations=\(count)")
+        guard let recognized=request.results else {return (nil,cropDetail+" native-crop-observations=0")}
+        if count==1,let candidate=recognized.first?.topCandidates(1).first {
+            return (candidate.string.trimmingCharacters(in:.whitespacesAndNewlines),cropDetail+" native-crop-observations=1")
         }
-        return (candidate.string.trimmingCharacters(in:.whitespacesAndNewlines),cropDetail+" native-crop-observations=1")
+        guard count==2 else {return (nil,cropDetail+" native-crop-observations=\(count)")}
+        let w=CGFloat(crop.width),h=CGFloat(crop.height)
+        let fragments=recognized.compactMap {item -> (text:String,rect:CGRect)? in
+            guard let candidate=item.topCandidates(1).first else {return nil}
+            let box=item.boundingBox
+            return (candidate.string,CGRect(x:box.minX*w,y:box.minY*h,width:box.width*w,height:box.height*h))
+        }
+        let geometry=fragments.map {fragment in
+            let safe=fragment.text.utf8.count<6 && fragment.text.utf8.allSatisfy({(48...57).contains($0) || $0==58})
+                ? fragment.text:"non-clock"
+            return "\(safe)@\(fragment.rect)"
+        }.joined(separator:", ")
+        let joined=JourneyClockLabel.matchesElapsedFragments(fragments,canvas:CGRect(x:0,y:0,width:w,height:h),observed:observed)
+        return (joined,cropDetail+" native-crop-observations=2 fragments=[\(geometry)] joined=\(joined != nil)")
     }
     func verify(first:URL,second:URL) async ->Bool {
         guard retained,let original=mount else {return false}
@@ -241,10 +255,11 @@ import Vision
             verificationDetail="actual-visible-readout-missing";return false
         }
         let id=entry.key,original=entry.value,rect=original.rect,pixels=original.pixels
+        let observed=original.labels
         // Read only the actual Text's vertical bounds from the original
         // pixel crop. The existing countdown pair is unchanged.
         let recognition=await Task.detached(priority:.utility) {
-            FocusClockFrameSmoke.recognizeElapsedCrop(file,rect:rect,pixels:pixels)
+            FocusClockFrameSmoke.recognizeElapsedCrop(file,rect:rect,pixels:pixels,observed:observed)
         }.value
         let label=recognition.label
         let current=readouts[id]

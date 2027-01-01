@@ -35,6 +35,33 @@ enum JourneyClockLabel {
             : String(format:"%02d:%02d",value/60,value%60)
     }
 
+    /// A cropped elapsed clock may be reported by Vision as exactly two
+    /// fragments. Accept all of them only if they form one adjacent
+    /// horizontal line in the actual crop and the raw label was mounted.
+    /// Never select alternatives, correct characters or infer a colon.
+    static func matchesElapsedFragments(_ fragments:[(text:String,rect:CGRect)],canvas:CGRect,
+                                        observed:Set<String>)->String? {
+        guard fragments.count==2,!canvas.isNull,!canvas.isEmpty,
+              [canvas.minX,canvas.minY,canvas.width,canvas.height].allSatisfy(\.isFinite),
+              fragments.allSatisfy({fragment in
+                  !fragment.text.isEmpty && fragment.text.utf8.count<5 &&
+                  fragment.text.utf8.allSatisfy({(48...57).contains($0) || $0==58}) &&
+                  [fragment.rect.minX,fragment.rect.minY,fragment.rect.width,fragment.rect.height].allSatisfy(\.isFinite) &&
+                  !fragment.rect.isNull && !fragment.rect.isEmpty && canvas.contains(fragment.rect)
+              }) else {return nil}
+        let ordered=fragments.sorted {$0.rect.minX<$1.rect.minX}
+        let a=ordered[0],b=ordered[1],h=min(a.rect.height,b.rect.height)
+        let gap=b.rect.minX-a.rect.maxX
+        guard h>0,gap>=0,gap<=h*0.15,
+              abs(a.rect.minY-b.rect.minY)<=h*0.12,
+              abs(a.rect.maxY-b.rect.maxY)<=h*0.12 else {return nil}
+        let label=a.text+b.text,bytes=Array(label.utf8)
+        guard bytes.count==5,bytes[2]==58,
+              [bytes[0],bytes[1],bytes[3],bytes[4]].allSatisfy({(48...57).contains($0)}),
+              bytes[3]<=53,observed.contains(label) else {return nil}
+        return label
+    }
+
     /// Native screenshot recognition must agree with real, mounted samples,
     /// not merely contain something shaped like a countdown.
     static func hasAdjacentCountdownSamples(_ samples:[Int])->Bool {
