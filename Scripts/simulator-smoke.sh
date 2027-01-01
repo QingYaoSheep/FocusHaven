@@ -1896,6 +1896,15 @@ batch_capture() {
           cat "$editor_folder/diagnostic-route-next-stop-rejected" > "$OUT/$family-next-stop-adjustment-diagnostic.txt" || true
         fi
       fi
+      if ! capture_phase_receipts "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-station-swap.receipts" \
+         route-station-swap-mounted route-station-swap-previewed route-station-swap-changed route-station-swap-restored route-station-swap-complete; then
+        failures=$((failures+1))
+        echo "Independent upcoming station swap did not complete; original route proof retained."
+        if [[ -s "$editor_folder/diagnostic-route-station-swap-rejected" ]] &&
+           [[ "$(head -n 1 "$editor_folder/diagnostic-route-station-swap-rejected")" == "$pid $stopover_token route-station-swap-rejected" ]]; then
+          cat "$editor_folder/diagnostic-route-station-swap-rejected" > "$OUT/$family-station-swap-diagnostic.txt" || true
+        fi
+      fi
     else
       failures=$((failures+1))
       local rejected
@@ -2111,6 +2120,7 @@ batch_capture() {
   if [[ -n "$cabin_tone_token" ]]; then
     local cabin_container cabin_folder night_target="$OUT/FocusHaven-$family-$name-night.png"
     local seat_target="$OUT/FocusHaven-$family-$name-seat-left.png"
+    local cabin_final_end=0
     # Only after the original landscape photo (or portrait dynamic and still
     # restoration gate) may the same actual cabin use the original light control.
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
@@ -2125,6 +2135,7 @@ batch_capture() {
          wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" seat-left-ready 110 "Cabin perspective" &&
          bounded_host 45 xcrun simctl io "$device" screenshot "$seat_target" &&
          python3 Scripts/verify_simulator_shots.py "$seat_target" --single &&
+         cabin_final_end=$((SECONDS+85)) &&
          wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" seat-left-captured &&
          wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" complete 85 "Cabin perspective"; then
         local lighting_phases=(base-captured night-ready night-captured)
@@ -2134,6 +2145,39 @@ batch_capture() {
         lighting_phases+=(seat-left-ready seat-left-captured seat-left-verified seat-window-verified seat-original-restored complete)
         if capture_phase_receipts "$cabin_folder" "$pid" "$cabin_tone_token" "$OUT/$family-$name-lighting.receipts" "${lighting_phases[@]}"; then
           if [[ -n "$rain_landscape_token" ]]; then landscape_lighting_complete=true; fi
+          if [[ "$family" == iPhone && "$name" == train-portrait ]]; then
+            # Old light and three perspective receipts are independently
+            # complete. Only the remainder of the old 85s capture window
+            # may prove the new real selection and source-identical portrait.
+            local desk_target="$OUT/FocusHaven-iPhone-train-study-desk.png"
+            local desk_left=$((cabin_final_end-SECONDS))
+            if (( desk_left>0 )) &&
+               wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" study-desk-start &&
+               desk_left=$((cabin_final_end-SECONDS)) && (( desk_left>0 )) &&
+               wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" study-desk-ready "$desk_left" "Actual study desk material and original photo" &&
+               desk_left=$((cabin_final_end-SECONDS)) && (( desk_left>0 )) &&
+               bounded_host "$((desk_left<45 ? desk_left : 45))" xcrun simctl io "$device" screenshot "$desk_target" &&
+               desk_left=$((cabin_final_end-SECONDS)) && (( desk_left>0 )) &&
+               bounded_host "$desk_left" python3 Scripts/verify_simulator_shots.py "$target" --study-desk-capture "$desk_target" &&
+               wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" study-desk-captured &&
+               desk_left=$((cabin_final_end-SECONDS)) && (( desk_left>0 )) &&
+               wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" study-desk-complete "$desk_left" "Actual original seat restored" &&
+               (( SECONDS<cabin_final_end )) &&
+               capture_phase_receipts "$cabin_folder" "$pid" "$cabin_tone_token" "$OUT/$family-study-desk.receipts" \
+                 study-desk-start study-desk-picker-mounted study-desk-ready study-desk-captured study-desk-accepted study-desk-complete; then
+              echo "Actual original portrait source retained during study desk selection and restoration"
+            else
+              failures=$((failures+1))
+              if [[ -s "$desk_target" ]]; then mv "$desk_target" "${desk_target%.png}-unverified.png"; fi
+              if [[ -s "$cabin_folder/failure-detail" ]] &&
+                 [[ "$(head -n 1 "$cabin_folder/failure-detail")" == "$pid $cabin_tone_token failure" ]]; then
+                cat "$cabin_folder/failure-detail" > "$OUT/$family-study-desk-diagnostic.txt" || true
+              elif [[ -s "$cabin_folder/diagnostic-study-desk-rejected" ]] &&
+                   [[ "$(head -n 1 "$cabin_folder/diagnostic-study-desk-rejected")" == "$pid $cabin_tone_token study-desk-rejected" ]]; then
+                cat "$cabin_folder/diagnostic-study-desk-rejected" > "$OUT/$family-study-desk-diagnostic.txt" || true
+              fi
+            fi
+          fi
         else
           failures=$((failures+1))
           if [[ -s "$seat_target" ]]; then mv "$seat_target" "${seat_target%.png}-unverified.png"; fi
@@ -2687,6 +2731,38 @@ batch_capture() {
                  active-sleep-gallery-start active-sleep-gallery-original active-sleep-gallery-grid active-sleep-gallery-art-ready \
                  active-sleep-gallery-art-captured active-sleep-gallery-art-accepted active-sleep-gallery-visual-selected active-sleep-gallery-complete; then
               echo "Actual active timed gallery retained original sound and selected only the new window"
+              # The old eight-phase original has already been archived.
+              # A new explicit confirmation is independent and may use only
+              # the remaining original post-art deadline, including capture.
+              local sitting_target="$OUT/FocusHaven-iPhone-sleep-timed-sitting-confirmation.png"
+              local sitting_left=$((sleep_gallery_final_end-SECONDS))
+              if (( sitting_left>0 )) &&
+                 wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" timed-sitting-start &&
+                 sitting_left=$((sleep_gallery_final_end-SECONDS)) && (( sitting_left>0 )) &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" timed-sitting-warning-ready "$sitting_left" "Actual timed sitting visible warning" &&
+                 sitting_left=$((sleep_gallery_final_end-SECONDS)) && (( sitting_left>0 )) &&
+                 bounded_host "$((sitting_left<45 ? sitting_left : 45))" xcrun simctl io "$device" screenshot "$sitting_target" &&
+                 sitting_left=$((sleep_gallery_final_end-SECONDS)) && (( sitting_left>0 )) &&
+                 bounded_host "$sitting_left" python3 Scripts/verify_simulator_shots.py "$sitting_target" --single &&
+                 wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" timed-sitting-warning-captured &&
+                 sitting_left=$((sleep_gallery_final_end-SECONDS)) && (( sitting_left>0 )) &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" timed-sitting-complete "$sitting_left" "Actual explicit cutoff removal, retained sound and restored preparation" &&
+                 (( SECONDS<sleep_gallery_final_end )) &&
+                 capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-sleep-timed-sitting.receipts" \
+                   timed-sitting-start timed-sitting-kept timed-sitting-warning-ready timed-sitting-warning-captured \
+                   timed-sitting-warning-accepted timed-sitting-playing timed-sitting-stopped timed-sitting-complete; then
+                echo "Actual explicit timed sitting confirmation, exact continuing pair and original Stop verified"
+              else
+                failures=$((failures+1))
+                if [[ -s "$sitting_target" ]]; then mv "$sitting_target" "${sitting_target%.png}-unverified.png"; fi
+                if [[ -s "$pure_folder/failure-detail" ]] &&
+                   [[ "$(head -n 1 "$pure_folder/failure-detail")" == "$pid $pure_controls_token failure" ]]; then
+                  cat "$pure_folder/failure-detail" > "$OUT/$family-sleep-timed-sitting-diagnostic.txt" || true
+                elif [[ -s "$pure_folder/diagnostic-timed-sitting-rejected" ]] &&
+                     [[ "$(head -n 1 "$pure_folder/diagnostic-timed-sitting-rejected")" == "$pid $pure_controls_token timed-sitting-rejected" ]]; then
+                  cat "$pure_folder/diagnostic-timed-sitting-rejected" > "$OUT/$family-sleep-timed-sitting-diagnostic.txt" || true
+                fi
+              fi
             else
               failures=$((failures+1))
               if [[ -s "$active_gallery_target" ]]; then mv "$active_gallery_target" "${active_gallery_target%.png}-unverified.png"; fi

@@ -72,6 +72,62 @@ import ImageIO
 }
 #endif
 
+#if DEBUG && targetEnvironment(simulator)
+/// Real existing Dashboard utility and picker mounts for the new portrait
+/// desk. The action reuses the identical production Picker binding.
+@MainActor final class StudyDeskPerspectiveNativeSmoke {
+    static let shared=StudyDeskPerspectiveNativeSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--cabin-tone-token")}
+    enum Part:Hashable {case open,close,music}
+    private struct ActionMount {
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private struct ChoiceMount {
+        weak var view:UIView?
+        let displayed:TrainSeatPerspective
+        let canDesk:Bool
+        let action:@MainActor (TrainSeatPerspective)->Bool
+    }
+    private var mounts:[Part:[UUID:ActionMount]]=[:]
+    private var choices:[UUID:ChoiceMount]=[:]
+    func observe(_ part:Part,id:UUID,view:UIView?,action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[part,default:[:]][id]=ActionMount(view:view,action:action)}
+        else {mounts[part]?[id]=nil}
+    }
+    func choice(id:UUID,view:UIView?,displayed:TrainSeatPerspective,canDesk:Bool,
+                action:@escaping @MainActor (TrainSeatPerspective)->Bool) {
+        if let view {choices[id]=ChoiceMount(view:view,displayed:displayed,canDesk:canDesk,action:action)}
+        else {choices[id]=nil}
+    }
+    private func owns(_ view:UIView,window:UIWindow,root:UIViewController)->Bool {
+        guard view.window===window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController===root,root.presentedViewController==nil,
+              let rootView=root.viewIfLoaded,view.isDescendant(of:rootView) else {return false}
+        return true
+    }
+    typealias Action = @MainActor ()->Bool
+    typealias Choose = @MainActor (TrainSeatPerspective)->Bool
+    func action(_ part:Part,window:UIWindow,root:UIViewController)->(UUID,Action)? {
+        guard let entries=mounts[part],entries.count==1,let item=entries.first,
+              let view=item.value.view,owns(view,window:window,root:root),
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return (item.key,item.value.action)
+    }
+    func choice(displayed:TrainSeatPerspective,window:UIWindow,root:UIViewController)->Choose? {
+        guard choices.count==1,let item=choices.values.first,item.displayed==displayed,item.canDesk,
+              let view=item.view,owns(view,window:window,root:root),
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item.action
+    }
+    var choiceAbsent:Bool {choices.isEmpty}
+    var diagnostic:String {
+        "choices=\(choices.count) "+NativeSmokeScrollVisibility.describe(choices.values.first?.view)
+    }
+}
+#endif
+
 /// Existing, independently prepared portrait and landscape photographic
 /// plates. The source is always the bundled, credited derivative, not a
 /// remote video frame, an uncropped camera original or a running scene.
@@ -344,6 +400,69 @@ struct VisualOnlyWindowMenu:View {
     }
 }
 
+/// The new persistent selection is still a local visual preference. Only
+/// the currently mounted menu in the real foreground window can choose it.
+@MainActor private final class TrainStudyDeskMenuOwner:ObservableObject {
+    struct Lease:Equatable {
+        let token:UUID
+        let window:ObjectIdentifier
+        let presenter:ObjectIdentifier
+    }
+    @Published private(set) var token:UUID?
+    private weak var view:UIView?
+    func attach(_ candidate:UIView) {
+        if candidate.window != nil && (view !== candidate || token==nil) {view=candidate;token=UUID()}
+    }
+    func detach(_ candidate:UIView) {
+        if view===candidate {view=nil;token=nil}
+    }
+    func current()->Lease? {
+        guard let token,let view,let window=view.window,window.isKeyWindow,!window.isHidden,
+              UIApplication.shared.applicationState == .active,
+              window.windowScene?.activationState == .foregroundActive,
+              var presenter=window.rootViewController else {return nil}
+        while let next=presenter.presentedViewController {
+            guard !next.isBeingDismissed,let root=next.viewIfLoaded,view.isDescendant(of:root) else {return nil}
+            presenter=next
+        }
+        guard let root=presenter.viewIfLoaded,view.isDescendant(of:root) else {return nil}
+        return Lease(token:token,window:ObjectIdentifier(window),presenter:ObjectIdentifier(presenter))
+    }
+    var canUseDesk:Bool {
+        guard current() != nil,let window=view?.window,
+              window.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true else {return false}
+        let defaults=UserDefaults.standard
+        guard (defaults.string(forKey:"workspace.mode") ?? FocusWorkspaceMode.focus.rawValue)==FocusWorkspaceMode.focus.rawValue,
+              (defaults.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue)==AmbientScene.rain.rawValue,
+              !defaults.bool(forKey:"focus.quietWindow"),!defaults.bool(forKey:"rain.useVideo"),
+              !defaults.bool(forKey:"rain.useBilibili"),
+              (defaults.object(forKey:"appearance.trainJourney") as? Bool ?? true) else {return false}
+        return TrainStudyDeskPolicy.region(width:Double(window.bounds.width),height:Double(window.bounds.height)) != nil
+    }
+}
+@MainActor private struct TrainStudyDeskOwnerProbe:UIViewRepresentable {
+    let owner:TrainStudyDeskMenuOwner
+    final class Probe:UIView {
+        weak var owner:TrainStudyDeskMenuOwner?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            Task { @MainActor [weak self] in
+                guard let self else {return}
+                if self.window != nil {self.owner?.attach(self)} else {self.owner?.detach(self)}
+            }
+        }
+    }
+    func makeUIView(context:Context)->Probe {
+        let view=Probe();view.owner=owner;view.isUserInteractionEnabled=false;view.backgroundColor = .clear
+        return view
+    }
+    func updateUIView(_ view:Probe,context:Context) {view.owner=owner}
+    static func dismantleUIView(_ view:Probe,coordinator:()) {
+        let owner=view.owner
+        Task { @MainActor [weak view] in if let view {owner?.detach(view)} }
+    }
+}
+
 /// One local train-interior choice shared by home and fullscreen gallery.
 struct TrainSeatPerspectiveMenu:View {
     let scene:AmbientScene
@@ -353,6 +472,18 @@ struct TrainSeatPerspectiveMenu:View {
     @AppStorage("rain.useVideo") private var localVideo=false
     @AppStorage("rain.useBilibili") private var onlineVideo=false
     @AppStorage("rain.localMoviePresentation") private var localPresentation=LocalMoviePresentation.complete.rawValue
+    @StateObject private var deskOwner=TrainStudyDeskMenuOwner()
+    @discardableResult private func choosePerspective(_ raw:String,displayed:TrainSeatPerspective,
+                                                     lease:TrainStudyDeskMenuOwner.Lease?)->Bool {
+        let target=TrainSeatPerspective(stored:raw)
+        let actual=TrainSeatPerspective(stored:UserDefaults.standard.string(forKey:"appearance.trainSeatPerspective") ?? "")
+        if target == .studyDesk || displayed == .studyDesk || actual == .studyDesk {
+            guard let lease,deskOwner.current()==lease,actual==displayed,
+                  target != .studyDesk || deskOwner.canUseDesk else {return false}
+        }
+        perspectiveKey=target.rawValue
+        return true
+    }
     var body:some View {
         let available=TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:false,sceneKey:scene.rawValue,
                                                             localVideo:localVideo,onlineVideo:onlineVideo) ||
@@ -360,20 +491,38 @@ struct TrainSeatPerspectiveMenu:View {
                                                 localVideo:localVideo,localFileExists:hasLocal,onlineVideo:onlineVideo,
                                                 presentation:LocalMoviePresentation(stored:localPresentation))
         if available {
+            let displayed=TrainSeatPerspective(stored:perspectiveKey),lease=deskOwner.current()
+            let canDesk=deskOwner.canUseDesk
+            let effective=displayed == .studyDesk && !canDesk ? (localVideo ? TrainSeatPerspective.rightSeat:.windowFirst):displayed
+            let title=displayed == .studyDesk && !canDesk ? "靠窗书桌 · 当前"+effective.title:displayed.title
             Menu {
-                Picker("车厢视角",selection:Binding(get:{TrainSeatPerspective(stored:perspectiveKey).rawValue},
-                                                     set:{perspectiveKey=TrainSeatPerspective(stored:$0).rawValue})) {
-                    ForEach(TrainSeatPerspective.allCases,id:\.rawValue) {choice in
-                        Text(choice.title).tag(choice.rawValue)
+                Picker("车厢视角",selection:Binding(get:{effective.rawValue},
+                                                     set:{_ = choosePerspective($0,displayed:displayed,lease:lease)})) {
+                    ForEach(TrainSeatPerspective.allCases.filter{canDesk || $0 != .studyDesk},id:\.rawValue) {choice in
+                        Text(choice == .studyDesk ? "靠窗书桌 · 适合竖屏":choice.title).tag(choice.rawValue)
                     }
                 }
             } label: {
-                Label("车厢视角 · "+TrainSeatPerspective(stored:perspectiveKey).title,systemImage:"tram")
+                Label("车厢视角 · "+title,systemImage:"tram")
                     .font(.caption.weight(.medium)).frame(minHeight:44)
             }.tint(scene.accent)
              .accessibilityLabel("车厢视角")
-             .accessibilityValue(TrainSeatPerspective(stored:perspectiveKey).title)
-             .accessibilityHint("仅更改车内座椅与窗框，不改变窗外画幅、声音或计时")
+             .accessibilityValue(title)
+             .accessibilityHint("仅更改车内视角，不改变窗外画幅、声音或计时；书桌在可用竖屏保留，横屏显示纯窗")
+             .background {
+                 TrainStudyDeskOwnerProbe(owner:deskOwner).allowsHitTesting(false).accessibilityHidden(true)
+             }
+             #if DEBUG && targetEnvironment(simulator)
+             .background {
+                 if StudyDeskPerspectiveNativeSmoke.requested {
+                     NativeScrollableControlProbe {id,view in
+                         StudyDeskPerspectiveNativeSmoke.shared.choice(id:id,view:view,displayed:displayed,canDesk:canDesk) {choice in
+                             choosePerspective(choice.rawValue,displayed:displayed,lease:lease)
+                         }
+                     }.allowsHitTesting(false).accessibilityHidden(true)
+                 }
+             }
+             #endif
         }
     }
 }

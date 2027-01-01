@@ -221,6 +221,11 @@ struct Dashboard: View {
                             if DayTraceNativeSmoke.requested || ProcessInfo.processInfo.arguments.contains("--mixer-audition-token") {
                                 LocalMovieRenderMount {id,mounted in DayTraceNativeSmoke.shared.musicOwner(id:id,mounted:mounted)}
                             }
+                            if StudyDeskPerspectiveNativeSmoke.requested {
+                                NativeControlMountProbe {id,view in
+                                    StudyDeskPerspectiveNativeSmoke.shared.observe(.music,id:id,view:view,action:{false})
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
                         }
                         #endif
                 }
@@ -1503,6 +1508,19 @@ struct Dashboard: View {
                     }.buttonStyle(.glass)
                         .accessibilityLabel(item.title)
                         .accessibilityAddTraits(utility == item ? .isSelected:[])
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if item == .ambience,StudyDeskPerspectiveNativeSmoke.requested,workspace == .focus,!immersive {
+                                NativeControlMountProbe {id,view in
+                                    StudyDeskPerspectiveNativeSmoke.shared.observe(.open,id:id,view:view) {
+                                        guard utility==nil,workspace == .focus,!immersive else {return false}
+                                        selectUtility(utility == item ? nil:item)
+                                        return true
+                                    }
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
                 }
             }
         }
@@ -2132,6 +2150,15 @@ struct Dashboard: View {
                                 UtilityPlanNativeSmoke.shared.observe(id:id,view:view)
                             }.allowsHitTesting(false).accessibilityHidden(true)
                         }
+                        if item == .ambience,StudyDeskPerspectiveNativeSmoke.requested {
+                            NativeControlMountProbe {id,view in
+                                StudyDeskPerspectiveNativeSmoke.shared.observe(.close,id:id,view:view) {
+                                    guard utility == .ambience,workspace == .focus,!immersive else {return false}
+                                    selectUtility(nil)
+                                    return true
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
                     }
                     #endif
             }
@@ -2241,7 +2268,24 @@ struct Dashboard: View {
                             onOpenRemaining:requestRemainingRoute,hasCompletedRouteReceipt:store.currentCompletedRouteReceipt != nil,
                             arrivalRestChoices:arrivalRestChoices,
                             onPrepareArrivalRest:requestArrivalRest,
-                            onExtendCountdown:extensionAction,onAdjustUpcomingStop:dashboardUpcomingStopAction)
+                            onExtendCountdown:extensionAction,onAdjustUpcomingStop:dashboardUpcomingStopAction,
+                            upcomingSwapRevision:store.upcomingStationSwapAvailable ? store.nextStopRevision:nil,
+                            onSwapUpcomingStations:dashboardUpcomingSwapAction)
+    }
+
+    private var dashboardUpcomingSwapAction:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)? {
+        guard workspace == .focus,!quietWindow,!immersive,utility==nil,!destinationEditorOpen,
+              store.upcomingStationSwapAvailable,let root=arrivalRestPresenter,
+              root.presentedViewController==nil else {return nil}
+        let owner=ObjectIdentifier(root),revision=store.nextStopRevision
+        return {request,displayedRevision in
+            guard displayedRevision==revision,workspace == .focus,actualArrivalRestWorkspace(.focus),
+                  !quietWindow,!immersive,utility==nil,!destinationEditorOpen,continuationRequest==nil,
+                  !hasPendingCoverNavigation,!UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+                  let actual=arrivalRestPresenter,ObjectIdentifier(actual)==owner,
+                  actual.presentedViewController==nil else {return false}
+            return store.swapUpcomingStations(request,expectedRevision:revision)
+        }
     }
 
     private var dashboardUpcomingStopAction:(@MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)? {

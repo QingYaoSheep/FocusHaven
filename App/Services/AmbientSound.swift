@@ -776,11 +776,50 @@ extension AmbientSourcePresentation {
         } else {
             guard !hasPlaybackRequest,requestedScene==nil,player==nil,layerPlayer==nil else {return nil}
         }
-        return ArrivalRestAudioSnapshot(visual:visual,selection:sourceSelection,requested:requestedScene,
+        return captureArrivalRestAudio(visual:visual)
+    }
+
+    private func captureArrivalRestAudio(visual:AmbientScene)->ArrivalRestAudioSnapshot {
+        ArrivalRestAudioSnapshot(visual:visual,selection:sourceSelection,requested:requestedScene,
             configuredLayer:layerScene,actualLayer:playingLayerScene,primary:player.map{ObjectIdentifier($0)},
             secondary:layerPlayer.map{ObjectIdentifier($0)},output:playbackOutput,interruption:interruption,
             volume:volume,blend:blendFraction,fade:sleepFadeSeconds,nightLead:sleepNightWindowMinutes,
             gentle:gentleSleepOnsetEnabled,control:playbackControlIntent)
+    }
+
+    struct TimedSittingRequest:Equatable {
+        let timer:SleepTimerState
+        let revision:UInt64
+        fileprivate let audio:ArrivalRestAudioSnapshot
+        fileprivate let settings:SleepCutoffAdjustmentSettings
+    }
+
+    /// Capture the currently playing pair, original output and full cutoff.
+    /// Read-only; a held, muted, fading or retiring request cannot offer it.
+    func timedSittingRequest(visual:AmbientScene,at now:Date = .now)->TimedSittingRequest? {
+        let defaults=UserDefaults.standard,settings=adjustmentSettings(),control=playbackControlIntent
+        guard currentWorkspace == .sleep,currentVisual==visual,
+              !defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              !defaults.bool(forKey:"sleep.stillScene"),safetyStopNotice==nil,
+              auditionChoice == .mixed,stereoBalanceChoice == .center,!gentleOnsetActive,
+              SleepTimedSittingPolicy.permits(timer:sleepTimer,settings:settings,control:control,
+                  revision:sleepScheduleRevision,steady:steadyDualPlayback(at:now),at:now),
+              let output=currentOutputIdentity(),output==playbackOutput,
+              let primary=player,let secondary=layerPlayer else {return nil}
+        let target=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
+        guard target.primary>0,target.secondary>0,abs(Double(primary.volume)-target.primary)<0.002,
+              abs(Double(secondary.volume)-target.secondary)<0.002 else {return nil}
+        return TimedSittingRequest(timer:sleepTimer,revision:sleepScheduleRevision,
+            audio:captureArrivalRestAudio(visual:visual),settings:settings)
+    }
+
+    /// The explicit confirmation removes only the exact original cutoff.
+    /// The original cancellation never creates audio; due completion wins.
+    @discardableResult func cancelTimedSleepForSitting(_ request:TimedSittingRequest,
+                                                      visual:AmbientScene,at now:Date = .now)->Bool {
+        guard timedSittingRequest(visual:visual,at:now)==request,
+              let deadline=request.timer.deadline else {return false}
+        return cancelSleepTimerKeepingSound(expectedDeadline:deadline,expectedRevision:request.revision,at:now)
     }
 
     /// The workspace handoff would relinquish an active audition or
@@ -1089,6 +1128,20 @@ extension AmbientSourcePresentation {
               !isAwaitingResume,safetyStopNotice==nil else {return false}
         let target=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
         return abs(Double(primary.volume)-target.primary)<0.002 && abs(Double(secondary.volume)-target.secondary)<0.002
+    }
+    /// Compare the actual post-cancel untimed pair and output with the
+    /// pre-confirmation snapshot. Only the original timer/control differs.
+    func previewTimedSittingRetainsSound(_ request:TimedSittingRequest,visual:AmbientScene)->Bool {
+        let old=request.audio
+        guard let current=arrivalRestAudioSnapshot(visual:visual),
+              let output=currentOutputIdentity(),output==old.output,playbackOutput==output,
+              current.visual==old.visual,current.selection==old.selection,current.requested==old.requested,
+              current.configuredLayer==old.configuredLayer,current.actualLayer==old.actualLayer,
+              current.primary==old.primary,current.secondary==old.secondary,
+              current.interruption==old.interruption,current.volume==old.volume,current.blend==old.blend,
+              current.fade==old.fade,current.nightLead==old.nightLead,current.gentle==old.gentle,
+              previewSleepControlAudio() != nil,previewUntimedAppointmentGainsMatch else {return false}
+        return true
     }
     func previewSleepControlAudio()->SleepControlAudioEvidence? {
         guard let player,let layerPlayer,player.isPlaying,layerPlayer.isPlaying,

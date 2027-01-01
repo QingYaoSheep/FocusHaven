@@ -657,6 +657,23 @@ struct FocusRouteState: Codable, Equatable {
         self=replacement
         return true
     }
+    /// Only the two untouched, explicitly named studies after the first
+    /// stop. Move their complete plan entries, never the preceding record.
+    mutating func swapUpcomingNamedStudies()->Bool {
+        guard isValid,segmentIndex==1,current?.isStop==true,current?.station==1,
+              plan.studyMinutes.count==3,var names=plan.stationNames,
+              names.count==3,!names[1].isEmpty,!names[2].isEmpty,names[1] != names[2] else {return false}
+        var minutes=plan.studyMinutes
+        names.swapAt(1,2);minutes.swapAt(1,2)
+        guard let changed=FocusRoutePlan(goal:plan.goal,studyMinutes:minutes,stopMinutes:plan.stopMinutes,stationNames:names),
+              changed.totalMinutes==plan.totalMinutes,
+              changed.segments.prefix(2).elementsEqual(plan.segments.prefix(2)) else {return false}
+        var replacement=self
+        replacement.plan=changed
+        guard replacement.isValid else {return false}
+        self=replacement
+        return true
+    }
     func actualShortenedStop(at index:Int)->TimeInterval? {shortenedStopSeconds?[index]}
     var isLast: Bool { current != nil && next == nil }
     var stationLabel: String {
@@ -1531,6 +1548,19 @@ struct FocusRouteTraversalProof {
               old.plan.segments.prefix(old.segmentIndex+1).elementsEqual(next.plan.segments.prefix(old.segmentIndex+1)) else {return false}
         plan=next.plan
         return compatible(after)
+    }
+    /// Retain actual prior legs only if this exact authorized swap proves
+    /// the only changed plan. Never relabel a previously observed study.
+    mutating func acceptUpcomingStationSwap(before:FocusSession,after:FocusSession,
+                                            request:FocusUpcomingStationSwapIntent,at now:Date)->Bool {
+        guard compatible(before),let next=after.activeRoute else {return false}
+        var exact=before
+        guard exact.swapUpcomingStations(ifUnchanged:request,at:now),exact==after else {return false}
+        var candidate=self
+        candidate.plan=next.plan
+        guard candidate.compatible(after) else {return false}
+        self=candidate
+        return true
     }
     func completed(session:FocusSession,arrival:FocusArrivalSnapshot)->FocusCompletedRouteReceipt? {
         guard compatible(session),arrival.kind == .routeFinal,arrival.permitsHomeward(for:session),

@@ -1645,6 +1645,7 @@ struct WorkspacePreviewFlags {
               unchanged(),bridge.publish("seat-left-verified") else {
             bridge.fail("actual left cabin foreground, original aperture/media or independent state changed",category:category);return
         }
+        let deskLimit=ContinuousClock().now.advanced(by:.seconds(85))
         defaults.set(TrainSeatPerspective.windowFirst.rawValue,forKey:"appearance.trainSeatPerspective")
         guard await bridge.wait(seconds:25,condition:{probe.matches(tone:originalTone,aperture:aperture,landscape:landscape,perspective:.windowFirst)}),
               unchanged(),bridge.publish("seat-window-verified") else {
@@ -1656,7 +1657,75 @@ struct WorkspacePreviewFlags {
             bridge.fail("original seat perspective did not restore its native geometry and states",category:category);return
         }
         log.notice("actual alternate cabin foreground and seat-free window restored original single exterior and independent focus sleep audio")
-        _=bridge.publish("complete")
+        guard bridge.publish("complete") else {return}
+        if !landscape,UIDevice.current.userInterfaceIdiom == .phone {
+            await verifyStudyDeskPerspective(bridge:bridge,tone:originalTone,aperture:aperture,limit:deskLimit,unchanged:unchanged)
+        }
+    }
+
+    @MainActor private func verifyStudyDeskPerspective(bridge:PureControlsCaptureBridge,tone:TrainCabinTone,
+            aperture:TrainJourneyPolicy.Aperture,limit:ContinuousClock.Instant,unchanged:()->Bool) async {
+        let native=StudyDeskPerspectiveNativeSmoke.shared,cabin=CabinToneSmoke.shared
+        let clock=ContinuousClock(),category="RainOrientationSmoke",defaults=UserDefaults.standard
+        @MainActor func within(_ predicate:()->Bool) async->Bool {
+            let delta=clock.now.duration(to:limit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func fail(_ stage:String) {
+            bridge.fail("actual study desk "+stage+" "+native.diagnostic,category:category)
+        }
+        let tasks=store.tasks,goal=store.focusIntention,revision=sound.sleepScheduleRevision
+        // Old lighting and seat receipts are already complete in the
+        // app, but the host may still be archiving them. Without a distinct
+        // start, report only the independent missing proof.
+        guard await within({bridge.received("study-desk-start")}) else {
+            bridge.diagnostic("study-desk-rejected","new independent start did not arrive within original bound")
+            return
+        }
+        guard unchanged(),!immersive,
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}),
+              scene.effectiveGeometry.interfaceOrientation.isPortrait,
+              let window=scene.windows.first(where:{$0.isKeyWindow}),let root=window.rootViewController,
+              let region=TrainStudyDeskPolicy.region(width:Double(window.bounds.width),height:Double(window.bounds.height)),
+              region.y>aperture.y+aperture.height,
+              let music=native.action(.music,window:window,root:root)?.0,
+              cabin.matches(tone:tone,aperture:aperture,landscape:false) else {fail("original native viewport");return}
+        @MainActor func same()->Bool {
+            unchanged() && !immersive && workspaceKey==FocusWorkspaceMode.focus.rawValue &&
+                store.tasks==tasks && store.focusIntention==goal && sound.sleepScheduleRevision==revision &&
+                native.action(.music,window:window,root:root)?.0==music &&
+                window.isKeyWindow && window.rootViewController===root && root.presentedViewController==nil &&
+                scene.effectiveGeometry.interfaceOrientation.isPortrait
+        }
+        @MainActor func deskReady()->Bool {
+            same() && defaults.string(forKey:"appearance.trainSeatPerspective")==TrainSeatPerspective.studyDesk.rawValue &&
+                cabin.matchesStudyDesk(tone:tone,aperture:aperture,region:region) &&
+                native.choiceAbsent && native.action(.open,window:window,root:root) != nil
+        }
+        guard await within({same() && native.action(.open,window:window,root:root) != nil}),
+              let open=native.action(.open,window:window,root:root),open.1(),
+              await within({same() && native.choice(displayed:.rightSeat,window:window,root:root) != nil}),
+              let choose=native.choice(displayed:.rightSeat,window:window,root:root),
+              bridge.publish("study-desk-picker-mounted"),choose(.studyDesk),
+              await within({same() && cabin.matchesStudyDesk(tone:tone,aperture:aperture,region:region) &&
+                  native.action(.close,window:window,root:root) != nil}),
+              let close=native.action(.close,window:window,root:root),close.1(),
+              await within({deskReady()}),bridge.publish("study-desk-ready"),
+              await within({bridge.received("study-desk-captured")}),deskReady(),
+              !choose(.leftSeat),bridge.publish("study-desk-accepted") else {fail("real picker, desk or capture");return}
+        guard let reopen=native.action(.open,window:window,root:root),reopen.1(),
+              await within({same() && native.choice(displayed:.studyDesk,window:window,root:root) != nil}),
+              let restore=native.choice(displayed:.studyDesk,window:window,root:root),restore(.rightSeat),
+              await within({same() && cabin.matches(tone:tone,aperture:aperture,landscape:false) &&
+                  native.action(.close,window:window,root:root) != nil}),
+              let returned=native.action(.close,window:window,root:root),returned.1(),
+              await within({same() && native.choiceAbsent && cabin.matches(tone:tone,aperture:aperture,landscape:false)}),
+              !choose(.studyDesk),!restore(.studyDesk),
+              defaults.string(forKey:"appearance.trainSeatPerspective")==TrainSeatPerspective.rightSeat.rawValue,
+              bridge.publish("study-desk-complete") else {fail("actual original selection and stale rejection");return}
     }
     #endif
 
@@ -1858,6 +1927,7 @@ struct WorkspacePreviewFlags {
             return fail("actual mounted upcoming study action rejected: "+probe.diagnostics(displayed)+" focusSame=\(store.session==before) immersive=\(immersive) workspace=\(workspaceKey) foreground=\(UIApplication.shared.applicationState == .active)")
         }
         let edited=store.session
+        let stationSwapLimit=ContinuousClock().now.advanced(by:.seconds(15))
         guard let route=edited.activeRoute,route.plan.studyMinutes==[1,7,3],
               route.plan.stationNames==plan.stationNames,route.plan.goal==plan.goal,
               route.plan.stopMinutes==plan.stopMinutes,route.plan.totalMinutes==plan.totalMinutes+5,
@@ -1875,6 +1945,10 @@ struct WorkspacePreviewFlags {
               bridge.publish("route-adjust-next-verified") else {
             return fail("next study edit mutated original stop/history/task/audio or accepted a stale request")
         }
+        // The old revised menu already passed. The separate station swap
+        // may only consume the remainder of that original 15s window and
+        // must leave its exact original state before the old early departure.
+        guard await verifyUpcomingStationSwap(bridge:bridge,original:edited,limit:stationSwapLimit) else {return false}
         // A separate explicit early departure proves the edited next study
         // is used only when that new real interval actually begins.
         guard let advance=FocusStopoverAdvanceIntent(session:edited),
@@ -1891,6 +1965,87 @@ struct WorkspacePreviewFlags {
         }
         guard bridge.publish("route-adjust-next-departed") else {return false}
         return await verifyActualRemainingRoute(bridge:bridge,originalSleep:originalSleep,originalAudio:audio)
+    }
+
+    @MainActor private func verifyUpcomingStationSwap(bridge:PureControlsCaptureBridge,original:FocusSession,
+                                                      limit:ContinuousClock.Instant) async->Bool {
+        let native=WindowGlanceNativeSmoke.shared,cabin=CabinToneSmoke.shared,probe=UpcomingStationSwapEvidence.shared
+        guard let originalIntent=FocusUpcomingStationSwapIntent(session:original),
+              let audio=sound.previewSleepControlAudio(),
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}),
+              let window=scene.windows.first(where:{$0.isKeyWindow}),
+              let cover=window.rootViewController?.presentedViewController,
+              let mounted=cabin.mounted,let music=native.musicOwner,let clockOwner=native.normalTimelineOwner,
+              cabin.captureBaseline(tone:mounted.tone,landscape:false,perspective:mounted.perspective) else {
+            // No new action occurred; the older adjusted route can proceed.
+            bridge.diagnostic("route-station-swap-rejected","actual original swap owner or media unavailable")
+            return store.session==original
+        }
+        let clock=ContinuousClock(),initialRevision=store.nextStopRevision
+        let originalSleep=sound.sleepTimer,sleepRevision=sound.sleepScheduleRevision
+        let tasks=store.tasks,lastPlan=store.lastRoutePlan,intention=store.focusIntention
+        let receipt=store.arrivalSnapshot,originalScene=sceneKey
+        @MainActor func remaining(_ predicate:()->Bool) async->Bool {
+            let delta=clock.now.duration(to:limit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func same()->Bool {
+            immersive && workspaceKey==FocusWorkspaceMode.focus.rawValue && window.isKeyWindow &&
+                window.rootViewController?.presentedViewController===cover && cover.viewIfLoaded?.window===window &&
+                store.tasks==tasks && store.lastRoutePlan==lastPlan && store.focusIntention==intention &&
+                store.arrivalSnapshot==receipt && sound.sleepTimer==originalSleep && sound.sleepScheduleRevision==sleepRevision &&
+                sound.previewSleepControlAudio()==audio && sceneKey==originalScene &&
+                native.musicOwner==music && native.normalTimelineOwner==clockOwner &&
+                cabin.matches(tone:mounted.tone,aperture:mounted.aperture,landscape:false,perspective:mounted.perspective)
+        }
+        @MainActor func mount(_ part:UpcomingStationSwapEvidence.Part,intent:FocusUpcomingStationSwapIntent,
+                              revision:UUID)->(UUID?,UpcomingStationSwapEvidence.Action)? {
+            probe.mounted(part,intent:intent,revision:revision,window:window,cover:cover)
+        }
+        @MainActor func recover(_ stage:String) async->Bool {
+            // Do not mutate the model to fake a rollback. Cancel only the
+            // real still-mounted original preview, within the old bound.
+            if same(),store.session==original,!probe.previewAbsent,
+               let current=FocusUpcomingStationSwapIntent(session:original),
+               await remaining({mount(.cancel,intent:current,revision:store.nextStopRevision) != nil}),
+               let cancel=mount(.cancel,intent:current,revision:store.nextStopRevision),cancel.1() {
+                _=await remaining({probe.previewAbsent})
+            }
+            let restored=same() && store.session==original && probe.previewAbsent
+            bridge.diagnostic("route-station-swap-rejected","stage=\(stage) sameOriginal=\(restored) "+probe.diagnostic)
+            if !restored {bridge.fail("actual station swap did not return the original real stop",category:"MultiRouteSmoke")}
+            return restored
+        }
+        guard await remaining({same() && store.session==original && mount(.ask,intent:originalIntent,revision:initialRevision) != nil}),
+              let ask=mount(.ask,intent:originalIntent,revision:initialRevision),
+              bridge.publish("route-station-swap-mounted"),ask.1(),
+              await remaining({same() && store.session==original && mount(.preview,intent:originalIntent,revision:initialRevision) != nil}),
+              let preview=mount(.preview,intent:originalIntent,revision:initialRevision),let previewID=preview.0,
+              let confirm=mount(.confirm,intent:originalIntent,revision:initialRevision),confirm.0==previewID,
+              bridge.publish("route-station-swap-previewed"),confirm.1() else {return await recover("initial preview")}
+        let changed=store.session,revisedRevision=store.nextStopRevision
+        var exact=original
+        guard exact.swapUpcomingStations(ifUnchanged:originalIntent,at:.now),changed==exact,same(),initialRevision != revisedRevision,
+              changed.activeRoute?.plan.studyMinutes==[1,3,7],changed.activeRoute?.plan.stationNames==["基础题","总结","错题"],
+              changed.deadline==original.deadline,changed.history==original.history,
+              !confirm.1(),!store.swapUpcomingStations(originalIntent,expectedRevision:initialRevision),
+              let revised=FocusUpcomingStationSwapIntent(session:changed),
+              await remaining({same() && store.session==changed && mount(.ask,intent:revised,revision:revisedRevision) != nil}),
+              bridge.publish("route-station-swap-changed"),
+              let again=mount(.ask,intent:revised,revision:revisedRevision),again.1(),
+              await remaining({same() && store.session==changed && mount(.preview,intent:revised,revision:revisedRevision) != nil}),
+              let restoredPreview=mount(.preview,intent:revised,revision:revisedRevision),let restoreID=restoredPreview.0,
+              restoreID != previewID,let restore=mount(.confirm,intent:revised,revision:revisedRevision),restore.0==restoreID,
+              restore.1(),store.session==original,same(),
+              !restore.1(),!store.swapUpcomingStations(originalIntent,expectedRevision:initialRevision),
+              bridge.publish("route-station-swap-restored"),
+              await remaining({same() && store.session==original && probe.previewAbsent &&
+                  mount(.ask,intent:originalIntent,revision:store.nextStopRevision) != nil}),
+              bridge.publish("route-station-swap-complete") else {return await recover("actual swap or explicit return")}
+        return true
     }
 
     /// After all original three-station edit/early-departure proofs. The

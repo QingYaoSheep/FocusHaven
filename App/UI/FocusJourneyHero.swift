@@ -43,6 +43,49 @@ import OSLog
         return action(minutes)
     }
 }
+/// Native rendered controls for the separate exact station swap. The
+/// hidden Dashboard never qualifies for this real fullscreen stop.
+@MainActor final class UpcomingStationSwapEvidence {
+    static let shared=UpcomingStationSwapEvidence()
+    enum Part:Hashable {case ask,preview,confirm,cancel}
+    private struct Mount {
+        weak var view:UIView?
+        let intent:FocusUpcomingStationSwapIntent
+        let revision:UUID
+        let preview:UUID?
+        let action:@MainActor ()->Bool
+    }
+    private var mounts:[Part:[UUID:Mount]]=[:]
+    func observe(_ part:Part,id:UUID,view:UIView?,intent:FocusUpcomingStationSwapIntent,
+                 revision:UUID,preview:UUID?=nil,action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[part,default:[:]][id]=Mount(view:view,intent:intent,revision:revision,preview:preview,action:action)}
+        else {mounts[part]?[id]=nil}
+    }
+    typealias Action = @MainActor ()->Bool
+    func mounted(_ part:Part,intent:FocusUpcomingStationSwapIntent,revision:UUID,
+                 window:UIWindow,cover:UIViewController)->(UUID?,Action)? {
+        let live=(mounts[part] ?? [:]).values.filter{$0.view?.window != nil}
+        guard live.count==1,let mount=live.first,mount.intent==intent,mount.revision==revision,
+              let view=mount.view,view.window===window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController===cover,
+              let root=cover.viewIfLoaded,view.isDescendant(of:root),cover.presentedViewController==nil,
+              !cover.isBeingPresented,!cover.isBeingDismissed,
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return (mount.preview,mount.action)
+    }
+    var previewAbsent:Bool {
+        [Part.preview,.confirm,.cancel].allSatisfy {part in
+            (mounts[part] ?? [:]).values.allSatisfy{$0.view?.window==nil}
+        }
+    }
+    var diagnostic:String {
+        [Part.ask,.preview,.confirm,.cancel].map {part in
+            "\(part):\(mounts[part]?.count ?? 0) "+NativeSmokeScrollVisibility.describe(mounts[part]?.values.first?.view)
+        }.joined(separator:"; ")
+    }
+}
+
 /// The existing route fixture invokes the same action captured by the actual
 /// fullscreen Menu. It cannot substitute a model-only mutation for mounting.
 @MainActor final class UpcomingStudyMenuEvidence {
@@ -1300,6 +1343,8 @@ struct WindowlineFocusHero: View {
     var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
     var onExtendCountdown:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?=nil
     var onAdjustUpcomingStop:(@MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)?=nil
+    var upcomingSwapRevision:UUID?=nil
+    var onSwapUpcomingStations:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)?=nil
 
     var body: some View {
         VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
@@ -1326,7 +1371,9 @@ struct WindowlineFocusHero: View {
                                       onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
                                       onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,
                                       resetPreviewDeadline:resetPreviewDeadline,onExtendCountdown:extensionAction,
-                                      onAdjustUpcomingStop:quiet ? nil:onAdjustUpcomingStop)
+                                      onAdjustUpcomingStop:quiet ? nil:onAdjustUpcomingStop,
+                                      upcomingSwapRevision:quiet ? nil:upcomingSwapRevision,
+                                      onSwapUpcomingStations:quiet ? nil:onSwapUpcomingStations)
     }
 }
 
@@ -2020,6 +2067,15 @@ struct WindowlineFocusReadout: View {
 }
 #endif
 
+private struct FocusStationSwapOffer:Equatable {
+    let intent:FocusUpcomingStationSwapIntent
+    let revision:UUID
+}
+private struct FocusStationSwapPreview:Equatable {
+    let offer:FocusStationSwapOffer
+    let identity=UUID()
+}
+
 /// These callbacks go back to the same StudyStore from either workspace.
 struct WindowlineFocusActions:View {
     let session:FocusSession
@@ -2037,12 +2093,15 @@ struct WindowlineFocusActions:View {
     var onExtendCountdown:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?=nil
     var previewPauseCabinMount=false
     var onAdjustUpcomingStop:(@MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)?=nil
+    var upcomingSwapRevision:UUID?=nil
+    var onSwapUpcomingStations:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
     @State private var pendingEarlyStop:FocusStopoverAdvanceIntent?
     @State private var earlyStopRejected=false
     @State private var upcomingStudyRejected=false
+    @State private var pendingStationSwap:FocusStationSwapPreview?
     #if DEBUG
     @State private var didPreviewResetProtection=false
     #endif
@@ -2071,6 +2130,7 @@ struct WindowlineFocusActions:View {
             } else if let request=FocusNextStopAdjustmentIntent(session:session),let onAdjustUpcomingStop {
                 upcomingStopMenu(request,apply:onAdjustUpcomingStop)
             }
+            upcomingStationSwapControls
             if upcomingStudyRejected {
                 Text("当前旅途已变化，未调整下一站。").font(.caption2)
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -2095,7 +2155,10 @@ struct WindowlineFocusActions:View {
                 earlyStopRejected=true
             }
         }
-        .onDisappear {pendingEarlyStop=nil}
+        .onChange(of:stationSwapOffer) {_,current in
+            if let pendingStationSwap,pendingStationSwap.offer != current {self.pendingStationSwap=nil}
+        }
+        .onDisappear {pendingEarlyStop=nil;pendingStationSwap=nil}
         #if DEBUG
         .onChange(of:resetPreviewDeadline,initial:true) { _, deadline in
             if let deadline,deadline == session.deadline,session.isRunning,!didPreviewResetProtection,
@@ -2137,6 +2200,80 @@ struct WindowlineFocusActions:View {
             }
             #endif
     }
+
+    private var stationSwapOffer:FocusStationSwapOffer? {
+        guard onSwapUpcomingStations != nil,let revision=upcomingSwapRevision,
+              let intent=FocusUpcomingStationSwapIntent(session:session) else {return nil}
+        return FocusStationSwapOffer(intent:intent,revision:revision)
+    }
+    @discardableResult private func requestStationSwap(_ offer:FocusStationSwapOffer)->Bool {
+        guard stationSwapOffer==offer,pendingStationSwap==nil else {return false}
+        pendingStationSwap=FocusStationSwapPreview(offer:offer)
+        return true
+    }
+    @discardableResult private func cancelStationSwap(_ shown:FocusStationSwapPreview)->Bool {
+        guard pendingStationSwap==shown else {return false}
+        pendingStationSwap=nil
+        return true
+    }
+    @discardableResult private func confirmStationSwap(_ shown:FocusStationSwapPreview)->Bool {
+        guard stationSwapOffer==shown.offer,pendingStationSwap==shown,
+              let apply=onSwapUpcomingStations else {return false}
+        let accepted=apply(shown.offer.intent,shown.offer.revision)
+        pendingStationSwap=nil
+        upcomingStudyRejected = !accepted
+        return accepted
+    }
+    @ViewBuilder private var upcomingStationSwapControls:some View {
+        if let offer=stationSwapOffer {
+            if let shown=pendingStationSwap,shown.offer==offer {
+                VStack(alignment:.leading,spacing:4) {
+                    Text("调整后的两站").font(.caption.weight(.semibold))
+                    Text("第2站 · "+offer.intent.laterName+" · "+String(offer.intent.laterMinutes)+"分钟")
+                    Text("第3站 · "+offer.intent.nextName+" · "+String(offer.intent.nextMinutes)+"分钟")
+                    Text("本次停靠与已完成的学习不变。").foregroundStyle(.secondary)
+                    let confirmationLayout=dynamicType.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)):AnyLayout(HStackLayout(spacing:8))
+                    confirmationLayout {
+                        Button("保持原顺序") {_=cancelStationSwap(shown)}
+                            .frame(minWidth:44,minHeight:44)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {stationSwapNativeControl(.cancel,offer:offer,preview:shown.identity) {cancelStationSwap(shown)}}
+                            #endif
+                        Button("确认调换") {_=confirmStationSwap(shown)}
+                            .frame(minWidth:44,minHeight:44).buttonStyle(.glass)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {stationSwapNativeControl(.confirm,offer:offer,preview:shown.identity) {confirmStationSwap(shown)}}
+                            #endif
+                    }
+                }.font(.caption).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal:false,vertical:true).padding(8)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {stationSwapNativeControl(.preview,offer:offer,preview:shown.identity) {false}}
+                    #endif
+            } else {
+                Button {_=requestStationSwap(offer)} label: {
+                    Label("调换后两站",systemImage:"arrow.up.arrow.down")
+                        .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.tint(accent).accessibilityHint("先查看调整后的两个未开始站，再明确确认；本次停靠不变")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {stationSwapNativeControl(.ask,offer:offer) {requestStationSwap(offer)}}
+                    #endif
+            }
+        }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @ViewBuilder private func stationSwapNativeControl(_ part:UpcomingStationSwapEvidence.Part,offer:FocusStationSwapOffer,
+                                                       preview:UUID?=nil,action:@escaping @MainActor ()->Bool)->some View {
+        if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
+            NativeScrollableControlProbe {id,view in
+                UpcomingStationSwapEvidence.shared.observe(part,id:id,view:view,intent:offer.intent,
+                    revision:offer.revision,preview:preview,action:action)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+    #endif
 
     private func upcomingStudyMenu(_ request:FocusNextStudyAdjustmentIntent)->some View {
         Menu {

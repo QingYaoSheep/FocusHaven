@@ -4008,6 +4008,20 @@ struct ImmersiveView: View {
         }
     }
 
+    @MainActor private var upcomingStationSwapAction:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)? {
+        guard !quiet,store.upcomingStationSwapAvailable,
+              let owner=actionWindow.currentCoverOwner(requiresStable:true) else {return nil}
+        let revision=store.nextStopRevision
+        return {request,displayedRevision in
+            guard displayedRevision==revision,coverIsPresented,actionWindow.currentCoverOwner(requiresStable:true)==owner,
+                  quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,!quiet,
+                  !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
+                  remainingRouteRequest==nil,arrivalTicketRequest==nil,
+                  !UserDefaults.standard.bool(forKey:"focus.quietWindow") else {return false}
+            return store.swapUpcomingStations(request,expectedRevision:revision)
+        }
+    }
+
     @MainActor private var focusDockActions:WindowlineFocusActions {
         let extensionAction:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?
         if quiet {extensionAction=nil} else {extensionAction=performFocusCountdownExtension}
@@ -4040,7 +4054,9 @@ struct ImmersiveView: View {
                 #endif
             },previewUpcomingStudyMount:true,
             onExtendCountdown:extensionAction,previewPauseCabinMount:true,
-            onAdjustUpcomingStop:upcomingStopAction)
+            onAdjustUpcomingStop:upcomingStopAction,
+            upcomingSwapRevision:store.upcomingStationSwapAvailable ? store.nextStopRevision:nil,
+            onSwapUpcomingStations:upcomingStationSwapAction)
     }
 
     private var pausedStudyRestEntry:(@MainActor ()->Bool)? {

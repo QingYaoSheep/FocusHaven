@@ -144,6 +144,32 @@ struct FocusNextStudyAdjustmentIntent:Equatable {
     }
 }
 
+/// Explicit reorder of exactly the two named, untouched studies during
+/// the genuine running first stop of an existing three-study route.
+struct FocusUpcomingStationSwapIntent:Equatable {
+    private let original:FocusSession
+    let nextName:String
+    let nextMinutes:Int
+    let laterName:String
+    let laterMinutes:Int
+    init?(session:FocusSession,at now:Date = .now) {
+        guard now.timeIntervalSinceReferenceDate.isFinite,session.mode == .countdown,
+              session.isRunning,!session.finishedCountdown,!session.isStudyPhase,
+              let deadline=session.deadline,deadline>now,
+              let started=session.startedAt,started<=now,
+              session.elapsedAt(now).isFinite,session.elapsedAt(now)>=0,session.elapsedAt(now)<session.duration,
+              let route=session.activeRoute,route.isValid,route.segmentIndex==1,
+              route.current?.isStop==true,route.current?.station==1,
+              route.plan.studyMinutes.count==3,
+              let second=route.plan.stationName(at:2),let third=route.plan.stationName(at:3),second != third else {return nil}
+        original=session;nextName=second;laterName=third
+        nextMinutes=route.plan.studyMinutes[1];laterMinutes=route.plan.studyMinutes[2]
+    }
+    func permits(current:FocusSession,at now:Date)->Bool {
+        current==original && Self(session:current,at:now)==self
+    }
+}
+
 /// Only a live interval or a genuine paused interval is controllable
 /// from the quiet fullscreen toolbar. A ready/waiting/finished station
 /// never acquires a hidden departure or repeat action.
@@ -843,6 +869,13 @@ struct FocusSession: Codable, Equatable {
         activeRoute=route
         return true
     }
+    @discardableResult mutating func swapUpcomingStations(ifUnchanged request:FocusUpcomingStationSwapIntent,
+                                                          at now:Date)->Bool {
+        guard request.permits(current:self,at:now),var route=activeRoute,
+              route.swapUpcomingNamedStudies() else {return false}
+        activeRoute=route
+        return true
+    }
     func canEndStopoverEarly(at now:Date)->Bool {
         guard now.timeIntervalSinceReferenceDate.isFinite,mode == .countdown,
               let route=activeRoute,route.isValid,route.current?.isStop == true,
@@ -1259,17 +1292,50 @@ struct TrainCabinTone:Equatable {
 /// A local visual preference for the original train interior only. Never
 /// mirrors the exterior film, changes the actual window aperture or moves UI.
 enum TrainSeatPerspective:String,CaseIterable {
-    case rightSeat, leftSeat, windowFirst
+    case rightSeat, leftSeat, windowFirst, studyDesk
     init(stored:String) {self=Self(rawValue:stored) ?? .rightSeat}
     var title:String {
         switch self {
         case .rightSeat:return "右侧座椅"
         case .leftSeat:return "左侧座椅"
         case .windowFirst:return "窗景优先"
+        case .studyDesk:return "靠窗书桌"
         }
     }
     var foregroundScale:Double {self == .leftSeat ? -1 : 1}
-    var showsSeat:Bool {self != .windowFirst}
+    var showsSeat:Bool {self == .rightSeat || self == .leftSeat}
+    /// The new stored view has no geometry in other source modes. The
+    /// original right-seat composition remains their safe default.
+    func forOfflineRain(_ available:Bool)->Self {
+        self == .studyDesk && !available ? .rightSeat:self
+    }
+}
+
+/// An original static study-side table, completely below the existing
+/// aperture. A compact or wide viewport cannot crop the original scenery
+/// to make a desk fit. Its selection may remain for the next safe portrait.
+enum TrainStudyDeskPolicy {
+    struct Region:Equatable {
+        let x:Double
+        let y:Double
+        let width:Double
+        let height:Double
+    }
+    static func region(width:Double,height:Double)->Region? {
+        guard width.isFinite,height.isFinite,width>=414,height>=850,width/height<=0.60,
+              let opening=TrainJourneyPolicy.aperture(width:width,height:height),opening.portrait else {return nil}
+        let x=width*0.66
+        // Leave the real molding and sill above the table. In the compact
+        // view the existing clock ticket sits to its left, not on the desk.
+        let y=max(height*0.785,opening.y+opening.height+18)
+        let w=width*0.31
+        let h=min(86,height*0.90-y)
+        guard w>=126,h>=50,x+w<width,y+h<=height else {return nil}
+        return Region(x:x,y:y,width:w,height:h)
+    }
+    static func effective(_ selection:TrainSeatPerspective,width:Double,height:Double)->TrainSeatPerspective {
+        selection == .studyDesk && region(width:width,height:height)==nil ? .windowFirst:selection
+    }
 }
 
 /// A temporary full-screen composition of the already mounted built-in

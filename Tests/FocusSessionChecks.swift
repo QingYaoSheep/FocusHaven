@@ -787,6 +787,19 @@ import Foundation
         assertEqual(TrainSeatPerspective.rightSeat.showsSeat,true,"original cabin seat")
         assertEqual(TrainSeatPerspective.leftSeat.showsSeat,true,"alternate cabin seat")
         assertEqual(TrainSeatPerspective.windowFirst.showsSeat,false,"seat-free cabin only omits the static seat")
+        assertEqual(TrainSeatPerspective(stored:"studyDesk"),.studyDesk,"existing shared preference can select the desk")
+        assertEqual(TrainSeatPerspective.studyDesk.showsSeat,false,"desk replaces the seat foreground")
+        assertEqual(TrainSeatPerspective.studyDesk.foregroundScale,1,"desk never reflects original exterior")
+        assertEqual(TrainSeatPerspective.studyDesk.forOfflineRain(false),.rightSeat,"unrelated scenes retain original seat")
+        let recipeDesk=TrainStudyDeskPolicy.region(width:440,height:956)!
+        let recipeDeskWindow=TrainJourneyPolicy.aperture(width:440,height:956)!
+        assertEqual(recipeDesk.y>recipeDeskWindow.y+recipeDeskWindow.height,true,"desk entirely below original aperture and sill")
+        assertEqual(recipeDesk.x>=0 && recipeDesk.x+recipeDesk.width<=440 && recipeDesk.y+recipeDesk.height<=956,true,"desk within real viewport")
+        assertEqual(TrainStudyDeskPolicy.effective(.studyDesk,width:440,height:956),.studyDesk,"eligible original portrait")
+        assertEqual(TrainStudyDeskPolicy.effective(.studyDesk,width:956,height:440),.windowFirst,"landscape shows existing seat-free window")
+        assertEqual(TrainStudyDeskPolicy.effective(.studyDesk,width:390,height:844),.windowFirst,"small viewport cannot force table")
+        assertEqual(TrainStudyDeskPolicy.region(width:.nan,height:956),nil,"no invalid geometry")
+        assertEqual(TrainStudyDeskPolicy.effective(.leftSeat,width:956,height:440),.leftSeat,"old seat choices unchanged")
         assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"temporary light only on real built-in cabin")
         assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:true,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"quiet takes priority over lamp")
         assertEqual(TrainReadingLampPolicy.eligible(train:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"unframed scene never shows lamp")
@@ -842,6 +855,21 @@ import Foundation
             assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(restored:true),at:origin),false,"restored automatic curtain veto")
             assertEqual(SleepActiveGalleryPolicy.permits(timer:SleepTimerState(),settings:gallerySettings(),at:origin),false,"idle keeps separate original gallery")
             assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(),at:origin.addingTimeInterval(-1)),false,"future departure cannot be active")
+            let timedSittingControl=AmbientPlaybackControlIntent(revision:19,timer:activeGalleryTimer,playing:true,awaitingResume:false)
+            func timedSittingAllowed(at now:Date?=nil,steady:Bool=true,settings:SleepCutoffAdjustmentSettings?=nil,
+                                    control:AmbientPlaybackControlIntent?=nil,timer:SleepTimerState?=nil,revision:UInt64=19)->Bool {
+                SleepTimedSittingPolicy.permits(timer:timer ?? activeGalleryTimer,settings:settings ?? gallerySettings(),
+                    control:control ?? timedSittingControl,revision:revision,steady:steady,at:now ?? origin)
+            }
+            assertEqual(timedSittingAllowed(),true,"steady real scheduled pair may offer explicit no-cutoff sitting")
+            assertEqual(timedSittingAllowed(revision:20),false,"changed schedule revision vetoes even same original deadline")
+            assertEqual(timedSittingAllowed(steady:false),false,"unstable or muted player pair vetoes timed sitting")
+            assertEqual(timedSittingAllowed(at:origin.addingTimeInterval(1200)),false,"dim boundary vetoes timed sitting")
+            assertEqual(timedSittingAllowed(at:origin.addingTimeInterval(1800)),false,"actual due cutoff must win")
+            assertEqual(timedSittingAllowed(settings:gallerySettings(manual:true)),false,"quiet cannot offer timed sitting")
+            assertEqual(timedSittingAllowed(control:AmbientPlaybackControlIntent(revision:19,timer:activeGalleryTimer,playing:false,awaitingResume:true)),false,"held cannot offer timed sitting")
+            assertEqual(timedSittingAllowed(control:AmbientPlaybackControlIntent(revision:19,timer:SleepTimerState(),playing:true,awaitingResume:false)),false,"already untimed has separate original entry")
+            assertEqual(timedSittingAllowed(timer:SleepTimerState()),false,"no original deadline cannot offer timed sitting")
         }
         do {
             func rainPaneEligible(enabled:Bool=true,quiet:Bool=false,still:Bool=false,scene:String="window",
@@ -1761,6 +1789,53 @@ import Foundation
         assertEqual(session.history?.reduce(0){$0+$1.end.timeIntervalSince($1.start)},180,"only original genuine study duration")
     }
 
+    static func checkUpcomingStationSwap(at base:Date) throws {
+        let plan=FocusRoutePlan(goal:"自习",studyMinutes:[1,7,3],stopMinutes:4,
+                                stationNames:["基础题","错题","总结"])!
+        var route=FocusSession()
+        let linked=StudyTask(title:"复习")
+        route.selectTask(linked.id,at:base)
+        assertEqual(route.startRoute(plan,at:base),true,"actual original departure")
+        var proof=FocusRouteTraversalProof(session:route,at:base)!
+        assertEqual(FocusUpcomingStationSwapIntent(session:route,at:base),nil,"cannot swap a running study")
+        let first=route,firstEnd=base.addingTimeInterval(60)
+        assertEqual(route.advanceIfDue(at:firstEnd,inForeground:false),true,"real original first receipt")
+        let firstArrival=FocusArrivalSnapshot(before:first,after:route,at:firstEnd,intention:nil,taskTitle:nil)!
+        assertEqual(proof.recordNatural(before:first,after:route,arrival:firstArrival),true,"actual first history")
+        assertEqual(FocusUpcomingStationSwapIntent(session:route,at:firstEnd),nil,"waiting stop must first explicitly begin")
+        let waiting=route
+        route.start(at:firstEnd)
+        assertEqual(proof.beginFollowing(before:waiting,after:route,at:firstEnd),true,"actual first stop")
+        let before=route,at=firstEnd.addingTimeInterval(2)
+        let intent=FocusUpcomingStationSwapIntent(session:before,at:at)!
+        let originalLegs=proof.legs
+        assertEqual(intent.nextName,"错题","first untouched real name")
+        assertEqual(intent.laterMinutes,3,"other real planned minutes")
+        assertEqual(route.swapUpcomingStations(ifUnchanged:intent,at:at),true,"explicit swap")
+        assertEqual(route.activeRoute?.plan.studyMinutes,[1,3,7],"durations move with the actual names")
+        assertEqual(route.activeRoute?.plan.stationNames,["基础题","总结","错题"],"real names move as a pair")
+        assertEqual(route.activeRoute?.plan.totalMinutes,plan.totalMinutes,"total plan unchanged")
+        assertEqual(route.activeRoute?.current,before.activeRoute?.current,"same real current stop")
+        assertEqual(route.deadline,before.deadline,"actual current absolute cutoff unchanged")
+        assertEqual(route.startedAt,before.startedAt,"no timer restart")
+        assertEqual(route.history,before.history,"actual records untouched")
+        assertEqual(route.selectedTaskID,linked.id,"actual linked task unchanged")
+        assertEqual(route.completedFocusSessions,before.completedFocusSessions,"no fabricated completion")
+        assertEqual(proof.acceptUpcomingStationSwap(before:before,after:route,request:intent,at:at),true,"existing real proof accurately rebinds")
+        assertEqual(proof.legs,originalLegs,"never relabel a completed station")
+        assertEqual(route.swapUpcomingStations(ifUnchanged:intent,at:at),false,"old rendered swap cannot toggle back")
+        let changed=route
+        var frozen=changed
+        frozen.pause(at:at)
+        assertEqual(FocusUpcomingStationSwapIntent(session:frozen,at:at),nil,"paused stop cannot swap")
+        assertEqual(FocusUpcomingStationSwapIntent(session:changed,at:changed.deadline!),nil,"real due stop wins")
+        let advance=FocusStopoverAdvanceIntent(session:changed,at:at)!
+        assertEqual(route.endStopoverEarly(ifUnchanged:advance,confirmed:true,at:at),true,"only explicit next departure starts study")
+        assertEqual(route.deadline,at.addingTimeInterval(180),"new first planned name carries its own actual duration")
+        assertEqual(route.activeRoute?.plan.stationName(at:2),"总结","actual next study matches reordered plan")
+        assertEqual(proof.recordEarlyStop(before:changed,after:route,at:at),true,"original real traversal retains current stop evidence")
+    }
+
     static func checkUpcomingStudyAdjustment(at base:Date) throws {
         let plan=FocusRoutePlan(goal:"分站复习",studyMinutes:[1,2,3],stopMinutes:4,
                                 stationNames:["基础题","错题","总结"])!
@@ -2452,6 +2527,7 @@ import Foundation
         checkQuickMutePolicy(at:base)
         checkJourneyRoutePresentation(at: base)
         try checkUpcomingStudyAdjustment(at:base)
+        try checkUpcomingStationSwap(at:base)
         try checkShortenedStopover(at:base)
         try checkNamedRouteStages(at:base)
         try checkShortOnwardDeparture(at:base)

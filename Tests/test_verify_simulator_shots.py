@@ -123,6 +123,12 @@ class ScreenshotGateTests(unittest.TestCase):
             pigment=(70,76,80) if name.endswith("-night.png") else (105,111,118)
             for left,right in ((.01,.025),(.975,.99)):
                 draw.rectangle((int(w*left),int(h*.27),int(w*right),int(h*.40)),fill=pigment)
+        if patterned and name.endswith(("-train-portrait.png","-train-study-desk.png")):
+            from verify_simulator_shots import study_desk_regions
+            target,_=study_desk_regions(image)
+            # Synthetic warm tabletop/local original seat only; real
+            # native pixels and ownership are independently required.
+            ImageDraw.Draw(image).rectangle(target,fill=(94,80,62) if name.endswith("-study-desk.png") else (32,44,59))
         if patterned and name.endswith(("-train-landscape-seat-left.png","-train-portrait-seat-left.png")):
             w,h=image.size
             draw=ImageDraw.Draw(image)
@@ -184,6 +190,33 @@ class ScreenshotGateTests(unittest.TestCase):
     def validate(self, *, batch=False, family=None):
         with redirect_stdout(StringIO()):
             verify(self.directory, batch=batch, family=family)
+
+    def test_missing_or_wrong_orientation_study_desk_is_required(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-train-study-desk.png"
+        original=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"train-study-desk"):
+            self.validate(batch=True,family="iPhone")
+        path.write_bytes(original)
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_study_desk_requires_local_changed_material_and_untouched_opposite(self):
+        from verify_simulator_shots import study_desk_regions,verify_study_desk_capture
+        original=Image.new("RGB",(1320,2868),(32,44,59))
+        desk=original.copy()
+        target,opposite=study_desk_regions(original)
+        ImageDraw.Draw(desk).rectangle(target,fill=(94,80,62))
+        verify_study_desk_capture(original,desk)
+        with self.assertRaisesRegex(ValueError,"warm local tabletop"):
+            verify_study_desk_capture(original,original)
+        ImageDraw.Draw(desk).rectangle(opposite,fill=(94,80,62))
+        with self.assertRaisesRegex(ValueError,"opposite cabin wall"):
+            verify_study_desk_capture(original,desk)
 
     def test_missing_pause_cabin_restore_is_required(self):
         self.batch("iPhone")
@@ -758,6 +791,20 @@ class ScreenshotGateTests(unittest.TestCase):
         original=path.read_bytes()
         path.unlink()
         with self.assertRaisesRegex(ValueError,"sleep-active-gallery-artwork"):
+            self.validate(batch=True,family="iPhone")
+        path.write_bytes(original)
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_timed_sitting_confirmation_missing_or_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-sleep-timed-sitting-confirmation.png"
+        original=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-timed-sitting-confirmation"):
             self.validate(batch=True,family="iPhone")
         path.write_bytes(original)
         image=Image.new("RGB",(800,600),(0,0,0))

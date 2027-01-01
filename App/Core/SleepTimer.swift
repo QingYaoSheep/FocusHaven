@@ -440,6 +440,17 @@ enum SleepActiveGalleryPolicy {
     }
 }
 
+/// A visible timed-sitting offer is valid only before any real wind-down
+/// boundary. This does not authorize a new player or timer.
+enum SleepTimedSittingPolicy {
+    static func permits(timer:SleepTimerState,settings:SleepCutoffAdjustmentSettings,
+                        control:AmbientPlaybackControlIntent,revision:UInt64,steady:Bool,at now:Date)->Bool {
+        steady && control.action == .stop && control.includesSchedule &&
+            control.permits(currentRevision:revision,timer:timer,playing:true,awaitingResume:false,at:now) &&
+            SleepActiveGalleryPolicy.permits(timer:timer,settings:settings,at:now)
+    }
+}
+
 /// User-visible delta from the existing absolute stop, not from the tap
 /// time. Reconstruct the single deadline and total duration from the same
 /// original departure so the progress fraction is not reset.

@@ -691,6 +691,26 @@ import OSLog
         session=next
         return true
     }
+    var upcomingStationSwapAvailable:Bool {
+        arrivalSnapshot==nil && FocusUpcomingStationSwapIntent(session:session) != nil &&
+            routeTraversal?.compatible(session)==true
+    }
+    @discardableResult func swapUpcomingStations(_ request:FocusUpcomingStationSwapIntent,
+                                                 expectedRevision:UUID,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,expectedRevision==nextStopRevision else {return false}
+        tick(now:now)
+        guard expectedRevision==nextStopRevision,arrivalSnapshot==nil,
+              var proof=routeTraversal else {return false}
+        let before=session
+        var next=before
+        guard next.swapUpcomingStations(ifUnchanged:request,at:now),
+              proof.acceptUpcomingStationSwap(before:before,after:next,request:request,at:now) else {return false}
+        // The same running stop and its one absolute deadline continue.
+        // Keep actual prior proof and the separately saved departure plan.
+        routeTraversal=proof
+        session=next
+        return true
+    }
     @discardableResult func adjustUpcomingStudy(_ request:FocusNextStudyAdjustmentIntent,minutes:Int,at now:Date = .now)->Bool {
         guard now.timeIntervalSinceReferenceDate.isFinite else {return false}
         tick(now:now)

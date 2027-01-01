@@ -25,6 +25,16 @@ private struct UntimedSleepAppointmentRequest:Equatable {
     let sourceSummary:String
 }
 
+/// One explicit local confirmation; its identity dies with the current
+/// mounted details, exact schedule or owner, not with a new stored mode.
+private struct SleepTimedSittingOffer:Equatable {
+    let generation:UUID
+    let owner:UUID
+    let cover:ObjectIdentifier
+    let scene:AmbientScene
+    let audio:AmbientSound.TimedSittingRequest
+}
+
 @MainActor private final class SleepDirectStartOwner:ObservableObject {
     @Published private(set) var token:UUID?
     private weak var view:UIView?
@@ -122,6 +132,71 @@ private struct UntimedSleepAppointmentRequest:Equatable {
     }
     var entryAbsent:Bool {!mounts.values.contains(where:{$0.part == .entry})}
     var diagnostic:String {"entry=\(mounts.values.filter{$0.part == .entry}.count) restore=\(mounts.values.filter{$0.part == .restore}.count) stop=\(mounts.values.filter{$0.part == .stop}.count)"}
+}
+
+/// Genuine mounted controls from the same ordinary cover, including the
+/// explicit warning. A clipped details target must really scroll into view.
+@MainActor private final class TimedSittingNativeSmoke {
+    static let shared=TimedSittingNativeSmoke()
+    static var requested:Bool {UntimedSleepAppointmentNativeSmoke.requested}
+    enum Part:Hashable {case ask,keep,confirm,warning,restore,stop}
+    private struct Mount {
+        weak var view:UIView?
+        let offer:SleepTimedSittingOffer?
+        let playback:AmbientPlaybackControlIntent?
+        let action:@MainActor ()->Bool
+    }
+    private var mounts:[Part:[UUID:Mount]]=[:]
+    func observe(_ part:Part,id:UUID,view:UIView?,offer:SleepTimedSittingOffer?=nil,
+                 playback:AmbientPlaybackControlIntent?=nil,action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[part,default:[:]][id]=Mount(view:view,offer:offer,playback:playback,action:action)}
+        else {mounts[part]?[id]=nil}
+    }
+    private func owned(_ part:Part,window:UIWindow)->Mount? {
+        guard let entries=mounts[part],entries.count==1,let mount=entries.values.first,
+              let view=mount.view,view.window===window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              let cover=window.rootViewController?.presentedViewController,
+              let root=cover.viewIfLoaded,view.isDescendant(of:root),
+              !cover.isBeingDismissed,!cover.isBeingPresented,cover.presentedViewController==nil else {return nil}
+        return mount
+    }
+    typealias Action = @MainActor ()->Bool
+    func offer(_ part:Part,window:UIWindow)->(SleepTimedSittingOffer,Action)? {
+        guard let mount=owned(part,window:window),let offer=mount.offer,let view=mount.view,
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return (offer,mount.action)
+    }
+    func visibleOffer(_ part:Part,window:UIWindow,offer:SleepTimedSittingOffer)->Bool {
+        guard let mount=owned(part,window:window),mount.offer==offer,let view=mount.view else {return false}
+        return NativeSmokeScrollVisibility.visible(view)
+    }
+    func warningVisible(window:UIWindow,offer:SleepTimedSittingOffer)->Bool {
+        guard let mount=owned(.warning,window:window),mount.offer==offer,let view=mount.view,
+              view.bounds.width>=100,view.bounds.height>=15,!view.isHidden,view.alpha>0.01 else {return false}
+        let frame=view.convert(view.bounds,to:window)
+        guard window.bounds.contains(frame) else {return false}
+        var parent=view.superview
+        while let ancestor=parent {
+            guard !ancestor.isHidden,ancestor.alpha>0.01 else {return false}
+            if ancestor.clipsToBounds && !ancestor.convert(ancestor.bounds,to:window).contains(frame) {return false}
+            parent=ancestor.superview
+        }
+        return true
+    }
+    func control(_ part:Part,window:UIWindow,playback:AmbientPlaybackControlIntent)->Action? {
+        guard let mount=owned(part,window:window),mount.playback==playback,
+              let view=mount.view,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return mount.action
+    }
+    var confirmationAbsent:Bool {
+        [Part.ask,.keep,.confirm,.warning].allSatisfy{mounts[$0]?.isEmpty != false}
+    }
+    var diagnostic:String {
+        [Part.ask,.keep,.confirm,.warning,.restore,.stop].map {part in
+            "\(part):\(mounts[part]?.count ?? 0) "+NativeSmokeScrollVisibility.describe(mounts[part]?.values.first?.view)
+        }.joined(separator:"; ")
+    }
 }
 
 /// The actual visible duration-menu closure and existing restore/Stop
@@ -2257,6 +2332,8 @@ struct SleepImmersiveView:View {
     // This is a temporary presentation, not a schedule or a saved mode.
     @State private var untimedRestRequested=false
     @State private var untimedBlackRequested=false
+    @State private var timedSittingGeneration=UUID()
+    @State private var timedSittingConfirmation:SleepTimedSittingOffer?
     @Environment(\.scenePhase) private var untimedRestPhase
     @AppStorage("workspace.mode") private var untimedRestWorkspace=FocusWorkspaceMode.focus.rawValue
     @Environment(\.isPresented) private var sleepCoverPresented
@@ -2347,6 +2424,125 @@ struct SleepImmersiveView:View {
         untimedBlackRequested=false
         untimedRestRequested=false
     }
+    private var timedSittingOffer:SleepTimedSittingOffer? {
+        guard chrome,nightDetails,!untimedRestRequested,!untimedRestActive,!quiet,!still,
+              !curtainVisible,!closedEyes,!lightsOut,!presetLibrary,!mixerLibrary,
+              masterVolumeRequest==nil,idleGalleryRequest==nil,coverIsPresented,lightsOutOwnerActive,
+              untimedRestPhase == .active,let owner=directStartOwner.currentOrdinaryPortrait(),
+              let audio=sound.timedSittingRequest(visual:scene) else {return nil}
+        return SleepTimedSittingOffer(generation:timedSittingGeneration,owner:owner.0,
+                                     cover:owner.1,scene:scene,audio:audio)
+    }
+
+    private func revokeTimedSittingConfirmation() {
+        timedSittingConfirmation=nil
+        timedSittingGeneration=UUID()
+    }
+
+    @discardableResult private func askTimedSitting(_ offer:SleepTimedSittingOffer)->Bool {
+        guard timedSittingConfirmation==nil,timedSittingOffer==offer else {return false}
+        timedSittingConfirmation=offer
+        return true
+    }
+
+    @discardableResult private func keepTimedSittingSchedule(_ offer:SleepTimedSittingOffer)->Bool {
+        guard timedSittingConfirmation==offer,timedSittingOffer==offer else {return false}
+        revokeTimedSittingConfirmation()
+        return true
+    }
+
+    @discardableResult private func confirmTimedSitting(_ offer:SleepTimedSittingOffer)->Bool {
+        guard timedSittingConfirmation==offer,timedSittingOffer==offer,
+              let owner=directStartOwner.currentOrdinaryPortrait(),
+              owner.0==offer.owner,owner.1==offer.cover,
+              (UserDefaults.standard.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue)==offer.scene.rawValue,
+              sound.cancelTimedSleepForSitting(offer.audio,visual:offer.scene) else {return false}
+        revokeTimedSittingConfirmation()
+        nightDetails=false
+        // Never reinstall a real cutoff to undo a presentation failure.
+        // The existing untimed control now truthfully reflects the actual
+        // still-playing request. Normal layout remains if it cannot enter.
+        if let entry=untimedRestEntry {_=requestUntimedRest(entry,scene:offer.scene)}
+        return true
+    }
+
+    @ViewBuilder private var timedSittingControl:some View {
+        let offered=timedSittingOffer
+        Group {
+            if let offered {
+                if timedSittingConfirmation==offered {
+                    VStack(alignment:.leading,spacing:5) {
+                        Text("取消本次停声安排？环境音将继续播放，不会自动停止。")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if TimedSittingNativeSmoke.requested {
+                                    NativeControlMountProbe {id,view in
+                                        TimedSittingNativeSmoke.shared.observe(.warning,id:id,view:view,offer:offered,action:{false})
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                        Button {_=keepTimedSittingSchedule(offered)} label: {
+                            Label("保留定时",systemImage:"checkmark")
+                                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                        }.buttonStyle(.plain).foregroundStyle(scene.accent)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if TimedSittingNativeSmoke.requested {
+                                    NativeScrollableControlProbe {id,view in
+                                        TimedSittingNativeSmoke.shared.observe(.keep,id:id,view:view,offer:offered) {
+                                            keepTimedSittingSchedule(offered)
+                                        }
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                        Button(role:.destructive) {_=confirmTimedSitting(offered)} label: {
+                            Label("确认取消定时 · 窗边散坐",systemImage:"timer")
+                                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                        }.buttonStyle(.glass)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if TimedSittingNativeSmoke.requested {
+                                    NativeScrollableControlProbe {id,view in
+                                        TimedSittingNativeSmoke.shared.observe(.confirm,id:id,view:view,offer:offered) {
+                                            confirmTimedSitting(offered)
+                                        }
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                    }.font(.subheadline.weight(.medium))
+                } else {
+                    Button {_=askTimedSitting(offered)} label: {
+                        Label("继续听声 · 不定时散坐",systemImage:"window.vertical.closed")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                    }.buttonStyle(.plain).foregroundStyle(scene.accent)
+                        .accessibilityHint("先确认是否取消本次停声安排，不会自动停止环境音")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if TimedSittingNativeSmoke.requested {
+                                NativeScrollableControlProbe {id,view in
+                                    TimedSittingNativeSmoke.shared.observe(.ask,id:id,view:view,offer:offered) {
+                                        askTimedSitting(offered)
+                                    }
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
+                }
+            }
+        }
+        .onChange(of:offered) {_,current in
+            if let confirmation=timedSittingConfirmation,confirmation != current {revokeTimedSittingConfirmation()}
+        }
+        .onDisappear {
+            if timedSittingConfirmation != nil {revokeTimedSittingConfirmation()}
+        }
+    }
+
     private var untimedAppointmentRequest:UntimedSleepAppointmentRequest? {
         guard untimedRestActive,!untimedBlackRequested,!untimedBlackActive,chrome,!nightDetails,
               !quiet,!still,!curtainVisible,!closedEyes,!lightsOut,!presetLibrary,!mixerLibrary,
@@ -3226,6 +3422,18 @@ struct SleepImmersiveView:View {
                     .accessibilityHint("声音不会自动停止。"+sound.outputReadout.title+"。返回不改变声音")
                     #if DEBUG && targetEnvironment(simulator)
                     .modifier(ClosedEyesVisualMount(part:.untimedRestore))
+                    .background {
+                        if TimedSittingNativeSmoke.requested {
+                            let playback=sound.playbackControlIntent
+                            NativeControlMountProbe {id,view in
+                                TimedSittingNativeSmoke.shared.observe(.restore,id:id,view:view,playback:playback) {
+                                    guard untimedRestActive,sound.playbackControlIntent==playback else {return false}
+                                    restoreUntimedRest()
+                                    return true
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     #endif
             } else if lightsOut {
                 let notice=closedEyesAudioNotice
@@ -3333,6 +3541,15 @@ struct SleepImmersiveView:View {
                         .accessibilityHint("不定时，不影响专注与 Apple Music")
                         #if DEBUG && targetEnvironment(simulator)
                         .modifier(UntimedPlaybackSmokeMount(action:intent.action))
+                        .background {
+                            if TimedSittingNativeSmoke.requested,!untimedBlackActive {
+                                NativeControlMountProbe {id,view in
+                                    TimedSittingNativeSmoke.shared.observe(.stop,id:id,view:view,playback:intent) {
+                                        performUntimedPlayback(intent,scene:displayedScene)
+                                    }
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .background {
                             if untimedBlackActive,PureControlsCaptureBridge.requested {
                                 NativeControlMountProbe {id,view in
@@ -4749,6 +4966,105 @@ struct SleepImmersiveView:View {
               bridge.publish("active-sleep-gallery-visual-selected"),bridge.publish("active-sleep-gallery-complete") else {
             fail("actual visual-only selection or audio/AV retirement");return
         }
+        // The host first independently archives all eight old phases and
+        // its original artwork. This new transaction uses only the same
+        // original post-art absolute deadline remaining, not a new wait.
+        await verifyTimedSitting(bridge:bridge,focus:originalFocus,limit:limit)
+    }
+
+    @MainActor private func verifyTimedSitting(bridge:PureControlsCaptureBridge,focus:FocusSession,
+                                               limit:ContinuousClock.Instant) async {
+        let control=TimedSittingNativeSmoke.shared,probe=ClosedEyesVisualSmoke.shared
+        let media=SnowBedroomSmoke.shared,details=SleepBreathingNativeSmoke.shared
+        let clock=ContinuousClock(),category="SleepWorkspaceSmoke"
+        @MainActor func within(_ predicate:()->Bool) async->Bool {
+            let delta=clock.now.duration(to:limit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func fail(_ stage:String) {
+            bridge.fail("actual timed sitting "+stage+" timed=\(sound.sleepTimer.isActive) sitting=\(untimedRestActive) details=\(nightDetails) sameMedia=\(media.sameOriginalPlainReady) "+control.diagnostic,category:category)
+        }
+        // No independent start means the host may still be archiving the
+        // older complete case. Do not retrospectively invalidate that case.
+        guard await within({bridge.received("timed-sitting-start")}) else {
+            bridge.diagnostic("timed-sitting-rejected","new independent start did not arrive within original bound")
+            return
+        }
+        guard UserDefaults.standard.string(forKey:"scene.v1")==AmbientScene.snow.rawValue,
+              let owner=directStartOwner.currentOrdinaryPortrait(),
+              let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .filter({$0.activationState == .foregroundActive}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),
+              let sceneOwner=probe.single(.scene),let music=probe.single(.musicOwner),
+              media.rememberOriginal(),let original=sound.timedSittingRequest(visual:.snow),
+              let oldStop=sound.pureStopIntent,oldStop.includesSchedule,
+              let audio=sound.previewSleepControlAudio() else {fail("actual original after gallery archive");return}
+        let originalMinutes=SleepControlActions.actualPreparedMinutes,originalDim=dim,originalBreathing=breathing
+        let originalBedroom=snowBedroom
+        @MainActor func visualUnchanged()->Bool {
+            guard let live=directStartOwner.current(),live.0==owner.0,live.1==owner.1 else {return false}
+            return UserDefaults.standard.string(forKey:"scene.v1")==AmbientScene.snow.rawValue &&
+                focusSnapshot()==focus && SleepControlActions.actualPreparedMinutes==originalMinutes &&
+                dim==originalDim && breathing==originalBreathing && snowBedroom==originalBedroom &&
+                !quiet && !still && !closedEyes && !lightsOut && !curtainVisible && lightsOutOwnerActive &&
+                media.sameOriginalPlainReady && probe.single(.scene)==sceneOwner && probe.single(.musicOwner)==music
+        }
+        @MainActor func stillTimed()->Bool {
+            visualUnchanged() && sound.timedSittingRequest(visual:.snow)==original &&
+                sound.sleepTimer==original.timer && sound.sleepScheduleRevision==original.revision &&
+                sound.previewSleepControlAudio()==audio && !untimedRestActive
+        }
+        if !nightDetails {
+            guard await within({details.reveal(part:.details,displayed:false) &&
+                details.visibleView(part:.details,displayed:false)?.window===window}),
+                  details.choose(part:.details,displayed:false) else {fail("actual details entry");return}
+        }
+        guard await within({stillTimed() && control.offer(.ask,window:window) != nil}),
+              let first=control.offer(.ask,window:window),first.0.audio==original,first.1(),
+              await within({stillTimed() && control.offer(.confirm,window:window) != nil}),
+              let staleConfirm=control.offer(.confirm,window:window),staleConfirm.0==first.0,
+              await within({control.offer(.keep,window:window) != nil}),
+              let keep=control.offer(.keep,window:window),keep.0==first.0,keep.1(),
+              stillTimed(),!staleConfirm.1(),!first.1(),
+              bridge.publish("timed-sitting-kept") else {fail("actual ask, retain original cutoff and stale refusal");return}
+        guard await within({stillTimed() && control.offer(.ask,window:window) != nil}),
+              let fresh=control.offer(.ask,window:window),fresh.0 != first.0,fresh.0.audio==original,
+              fresh.1(),await within({stillTimed() && control.offer(.confirm,window:window) != nil &&
+                  control.warningVisible(window:window,offer:fresh.0)}),
+              let confirm=control.offer(.confirm,window:window),confirm.0==fresh.0,
+              control.visibleOffer(.confirm,window:window,offer:fresh.0),
+              control.warningVisible(window:window,offer:fresh.0),bridge.publish("timed-sitting-warning-ready"),
+              await within({bridge.received("timed-sitting-warning-captured")}),
+              stillTimed(),control.visibleOffer(.confirm,window:window,offer:fresh.0),
+              control.warningVisible(window:window,offer:fresh.0),
+              bridge.publish("timed-sitting-warning-accepted"),confirm.1() else {fail("actual warning, capture or explicit confirmation");return}
+        @MainActor func sittingReady()->Bool {
+            visualUnchanged() && untimedRestActive && !untimedRestBlocked && !untimedBlackActive &&
+                !sound.sleepTimer.isActive && sound.sleepTimer.deadline==nil &&
+                sound.sleepScheduleRevision==(original.revision &+ 1) &&
+                sound.previewTimedSittingRetainsSound(original,visual:.snow) &&
+                probe.absent(.clock) && probe.absent(.periodic) && !previewSleepDockMounted &&
+                probe.single(.untimedRestore) != nil && probe.single(.untimedExit) != nil &&
+                probe.hasUntimedAction(.stop) && control.confirmationAbsent
+        }
+        guard await within({sittingReady()}),!confirm.1(),!fresh.1(),!staleConfirm.1(),
+              !sound.performPureStop(oldStop),sittingReady() else {fail("actual no-cutoff sitting, retained pair or old requests");return}
+        let stop=sound.playbackControlIntent
+        guard stop.action == .stop,!stop.includesSchedule,
+              let stopAction=control.control(.stop,window:window,playback:stop),
+              control.control(.restore,window:window,playback:stop) != nil,
+              bridge.publish("timed-sitting-playing"),stopAction(),
+              await within({visualUnchanged() && untimedRestActive && sound.previewSleepControlStopped() &&
+                  probe.hasUntimedAction(.start) && probe.absent(.periodic)}),
+              !stopAction(),bridge.publish("timed-sitting-stopped") else {fail("actual original explicit Stop");return}
+        let stopped=sound.playbackControlIntent
+        guard let restore=control.control(.restore,window:window,playback:stopped),restore(),
+              await within({visualUnchanged() && !untimedRestActive && !untimedRestRequested &&
+                  sound.previewSleepControlStopped() && previewSleepDockMounted &&
+                  probe.single(.clock) != nil && probe.absent(.periodic) &&
+                  probe.absent(.untimedRestore) && probe.untimedActionAbsent}),
+              !restore(),bridge.publish("timed-sitting-complete") else {fail("actual ordinary preparation restored");return}
     }
 
     /// Real preference control in the existing expanded night-detail area,
@@ -5413,6 +5729,7 @@ struct SleepImmersiveView:View {
     @discardableResult private func chooseNightDetails(displayed:Bool)->Bool {
         guard chrome,!curtainVisible,!closedEyes,!lightsOut,!untimedRestActive,
               nightDetails==displayed,!presetLibrary,!mixerLibrary,masterVolumeRequest==nil else {return false}
+        if displayed {revokeTimedSittingConfirmation()}
         withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {nightDetails.toggle()}
         return true
     }
@@ -5482,6 +5799,7 @@ struct SleepImmersiveView:View {
                     Image(systemName:"bookmark").frame(width:44,height:44)
                 }.buttonStyle(.glass).accessibilityLabel("助眠音景收藏")
             }
+            timedSittingControl
         }
         .padding(10).background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:18))
     }

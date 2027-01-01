@@ -32,6 +32,7 @@ extension EnvironmentValues {
         var readingLamp=false
         var rainGlass=false
         var pauseReflection=false
+        var studyDesk:TrainStudyDeskPolicy.Region?=nil
     }
     private var cabinID:UUID?
     private(set) var mounted:Mounted?
@@ -110,6 +111,14 @@ extension EnvironmentValues {
         }
         return baselinePhotoID != nil && baselinePhotoID==photoID && photoReady(aperture:aperture,light:tone.mood.rawValue)
     }
+    /// Exact geometry from the real static interior Canvas plus the
+    /// original already decoded portrait photo/weather identity.
+    func matchesStudyDesk(tone:TrainCabinTone,aperture:TrainJourneyPolicy.Aperture,
+                          region:TrainStudyDeskPolicy.Region)->Bool {
+        guard mounted==Mounted(tone:tone,aperture:aperture,perspective:.studyDesk,studyDesk:region),
+              baselinePhotoID != nil,baselinePhotoID==photoID,currentView==nil,currentLayer==nil,currentPlayer==nil else {return false}
+        return photoReady(aperture:aperture,light:tone.mood.rawValue)
+    }
     private func staticPhotoReady(_ expected:Mounted)->Bool {
         guard let photoMount,photoMount.staticOnly,photoMount.name=="photo-hd-rain-portrait",
               photoMount.light==expected.tone.mood.rawValue,photoID != nil,expected.aperture.portrait,
@@ -180,7 +189,9 @@ struct FocusJourneyBackdrop:View {
         let localCabin=TrainJourneyPolicy.framesLocalRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                 localVideo:useLocal,localFileExists:localAvailable,onlineVideo:useOnline,presentation:localMovie)
         let tone=TrainCabinTone(rainLightKey:rainLightKey,sceneDim:sceneDim,imported:localAvailable)
-        let perspective=TrainSeatPerspective(stored:seatPerspectiveKey)
+        let offlineRain=TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
+                                                              localVideo:useLocal,onlineVideo:useOnline)
+        let perspective=TrainSeatPerspective(stored:seatPerspectiveKey).forOfflineRain(offlineRain)
         return Group {
             if localAvailable {
                 // Keep the SAME local host and exterior view in either framing.
@@ -286,6 +297,8 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             let window=layout.map {CGRect(x:CGFloat($0.x),y:CGFloat($0.y),width:CGFloat($0.width),height:CGFloat($0.height))}
                 ?? CGRect(origin:.zero,size:size)
             let radius=CGFloat(layout?.cornerRadius ?? 0)
+            let actualPerspective=TrainStudyDeskPolicy.effective(perspective,width:Double(size.width),height:Double(size.height))
+            let desk=actualPerspective == .studyDesk ? TrainStudyDeskPolicy.region(width:Double(size.width),height:Double(size.height)):nil
             ZStack {
                 if layout != nil {
                     LinearGradient(colors:[pigment(0.38,0.37,0.35),
@@ -303,20 +316,20 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                     .position(x:window.midX,y:window.midY)
                 if let layout {
                     Canvas {ctx,canvas in
-                        cabin(ctx,size:canvas,window:window,radius:radius,portrait:layout.portrait)
+                        cabin(ctx,size:canvas,window:window,radius:radius,portrait:layout.portrait,desk:desk)
                     }
                     // Reflect only the static interior: same centered aperture,
                     // original rain/photo pixels and the same native media view.
-                    .scaleEffect(x:CGFloat(perspective.foregroundScale),y:1,anchor:.center)
+                    .scaleEffect(x:CGFloat(actualPerspective.foregroundScale),y:1,anchor:.center)
                     .transaction {$0.animation=nil}
                     #if DEBUG
                     .onAppear {
                         if tracksActualCabin {
                             CabinToneSmoke.shared.observeCabin(id:debugCabinID,
-                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass,pauseReflection:pauseReflection))
+                                value:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:actualPerspective,readingLamp:readingLamp,rainGlass:rainGlass,pauseReflection:pauseReflection,studyDesk:desk))
                         }
                     }
-                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:perspective,readingLamp:readingLamp,rainGlass:rainGlass,pauseReflection:pauseReflection)) {_,value in
+                    .onChange(of:CabinToneSmoke.Mounted(tone:tone,aperture:layout,perspective:actualPerspective,readingLamp:readingLamp,rainGlass:rainGlass,pauseReflection:pauseReflection,studyDesk:desk)) {_,value in
                         if tracksActualCabin {
                             CabinToneSmoke.shared.updateCabin(id:debugCabinID,value:value)
                         }
@@ -378,7 +391,8 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         return ring
     }
 
-    private func cabin(_ ctx:GraphicsContext,size:CGSize,window:CGRect,radius:CGFloat,portrait:Bool) {
+    private func cabin(_ ctx:GraphicsContext,size:CGSize,window:CGRect,radius:CGFloat,portrait:Bool,
+                       desk:TrainStudyDeskPolicy.Region?) {
         let w=size.width,h=size.height
         guard w>0,h>0 else {return}
         let rim=max(5,min(22,min(w,h)*0.033))
@@ -484,6 +498,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             startPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.minY),endPoint:CGPoint(x:edgeReflection.midX,y:edgeReflection.maxY)))
         if rainGlass {drawRainGlass(glass,window:window)}
         if perspective.showsSeat {seat(ctx,size:size,window:window,portrait:portrait)}
+        if let desk {studyDesk(ctx,region:desk,window:window,size:size)}
         if readingLamp {readingLight(ctx,size:size,window:window,rim:rim)}
         if pauseReflection && !readingLamp {
             // A calm pair of reflected warm edges on the existing trim.
@@ -496,6 +511,57 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                         startPoint:CGPoint(x:rect.midX,y:rect.minY),endPoint:CGPoint(x:rect.midX,y:rect.maxY)))
             }
         }
+    }
+
+    /// Quiet original table and a closed, unlettered notebook, painted in
+    /// the existing static interior Canvas. All paths are outside the
+    /// original aperture and below its sill; never another image layer.
+    private func studyDesk(_ context:GraphicsContext,region:TrainStudyDeskPolicy.Region,window:CGRect,size:CGSize) {
+        let box=CGRect(x:CGFloat(region.x),y:CGFloat(region.y),width:CGFloat(region.width),height:CGFloat(region.height))
+        var outside=Path(CGRect(origin:.zero,size:size));outside.addRect(window)
+        var ctx=context
+        ctx.clip(to:outside,style:FillStyle(eoFill:true))
+        ctx.clip(to:Path(box))
+        func p(_ x:CGFloat,_ y:CGFloat)->CGPoint {
+            CGPoint(x:box.minX+x*box.width,y:box.minY+y*box.height)
+        }
+        // A shallow trapezoid recedes toward the train wall. A darker lip
+        // and short side shadow give it the depth of a real fold-down table.
+        let surface=Path {path in
+            path.move(to:p(0.25,0.10));path.addQuadCurve(to:p(0.90,0.08),control:p(0.62,0.06))
+            path.addQuadCurve(to:p(0.98,0.19),control:p(0.97,0.08))
+            path.addLine(to:p(0.98,0.72));path.addQuadCurve(to:p(0.87,0.83),control:p(0.98,0.82))
+            path.addLine(to:p(0.12,0.87));path.addQuadCurve(to:p(0.04,0.76),control:p(0.03,0.86))
+            path.addLine(to:p(0.25,0.10));path.closeSubpath()
+        }
+        ctx.fill(surface.applying(CGAffineTransform(translationX:0,y:box.height*0.09)),
+                 with:.color(.black.opacity(0.45)))
+        ctx.fill(surface,with:.linearGradient(Gradient(colors:[
+            pigment(0.47,0.42,0.36),pigment(0.35,0.32,0.29),pigment(0.23,0.24,0.24)]),
+            startPoint:p(0.38,0.10),endPoint:p(0.58,0.87)))
+        ctx.stroke(surface,with:.color(pigment(0.12,0.13,0.14).opacity(0.9)),lineWidth:1)
+        let lip=Path {path in
+            path.move(to:p(0.08,0.80));path.addQuadCurve(to:p(0.92,0.80),control:p(0.50,0.86))
+        }
+        ctx.stroke(lip,with:.linearGradient(Gradient(colors:[.clear,pigment(0.71,0.62,0.49).opacity(0.36),.clear]),
+            startPoint:p(0.08,0.80),endPoint:p(0.92,0.80)),lineWidth:1.1)
+        var grain=Path()
+        for row in 0..<4 {
+            let y=CGFloat(row)*0.11+0.29
+            grain.move(to:p(0.25-y*0.12,y))
+            grain.addQuadCurve(to:p(0.94,y-0.015),control:p(0.62,y+0.02))
+        }
+        ctx.stroke(grain,with:.color(pigment(0.77,0.66,0.53).opacity(0.08)),lineWidth:0.7)
+        // No simulated handwriting, homework text or bright stationery.
+        let book=Path {path in
+            path.move(to:p(0.45,0.25));path.addLine(to:p(0.80,0.24));path.addLine(to:p(0.85,0.57))
+            path.addLine(to:p(0.39,0.60));path.closeSubpath()
+        }
+        ctx.fill(book.applying(CGAffineTransform(translationX:1,y:2)),with:.color(.black.opacity(0.32)))
+        ctx.fill(book,with:.linearGradient(Gradient(colors:[pigment(0.67,0.64,0.56),pigment(0.50,0.48,0.43)]),
+            startPoint:p(0.50,0.24),endPoint:p(0.57,0.60)))
+        ctx.stroke(book,with:.color(pigment(0.29,0.27,0.24).opacity(0.75)),lineWidth:0.7)
+        ctx.stroke(line(p(0.45,0.25),p(0.39,0.60)),with:.color(pigment(0.24,0.29,0.29)),lineWidth:1.6)
     }
 
     /// Faint near-glass water beads and short gravity streaks. The

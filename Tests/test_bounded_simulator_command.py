@@ -151,6 +151,59 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.receipt("utility-plan-complete", token="wrong-token")
         self.assert_rejected()
 
+    def test_timed_sitting_requires_all_real_confirmation_and_stop_phases(self):
+        self.phases = ("timed-sitting-start", "timed-sitting-kept", "timed-sitting-warning-ready",
+                       "timed-sitting-warning-captured", "timed-sitting-warning-accepted",
+                       "timed-sitting-playing", "timed-sitting-stopped", "timed-sitting-complete")
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call = script.index('$OUT/$family-sleep-timed-sitting.receipts')
+        gate = script[call:script.index("; then",call)]
+        for phase in self.phases:
+            self.assertIn(phase,gate)
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("timed-sitting-warning-accepted",token="wrong-token")
+        self.assert_rejected()
+
+    def test_upcoming_station_swap_requires_real_preview_change_and_restore(self):
+        self.phases = ("route-station-swap-mounted", "route-station-swap-previewed",
+                       "route-station-swap-changed", "route-station-swap-restored",
+                       "route-station-swap-complete")
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call = script.index('$OUT/$family-station-swap.receipts')
+        gate = script[call:script.index("; then",call)]
+        for phase in self.phases:
+            self.assertIn(phase,gate)
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("route-station-swap-restored",pid="31416")
+        self.assert_rejected()
+
+    def test_study_desk_requires_real_picker_capture_and_restore(self):
+        self.phases = ("study-desk-start", "study-desk-picker-mounted", "study-desk-ready",
+                       "study-desk-captured", "study-desk-accepted", "study-desk-complete")
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call = script.index('$OUT/$family-study-desk.receipts')
+        gate = script[call:script.index("; then",call)]
+        for phase in self.phases:
+            self.assertIn(phase,gate)
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("study-desk-complete",token="wrong-token")
+        self.assert_rejected()
+
     def test_clock_capture_staging_preserves_original_bytes(self):
         script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
         start = script.index("stage_clock_captures() {")
