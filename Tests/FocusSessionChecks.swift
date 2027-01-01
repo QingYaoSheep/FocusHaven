@@ -3987,10 +3987,10 @@ import Foundation
         perspectiveOther.changeMode(.pomodoro,at:base.addingTimeInterval(124))
         assertEqual(FocusElapsedPerspective(session:perspectiveOther,at:base.addingTimeInterval(125)),nil,"not a Pomodoro stage")
         assertEqual(FocusElapsedPerspective(session:multiExtension,at:base.addingTimeInterval(10)),nil,"not a multi-route or stopover")
-        let budgetSession=FocusSession()
+        let fixedStudyBudgetRouteSession=FocusSession()
         let budgetDraft35=FocusDepartureDraft(destination:.single(FocusSingleDeparture(minutes:35)!),
             intention:"自习",withSound:false,enterImmersive:true,taskSelection:.unlinked)
-        let budgetIntent35=FocusBudgetRouteIntent(session:budgetSession,arrival:nil,draft:budgetDraft35)!
+        let budgetIntent35=FocusBudgetRouteIntent(session:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetDraft35)!
         assertEqual(budgetIntent35.plan.studyMinutes,[16,16],"even split of actual fixed available study minutes")
         assertEqual(budgetIntent35.plan.stopMinutes,3,"two stations include one real planned stop")
         assertEqual(budgetIntent35.plan.totalMinutes,35,"rest is included, not extra time")
@@ -4000,7 +4000,7 @@ import Foundation
         for budgetValue in [19,20,55,56,120,121] {
             let draft=FocusDepartureDraft(destination:.single(FocusSingleDeparture(minutes:budgetValue)!),
                 intention:"",withSound:false,enterImmersive:true,taskSelection:.unlinked)
-            let intent=FocusBudgetRouteIntent(session:budgetSession,arrival:nil,draft:draft)
+            let intent=FocusBudgetRouteIntent(session:fixedStudyBudgetRouteSession,arrival:nil,draft:draft)
             if (20...120).contains(budgetValue) {
                 assertEqual(intent?.plan.totalMinutes,budgetValue,"complete original budget")
                 assertEqual(intent?.plan.studyMinutes.count,budgetValue<=55 ? 2:3,"bounded station count")
@@ -4008,26 +4008,26 @@ import Foundation
                 assertEqual(study.max()! - study.min()! <= 1,true,"remaining study minutes differ by at most one")
             } else {assertEqual(intent,nil,"unsupported fixed duration is not offered")}
         }
-        assertEqual(budgetIntent35.mayAdopt(current:budgetSession,arrival:nil,draft:budgetDraft35,tasks:[]),true,"exact fixed source")
-        assertEqual(budgetIntent35.mayRestore(current:budgetSession,arrival:nil,draft:budgetIntent35.preparedDraft,tasks:[]),true,"exact adopted draft can restore")
-        assertEqual(budgetIntent35.mayAdopt(current:budgetSession,arrival:nil,draft:budgetIntent35.preparedDraft,tasks:[]),false,"old adopt after use is stale")
-        assertEqual(budgetIntent35.mayRestore(current:budgetSession,arrival:nil,draft:budgetDraft35,tasks:[]),false,"old restore after return is stale")
+        assertEqual(budgetIntent35.mayAdopt(current:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetDraft35,tasks:[]),true,"exact fixed source")
+        assertEqual(budgetIntent35.mayRestore(current:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetIntent35.preparedDraft,tasks:[]),true,"exact adopted draft can restore")
+        assertEqual(budgetIntent35.mayAdopt(current:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetIntent35.preparedDraft,tasks:[]),false,"old adopt after use is stale")
+        assertEqual(budgetIntent35.mayRestore(current:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetDraft35,tasks:[]),false,"old restore after return is stale")
         let editedBudgetDraft=FocusDepartureDraft(destination:.route(budgetIntent35.plan),intention:"后来手改",withSound:false,enterImmersive:true,taskSelection:.unlinked)
-        assertEqual(budgetIntent35.mayRestore(current:budgetSession,arrival:nil,draft:editedBudgetDraft,tasks:[]),false,"do not overwrite a later goal")
+        assertEqual(budgetIntent35.mayRestore(current:fixedStudyBudgetRouteSession,arrival:nil,draft:editedBudgetDraft,tasks:[]),false,"do not overwrite a later goal")
         let budgetLinkedTask=StudyTask(title:"本次预算任务")
         let budgetLinkedChoice=FocusDepartureTaskSelection(task:budgetLinkedTask)!
         let budgetLinkedDraft=FocusDepartureDraft(destination:budgetDraft35.destination,intention:"自习",withSound:false,
             enterImmersive:true,taskSelection:budgetLinkedChoice)
-        let budgetLinkedIntent=FocusBudgetRouteIntent(session:budgetSession,arrival:nil,draft:budgetLinkedDraft)!
-        assertEqual(budgetLinkedIntent.mayAdopt(current:budgetSession,arrival:nil,draft:budgetLinkedDraft,tasks:[budgetLinkedTask]),true,"current explicit task is valid")
+        let budgetLinkedIntent=FocusBudgetRouteIntent(session:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetLinkedDraft)!
+        assertEqual(budgetLinkedIntent.mayAdopt(current:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetLinkedDraft,tasks:[budgetLinkedTask]),true,"current explicit task is valid")
         var budgetRenamedTask=budgetLinkedTask
         budgetRenamedTask.title="后来重命名"
-        assertEqual(budgetLinkedIntent.mayAdopt(current:budgetSession,arrival:nil,draft:budgetLinkedDraft,tasks:[budgetRenamedTask]),false,"stale task name cannot be carried into a route")
-        assertEqual(budgetLinkedIntent.mayRestore(current:budgetSession,arrival:nil,draft:budgetLinkedIntent.preparedDraft,tasks:[]),false,"deleted task cannot be restored")
-        var budgetChangedSession=budgetSession
+        assertEqual(budgetLinkedIntent.mayAdopt(current:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetLinkedDraft,tasks:[budgetRenamedTask]),false,"stale task name cannot be carried into a route")
+        assertEqual(budgetLinkedIntent.mayRestore(current:fixedStudyBudgetRouteSession,arrival:nil,draft:budgetLinkedIntent.preparedDraft,tasks:[]),false,"deleted task cannot be restored")
+        var budgetChangedSession=fixedStudyBudgetRouteSession
         budgetChangedSession.changeMode(.stopwatch,at:base)
         assertEqual(budgetIntent35.mayAdopt(current:budgetChangedSession,arrival:nil,draft:budgetDraft35,tasks:[]),false,"changed actual session rejects a stale suggestion")
-        assertEqual(FocusBudgetRouteIntent(session:budgetSession,arrival:nil,
+        assertEqual(FocusBudgetRouteIntent(session:fixedStudyBudgetRouteSession,arrival:nil,
             draft:FocusDepartureDraft(destination:.program(.classic),intention:"",withSound:false,enterImmersive:true)),nil,"no fabricated fixed source")
         var approachDemo=FocusSession()
         approachDemo.changeMode(.countdown,at:base)

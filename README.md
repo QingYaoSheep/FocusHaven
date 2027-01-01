@@ -1,6 +1,11 @@
-# 静屿 · Focus Haven (v2.36.0 · 候选)
+# 静屿 · Focus Haven (v2.36.1 · 候选)
 
 面向高中生的 iOS 27 / iPadOS 27 原生沉浸式学习和休息空间。本工程持续迭代，名称与视觉方向均可后续调整。
+
+## v2.36.1（build101）真实Swift Core同名局部绑定窄修
+- v2.36.0/build100 正式main a564ea873d8a01446143475f748d913ce1aef624，run53151608777、build164591836852真正进入Xcode27.1工作流，181截图固定用例87.207秒＋25宿主命令5.580秒＝206实际通过，随后Swift Core CLI在Tests/FocusSessionChecks.swift:4315:13报出 `invalid redeclaration of 'budgetSession'`：新时段分站用例的局部常量与原按任务剩余计划用例的局部变量同名且在同一作用域。实际失败，没有成功App Release/IPA，模拟器依赖job164594803835跳过，不存在v2.36的新原生截图、录像或功能验收。最近实际成功交付与原生证据仍为v2.33.2（以下原记录）。
+- 本次唯一源码修复：将新时段分站用例的局部常量及组内全部14处声明/引用改为唯一 `fixedStudyBudgetRouteSession`，保留原任务计划 `budgetSession`、所有赋值、测试输入与断言，不改实际产品行为。逐核新预算/临站/散坐预约Core测试局部绑定，未见其他同作用域确定重名；未以本地静态复核冒充真实Swift编译。三项新功能的生产源码与严格原生验收完全保留。
+- App/Widget统一2.36.1/build101，原181截图固定用例＋25宿主命令＝206、120张iPhone＋12张iPad、原真实无声H.264录像、旧全部同PID/token业务证据及新增独立3＋4＋4阶段、24授权素材检查、48 App Swift源＋2 Widget Swift引用＋45资源，iPhone58/68与iPad32/40分钟硬预算全部保留。此次更正仍须真实Swift Core、正式Release/DEBUG与原生验证，不增资源、计时、播放、权限或付费。
 
 ## v2.36.0（build100）临站灯 · 一节自习的分站旅票 · 窗边预约停声
 - v2.33.2/build99 正式main d4fddcf0dd01382ba4346b985153fe58cf75f705，run53139101900、Release164552548019真正Xcode27.1/iPhoneOS27.1、Swift Core（含D严格两个OCR片段的全部12个实际Core合同）和181截图固定用例＋25宿主命令用例＝206通过，BUILD SUCCEEDED。官方artifact18401951377 ZIP118299206字节，SHA256 68e8bfc0b495ce52ddb3c015df4b8b011cbb430291c4870a1d2cbfb240364483，已交付的未签名IPA118299059字节SHA256 dce1cbfdea35dc74c7569e9fca4cd523ac982e62f608f3cafd43dd9bec22f6ec；实际App与Widget均2.33.2/99、DTXcode2710、SDK iphoneos27.1、min27，63项IPA文件核验。不是当前v2.36的新构建或签名设备验证。
