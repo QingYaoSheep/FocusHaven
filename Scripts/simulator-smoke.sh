@@ -210,6 +210,24 @@ wind_wait_phase() {
       echo "$label independent bedroom details rejected (PID $pid)" >&2
       return 1
     fi
+    if [[ "$phase" == completed-plan-ready || "$phase" == completed-plan-complete ]] &&
+       [[ -s "$dir/completed-plan-rejected" ]] &&
+       [[ "$(cat "$dir/completed-plan-rejected")" == "$pid $token completed-plan-rejected" ]]; then
+      echo "$label independent completed plan rejected (PID $pid)" >&2
+      return 1
+    fi
+    if [[ "$phase" == paused-rest-ready || "$phase" == paused-rest-complete ]] &&
+       [[ -s "$dir/paused-rest-rejected" ]] &&
+       [[ "$(cat "$dir/paused-rest-rejected")" == "$pid $token paused-rest-rejected" ]]; then
+      echo "$label independent paused-study rest rejected (PID $pid)" >&2
+      return 1
+    fi
+    if [[ "$phase" == arrival-window-ready || "$phase" == arrival-window-complete ]] &&
+       [[ -s "$dir/arrival-window-rejected" ]] &&
+       [[ "$(cat "$dir/arrival-window-rejected")" == "$pid $token arrival-window-rejected" ]]; then
+      echo "$label independent arrival window rejected (PID $pid)" >&2
+      return 1
+    fi
     if [[ -s "$dir/$phase" ]] && [[ "$(cat "$dir/$phase")" == "$pid $token $phase" ]]; then
       echo "$label app verified $phase (PID $pid)"
       return 0
@@ -895,6 +913,7 @@ run_local_movie_pair_case() {
 run_completed_route_case() {
   local token launch pid container folder
   local target="$OUT/FocusHaven-iPhone-completed-route.png" passed=true
+  local completed_plan_limit
   token="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
   launch="$(bounded_host 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" \
     --completed-route-token "$token" --preview-route-ticket -workspace.mode focus -focus.quietWindow NO -focus.stillScene NO \
@@ -913,7 +932,8 @@ run_completed_route_case() {
   if ! wind_wait_phase "$folder" "$pid" "$token" journey-ready 250 "Actual complete natural route ticket" ||
      ! bounded_host 45 xcrun simctl io "$device" screenshot "$target" ||
      ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
-     ! wind_send_phase "$folder" "$pid" "$token" journey-captured ||
+     ! { wind_send_phase "$folder" "$pid" "$token" journey-captured &&
+         completed_plan_limit=$((SECONDS+60)); } ||
      ! wind_wait_phase "$folder" "$pid" "$token" journey-complete 60 "Actual receipt closure" ||
      ! capture_phase_receipts "$folder" "$pid" "$token" "$OUT/iPhone-completed-route.receipts" \
         journey-departed journey-first-natural journey-real-shortened journey-terminal-natural journey-entry journey-model-native journey-ready journey-captured journey-accepted journey-complete; then
@@ -925,6 +945,35 @@ run_completed_route_case() {
       cat "$folder/failure-detail" > "$OUT/iPhone-completed-route-native-failure.log" || true
     fi
     capture_rejected_phase_log CompletedRouteSmoke "$pid" "$OUT/iPhone-completed-route-diagnostic.log"
+  else
+    # Original ten receipt phases already archived. The new independent
+    # plan capture must fit the same 60-second final host budget.
+    local plan_target="$OUT/FocusHaven-iPhone-completed-route-plan.png"
+    local plan_left=$((completed_plan_limit-SECONDS))
+    if (( plan_left > 0 )) &&
+       wind_send_phase "$folder" "$pid" "$token" completed-plan-start &&
+       plan_left=$((completed_plan_limit-SECONDS)) && (( plan_left > 0 )) &&
+       wind_wait_phase "$folder" "$pid" "$token" completed-plan-ready "$plan_left" "Actual completed route plan preview" &&
+       plan_left=$((completed_plan_limit-SECONDS)) && (( plan_left > 0 )) &&
+       bounded_host "$plan_left" xcrun simctl io "$device" screenshot "$plan_target" &&
+       plan_left=$((completed_plan_limit-SECONDS)) && (( plan_left > 0 )) &&
+       bounded_host "$plan_left" python3 Scripts/verify_simulator_shots.py "$plan_target" --single &&
+       wind_send_phase "$folder" "$pid" "$token" completed-plan-captured &&
+       plan_left=$((completed_plan_limit-SECONDS)) && (( plan_left > 0 )) &&
+       wind_wait_phase "$folder" "$pid" "$token" completed-plan-complete "$plan_left" "Actual exact local save, undo and original closure" &&
+       (( SECONDS < completed_plan_limit )) &&
+       capture_phase_receipts "$folder" "$pid" "$token" "$OUT/iPhone-completed-route-plan.receipts" \
+         completed-plan-start completed-plan-ready completed-plan-captured completed-plan-accepted completed-plan-saved \
+         completed-plan-undone completed-plan-complete; then
+      echo "Actual completed-route original planned minutes, exact local collection and terminal receipt verified"
+    else
+      passed=false
+      if [[ -s "$plan_target" ]]; then mv "$plan_target" "${plan_target%.png}-unverified.png"; fi
+      if [[ -s "$folder/diagnostic-completed-plan-rejected" ]] &&
+         [[ "$(head -n 1 "$folder/diagnostic-completed-plan-rejected")" == "$pid $token completed-plan-rejected" ]]; then
+        cat "$folder/diagnostic-completed-plan-rejected" > "$OUT/iPhone-completed-route-plan-diagnostic.txt" || true
+      fi
+    fi
   fi
   bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
   [[ "$passed" == true ]]
@@ -2208,16 +2257,44 @@ batch_capture() {
       fi
       if [[ "$homeward_phase_complete" == true && -s "$target" ]]; then
         local rest_target="$OUT/FocusHaven-$family-arrival-rest.png"
+        local rest_final_limit
         if wind_send_phase "$homeward_folder" "$pid" "$homeward_token" rest-proceed &&
            wind_wait_phase "$homeward_folder" "$pid" "$homeward_token" rest-ready 270 "Actual one-time arrival rest preparation" &&
            bounded_host 45 xcrun simctl io "$device" screenshot "$rest_target" &&
            python3 Scripts/verify_simulator_shots.py "$rest_target" --single &&
            wind_send_phase "$homeward_folder" "$pid" "$homeward_token" rest-captured &&
+           rest_final_limit=$((SECONDS+55)) &&
            wind_wait_phase "$homeward_folder" "$pid" "$homeward_token" rest-complete 55 "Actual explicit arrival rest Start" &&
            capture_phase_receipts "$homeward_folder" "$pid" "$homeward_token" "$OUT/$family-arrival-rest.receipts" \
              rest-proceed rest-idle-original rest-idle-menu-mounted rest-idle-prepared rest-idle-cancelled \
              rest-dual-original rest-dual-menu-mounted rest-stale-start-rejected rest-ready rest-captured rest-started rest-complete; then
-          :
+          local paused_rest_target="$OUT/FocusHaven-$family-paused-study-rest.png"
+          local rest_left=$((rest_final_limit-SECONDS))
+          if (( rest_left > 0 )) &&
+             wind_send_phase "$homeward_folder" "$pid" "$homeward_token" paused-rest-start &&
+             rest_left=$((rest_final_limit-SECONDS)) && (( rest_left > 0 )) &&
+             wind_wait_phase "$homeward_folder" "$pid" "$homeward_token" paused-rest-ready "$rest_left" "Actual paused-study rest preparation" &&
+             rest_left=$((rest_final_limit-SECONDS)) && (( rest_left > 0 )) &&
+             bounded_host "$rest_left" xcrun simctl io "$device" screenshot "$paused_rest_target" &&
+             rest_left=$((rest_final_limit-SECONDS)) && (( rest_left > 0 )) &&
+             bounded_host "$rest_left" python3 Scripts/verify_simulator_shots.py "$paused_rest_target" --single &&
+             wind_send_phase "$homeward_folder" "$pid" "$homeward_token" paused-rest-captured &&
+             rest_left=$((rest_final_limit-SECONDS)) && (( rest_left > 0 )) &&
+             wind_wait_phase "$homeward_folder" "$pid" "$homeward_token" paused-rest-complete "$rest_left" "Actual unchanged paused session return" &&
+             (( SECONDS < rest_final_limit )) &&
+             capture_phase_receipts "$homeward_folder" "$pid" "$homeward_token" "$OUT/$family-paused-study-rest.receipts" \
+               paused-rest-start paused-rest-prepared paused-rest-cancelled paused-rest-ready paused-rest-captured \
+               paused-rest-accepted paused-rest-started paused-rest-returned paused-rest-complete; then
+            echo "Actual explicit paused-study rest and original paused return verified"
+          else
+            failures=$((failures+1))
+            if [[ -s "$paused_rest_target" ]]; then mv "$paused_rest_target" "${paused_rest_target%.png}-unverified.png"; fi
+            local paused_rest_detail="$homeward_folder/diagnostic-paused-rest-rejected"
+            if [[ -s "$paused_rest_detail" ]] &&
+               [[ "$(head -n 1 "$paused_rest_detail")" == "$pid $homeward_token paused-rest-rejected" ]]; then
+              cat "$paused_rest_detail" > "$OUT/$family-paused-study-rest-diagnostic.txt" || true
+            fi
+          fi
         else
           failures=$((failures+1))
           if [[ -s "$rest_target" ]]; then mv "$rest_target" "${rest_target%.png}-unverified.png"; fi
@@ -2323,6 +2400,7 @@ batch_capture() {
             echo "Actual same-owner bundled portrait/wide photography fit and original selection verified"
             local wait_stop="$OUT/FocusHaven-iPhone-focus-window-glance-stopover-wait.png"
             local wait_study="$OUT/FocusHaven-iPhone-focus-window-glance-study-wait.png"
+            local route_terminal_limit
             if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-wait-start &&
                wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-running 65 "Actual running opted-in route glance" &&
                wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-stopover-ready 105 "Actual natural intermediate study receipt without periodic readout" &&
@@ -2335,12 +2413,42 @@ batch_capture() {
                python3 Scripts/verify_simulator_shots.py "$wait_study" --single &&
                wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-study-captured &&
                wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-study-started 45 "Actual explicit named next study" &&
+               route_terminal_limit=$((SECONDS+105)) &&
                wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-wait-complete 105 "Actual final arrival restored ordinary controls" &&
                capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-route-glance-wait.receipts" \
                  route-glance-wait-start route-glance-running route-glance-stopover-ready route-glance-stopover-captured \
                  route-glance-stopover-accepted route-glance-stopover-started route-glance-study-ready route-glance-study-captured \
                  route-glance-study-accepted route-glance-study-started route-glance-terminal-restored route-glance-wait-complete; then
               echo "Actual natural intermediate route waiting, explicit starts, unchanged stopover history and final restoration verified"
+              # The old group above is already independently complete.
+              # Use the same absolute host final-arrival budget, never
+              # extend it to acquire the new optional window proof.
+              local arrival_window_shot="$OUT/FocusHaven-iPhone-focus-arrival-window.png"
+              local arrival_window_left=$((route_terminal_limit-SECONDS))
+              if (( arrival_window_left > 0 )) &&
+                 wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" arrival-window-start &&
+                 arrival_window_left=$((route_terminal_limit-SECONDS)) && (( arrival_window_left > 0 )) &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" arrival-window-ready "$arrival_window_left" "Actual final arrival window" &&
+                 arrival_window_left=$((route_terminal_limit-SECONDS)) && (( arrival_window_left > 0 )) &&
+                 bounded_host "$arrival_window_left" xcrun simctl io "$device" screenshot "$arrival_window_shot" &&
+                 arrival_window_left=$((route_terminal_limit-SECONDS)) && (( arrival_window_left > 0 )) &&
+                 bounded_host "$arrival_window_left" python3 Scripts/verify_simulator_shots.py "$arrival_window_shot" --single &&
+                 wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" arrival-window-captured &&
+                 arrival_window_left=$((route_terminal_limit-SECONDS)) && (( arrival_window_left > 0 )) &&
+                 wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" arrival-window-complete "$arrival_window_left" "Actual final receipt restored" &&
+                 (( SECONDS < route_terminal_limit )) &&
+                 capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-arrival-window.receipts" \
+                   arrival-window-start arrival-window-ready arrival-window-captured arrival-window-accepted arrival-window-restored arrival-window-complete; then
+                echo "Actual quiet final window and exact original terminal receipt restored"
+              else
+                failures=$((failures+1))
+                if [[ -s "$arrival_window_shot" ]]; then mv "$arrival_window_shot" "${arrival_window_shot%.png}-unverified.png"; fi
+                local arrival_window_detail="$pure_folder/diagnostic-arrival-window-rejected"
+                if [[ -s "$arrival_window_detail" ]] &&
+                   [[ "$(head -n 1 "$arrival_window_detail")" == "$pid $pure_controls_token arrival-window-rejected" ]]; then
+                  cat "$arrival_window_detail" > "$OUT/$family-arrival-window-diagnostic.txt" || true
+                fi
+              fi
             else
               failures=$((failures+1))
               local wait_failed

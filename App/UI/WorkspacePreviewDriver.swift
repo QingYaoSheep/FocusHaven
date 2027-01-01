@@ -1290,6 +1290,8 @@ struct WorkspacePreviewFlags {
             bridge.fail("actual natural arrival did not preserve original records or linked task: "+timing+"; "+records+"; "+state,category:category);return
         }
         let terminal=store.session
+        let approachClock=ContinuousClock()
+        let approachLimit=approachClock.now.advanced(by:.seconds(25))
         guard await bridge.wait(seconds:25,condition:{checkoff.action(first,window:window) != nil}),
               let oldAction=checkoff.action(first,window:window),originalEnvironment() else {
             bridge.fail("actual terminal native task checkoff unavailable: "+checkoff.diagnostic,category:category);return
@@ -1297,7 +1299,23 @@ struct WorkspacePreviewFlags {
         // The existing natural minute also exercises the actual final
         // approach. Its independent failure must not demote the original
         // already genuine task/receipt gate or change the old timer.
-        if !approachProof.finish(receipt:result,terminal:terminal) {
+        // The original terminal control can mount before the two old
+        // readout probes have physically left their native window. Use
+        // only the remainder of the already existing 25-second budget.
+        var approachFinished=approachProof.finish(receipt:result,terminal:terminal)
+        if !approachFinished,approachClock.now<approachLimit {
+            let remaining=approachClock.now.duration(to:approachLimit).components
+            let seconds=Double(remaining.seconds)+Double(remaining.attoseconds)/1e18
+            if seconds>0 {
+                approachFinished=await bridge.wait(seconds:seconds,condition:{
+                    approachClock.now<approachLimit &&
+                        store.session==terminal && store.arrivalSnapshot==result &&
+                        checkoff.action(first,window:window) != nil && originalEnvironment() &&
+                        approachProof.finish(receipt:result,terminal:terminal)
+                })
+            }
+        }
+        if !approachFinished {
             bridge.diagnostic("approach-rejected",approachProof.diagnostic)
             _=bridge.publish("approach-rejected")
         }

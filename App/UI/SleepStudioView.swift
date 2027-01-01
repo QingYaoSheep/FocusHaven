@@ -341,6 +341,9 @@ struct SleepStudioView:View {
     var arrivalRest:ArrivalRestPreparation?=nil
     var onStartArrivalRest:((ArrivalRestPreparation)->Void)?=nil
     var onCancelArrivalRest:((ArrivalRestPreparation)->Void)?=nil
+    var pausedStudyRest:PausedStudyRestPreparation?=nil
+    var onStartPausedStudyRest:(@MainActor (PausedStudyRestPreparation)->Bool)?=nil
+    var onCancelPausedStudyRest:(@MainActor (PausedStudyRestPreparation)->Bool)?=nil
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
     @AppStorage("appearance.sleepDim") private var sleepDim=0.24
@@ -350,10 +353,10 @@ struct SleepStudioView:View {
             Text(sound.sleepTimer.isActive ? "静夜旅程":(sound.sleepCompletedAt != nil ? "下一次夜旅":"准备入夜"))
                 .font(short ? .caption.weight(.semibold):.system(.title2,design:.rounded).weight(.medium))
                 .foregroundStyle(scene.accent).accessibilityAddTraits(.isHeader)
-            SleepClockFace(sound:sound,minutes:arrivalRest?.minutes ?? SleepRoutine.clampedMinutes(minutes),scene:scene,
+            SleepClockFace(sound:sound,minutes:arrivalRest?.minutes ?? pausedStudyRest?.minutes ?? SleepRoutine.clampedMinutes(minutes),scene:scene,
                            breathing:breathing && sound.sleepCompletedAt == nil,elaborate:elaborate,
                            quiet:quiet,diameter:short ? 152:(compact ? 226:338),windowline:true,
-                           allowsUntimedStatus:arrivalRest==nil)
+                           allowsUntimedStatus:arrivalRest==nil && pausedStudyRest==nil)
                 .frame(maxWidth:.infinity)
             if sound.isSleepNightWindowVisible && !manualQuiet {
                 Button("本次恢复背景",systemImage:"photo") {sound.restoreSleepNightWindow()}
@@ -361,7 +364,9 @@ struct SleepStudioView:View {
             }
             SleepSessionControls(sound:sound,scene:scene,compact:compact,elaborate:elaborate,
                                  showsOptions:false,showsDurationGlance:true,arrivalRest:arrivalRest,
-                                 onStartArrivalRest:onStartArrivalRest,onCancelArrivalRest:onCancelArrivalRest)
+                                 onStartArrivalRest:onStartArrivalRest,onCancelArrivalRest:onCancelArrivalRest,
+                                 pausedStudyRest:pausedStudyRest,onStartPausedStudyRest:onStartPausedStudyRest,
+                                 onCancelPausedStudyRest:onCancelPausedStudyRest)
                 .frame(maxWidth:340)
         }.padding(.vertical,short ? 2:16).frame(maxWidth:700)
     }
@@ -1441,6 +1446,9 @@ struct SleepSessionControls:View {
     var arrivalRest:ArrivalRestPreparation?=nil
     var onStartArrivalRest:((ArrivalRestPreparation)->Void)?=nil
     var onCancelArrivalRest:((ArrivalRestPreparation)->Void)?=nil
+    var pausedStudyRest:PausedStudyRestPreparation?=nil
+    var onStartPausedStudyRest:(@MainActor (PausedStudyRestPreparation)->Bool)?=nil
+    var onCancelPausedStudyRest:(@MainActor (PausedStudyRestPreparation)->Bool)?=nil
     var nativeBreathingEvidence=false
     var nativeOrdinaryEvidence=false
     var nativeBedroomDetailsEvidence=false
@@ -1476,6 +1484,34 @@ struct SleepSessionControls:View {
             }
             #endif
     }
+    private func pausedStudyRestPreparation(_ preparation:PausedStudyRestPreparation,
+                                             cancel:@escaping @MainActor (PausedStudyRestPreparation)->Bool)->some View {
+        let layout=dynamicType.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing:4)):AnyLayout(HStackLayout(spacing:7))
+        return layout {
+            VStack(alignment:.leading,spacing:3) {
+                Label("中途短休 \(preparation.minutes) 分钟",systemImage:"moon.stars")
+                    .font(.subheadline.weight(.medium))
+                Text("专注保持暂停 · 尚未开始").font(.caption2).foregroundStyle(.secondary)
+            }.fixedSize(horizontal:false,vertical:true)
+            Button {_=cancel(preparation)} label: {
+                Label("返回专注",systemImage:"arrow.uturn.backward")
+                    .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+            }.buttonStyle(.glass)
+                .accessibilityHint("取消本次短休准备，原专注仍暂停，声音及时长设置不变")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if PausedStudyRestNativeSmoke.requested {
+                        NativeScrollableControlProbe {id,view in
+                            PausedStudyRestNativeSmoke.shared.observe(id:id,view:view,part:.cancel) {
+                                cancel(preparation)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }
+    }
     var body:some View {
         // The visible action is fixed for this render. A stale Start cannot
         // change into Stop if a different window starts a schedule meanwhile.
@@ -1508,6 +1544,8 @@ struct SleepSessionControls:View {
                             }
                             #endif
                     }
+                } else if let pausedStudyRest,let onCancelPausedStudyRest {
+                    pausedStudyRestPreparation(pausedStudyRest,cancel:onCancelPausedStudyRest)
                 } else {
                     SleepDurationPreparationControl(sound:sound,scene:scene,minutes:$minutes,expanded:showsOptions,
                         directClosedStart:directClosedStart,onDirectClosedStart:onDirectClosedStart)
@@ -1539,6 +1577,7 @@ struct SleepSessionControls:View {
                     Button {
                         if wasActive {SleepControlActions.stopNow(sound,intent:displayedStop)}
                         else if let arrivalRest {onStartArrivalRest?(arrivalRest)}
+                        else if let pausedStudyRest {_=onStartPausedStudyRest?(pausedStudyRest)}
                         else {_=SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)}
                     } label: {
                         FocusMomentLabel(title:presentation.primaryTitle,
@@ -1568,11 +1607,20 @@ struct SleepSessionControls:View {
                             }
                         }
                         .background {
-                            if !wasActive,arrivalRest==nil,nativeOrdinaryEvidence,
+                            if !wasActive,arrivalRest==nil,pausedStudyRest==nil,nativeOrdinaryEvidence,
                                ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
                                 NativeControlMountProbe {id,view in
                                     OrdinarySleepReadoutSmoke.shared.start(id:id,view:view,displayed:displayedPreparation,
                                         action:{SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)})
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        .background {
+                            if !wasActive,let pausedStudyRest,let onStartPausedStudyRest,PausedStudyRestNativeSmoke.requested {
+                                NativeScrollableControlProbe {id,view in
+                                    PausedStudyRestNativeSmoke.shared.observe(id:id,view:view,part:.start) {
+                                        onStartPausedStudyRest(pausedStudyRest)
+                                    }
                                 }.allowsHitTesting(false).accessibilityHidden(true)
                             }
                         }

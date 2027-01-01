@@ -750,6 +750,16 @@ extension AmbientSourcePresentation {
             gentle:gentleSleepOnsetEnabled,control:playbackControlIntent)
     }
 
+    /// The workspace handoff would relinquish an active audition or
+    /// stereo balance. Do not offer a mid-study rest in those states.
+    func pausedStudyRestAudioSnapshot(visual:AmbientScene)->ArrivalRestAudioSnapshot? {
+        guard auditionChoice == .mixed,stereoBalanceChoice == .center,!gentleOnsetActive else {return nil}
+        if isPlaying {
+            guard let output=currentOutputIdentity(),output==playbackOutput else {return nil}
+        }
+        return arrivalRestAudioSnapshot(visual:visual)
+    }
+
     /// Existing steady playback only; the actual output, recording IDs,
     /// gain configuration and current unmasked mix are captured together.
     func untimedAppointmentAudioSnapshot(visual:AmbientScene,minutes:Int)->ArrivalRestAudioSnapshot? {

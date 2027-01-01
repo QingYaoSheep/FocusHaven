@@ -276,7 +276,12 @@ private struct BedroomWindowSurface:View {
                     // lamp or a constant animated effect.
                     LinearGradient(colors:[Color(red:0.30,green:0.24,blue:0.21),
                                            Color(red:0.18,green:0.15,blue:0.14),
-                                           Color(red:0.075,green:0.065,blue:0.066)],
+                                           // Keep a gentle warm reflected wall tone in the
+                                           // wide room. The cool portrait palette, existing
+                                           // global dim and exterior remain unchanged.
+                                           composition == .windowBeside
+                                               ? Color(red:0.085,green:0.064,blue:0.052)
+                                               : Color(red:0.075,green:0.065,blue:0.066)],
                                    startPoint:.topLeading,endPoint:.bottomTrailing)
                     if composition != .original {
                         // Static, indirect reflection on the wall, not a

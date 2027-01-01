@@ -469,6 +469,24 @@ import OSLog
         return commitRouteTickets(next)
     }
 
+    /// Explicit collection from the still-current genuine completed
+    /// receipt, never a fabricated departure draft. Reuses the original
+    /// canonical three-ticket storage and all existing write validation.
+    func completedRoutePlanTicketIntent(receipt:FocusCompletedRouteReceipt)->CompletedRoutePlanTicketIntent? {
+        guard currentCompletedRouteReceipt==receipt,routeTicketStorageMatchesCurrent() else {return nil}
+        return CompletedRoutePlanTicketIntent(session:session,arrival:arrivalSnapshot,receipt:receipt,tickets:focusRouteTickets)
+    }
+    @discardableResult func saveCompletedRoutePlan(_ request:CompletedRoutePlanTicketIntent)->Bool {
+        guard let next=request.savedCollection(current:session,arrival:arrivalSnapshot,
+                completed:currentCompletedRouteReceipt,tickets:focusRouteTickets) else {return false}
+        return commitRouteTickets(next)
+    }
+    @discardableResult func undoCompletedRoutePlan(_ request:CompletedRoutePlanTicketIntent)->Bool {
+        guard let next=request.undoneCollection(current:session,arrival:arrivalSnapshot,
+                completed:currentCompletedRouteReceipt,tickets:focusRouteTickets) else {return false}
+        return commitRouteTickets(next)
+    }
+
     /// Remember the last planned route offline without triggering playback.
     func rememberRoute(_ plan: FocusRoutePlan) {
         guard plan.isValid else { return }

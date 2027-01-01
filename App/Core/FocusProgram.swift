@@ -399,6 +399,44 @@ struct FocusRouteTicketIntent:Equatable {
     }
 }
 
+/// The genuinely completed current route may be saved as its final
+/// *plan*, not a reconstruction from actual elapsed legs. The ticket
+/// contains neither its receipt nor history/task association.
+struct CompletedRoutePlanTicketIntent:Equatable {
+    private let session:FocusSession
+    private let receipt:FocusCompletedRouteReceipt
+    let originalTickets:[FocusRouteTicket]
+    let ticket:FocusRouteTicket
+
+    init?(session:FocusSession,arrival:FocusArrivalSnapshot?,receipt:FocusCompletedRouteReceipt,
+          tickets:[FocusRouteTicket],id:UUID=UUID()) {
+        guard receipt.matches(session:session,arrival:arrival),
+              let route=session.activeRoute,route.isValid,route.isLast,
+              route.plan.goal==receipt.goal,receipt.stations==route.plan.studyMinutes.count,
+              FocusRouteTicket.cleaned(tickets)==tickets else {return nil}
+        let title=FocusRouteTicket(id:id,title:route.plan.goal,plan:route.plan)?.title ?? "本程旅票"
+        guard let ticket=FocusRouteTicket(id:id,title:title,plan:route.plan),
+              FocusRouteTicket.adding(ticket,to:tickets) != nil else {return nil}
+        self.session=session;self.receipt=receipt;self.originalTickets=tickets;self.ticket=ticket
+    }
+    var plan:FocusRoutePlan {ticket.plan}
+    private func matches(current:FocusSession,arrival:FocusArrivalSnapshot?,completed:FocusCompletedRouteReceipt?)->Bool {
+        current==session && completed==receipt && receipt.matches(session:current,arrival:arrival) &&
+            current.activeRoute?.plan==ticket.plan
+    }
+    func savedCollection(current:FocusSession,arrival:FocusArrivalSnapshot?,completed:FocusCompletedRouteReceipt?,
+                         tickets:[FocusRouteTicket])->[FocusRouteTicket]? {
+        guard matches(current:current,arrival:arrival,completed:completed),tickets==originalTickets else {return nil}
+        return FocusRouteTicket.adding(ticket,to:tickets)
+    }
+    func undoneCollection(current:FocusSession,arrival:FocusArrivalSnapshot?,completed:FocusCompletedRouteReceipt?,
+                          tickets:[FocusRouteTicket])->[FocusRouteTicket]? {
+        guard matches(current:current,arrival:arrival,completed:completed),tickets==originalTickets+[ticket],
+              FocusRouteTicket.removing(ticket,from:tickets)==originalTickets else {return nil}
+        return originalTickets
+    }
+}
+
 /// A finite itinerary, not a second timer. Each study station is followed by
 /// an optional timed stop, except the final destination.
 struct FocusRoutePlan: Codable, Equatable {
@@ -1174,6 +1212,26 @@ struct FocusArrivalSnapshot: Equatable {
     }
 }
 
+/// A voluntary window view only after the genuine last station. The
+/// compact caption is the actual last study, never total route time.
+struct FocusArrivalWindowMoment:Equatable {
+    private let receipt:FocusArrivalSnapshot
+    private let session:FocusSession
+    let minutes:Int
+
+    init?(receipt:FocusArrivalSnapshot,session:FocusSession) {
+        guard receipt.kind == .routeFinal,receipt.permitsHomeward(for:session),
+              (60...(240*60)).contains(receipt.focusSeconds),receipt.focusSeconds % 60 == 0 else {return nil}
+        self.receipt=receipt;self.session=session;minutes=receipt.focusSeconds/60
+    }
+
+    var caption:String {"末站专注 \(minutes) 分钟"}
+
+    func matches(current:FocusSession,arrival:FocusArrivalSnapshot?)->Bool {
+        session==current && receipt==arrival && receipt.permitsHomeward(for:current)
+    }
+}
+
 /// Anonymous, ephemeral display data from the genuine current natural
 /// completion of one countdown. The sheet receives no goal, task, history,
 /// date, identifier or other private content. Multi-stage totals use their
@@ -1482,6 +1540,40 @@ struct FocusArrivalRestIntent:Equatable {
     func startDraft(at now:Date)->SleepRelativeStartDraft? {
         guard now.timeIntervalSinceReferenceDate.isFinite,now>=receipt.completedAt else {return nil}
         return SleepRelativeStartDraft(revision:revision,minutes:minutes)
+    }
+}
+
+/// A brief, one-time sleep preparation from an actual paused single
+/// countdown. It deliberately cannot impersonate a natural arrival.
+struct PausedStudyRestIntent:Equatable {
+    static let minutes=5
+    let session:FocusSession
+    let sceneKey:String
+    let defaultMinutes:Int
+    private let timer:SleepTimerState
+    private let revision:UInt64
+    private let playback:AmbientPlaybackControlIntent
+
+    init?(session:FocusSession,arrival:FocusArrivalSnapshot?,sceneKey:String,
+          defaultMinutes:Int,timer:SleepTimerState,revision:UInt64,
+          playback:AmbientPlaybackControlIntent,builtIn:Bool) {
+        guard arrival==nil,session.mode == .countdown,session.activeRoute==nil,
+              !session.isRunning,!session.finishedCountdown,session.isStudyPhase,
+              session.elapsed.isFinite,session.elapsed>0,session.elapsed<session.duration,
+              FocusPrimaryControlIntent(session:session).action == .resume,
+              builtIn,!sceneKey.isEmpty,(1...180).contains(defaultMinutes),!timer.isActive,
+              !playback.includesSchedule,playback.action != .cancelResume else {return nil}
+        self.session=session;self.sceneKey=sceneKey;self.defaultMinutes=defaultMinutes
+        self.timer=timer;self.revision=revision;self.playback=playback
+    }
+    func matches(current:FocusSession,arrival:FocusArrivalSnapshot?,sceneKey:String,defaultMinutes:Int,
+                 timer:SleepTimerState,revision:UInt64,playback:AmbientPlaybackControlIntent,builtIn:Bool)->Bool {
+        Self(session:current,arrival:arrival,sceneKey:sceneKey,defaultMinutes:defaultMinutes,
+             timer:timer,revision:revision,playback:playback,builtIn:builtIn)==self
+    }
+    func startDraft(at now:Date)->SleepRelativeStartDraft? {
+        guard now.timeIntervalSinceReferenceDate.isFinite else {return nil}
+        return SleepRelativeStartDraft(revision:revision,minutes:Self.minutes)
     }
 }
 

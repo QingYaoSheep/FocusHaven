@@ -285,6 +285,54 @@ struct ArrivalRestPreparation:Equatable {
     var minutes:Int {request.intent.minutes}
 }
 
+/// Independent paused-study preparation; no synthetic arrival or saved
+/// preference. The root is the current actual Dashboard presenter.
+struct PausedStudyRestRequest:Equatable {
+    let intent:PausedStudyRestIntent
+    let audio:AmbientSound.ArrivalRestAudioSnapshot
+    let goal:String?
+    let task:StudyTask?
+    let generation:UUID
+}
+struct PausedStudyRestPreparation:Equatable {
+    let id=UUID()
+    let request:PausedStudyRestRequest
+    let root:ObjectIdentifier
+    var minutes:Int {PausedStudyRestIntent.minutes}
+}
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor final class PausedStudyRestNativeSmoke {
+    static let shared=PausedStudyRestNativeSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--preview-arrival-rest")}
+    enum Part:Equatable {case pause,entry,cancel,start,returnFocus}
+    private struct Mount {
+        weak var view:UIView?
+        let part:Part
+        let action:@MainActor ()->Bool
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,view:UIView?,part:Part,action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[id]=Mount(view:view,part:part,action:action)}
+        else {mounts[id]=nil}
+    }
+    func action(_ part:Part,window:UIWindow,cover:UIViewController?=nil,reveal:Bool=false)->(@MainActor ()->Bool)? {
+        let matching=mounts.values.filter {$0.part==part && $0.view?.window != nil}
+        guard matching.count==1,let mount=matching.first,let view=mount.view,view.window===window,
+              window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive else {return nil}
+        if let cover {
+            guard window.rootViewController?.presentedViewController===cover,
+                  let root=cover.viewIfLoaded,view.isDescendant(of:root) else {return nil}
+        } else {guard window.rootViewController?.presentedViewController==nil else {return nil}}
+        if reveal,!NativeSmokeScrollVisibility.reveal(view) {return nil}
+        guard NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return mount.action
+    }
+    func absent(_ part:Part)->Bool {!mounts.values.contains {$0.part==part && $0.view?.window != nil}}
+}
+
+#endif
+
 #if DEBUG && targetEnvironment(simulator)
 /// Same actual mounted menu, idle readout, cancel and Start controls used by
 /// production. The driver never writes the rendered preparation value.
@@ -370,9 +418,10 @@ enum FocusArrivalApproachAppearance {
     private weak var cover:UIViewController?
     private var bridge:PureControlsCaptureBridge?
     private var ordinary=false,approaching=false
+    private var terminalDiagnostic="not checked"
     static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--completion-task-token")}
     func begin(session:FocusSession,window:UIWindow,cover:UIViewController,bridge:PureControlsCaptureBridge) {
-        mounts.removeAll();ordinary=false;approaching=false
+        mounts.removeAll();ordinary=false;approaching=false;terminalDiagnostic="not checked"
         running=session;self.window=window;self.cover=cover;self.bridge=bridge
     }
     private func visible(_ view:UIView)->Bool {
@@ -394,8 +443,15 @@ enum FocusArrivalApproachAppearance {
         }
         return true
     }
+    // A layout-invalid nil report can precede actual window removal.
+    // Retain the previously observed weak UIView while truly attached;
+    // stale bookkeeping is retired only on real detachment/release.
+    private func retireDetachedMounts() {
+        mounts=mounts.filter {$0.value.view?.window != nil}
+    }
     func observe(id:UUID,view:UIView?,part:Part,session:FocusSession,phase:FocusArrivalApproachPhase,label:String?=nil) {
-        guard let running,let view,running==session,phase != .hidden else {mounts[id]=nil;return}
+        retireDetachedMounts()
+        guard let running,let view,running==session,phase != .hidden else {return}
         mounts[id]=Mount(part:part,phase:phase,label:label,view:view)
         let now=Date.now
         guard let bridge,FocusArrivalApproachPhase.resolve(session:running,at:now,eligible:true)==phase,
@@ -410,16 +466,25 @@ enum FocusArrivalApproachAppearance {
            bridge.publish("approach-lit") {approaching=true}
     }
     func finish(receipt:FocusArrivalSnapshot,terminal:FocusSession)->Bool {
-        guard let running,let bridge,ordinary,approaching,mounts.isEmpty,
-              let deadline=running.deadline,receipt.kind == .countdown,receipt.completedAt==deadline,
-              receipt.isCurrent(for:terminal),terminal.finishedCountdown,!terminal.isRunning,
-              let window,let cover,window.isKeyWindow,!window.isHidden,
-              window.windowScene?.activationState == .foregroundActive,
-              window.rootViewController?.presentedViewController===cover,
-              cover.viewIfLoaded?.window===window else {return false}
+        retireDetachedMounts()
+        let receiptSame=running?.deadline==receipt.completedAt && receipt.kind == .countdown &&
+            receipt.isCurrent(for:terminal) && terminal.finishedCountdown && !terminal.isRunning
+        let ownerSame:Bool
+        if let window,let cover {
+            ownerSame=window.isKeyWindow && !window.isHidden &&
+                window.windowScene?.activationState == .foregroundActive &&
+                window.rootViewController?.presentedViewController===cover &&
+                cover.viewIfLoaded?.window===window && !cover.isBeingDismissed
+        } else {ownerSame=false}
+        let attached=mounts.values.map {
+            "\($0.part):\($0.phase) alive=\($0.view != nil) window=\($0.view?.window != nil)"
+        }.joined(separator:",")
+        terminalDiagnostic="receiptSame=\(receiptSame) ownerSame=\(ownerSame) bridge=\(bridge != nil) attached=[\(attached)]"
+        guard running?.deadline != nil,let bridge,ordinary,approaching,mounts.isEmpty,
+              receiptSame,ownerSame else {return false}
         return bridge.publish("approach-terminal")
     }
-    var diagnostic:String {"ordinary=\(ordinary) lit=\(approaching) mounts=\(mounts.count)"}
+    var diagnostic:String {"ordinary=\(ordinary) lit=\(approaching) mounts=\(mounts.count) "+terminalDiagnostic}
 }
 #endif
 
@@ -484,10 +549,232 @@ struct RouteRemainingRequest:Identifiable {
 
 /// Calm, static journey ticket. The timestamp is explicit; an old snapshot
 /// never masquerades as a second live countdown or an updated estimate.
+/// The save preview and undo own this exact mounted native sheet, not
+/// simply a view that still happens to reference the same receipt.
+struct CompletedPlanSheetLease:Equatable {
+    let generation:UUID
+    let window:ObjectIdentifier
+    let cover:ObjectIdentifier
+    let sheet:ObjectIdentifier
+}
+
+@MainActor final class CompletedPlanSheetOwner {
+    private weak var view:UIView?
+    private var probeID:UUID?
+    private var generation=UUID()
+    func report(id:UUID,view:UIView?) {
+        if let view,view.window != nil {
+            if probeID != id || self.view !== view {generation=UUID()}
+            probeID=id;self.view=view
+        } else if probeID==id {clear()}
+    }
+    func clear() {generation=UUID();view=nil;probeID=nil}
+    func ownsWindow(_ window:UIWindow)->Bool {view?.window===window}
+    var lease:CompletedPlanSheetLease? {
+        guard let view,let window=view.window,window.isKeyWindow,!window.isHidden,
+              UIApplication.shared.applicationState == .active,
+              window.windowScene?.activationState == .foregroundActive,
+              let cover=window.rootViewController?.presentedViewController,
+              let sheet=cover.presentedViewController,
+              let root=sheet.viewIfLoaded,root.window===window,view.isDescendant(of:root),
+              !cover.isBeingDismissed,!sheet.isBeingDismissed,!sheet.isBeingPresented,
+              sheet.presentedViewController==nil,sheet.transitionCoordinator==nil else {return nil}
+        return CompletedPlanSheetLease(generation:generation,window:ObjectIdentifier(window),
+            cover:ObjectIdentifier(cover),sheet:ObjectIdentifier(sheet))
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor final class CompletedPlanTicketNativeSmoke {
+    static let shared=CompletedPlanTicketNativeSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--completed-route-token")}
+    enum Part:Equatable {case entry,save,undo}
+    private struct Mount {
+        weak var view:UIView?
+        let part:Part
+        let action:@MainActor ()->Bool
+    }
+    private struct Preview {
+        weak var view:UIView?
+        let intent:CompletedRoutePlanTicketIntent
+        let captions:[String]
+    }
+    private var mounts:[UUID:Mount]=[:]
+    private var previews:[UUID:Preview]=[:]
+    private struct SummaryMount {weak var view:UIView?}
+    private var summaries:[UUID:SummaryMount]=[:]
+    func summary(id:UUID,view:UIView?) {
+        if let view {summaries[id]=SummaryMount(view:view)} else {summaries[id]=nil}
+    }
+    func revealSummary(window:UIWindow,sheet:UIViewController)->Bool {
+        let live=summaries.values.filter {$0.view?.window != nil}
+        guard live.count==1,let view=live.first?.view,owns(view,window:window,sheet:sheet) else {return false}
+        return NativeSmokeScrollVisibility.reveal(view) && NativeSmokeScrollVisibility.visible(view)
+    }
+    func observe(id:UUID,view:UIView?,part:Part,action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[id]=Mount(view:view,part:part,action:action)}
+        else {mounts[id]=nil}
+    }
+    func preview(id:UUID,view:UIView?,intent:CompletedRoutePlanTicketIntent,captions:[String]) {
+        if let view {previews[id]=Preview(view:view,intent:intent,captions:captions)}
+        else {previews[id]=nil}
+    }
+    private func owns(_ view:UIView,window:UIWindow,sheet:UIViewController)->Bool {
+        guard view.window===window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController?.presentedViewController===sheet,
+              let root=sheet.viewIfLoaded,view.isDescendant(of:root) else {return false}
+        return true
+    }
+    func action(_ part:Part,window:UIWindow,sheet:UIViewController,reveal:Bool=false)->(@MainActor ()->Bool)? {
+        let live=mounts.values.filter {$0.part==part && $0.view?.window != nil}
+        guard live.count==1,let mount=live.first,let view=mount.view,owns(view,window:window,sheet:sheet) else {return nil}
+        if reveal,!NativeSmokeScrollVisibility.reveal(view) {return nil}
+        guard NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return mount.action
+    }
+    func visiblePreview(window:UIWindow,sheet:UIViewController)->(CompletedRoutePlanTicketIntent,[String])? {
+        let live=previews.values.filter {$0.view?.window != nil}
+        guard live.count==1,let preview=live.first,let view=preview.view,owns(view,window:window,sheet:sheet),
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return (preview.intent,preview.captions)
+    }
+    var absent:Bool {
+        !mounts.values.contains {$0.view?.window != nil} && !previews.values.contains {$0.view?.window != nil} &&
+            !summaries.values.contains {$0.view?.window != nil}
+    }
+}
+#endif
+
+/// A real plan preview and an exact, optional one-time undo live inside
+/// the existing factual receipt; no planner page or new stored collection.
+private struct CompletedPlanSaveSection:View {
+    let canPrepare:@MainActor ()->Bool
+    let owner:CompletedPlanSheetOwner
+    let prepare:@MainActor (CompletedPlanSheetLease)->CompletedRoutePlanTicketIntent?
+    let save:@MainActor (CompletedPlanSheetLease,CompletedRoutePlanTicketIntent)->Bool
+    let undo:@MainActor (CompletedPlanSheetLease,CompletedRoutePlanTicketIntent)->Bool
+    @State private var ownerLease:CompletedPlanSheetLease?
+    @State private var preview:CompletedRoutePlanTicketIntent?
+    @State private var generation=UUID()
+    @State private var saved=false
+    @State private var rejected=false
+
+    private func clear() {
+        ownerLease=nil;preview=nil;generation=UUID();saved=false;rejected=false
+    }
+    @discardableResult private func begin(generation displayed:UUID)->Bool {
+        guard generation==displayed,preview==nil else {return false}
+        guard canPrepare(),let lease=owner.lease,let intent=prepare(lease) else {rejected=true;return false}
+        ownerLease=lease;preview=intent;generation=UUID();saved=false;rejected=false
+        return true
+    }
+    @discardableResult private func finish(_ intent:CompletedRoutePlanTicketIntent,lease:CompletedPlanSheetLease,
+                                          generation displayed:UUID,undoing:Bool)->Bool {
+        guard preview==intent,ownerLease==lease,owner.lease==lease,generation==displayed,saved==undoing else {return false}
+        let accepted=undoing ? undo(lease,intent):save(lease,intent)
+        guard accepted else {rejected=true;return false}
+        generation=UUID();rejected=false
+        if undoing {clear()} else {saved=true}
+        return true
+    }
+    private func captions(_ plan:FocusRoutePlan)->[String] {
+        plan.studyMinutes.enumerated().map {index,minutes in
+            "第 \(index+1) 站"+(plan.stationName(at:index+1).map {" · "+$0} ?? "")+" · 计划 \(minutes) 分钟"
+        }+["每次计划停靠 \(plan.stopMinutes) 分钟","计划合计 \(plan.totalMinutes) 分钟"]
+    }
+    private func planPreview(_ intent:CompletedRoutePlanTicketIntent)->some View {
+        let labels=captions(intent.plan)
+        return VStack(alignment:.leading,spacing:5) {
+            Label("下次按原计划",systemImage:"ticket").font(.subheadline.weight(.medium))
+            Text("票名：\(intent.ticket.title)").font(.caption)
+            ForEach(Array(labels.enumerated()),id:\.offset) {_,caption in
+                Text(caption).font(.caption).foregroundStyle(.secondary)
+            }
+            Text("不复制本程实际停靠、学习历史、关联任务或声音。").font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal:false,vertical:true)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if CompletedPlanTicketNativeSmoke.requested {
+                    NativeScrollableControlProbe {id,view in
+                        CompletedPlanTicketNativeSmoke.shared.preview(id:id,view:view,intent:intent,captions:labels)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+    @ViewBuilder private func actionButton(_ intent:CompletedRoutePlanTicketIntent,lease:CompletedPlanSheetLease)->some View {
+        let displayed=generation,undoing=saved
+        Button {_=finish(intent,lease:lease,generation:displayed,undoing:undoing)} label: {
+            Label(undoing ? "撤销刚保存":"保存原计划",systemImage:undoing ? "arrow.uturn.backward":"bookmark")
+                .font(.subheadline.weight(.medium)).frame(minWidth:44,minHeight:44)
+        }.buttonStyle(.glass).accessibilityHint(undoing ? "仅移除刚才明确保存的这一张票":"仅收藏计划，不开始专注或声音")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if CompletedPlanTicketNativeSmoke.requested {
+                    NativeScrollableControlProbe {id,view in
+                        CompletedPlanTicketNativeSmoke.shared.observe(id:id,view:view,part:undoing ? .undo:.save) {
+                            finish(intent,lease:lease,generation:displayed,undoing:undoing)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            if let preview,let ownerLease {
+                if saved {
+                    Label("已收藏 · \(preview.ticket.title)",systemImage:"checkmark.circle")
+                        .font(.subheadline.weight(.medium))
+                } else {planPreview(preview)}
+                actionButton(preview,lease:ownerLease)
+                if !saved {
+                    let displayed=generation
+                    Button("取消预览") {if generation==displayed {clear()}}
+                        .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                }
+            } else if canPrepare() {
+                let displayed=generation
+                Button {_=begin(generation:displayed)} label: {
+                    Label("收藏原计划",systemImage:"bookmark").font(.subheadline.weight(.medium))
+                        .frame(minWidth:44,minHeight:44)
+                }.buttonStyle(.glass)
+                    .accessibilityHint("先查看计划时长，再明确收藏为下次旅票")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if CompletedPlanTicketNativeSmoke.requested {
+                            NativeScrollableControlProbe {id,view in
+                                CompletedPlanTicketNativeSmoke.shared.observe(id:id,view:view,part:.entry) {
+                                    begin(generation:displayed)
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+            }
+            if rejected {
+                Text("旅途或收藏已变化，未修改。").font(.caption).foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            .onDisappear {clear()}
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in clear()}
+            .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {note in
+                if let window=note.object as? UIWindow,owner.ownsWindow(window) {clear()}
+            }
+    }
+}
+
 struct RouteRemainingSheet:View {
     let request:RouteRemainingRequest
     let accent:Color
     let current:@MainActor ()->FocusSession
+    var canPrepareCompletedPlan:(@MainActor ()->Bool)?=nil
+    var prepareCompletedPlan:(@MainActor (CompletedPlanSheetLease)->CompletedRoutePlanTicketIntent?)?=nil
+    var saveCompletedPlan:(@MainActor (CompletedPlanSheetLease,CompletedRoutePlanTicketIntent)->Bool)?=nil
+    var undoCompletedPlan:(@MainActor (CompletedPlanSheetLease,CompletedRoutePlanTicketIntent)->Bool)?=nil
+    @State private var completedPlanOwner=CompletedPlanSheetOwner()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicType
     private var snapshot:FocusRouteRemainingSnapshot {request.snapshot}
@@ -504,6 +791,10 @@ struct RouteRemainingSheet:View {
                         }
                         Text("仅本程真正完成的计时片段；停靠、暂停及等待不计入专注。实际专注时长不代表作业已完成。")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        if let canPrepareCompletedPlan,let prepareCompletedPlan,let saveCompletedPlan,let undoCompletedPlan {
+                            CompletedPlanSaveSection(canPrepare:canPrepareCompletedPlan,owner:completedPlanOwner,
+                                prepare:prepareCompletedPlan,save:saveCompletedPlan,undo:undoCompletedPlan)
+                        }
                     } else {
                         summary
                         Divider().overlay(.white.opacity(0.1))
@@ -546,6 +837,13 @@ struct RouteRemainingSheet:View {
                 #endif
         }.padding(.horizontal,22).padding(.vertical,3).frame(maxWidth:560)
             .frame(maxWidth:.infinity).background(.regularMaterial)
+            .background {
+                if request.completed != nil,prepareCompletedPlan != nil {
+                    NativeControlMountProbe(minimum:1) {id,view in completedPlanOwner.report(id:id,view:view)}
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onDisappear {completedPlanOwner.clear()}
     }
 
     private func completedSummary(_ receipt:FocusCompletedRouteReceipt)->some View {
@@ -574,6 +872,13 @@ struct RouteRemainingSheet:View {
                 if ProcessInfo.processInfo.arguments.contains("--preview-route-ticket") {
                     NativeControlMountProbe(minimum:1) {id,view in
                         RouteRemainingNativeSmoke.shared.summary(id:id,request:request,mounted:view != nil)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .background {
+                if CompletedPlanTicketNativeSmoke.requested,prepareCompletedPlan != nil {
+                    NativeScrollableControlProbe {id,view in
+                        CompletedPlanTicketNativeSmoke.shared.summary(id:id,view:view)
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
@@ -1018,6 +1323,7 @@ struct WindowlineFocusReadout: View {
     var onOpenArrivalTicket:(@MainActor (FocusArrivalSnapshot,FocusSession)->Bool)?=nil
     var arrivalTask:FocusArrivalTaskCompletionIntent?=nil
     var onCompleteArrivalTask:(@MainActor (FocusArrivalTaskCompletionIntent)->Bool)?=nil
+    var onOpenArrivalWindow:(@MainActor ()->Bool)?=nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -1185,7 +1491,29 @@ struct WindowlineFocusReadout: View {
                 }
                 if contextVisible {
                     if let arrival,arrival.isCurrent(for:session) {
-                        arrivalReceipt(arrival)
+                        if immersiveSurface,readoutVisible,!quiet,!windowGlance,
+                           let onOpenArrivalWindow {
+                            HStack(spacing:8) {
+                                arrivalReceipt(arrival)
+                                Button {_=onOpenArrivalWindow()} label: {
+                                    Label("望窗",systemImage:"window.vertical")
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal,4).frame(minWidth:44,minHeight:44)
+                                }.buttonStyle(.glass)
+                                    .accessibilityLabel("到站后再看一眼窗外")
+                                    .accessibilityHint("保留本次真实抵达，随时返回原回执，不开始下一段")
+                                    #if DEBUG && targetEnvironment(simulator)
+                                    .background {
+                                        if ArrivalWindowNativeSmoke.requested {
+                                            NativeScrollableControlProbe {id,view in
+                                                ArrivalWindowNativeSmoke.shared.observe(id:id,view:view,part:.entry,
+                                                    action:onOpenArrivalWindow)
+                                            }.allowsHitTesting(false).accessibilityHidden(true)
+                                        }
+                                    }
+                                    #endif
+                            }
+                        } else {arrivalReceipt(arrival)}
                         if arrival.permitsHomeward(for:session) {
                             terminalActions(arrival)
                             linkedArrivalTaskAction(arrival)
@@ -1812,6 +2140,16 @@ struct WindowlineFocusActions:View {
             .foregroundStyle(.black)
             .landscapeEvidence(.primary)
             #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if previewPauseCabinMount,PausedStudyRestNativeSmoke.requested,displayed.action == .pause,
+                   session.mode == .countdown,session.activeRoute==nil {
+                    NativeScrollableControlProbe {id,view in
+                        PausedStudyRestNativeSmoke.shared.observe(id:id,view:view,part:.pause) {
+                            applyDisplayedPrimary(displayed)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .background {
                 if previewPauseCabinMount,ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") {
                     NativeScrollableControlProbe {id,view in

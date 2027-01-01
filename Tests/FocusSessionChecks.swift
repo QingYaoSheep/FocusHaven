@@ -1320,6 +1320,28 @@ import Foundation
         assertEqual(completed.matches(session:journey,arrival:finalReceipt),true,"same final receipt")
         assertEqual(completed.matches(session:journey,arrival:firstReceipt),false,"old nonterminal receipt rejected")
         assertEqual(journey.history?.count,3,"actual split learning records unchanged")
+        do {
+            let exactCompletedPlan=journey
+            let plannedTicket=CompletedRoutePlanTicketIntent(session:journey,arrival:finalReceipt,receipt:completed,tickets:[])!
+            assertEqual(plannedTicket.plan,plan,"actual current plan, not a history-derived itinerary")
+            assertEqual(plannedTicket.plan.stopMinutes,1,"four real shortened seconds do not change the next planned minute")
+            let savedPlans=plannedTicket.savedCollection(current:journey,arrival:finalReceipt,completed:completed,tickets:[])!
+            assertEqual(savedPlans,[plannedTicket.ticket],"only one exact local planned ticket")
+            assertEqual(plannedTicket.savedCollection(current:journey,arrival:finalReceipt,completed:completed,tickets:savedPlans),nil,"duplicate or stale save rejected")
+            assertEqual(plannedTicket.undoneCollection(current:journey,arrival:finalReceipt,completed:completed,tickets:savedPlans),[],"only exact just-saved ticket can be undone")
+            assertEqual(plannedTicket.undoneCollection(current:journey,arrival:finalReceipt,completed:completed,tickets:[]),nil,"stale Undo after removal")
+            assertEqual(plannedTicket.savedCollection(current:journey,arrival:finalReceipt,completed:nil,tickets:[]),nil,"actual complete traversal proof required")
+            assertEqual(plannedTicket.savedCollection(current:journey,arrival:firstReceipt,completed:completed,tickets:[]),nil,"old intermediate receipt refuses collection")
+            assertEqual(CompletedRoutePlanTicketIntent(session:journey,arrival:finalReceipt,receipt:completed,tickets:savedPlans),nil,"already collected same plan")
+            let otherPlans=(2...4).map {minutes in
+                FocusRouteTicket(title:"独立票",plan:FocusRoutePlan(goal:"复习",studyMinutes:[minutes,1],stopMinutes:1)!)!
+            }
+            assertEqual(CompletedRoutePlanTicketIntent(session:journey,arrival:finalReceipt,receipt:completed,tickets:otherPlans),nil,"existing three-ticket cap")
+            assertEqual(plannedTicket.undoneCollection(current:journey,arrival:finalReceipt,completed:completed,tickets:savedPlans+[otherPlans[0]]),nil,"newer collection cannot be overwritten")
+            var nextJourney=journey;nextJourney.start(at:finalEnd.addingTimeInterval(10))
+            assertEqual(plannedTicket.savedCollection(current:nextJourney,arrival:finalReceipt,completed:completed,tickets:[]),nil,"new real departure invalidates old plan Save")
+            assertEqual(journey,exactCompletedPlan,"local preview/save plan arithmetic writes no focus records")
+        }
         let actualHistory=journey.history
         journey.start(at:finalEnd.addingTimeInterval(10))
         assertEqual(completed.matches(session:journey,arrival:finalReceipt),false,"old final no longer current after genuine next departure")
@@ -1348,6 +1370,19 @@ import Foundation
         assertEqual(editedProof.recordNatural(before:beforeNaturalStop,after:edited,arrival:naturalStop),true,"actual naturally completed stop")
         assertEqual(editedProof.legs.map{$0.seconds},[60,60],"actual study and natural stop distinct")
         assertEqual(editedProof.completed(session:edited,arrival:naturalStop),nil,"no false journey end")
+        do {
+            let beforeEditedFinal=edited,editedStart=stopCutoff.addingTimeInterval(2)
+            edited.start(at:editedStart)
+            assertEqual(editedProof.beginFollowing(before:beforeEditedFinal,after:edited,at:editedStart),true,"explicit following updated station")
+            let editedRunning=edited,editedCutoff=editedStart.addingTimeInterval(360)
+            assertEqual(edited.advanceIfDue(at:editedCutoff,inForeground:false),true,"real edited final study completes")
+            let editedArrival=FocusArrivalSnapshot(before:editedRunning,after:edited,at:editedCutoff,intention:nil,taskTitle:nil)!
+            assertEqual(editedProof.recordNatural(before:editedRunning,after:edited,arrival:editedArrival),true,"edited actual final record")
+            let editedComplete=editedProof.completed(session:edited,arrival:editedArrival)!
+            let editedTicket=CompletedRoutePlanTicketIntent(session:edited,arrival:editedArrival,receipt:editedComplete,tickets:[])!
+            assertEqual(editedTicket.plan.studyMinutes,[1,6],"collect real legally edited final plan")
+            assertEqual(plan.studyMinutes,[1,1],"old template remains unchanged")
+        }
     }
 
     static func checkDayTrace() throws {
@@ -1497,6 +1532,46 @@ import Foundation
                         end.addingTimeInterval(600),"one existing relative timer only on explicit Start")
             assertEqual(relative.resolvedDeadline(currentRevision:revision+1,timer:timer,now:end),nil,"stale Start rejected")
             assertEqual(terminal.history,history,"preparation never changes study record")
+        }
+        do {
+            let restTimer=SleepTimerState(),restRevision:UInt64=29
+            let restIdle=AmbientPlaybackControlIntent(revision:restRevision,timer:restTimer,playing:false,awaitingResume:false)
+            let restPlaying=AmbientPlaybackControlIntent(revision:restRevision,timer:restTimer,playing:true,awaitingResume:false)
+            let restHeld=AmbientPlaybackControlIntent(revision:restRevision,timer:restTimer,playing:false,awaitingResume:true)
+            var pausedStudyFixture=running
+            pausedStudyFixture.pause(at:base.addingTimeInterval(7))
+            let exactPausedStudy=pausedStudyFixture
+            func pausedIntent(current:FocusSession,arrival:FocusArrivalSnapshot?=nil,
+                              playback:AmbientPlaybackControlIntent,scene:String="rain",
+                              defaultMinutes:Int=30,timer:SleepTimerState=SleepTimerState(),
+                              revision:UInt64=29,builtIn:Bool=true)->PausedStudyRestIntent? {
+                PausedStudyRestIntent(session:current,arrival:arrival,sceneKey:scene,defaultMinutes:defaultMinutes,
+                    timer:timer,revision:revision,playback:playback,builtIn:builtIn)
+            }
+            let pausedRestIntent=pausedIntent(current:exactPausedStudy,playback:restPlaying)!
+            assertEqual(pausedIntent(current:exactPausedStudy,playback:restIdle) != nil,true,"silent paused study prepares without starting audio")
+            assertEqual(pausedIntent(current:running,playback:restPlaying),nil,"running interval cannot prepare a paused break")
+            assertEqual(pausedIntent(current:terminal,arrival:receipt,playback:restPlaying),nil,"actual arrival is not a paused rest")
+            assertEqual(pausedIntent(current:exactPausedStudy,arrival:receipt,playback:restPlaying),nil,"no fabricated arrival")
+            assertEqual(pausedIntent(current:exactPausedStudy,playback:restHeld),nil,"pending audio recovery remains independent")
+            assertEqual(pausedIntent(current:exactPausedStudy,playback:restPlaying,builtIn:false),nil,"unknown external media ineligible")
+            var activeRestTimer=restTimer;activeRestTimer.start(minutes:30,at:end)
+            let restActive=AmbientPlaybackControlIntent(revision:restRevision,timer:activeRestTimer,playing:true,awaitingResume:false)
+            assertEqual(pausedIntent(current:exactPausedStudy,playback:restActive,timer:activeRestTimer),nil,"existing independent cutoff cannot be replaced")
+            assertEqual(pausedRestIntent.matches(current:exactPausedStudy,arrival:nil,sceneKey:"rain",
+                defaultMinutes:30,timer:restTimer,revision:restRevision,playback:restPlaying,builtIn:true),true,"exact current paused context")
+            assertEqual(pausedRestIntent.matches(current:exactPausedStudy,arrival:nil,sceneKey:"snow",
+                defaultMinutes:30,timer:restTimer,revision:restRevision,playback:restPlaying,builtIn:true),false,"changed scene invalidates old preparation")
+            assertEqual(pausedRestIntent.matches(current:exactPausedStudy,arrival:nil,sceneKey:"rain",
+                defaultMinutes:45,timer:restTimer,revision:restRevision,playback:restPlaying,builtIn:true),false,"changed default is not overwritten")
+            var resumedStudy=exactPausedStudy;resumedStudy.start(at:end)
+            assertEqual(pausedRestIntent.matches(current:resumedStudy,arrival:nil,sceneKey:"rain",
+                defaultMinutes:30,timer:restTimer,revision:restRevision,playback:restPlaying,builtIn:true),false,"old Start may not affect resumed focus")
+            let breakDraft=pausedRestIntent.startDraft(at:end)!
+            assertEqual(breakDraft.resolvedDeadline(currentRevision:restRevision,timer:restTimer,now:end),
+                end.addingTimeInterval(300),"only explicit original five-minute relative sleep deadline")
+            assertEqual(breakDraft.resolvedDeadline(currentRevision:restRevision+1,timer:restTimer,now:end),nil,"newer sleep revision refuses old start")
+            assertEqual(pausedStudyFixture,exactPausedStudy,"preparation keeps original paused study and records")
         }
         let request=FocusOnwardDepartureIntent(receipt:receipt,session:terminal,minutes:5,tasks:[task,other])!
         assertEqual(request.departure.draft.taskSelection,FocusDepartureTaskSelection(task:task),"same actual unfinished arrival task")
@@ -4495,6 +4570,17 @@ import Foundation
             assertEqual(routeSession.advanceIfDue(at:finalEnd,inForeground:false),true,"real final stage")
             let finalReceipt=FocusArrivalSnapshot(before:finalBefore,after:routeSession,at:finalEnd,intention:"复习",taskTitle:nil)
             assertEqual(FocusGlanceRouteWaiting(before:finalBefore,current:routeSession,arrival:finalReceipt,at:finalEnd),nil,"terminal receipt always restores original")
+            let finalWindowMoment=FocusArrivalWindowMoment(receipt:finalReceipt!,session:routeSession)!
+            assertEqual(finalWindowMoment.minutes,1,"actual last station, not planned route total")
+            assertEqual(finalWindowMoment.caption,"末站专注 1 分钟","honest terminal rest caption")
+            assertEqual(finalWindowMoment.matches(current:routeSession,arrival:finalReceipt),true,"exact real current final receipt")
+            assertEqual(finalWindowMoment.matches(current:routeSession,arrival:nil),false,"missing arrival never creates a terminal surface")
+            assertEqual(FocusArrivalWindowMoment(receipt:firstReceipt!,session:routeSession),nil,"intermediate study never offers final window")
+            assertEqual(FocusArrivalWindowMoment(receipt:stopReceipt!,session:routeSession),nil,"stopover never offers final window")
+            assertEqual(FocusArrivalWindowMoment(receipt:finalReceipt!,session:finalBefore),nil,"running final leg cannot offer terminal window")
+            var afterWindowReset=routeSession
+            afterWindowReset.reset(at:finalEnd)
+            assertEqual(finalWindowMoment.matches(current:afterWindowReset,arrival:finalReceipt),false,"old action after reset is stale")
         }
         print("FocusSession, SleepTimer, StudyTask, Music playback and backup checks passed")
     }

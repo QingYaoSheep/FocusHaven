@@ -380,9 +380,7 @@ struct WindowlineModeSwitch:View {
                 ForEach(FocusWorkspaceMode.allCases) { item in
                     let selected=mode == item
                     let activity=item == .focus ? focusSignal:sleepSignal
-                    Button {
-                        withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {mode=item}
-                    } label: {
+                    Button {select(item)} label: {
                         // Glass is applied to the label itself: a separate
                         // clear background effect obscured text in v0.47.
                         if selected && !reduceTransparency && elaborate {
@@ -401,12 +399,28 @@ struct WindowlineModeSwitch:View {
                         .accessibilityValue(activity?.spoken(relativeTo:reference) ?? "未运行")
                         .accessibilityHint(selected ? "当前空间":"切换空间，不改变正在运行的计时或环境音")
                         .accessibilityAddTraits(selected ? .isSelected:[])
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if item == .focus,!selected,PausedStudyRestNativeSmoke.requested {
+                                let displayed=mode
+                                NativeControlMountProbe {id,view in
+                                    PausedStudyRestNativeSmoke.shared.observe(id:id,view:view,part:.returnFocus) {
+                                        guard mode==displayed else {return false}
+                                        select(item);return true
+                                    }
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
                 }
             }.padding(.horizontal,3)
                 .background(reduceTransparency ? Color(white:0.12):Color.black.opacity(0.32),in:Capsule())
         }
     }
 
+    private func select(_ item:FocusWorkspaceMode) {
+        withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {mode=item}
+    }
     private func modeLabel(_ item:FocusWorkspaceMode,selected:Bool,activity:WorkspaceActivitySignal?)->some View {
         HStack(spacing:5) {
             Image(systemName:item.symbol).font(.caption.weight(.semibold))

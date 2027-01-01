@@ -710,6 +710,48 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"portrait"):
             self.validate(batch=True,family="iPhone")
 
+    def test_completed_route_plan_required_and_native_portrait(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-completed-route-plan.png"
+        original=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"completed-route-plan"):
+            self.validate(batch=True,family="iPhone")
+        path.write_bytes(original)
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_paused_study_rest_required_and_native_portrait(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-paused-study-rest.png"
+        original=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"paused-study-rest"):
+            self.validate(batch=True,family="iPhone")
+        path.write_bytes(original)
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_final_arrival_window_required_and_native_portrait(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-focus-arrival-window.png"
+        original=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"focus-arrival-window"):
+            self.validate(batch=True,family="iPhone")
+        path.write_bytes(original)
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
     def test_sleep_idle_gallery_missing_or_wrong_orientation_rejected(self):
         self.batch("iPhone")
         path=self.directory / "FocusHaven-iPhone-sleep-gallery-artwork.png"
