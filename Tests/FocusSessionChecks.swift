@@ -3068,6 +3068,27 @@ import Foundation
             assertEqual(SleepLightsOutPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:false,ownerActive:true,blocked:false),false,"real stop is necessary")
             assertEqual(SleepLightsOutPolicy.canEnter(timer:eyesTimer,at:midnight,hasStopAction:true,ownerActive:true,blocked:true),false,"curtain or native editor owns presentation")
             assertEqual(SleepLightsOutPolicy.canEnter(timer:eyesTimer,at:midnight.addingTimeInterval(60),hasStopAction:true,ownerActive:true,blocked:false),false,"true expiry takes priority")
+            let appointment=SleepBlackoutAppointment(timer:eyesTimer,revision:7,at:midnight,
+                lightsOut:true,closedEyes:false,curtainVisible:false,ownerActive:true,playing:true,hasScheduledStop:true)
+            assertEqual(appointment?.deadline,eyesTimer.deadline,"blackout displays only the actual scheduled stop")
+            assertEqual(appointment?.revision,7,"blackout appointment belongs to actual schedule revision")
+            assertEqual(SleepBlackoutAppointment(timer:eyesTimer,revision:8,at:midnight.addingTimeInterval(1),
+                lightsOut:true,closedEyes:false,curtainVisible:false,ownerActive:true,playing:true,hasScheduledStop:true)==appointment,false,
+                "new revision invalidates appointment evidence even with same absolute deadline")
+            for flags in [[false,false,false,true,true,true],[true,true,false,true,true,true],
+                          [true,false,true,true,true,true],[true,false,false,false,true,true],
+                          [true,false,false,true,false,true],[true,false,false,true,true,false]] {
+                assertEqual(SleepBlackoutAppointment(timer:eyesTimer,revision:7,at:midnight,
+                    lightsOut:flags[0],closedEyes:flags[1],curtainVisible:flags[2],ownerActive:flags[3],
+                    playing:flags[4],hasScheduledStop:flags[5]),nil,
+                    "ordinary, closed-eye, natural, foreign, held/safety and missing scheduled Stop must not show appointment")
+            }
+            assertEqual(SleepBlackoutAppointment(timer:SleepTimerState(),revision:7,at:midnight,
+                lightsOut:true,closedEyes:false,curtainVisible:false,ownerActive:true,playing:true,hasScheduledStop:true),nil,
+                "untimed has no invented scheduled stop")
+            assertEqual(SleepBlackoutAppointment(timer:eyesTimer,revision:7,at:midnight.addingTimeInterval(60),
+                lightsOut:true,closedEyes:false,curtainVisible:false,ownerActive:true,playing:true,hasScheduledStop:true),nil,
+                "due deadline is not a surviving appointment")
             for closed in [false,true] {
                 assertEqual(SleepLightsOutPolicy.showsScene(lightsOut:true,curtainVisible:false),false,"temporary blackout removes scene")
                 assertEqual(SleepLightsOutPolicy.showsReadout(lightsOut:true,closedEyes:closed,curtainVisible:false),false,"temporary blackout removes either readout")
@@ -4334,6 +4355,35 @@ import Foundation
         assertEqual(SleepPreparedDurationChoice(revision:12,minutes:0).resolvedMinutes(currentRevision:12,timer:idleAudio),nil,"invalid zero preparation rejected")
         assertEqual(SleepPreparedDurationChoice(revision:12,minutes:181).resolvedMinutes(currentRevision:12,timer:idleAudio),nil,"oversized preparation rejected")
         assertEqual(SleepNightJourneyStage.ready.subtitle,"尚未开始定时","ready clock explicitly describes no actual cutoff")
+        do {
+            let routeStart=Date(timeIntervalSince1970:12345600)
+            let routePlan=FocusRoutePlan(goal:"复习",studyMinutes:[1,1],stopMinutes:1,stationNames:["基础题","错题"])!
+            var routeSession=FocusSession()
+            assertEqual(routeSession.startRoute(routePlan,at:routeStart),true,"real single route starts")
+            let firstBefore=routeSession,firstEnd=routeStart.addingTimeInterval(60)
+            assertEqual(routeSession.advanceIfDue(at:firstEnd,inForeground:false),true,"natural first station")
+            let firstReceipt=FocusArrivalSnapshot(before:firstBefore,after:routeSession,at:firstEnd,intention:"复习",taskTitle:nil)
+            let firstWaiting=FocusGlanceRouteWaiting(before:firstBefore,current:routeSession,arrival:firstReceipt,at:firstEnd)
+            assertEqual(firstWaiting?.primary.action,.nextStop,"only waiting for original next stop")
+            assertEqual(firstWaiting?.next.minutes,1,"planned next duration, not a clock")
+            assertEqual(FocusGlanceRouteWaiting(before:firstBefore,current:routeSession,arrival:nil,at:firstEnd),nil,"no synthetic receipt")
+            assertEqual(FocusGlanceRouteWaiting(before:firstBefore,current:routeSession,arrival:firstReceipt,at:routeStart),nil,"not before natural deadline")
+            let studyHistory=routeSession.history
+            routeSession.start(at:firstEnd.addingTimeInterval(3))
+            let stopBefore=routeSession,stopEnd=firstEnd.addingTimeInterval(63)
+            assertEqual(routeSession.advanceIfDue(at:stopEnd,inForeground:false),true,"natural timed stop")
+            let stopReceipt=FocusArrivalSnapshot(before:stopBefore,after:routeSession,at:stopEnd,intention:"复习",taskTitle:nil)
+            let stopWaiting=FocusGlanceRouteWaiting(before:stopBefore,current:routeSession,arrival:stopReceipt,at:stopEnd)
+            assertEqual(stopWaiting?.primary.action,.nextStudy,"original next study action")
+            assertEqual(stopWaiting?.nextTitle,"第 2 站 · 错题","actual next named study station")
+            assertEqual(routeSession.history,studyHistory,"real stop never becomes study history")
+            assertEqual(FocusGlanceRouteWaiting(before:firstBefore,current:routeSession,arrival:stopReceipt,at:stopEnd),nil,"stale originating stage")
+            routeSession.start(at:stopEnd.addingTimeInterval(3))
+            let finalBefore=routeSession,finalEnd=stopEnd.addingTimeInterval(63)
+            assertEqual(routeSession.advanceIfDue(at:finalEnd,inForeground:false),true,"real final stage")
+            let finalReceipt=FocusArrivalSnapshot(before:finalBefore,after:routeSession,at:finalEnd,intention:"复习",taskTitle:nil)
+            assertEqual(FocusGlanceRouteWaiting(before:finalBefore,current:routeSession,arrival:finalReceipt,at:finalEnd),nil,"terminal receipt always restores original")
+        }
         print("FocusSession, SleepTimer, StudyTask, Music playback and backup checks passed")
     }
 }

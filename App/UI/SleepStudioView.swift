@@ -1477,6 +1477,51 @@ private struct ClosedEyesVisualMount:ViewModifier {
     }
 }
 
+/// Receipts of the actual static appointment Text and original native
+/// Restore / Stop controls. No view receipt creates or advances a timer.
+@MainActor private final class SleepBlackoutAppointmentSmoke {
+    static let shared=SleepBlackoutAppointmentSmoke()
+    static var requested:Bool {
+        let args=ProcessInfo.processInfo.arguments
+        return (PureControlsCaptureBridge.requested && args.contains("--preview-snow-bedroom")) ||
+            args.contains("--preview-wind-down")
+    }
+    private struct Caption {
+        weak var view:UIView?
+        let value:SleepBlackoutAppointment
+        let text:String
+    }
+    private struct Action {
+        weak var view:UIView?
+        let intent:SleepPureStopIntent
+        let perform:@MainActor ()->Bool
+    }
+    private var captions:[UUID:Caption]=[:]
+    private var restores:[UUID:Action]=[:]
+    private var stops:[UUID:Action]=[:]
+    func caption(id:UUID,view:UIView?,value:SleepBlackoutAppointment,text:String) {
+        if let view {captions[id]=Caption(view:view,value:value,text:text)}
+        else {captions[id]=nil}
+    }
+    func mounted(_ value:SleepBlackoutAppointment,text:String,window:UIWindow)->Bool {
+        guard captions.count==1,let item=captions.values.first,item.value==value,item.text==text,
+              let view=item.view,view.window===window else {return false}
+        return view.bounds.width>1 && view.bounds.height>1 &&
+            window.bounds.contains(view.convert(view.bounds,to:window)) && !view.isHidden
+    }
+    var captionAbsent:Bool {captions.isEmpty}
+    func control(id:UUID,view:UIView?,restore:Bool,intent:SleepPureStopIntent,perform:@escaping @MainActor ()->Bool) {
+        let action=view.map {Action(view:$0,intent:intent,perform:perform)}
+        if restore {restores[id]=action} else {stops[id]=action}
+    }
+    func action(_ intent:SleepPureStopIntent,restore:Bool,window:UIWindow)->(@MainActor ()->Bool)? {
+        let entries=restore ? restores:stops
+        guard entries.count==1,let item=entries.values.first,item.intent==intent,
+              let view=item.view,view.window===window,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item.perform
+    }
+}
+
 /// Actual 44pt black/restore control on the existing untimed toolbar.
 @MainActor private final class UntimedBlackControlSmoke {
     static let shared=UntimedBlackControlSmoke()
@@ -1721,6 +1766,64 @@ private struct ClosedEyesNoticeCaption:View {
     }
 }
 
+/// A per-presentation request, never a stored preference or media record.
+private struct SleepIdleGalleryRequest:Identifiable,Equatable {
+    let id:UUID
+    let owner:UUID
+    let cover:ObjectIdentifier
+    let scene:AmbientScene
+    let focus:FocusSession
+    let timer:SleepTimerState
+    let playback:AmbientPlaybackControlIntent
+    let source:AmbientScene?
+    let layer:AmbientScene?
+    let volume:Double
+    let blend:Double
+    let minutes:Int
+}
+
+private struct SleepIdleGalleryInvalidation:Equatable {
+    let available:Bool
+    let scene:String
+    let playback:AmbientPlaybackControlIntent
+    let source:AmbientScene?
+    let layer:AmbientScene?
+    let volume:Double
+    let blend:Double
+    let minutes:Int
+    let focus:FocusSession
+}
+
+@MainActor private final class SleepIdleGalleryOwner:ObservableObject {
+    private weak var view:UIView?
+    private var id:UUID?
+    func attach(_ candidate:UIView,id:UUID) {view=candidate;self.id=id}
+    func detach(_ candidate:UIView) {if view===candidate {view=nil;id=nil}}
+    func matches(_ request:SleepIdleGalleryRequest)->Bool {
+        guard id==request.id,let view,let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              UIApplication.shared.applicationState == .active,
+              let cover=window.rootViewController?.presentedViewController,
+              ObjectIdentifier(cover)==request.cover,
+              let sheet=cover.presentedViewController,let sheetView=sheet.viewIfLoaded,
+              sheetView.window===window,view.isDescendant(of:sheetView),
+              !sheet.isBeingDismissed,!sheet.isBeingPresented,sheet.presentedViewController==nil,
+              !cover.isBeingDismissed else {return false}
+        return true
+    }
+}
+
+@MainActor private struct SleepIdleGalleryOwnerProbe:UIViewRepresentable {
+    let owner:SleepIdleGalleryOwner
+    let id:UUID
+    func makeUIView(context:Context)->UIView {
+        let view=UIView();view.isUserInteractionEnabled=false;owner.attach(view,id:id);return view
+    }
+    func updateUIView(_ view:UIView,context:Context) {owner.attach(view,id:id)}
+    static func dismantleUIView(_ view:UIView,coordinator:SleepIdleGalleryOwner) {coordinator.detach(view)}
+    func makeCoordinator()->SleepIdleGalleryOwner {owner}
+}
+
 struct SleepImmersiveView:View {
     @Bindable var sound:AmbientSound
     let presets:ScenePresetStore
@@ -1734,6 +1837,9 @@ struct SleepImmersiveView:View {
     @State private var mixerLibrary=false
     @State private var masterVolumeRequest:SleepMasterVolumeRequest?
     @StateObject private var directStartOwner=SleepDirectStartOwner()
+    @StateObject private var idleGalleryOwner=SleepIdleGalleryOwner()
+    @State private var idleGalleryRequest:SleepIdleGalleryRequest?
+    @State private var idleGalleryLease=UUID()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -1913,6 +2019,19 @@ struct SleepImmersiveView:View {
                 .accessibilityHint("隐藏背景与倒计时，保留声音、真实停声时刻和音乐摘要")
         }
     }
+    private var blackoutAppointment:SleepBlackoutAppointment? {
+        // Only the ordinary, explicitly selected timed blackout. The actual
+        // held/safety notice, closed-eye choice and natural curtain take priority.
+        guard case .playing = sound.outputPresentation,
+              sound.sleepCompletedAt==nil,!untimedRestRequested,!untimedBlackRequested,
+              !presetLibrary,!mixerLibrary,masterVolumeRequest==nil,
+              let stop=sound.pureStopIntent else {return nil}
+        return SleepBlackoutAppointment(timer:sound.sleepTimer,revision:sound.sleepScheduleRevision,
+            at:.now,lightsOut:lightsOut,closedEyes:closedEyes,curtainVisible:curtainVisible,
+            ownerActive:coverIsPresented && lightsOutOwnerActive,playing:sound.isPlaying,
+            hasScheduledStop:stop.includesSchedule)
+    }
+
     private var closedEyesAudioNotice:SleepClosedEyesAudioNotice? {
         SleepClosedEyesAudioNotice.resolve(closedEyes:closedEyes || lightsOut,curtainVisible:curtainVisible,
                                           output:sound.outputPresentation)
@@ -2090,6 +2209,19 @@ struct SleepImmersiveView:View {
             .task {await runPureSleepCapture()}
             .task {await runSnowSillCapture()}
             #endif
+            .sheet(item:$idleGalleryRequest) {request in
+                SceneGalleryPicker(selected:request.scene,online:false,hasLocal:false,hasBilibili:false,
+                    motion:false,quiet:.constant(false),still:.constant(false),select:{_ in},
+                    offlineRain:{},highQualityRain:{},localRain:{},bilibiliRain:{},
+                    sleepIdleUse:{wanted in useIdleGallery(request,scene:wanted)})
+                    .background {
+                        SleepIdleGalleryOwnerProbe(owner:idleGalleryOwner,id:request.id)
+                            .frame(width:0,height:0).allowsHitTesting(false).accessibilityHidden(true)
+                    }.presentationDetents([.large])
+            }
+            .onChange(of:idleGalleryInvalidation) {_,_ in revokeIdleGallery()}
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in revokeIdleGallery()}
+            .onDisappear {revokeIdleGallery()}
             .sheet(isPresented:$presetLibrary) {
                 ScenePresetSheet(presets:presets,sound:sound,scene:scene,workspace:.sleep)
             }
@@ -2528,7 +2660,8 @@ struct SleepImmersiveView:View {
         guard await bridge.wait(seconds:15,condition:{
                   lightsOut && !curtainVisible && probe.single(.lightsOut) != nil && probe.absent(.scene) &&
                       probe.absent(.clock) && probe.absent(.periodic) && probe.single(.restore) != nil &&
-                      probe.single(.stop) != nil && probe.single(.exit) != nil
+                      probe.single(.stop) != nil && probe.single(.exit) != nil &&
+                      !SleepBlackoutAppointmentSmoke.shared.captionAbsent
               }),unchanged(),sound.sleepTimer==timer,sound.sleepScheduleRevision==revision,
               sound.previewSleepControlAudio()==audio,bridge.publish("lights-out-natural-active") else {
             bridge.fail("actual lights-out stage failed to retain original deadline or two audio players");return false
@@ -2537,6 +2670,7 @@ struct SleepImmersiveView:View {
                   lightsOut && curtainVisible && windDownCurtainMounted && visual.ordinaryRemoved &&
                       probe.absent(.lightsOut) && probe.absent(.scene) && probe.absent(.clock) &&
                       probe.absent(.periodic) && probe.absent(.restore) && probe.absent(.stop) &&
+                      SleepBlackoutAppointmentSmoke.shared.captionAbsent &&
                       sound.previewWindDownCompleted(deadline:deadline)
               }),unchanged() else {
             bridge.fail("natural cutoff did not supersede the actual temporary blackout");return false
@@ -2663,17 +2797,47 @@ struct SleepImmersiveView:View {
                     #endif
             } else if lightsOut {
                 let notice=closedEyesAudioNotice
+                let appointment=blackoutAppointment
+                let appointmentText=appointment.map {
+                    "预约停声 · "+$0.deadline.formatted(date:.abbreviated,time:.shortened)
+                }
                 Button {restoreLightsOut()} label: {
                     VStack(spacing:2) {
                         Label(sound.sleepCompletedAt != nil ? "已结束 · 恢复夜景":"恢复夜景",systemImage:"moon.stars")
                             .font(.caption.weight(.medium)).multilineTextAlignment(.center)
                         if let notice {ClosedEyesNoticeCaption(notice:notice)}
+                        else if let appointment,let appointmentText {
+                            Text(appointmentText).font(.caption2.weight(.regular))
+                                .foregroundStyle(.white.opacity(0.60)).multilineTextAlignment(.center)
+                                .fixedSize(horizontal:false,vertical:true)
+                                .accessibilityHidden(true)
+                                #if DEBUG && targetEnvironment(simulator)
+                                .background {
+                                    if SleepBlackoutAppointmentSmoke.requested {
+                                        NativeControlMountProbe(minimum:1) {id,view in
+                                            SleepBlackoutAppointmentSmoke.shared.caption(id:id,view:view,
+                                                value:appointment,text:appointmentText)
+                                        }.allowsHitTesting(false).accessibilityHidden(true)
+                                    }
+                                }
+                                #endif
+                        }
                     }.frame(minHeight:44)
                 }.buttonStyle(.glass).tint(scene.accent)
                     .accessibilityHint(notice.map{$0.accessibilityExplanation+"。恢复原画面，不开始声音"} ??
-                        "恢复原画面及之前的控件状态，不开始声音")
+                        ((appointmentText.map{$0+"。"} ?? "")+"恢复原画面及之前的控件状态，不开始声音"))
                     #if DEBUG && targetEnvironment(simulator)
                     .modifier(ClosedEyesVisualMount(part:.restore))
+                    .background {
+                        if SleepBlackoutAppointmentSmoke.requested,let intent=sound.pureStopIntent {
+                            NativeControlMountProbe {id,view in
+                                SleepBlackoutAppointmentSmoke.shared.control(id:id,view:view,restore:true,intent:intent) {
+                                    guard lightsOut,sound.pureStopIntent==intent,lightsOutOwnerActive else {return false}
+                                    restoreLightsOut();return !lightsOut
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     #endif
             } else if closedEyes {
                 let notice=closedEyesAudioNotice
@@ -2811,6 +2975,13 @@ struct SleepImmersiveView:View {
                 if SleepDirectClosedStartSmoke.requested {
                     NativeControlMountProbe {id,view in
                         SleepDirectClosedStartSmoke.shared.control(id:id,view:view,part:.pureStop) {sound.performPureStop(intent)}
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+                if SleepBlackoutAppointmentSmoke.requested {
+                    NativeControlMountProbe {id,view in
+                        SleepBlackoutAppointmentSmoke.shared.control(id:id,view:view,restore:false,intent:intent) {
+                            sound.performPureStop(intent)
+                        }
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
@@ -3361,6 +3532,66 @@ struct SleepImmersiveView:View {
         return true
     }
 
+    /// Separate repeat of the already archived ordinary/closed-eye blackout.
+    /// Uses the existing still-active real night, not a second timer.
+    @MainActor private func verifyBlackoutAppointment(bridge:PureControlsCaptureBridge,focus:FocusSession,
+        timer:SleepTimerState,audio:AmbientSound.SleepControlAudioEvidence) async->Bool {
+        let category="SleepWorkspaceSmoke"
+        let proof=SleepBlackoutAppointmentSmoke.shared,probe=ClosedEyesVisualSmoke.shared,media=SnowBedroomSmoke.shared
+        guard bridge.received("lights-out-complete"),
+              await bridge.wait(seconds:30,condition:{bridge.received("blackout-appointment-start")}),
+              let deadline=timer.deadline,let owner=directStartOwner.current(),
+              let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .filter({$0.activationState == .foregroundActive}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),
+              let music=probe.single(.musicOwner),let intent=lightsOutIntent,
+              sound.sleepTimer==timer,sound.previewSleepControlAudio()==audio,focusSnapshot()==focus,
+              proof.captionAbsent,media.plainReady,media.rememberOriginal(),!closedEyes,!lightsOut else {
+            bridge.fail("actual initial blackout appointment owner, old archive or same timer unavailable",category:category);return false
+        }
+        let revision=sound.sleepScheduleRevision,originalScene=sceneKey,originalPlayback=sound.playbackControlIntent
+        let originalQuiet=manualQuiet,originalStill=still,originalBedroom=snowBedroom,originalChrome=chrome
+        let originalVolume=sound.volume,originalBlend=sound.blendFraction
+        let source=sound.overrideScene,layer=sound.layerScene
+        guard let expected=SleepBlackoutAppointment(timer:timer,revision:revision,at:.now,lightsOut:true,
+                closedEyes:false,curtainVisible:false,ownerActive:true,playing:true,hasScheduledStop:true) else {
+            bridge.fail("actual blackout had no valid future appointment",category:category);return false
+        }
+        let text="预约停声 · "+deadline.formatted(date:.abbreviated,time:.shortened)
+        @MainActor func unchanged()->Bool {
+            guard let current=directStartOwner.current(),current.0==owner.0,current.1==owner.1 else {return false}
+            return focusSnapshot()==focus && sound.sleepTimer==timer && sound.sleepTimer.deadline==deadline &&
+                sound.sleepScheduleRevision==revision && sound.playbackControlIntent==originalPlayback &&
+                sound.previewSleepControlAudio()==audio && sceneKey==originalScene && manualQuiet==originalQuiet &&
+                still==originalStill && snowBedroom==originalBedroom && chrome==originalChrome &&
+                sound.volume==originalVolume && sound.blendFraction==originalBlend &&
+                sound.overrideScene==source && sound.layerScene==layer && lightsOutOwnerActive &&
+                probe.single(.musicOwner)==music && !curtainVisible
+        }
+        @MainActor func dark()->Bool {
+            lightsOut && !closedEyes && unchanged() && media.lightsOutUnloaded &&
+                probe.single(.lightsOut) != nil && probe.absent(.scene) && probe.absent(.clock) &&
+                probe.absent(.periodic) && probe.single(.restore) != nil && probe.single(.stop) != nil &&
+                probe.single(.exit) != nil && !previewSleepDockMounted &&
+                proof.mounted(expected,text:text,window:window) &&
+                proof.action(intent,restore:true,window:window) != nil && proof.action(intent,restore:false,window:window) != nil
+        }
+        guard requestLightsOut(intent),
+              await bridge.wait(seconds:25,condition:{dark()}),
+              bridge.publish("blackout-appointment-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("blackout-appointment-captured")}),
+              dark(),bridge.publish("blackout-appointment-accepted"),
+              let restore=proof.action(intent,restore:true,window:window),restore(),
+              await bridge.wait(seconds:35,condition:{
+                  !lightsOut && !closedEyes && unchanged() && proof.captionAbsent &&
+                      media.lightsOutReplacementReady && probe.absent(.lightsOut) &&
+                      probe.single(.scene) != nil && probe.single(.clock) != nil && probe.single(.periodic) != nil &&
+                      previewSleepDockMounted
+              }),!restore(),bridge.publish("blackout-appointment-restored") else {
+            bridge.fail("actual appointment caption, all native black controls, original state or restoration missing",category:category);return false
+        }
+        return true
+    }
+
     @MainActor private func verifyUntimedRestCapture(bridge:PureControlsCaptureBridge,originalFocus:FocusSession) async->Bool {
         let category="SleepWorkspaceSmoke",probe=ClosedEyesVisualSmoke.shared,media=SnowBedroomSmoke.shared
         let originalScene=sceneKey,originalQuiet=manualQuiet,originalStill=still,originalBedroom=snowBedroom
@@ -3629,6 +3860,91 @@ struct SleepImmersiveView:View {
         }
     }
 
+    /// The previous timed, untimed, blackout and explicit Stop groups
+    /// have genuinely completed. A separate idle visual selection now uses
+    /// the original gallery's actual controls and photo geometry receipts.
+    @MainActor private func verifyIdleSleepGallery(bridge:PureControlsCaptureBridge,originalFocus:FocusSession) async {
+        let category="SleepWorkspaceSmoke",gallery=SceneGalleryFirstLookSmoke.shared,art=GalleryArtworkSmoke.shared
+        let probe=ClosedEyesVisualSmoke.shared,media=SnowBedroomSmoke.shared
+        guard bridge.received("untimed-black-complete"),
+              await bridge.wait(seconds:60,condition:{bridge.received("sleep-gallery-start")}),
+              scene == .snow,sound.previewSleepControlStopped(),sound.permitsIdleSleepGallery,
+              let music=probe.single(.musicOwner),let owner=directStartOwner.current(),
+              let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .filter({$0.activationState == .foregroundActive}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),
+              media.plainReady,media.rememberOriginal() else {
+            bridge.fail("actual stopped snow night unavailable after old archive",category:category);return
+        }
+        let timer=sound.sleepTimer,playback=sound.playbackControlIntent,revision=sound.sleepScheduleRevision
+        let original=scene,source=sound.overrideScene,layer=sound.layerScene,volume=sound.volume,blend=sound.blendFraction
+        let originalMinutes=minutes,originalDim=dim,originalBreathing=breathing,originalBedroom=snowBedroom
+        let originalFade=sound.sleepFadeSeconds,originalLead=sound.sleepNightWindowMinutes
+        @MainActor func unchanged(scene wanted:AmbientScene)->Bool {
+            guard let current=directStartOwner.current(),current.0==owner.0,current.1==owner.1 else {return false}
+            return scene==wanted && sound.previewSleepControlStopped() && sound.permitsIdleSleepGallery &&
+                sound.sleepTimer==timer && sound.playbackControlIntent==playback && sound.sleepScheduleRevision==revision &&
+                sound.overrideScene==source && sound.layerScene==layer && sound.volume==volume && sound.blendFraction==blend &&
+                minutes==originalMinutes && dim==originalDim && breathing==originalBreathing && snowBedroom==originalBedroom &&
+                sound.sleepFadeSeconds==originalFade && sound.sleepNightWindowMinutes==originalLead &&
+                focusSnapshot()==originalFocus && probe.single(.musicOwner)==music &&
+                !closedEyes && !lightsOut && !quiet && !still && !curtainVisible && lightsOutOwnerActive
+        }
+        @MainActor func browsing()->Bool {
+            guard let request=idleGalleryRequest,idleGalleryOwner.matches(request),matchesIdleGallery(request) else {return false}
+            return request.scene==original && unchanged(scene:original) && media.sameOriginalPlainReady
+        }
+        @MainActor func gridReady()->Bool {
+            browsing() && gallery.cardsVisible(selected:original,other:.window) &&
+                art.action(.inspect,scene:.window,window:window) != nil && art.previewAbsent
+        }
+        @MainActor func fail(_ stage:String) {
+            let detail="scene=\(scene.rawValue) idle=\(sound.permitsIdleSleepGallery) stopped=\(sound.previewSleepControlStopped()) request=\(idleGalleryRequest != nil) unchanged=\(unchanged(scene:original)) sameMedia=\(media.sameOriginalPlainReady) previewAbsent=\(art.previewAbsent) \(gallery.diagnostic)"
+            bridge.fail("actual idle sleep gallery "+stage+": "+detail,category:category)
+        }
+        guard await bridge.wait(seconds:25,condition:{unchanged(scene:original) && gallery.openAction != nil}),
+              let open=gallery.openAction else {fail("entry");return}
+        open()
+        guard await bridge.wait(seconds:30,condition:{gridReady()}),
+              let firstRequest=idleGalleryRequest,bridge.publish("sleep-gallery-grid-ready"),
+              await bridge.wait(seconds:110,condition:{bridge.received("sleep-gallery-grid-captured")}),
+              gridReady(),bridge.publish("sleep-gallery-grid-accepted"),
+              let inspect=art.action(.inspect,scene:.window,window:window) else {fail("actual grid");return}
+        inspect()
+        guard await bridge.wait(seconds:25,condition:{browsing() && art.ready(scene:.window,aspect:.portrait,window:window) != nil}),
+              let snapshot=art.ready(scene:.window,aspect:.portrait,window:window),
+              let staleUse=art.action(.select,scene:.window,window:window,snapshot:snapshot),
+              let back=art.action(.back,scene:.window,window:window,snapshot:snapshot),
+              bridge.publish("sleep-gallery-art-ready"),
+              await bridge.wait(seconds:110,condition:{bridge.received("sleep-gallery-art-captured")}),
+              browsing(),art.ready(scene:.window,aspect:.portrait,window:window)==snapshot,
+              bridge.publish("sleep-gallery-art-accepted") else {fail("exact artwork or capture");return}
+        back()
+        guard await bridge.wait(seconds:25,condition:{gridReady()}) else {fail("back");return}
+        staleUse()
+        guard gridReady(),let close=gallery.closeAction else {fail("old use accepted");return}
+        close()
+        guard await bridge.wait(seconds:30,condition:{
+                  idleGalleryRequest==nil && gallery.dismissed && art.previewAbsent &&
+                      unchanged(scene:original) && media.sameOriginalPlainReady && gallery.openAction != nil
+              }),!useIdleGallery(firstRequest,scene:.window),bridge.publish("sleep-gallery-cancelled") else {
+            fail("cancel or stale actual use");return
+        }
+        open()
+        guard idleGalleryRequest==nil,let nextOpen=gallery.openAction else {fail("stale entry");return}
+        nextOpen()
+        guard await bridge.wait(seconds:30,condition:{gridReady()}),
+              let nextInspect=art.action(.inspect,scene:.window,window:window) else {fail("reopen");return}
+        nextInspect()
+        guard await bridge.wait(seconds:25,condition:{browsing() && art.ready(scene:.window,aspect:.portrait,window:window) != nil}),
+              let next=art.ready(scene:.window,aspect:.portrait,window:window),next != snapshot,
+              let choose=art.action(.select,scene:.window,window:window,snapshot:next) else {fail("explicit use");return}
+        choose()
+        guard await bridge.wait(seconds:30,condition:{
+                  idleGalleryRequest==nil && gallery.dismissed && art.previewAbsent && unchanged(scene:.window)
+              }),!useIdleGallery(firstRequest,scene:original),bridge.publish("sleep-gallery-chosen"),
+              bridge.publish("sleep-gallery-complete") else {fail("selection changed actual idle state");return}
+    }
+
     /// Real preference control in the existing expanded night-detail area,
     /// real 15fps-request Timeline and label, safe geometry versus the
     /// original clock. All captures and suppression phases keep the actual
@@ -3854,7 +4170,12 @@ struct SleepImmersiveView:View {
         guard await verifyClosedEyesCapture(bridge:bridge,focus:originalFocus,timer:originalSleep,audio:audio),
               unchangedPreferences(),sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio else {return}
         if snowFixture {
+            guard !sound.permitsIdleSleepGallery,idleGalleryCandidate==nil,bridge.publish("sleep-gallery-active-refused") else {
+                bridge.fail("actual active sleep offered the idle-only gallery",category:category);return
+            }
             guard await verifyLightsOutCapture(bridge:bridge,focus:originalFocus,timer:originalSleep,audio:audio),
+                  unchangedPreferences(),sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio else {return}
+            guard await verifyBlackoutAppointment(bridge:bridge,focus:originalFocus,timer:originalSleep,audio:audio),
                   unchangedPreferences(),sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio else {return}
         }
         chrome=false
@@ -3893,8 +4214,23 @@ struct SleepImmersiveView:View {
                 bridge.fail("could not preserve actual sleep AX5 evidence",category:category);return
             }
         }
-        guard let intent=sound.pureStopIntent,
-              sound.performPureStop(intent),sound.previewSleepControlStopped(),
+        guard let intent=sound.pureStopIntent else {
+            bridge.fail("actual pure night stop intent disappeared",category:category);return
+        }
+        let stopped:Bool
+        if snowFixture {
+            let proof=SleepBlackoutAppointmentSmoke.shared
+            guard let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .filter({$0.activationState == .foregroundActive}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),
+                  let stopAction=proof.action(intent,restore:false,window:window),proof.captionAbsent else {
+                bridge.fail("actual original mounted Stop after blackout restoration unavailable",category:category);return
+            }
+            stopped=stopAction()
+            guard stopped,!stopAction(),proof.captionAbsent,bridge.publish("blackout-appointment-stop-accepted") else {
+                bridge.fail("actual old Stop repeated or stale appointment survived",category:category);return
+            }
+        } else {stopped=sound.performPureStop(intent)}
+        guard stopped,sound.previewSleepControlStopped(),
               sound.pureStopIntent==nil,unchangedPreferences(),
               await bridge.wait(seconds:25,condition:{!pureSleepMounted && !chrome}) else {
             bridge.fail("actual pure night stop did not release both players or changed focus",category:category);return
@@ -3929,13 +4265,65 @@ struct SleepImmersiveView:View {
         guard bridge.publish("complete") else {
             bridge.fail("could not preserve actual completed pure sleep receipt",category:category);return
         }
-        if snowFixture {await verifyUntimedBlackCapture(bridge:bridge,originalFocus:originalFocus)}
+        if snowFixture {
+            await verifyUntimedBlackCapture(bridge:bridge,originalFocus:originalFocus)
+            if bridge.received("untimed-black-complete") {await verifyIdleSleepGallery(bridge:bridge,originalFocus:originalFocus)}
+        }
     }
     #endif
 
     private func toggleSnowBedroom() {snowBedroom.toggle()}
     private func selectSleepScene(_ item:AmbientScene) {
         sceneKey=item.rawValue;sound.changeScene(item)
+    }
+
+    private var idleGalleryAvailable:Bool {
+        let defaults=UserDefaults.standard
+        let actualScene=AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue) ?? .rain
+        return chrome && !quiet && !still && !closedEyes && !lightsOut && !untimedRestRequested &&
+            !untimedBlackRequested && !curtainVisible && !nightDetails &&
+            !presetLibrary && !mixerLibrary && masterVolumeRequest==nil &&
+            coverIsPresented && lightsOutOwnerActive && sound.permitsIdleSleepGallery &&
+            !defaults.bool(forKey:"sleep.quietWindow") && !defaults.bool(forKey:"sleep.stillScene") && actualScene==scene
+    }
+
+    private var idleGalleryInvalidation:SleepIdleGalleryInvalidation {
+        SleepIdleGalleryInvalidation(available:idleGalleryAvailable,scene:sceneKey,
+            playback:sound.playbackControlIntent,source:sound.overrideScene,layer:sound.layerScene,
+            volume:sound.volume,blend:sound.blendFraction,minutes:minutes,focus:focusSnapshot())
+    }
+
+    private var idleGalleryCandidate:SleepIdleGalleryRequest? {
+        guard idleGalleryAvailable,let owner=directStartOwner.current() else {return nil}
+        return SleepIdleGalleryRequest(id:idleGalleryLease,owner:owner.0,cover:owner.1,scene:scene,focus:focusSnapshot(),
+            timer:sound.sleepTimer,playback:sound.playbackControlIntent,source:sound.overrideScene,layer:sound.layerScene,
+            volume:sound.volume,blend:sound.blendFraction,minutes:SleepControlActions.actualPreparedMinutes)
+    }
+
+    private func revokeIdleGallery() {idleGalleryLease=UUID();idleGalleryRequest=nil}
+
+    private func matchesIdleGallery(_ request:SleepIdleGalleryRequest)->Bool {
+        guard idleGalleryAvailable,let owner=directStartOwner.current(),
+              owner.0==request.owner,owner.1==request.cover else {return false}
+        return request.scene==scene && request.focus==focusSnapshot() && request.timer==sound.sleepTimer &&
+            request.playback==sound.playbackControlIntent && request.source==sound.overrideScene &&
+            request.layer==sound.layerScene && request.volume==sound.volume && request.blend==sound.blendFraction &&
+            request.minutes==SleepControlActions.actualPreparedMinutes
+    }
+
+    @discardableResult private func openIdleGallery(_ displayed:SleepIdleGalleryRequest)->Bool {
+        guard idleGalleryRequest==nil,idleGalleryLease==displayed.id,matchesIdleGallery(displayed) else {return false}
+        idleGalleryLease=UUID()
+        idleGalleryRequest=displayed
+        return true
+    }
+
+    @discardableResult private func useIdleGallery(_ displayed:SleepIdleGalleryRequest,scene wanted:AmbientScene)->Bool {
+        guard idleGalleryRequest==displayed,matchesIdleGallery(displayed),idleGalleryOwner.matches(displayed) else {return false}
+        // Only explicit Use follows the original selection, at genuine idle.
+        idleGalleryRequest=nil
+        selectSleepScene(wanted)
+        return true
     }
 
     private var sleepSceneTitle:some View {
@@ -3946,7 +4334,8 @@ struct SleepImmersiveView:View {
     }
 
     private var sleepSceneMenu:some View {
-        Menu {
+        let displayedGallery=idleGalleryRequest==nil ? idleGalleryCandidate:nil
+        return Menu {
             lightsOutMenuAction
             if let intent=untimedRestEntry {
                 let displayedScene=scene
@@ -3980,8 +4369,13 @@ struct SleepImmersiveView:View {
             if !quiet {
                 VisualOnlyWindowMenu(sound:sound,sceneKey:$sceneKey,owner:.sleep)
             }
-            ForEach(AmbientScene.allCases) {item in
-                Button(item.title,systemImage:item.symbol) {selectSleepScene(item)}
+            if let request=displayedGallery {
+                Button("查看并选择窗景",systemImage:"photo.on.rectangle") {_=openIdleGallery(request)}
+                    .accessibilityHint("先看原画幅，明确选择使用；不开始播放")
+            } else {
+                ForEach(AmbientScene.allCases) {item in
+                    Button(item.title,systemImage:item.symbol) {selectSleepScene(item)}
+                }
             }
         } label: {
             HStack(spacing:4) {
@@ -3991,6 +4385,14 @@ struct SleepImmersiveView:View {
         }.accessibilityLabel("助眠场景与画面模式")
             .accessibilityHint(untimedRestEntry != nil ? "可选择窗边散坐，不定时":"")
             #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),let request=displayedGallery {
+                    NativeControlMountProbe {id,view in
+                        // Actual menu owner, same explicit menu-item command.
+                        SceneGalleryFirstLookSmoke.shared.entry(id:id,view:view,action:{_=openIdleGallery(request)})
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .background {
                 if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),let action=halfCurtainMenuAction {
                     NativeControlMountProbe {id,view in

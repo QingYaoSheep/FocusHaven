@@ -691,6 +691,48 @@ class ScreenshotGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"missing lights-out visible controls"):
             self.validate(batch=True,family="iPhone")
 
+    def test_intermediate_route_glance_wait_pair_missing_or_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-focus-window-glance-stopover-wait.png"
+        original=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"focus-window-glance-stopover-wait"):
+            self.validate(batch=True,family="iPhone")
+        path.write_bytes(original)
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(self.directory / "FocusHaven-iPhone-focus-window-glance-study-wait.png")
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_sleep_idle_gallery_missing_or_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-sleep-gallery-artwork.png"
+        original=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-gallery-artwork"):
+            self.validate(batch=True,family="iPhone")
+        path.write_bytes(original)
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_timed_blackout_appointment_missing_or_lit_center_rejected(self):
+        self.batch("iPhone")
+        path=self.directory / "FocusHaven-iPhone-sleep-lights-out-appointment.png"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-lights-out-appointment"):
+            self.validate(batch=True,family="iPhone")
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            image=source.convert("RGB")
+        ImageDraw.Draw(image).rectangle((180,220,420,500),fill=(100,105,110))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"black lights-out"):
+            self.validate(batch=True,family="iPhone")
+
     def test_lights_out_visible_center_rejected(self):
         self.batch("iPhone")
         path=self.directory / "FocusHaven-iPhone-sleep-lights-out.png"

@@ -1414,6 +1414,7 @@ batch_capture() {
     local closed_target="$OUT/FocusHaven-$family-sleep-closed-eyes.png" closed_eyes_retried=false
     local breathing_target="$OUT/FocusHaven-$family-sleep-breathing.png"
     local lights_target="$OUT/FocusHaven-$family-sleep-lights-out.png"
+    local appointment_target="$OUT/FocusHaven-$family-sleep-lights-out-appointment.png"
     local untimed_target="$OUT/FocusHaven-$family-sleep-untimed.png"
     local ordinary_night_target="$OUT/FocusHaven-$family-sleep-ordinary-untimed.png"
     local glance_portrait="$OUT/FocusHaven-$family-focus-window-glance.png" glance_portrait_retried=false
@@ -1463,7 +1464,16 @@ batch_capture() {
              bounded_host 45 xcrun simctl io "$device" screenshot "$lights_target" &&
              python3 Scripts/verify_simulator_shots.py "$lights_target" --single &&
              wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" lights-out-captured &&
-             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" lights-out-complete 155 "Actual ordinary and closed-eye restoration"; }; } &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" lights-out-complete 155 "Actual ordinary and closed-eye restoration" &&
+             capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-sleep-lights-out-original.receipts" \
+               lights-out-ready lights-out-captured lights-out-accepted lights-out-restored \
+               lights-out-from-closed lights-out-closed-restored lights-out-complete &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" blackout-appointment-start &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" blackout-appointment-ready 65 "Actual static timed blackout appointment" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$appointment_target" &&
+             python3 Scripts/verify_simulator_shots.py "$appointment_target" --single &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" blackout-appointment-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" blackout-appointment-restored 55 "Actual appointment caption removed and original night restored"; }; } &&
          wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" pure-ready 90 "Pure controls" &&
          bounded_host 45 xcrun simctl io "$device" screenshot "$pure_target" &&
          python3 Scripts/verify_simulator_shots.py "$pure_target" --single &&
@@ -1524,6 +1534,7 @@ batch_capture() {
         if [[ "$name" == sleep-sanctuary && -s "$closed_target" ]]; then mv "$closed_target" "${closed_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$breathing_target" ]]; then mv "$breathing_target" "${breathing_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$lights_target" ]]; then mv "$lights_target" "${lights_target%.png}-unverified.png"; fi
+        if [[ "$name" == sleep-sanctuary && -s "$appointment_target" ]]; then mv "$appointment_target" "${appointment_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$untimed_target" ]]; then mv "$untimed_target" "${untimed_target%.png}-unverified.png"; fi
         if [[ "$name" == sleep-sanctuary && -s "$ordinary_night_target" ]]; then mv "$ordinary_night_target" "${ordinary_night_target%.png}-unverified.png"; fi
         if [[ "$name" == immersive-clean ]]; then
@@ -2085,6 +2096,35 @@ batch_capture() {
                gallery-artwork-wide-ready gallery-artwork-wide-captured gallery-artwork-wide-accepted gallery-artwork-returned \
                gallery-artwork-original-selected gallery-artwork-complete; then
             echo "Actual same-owner bundled portrait/wide photography fit and original selection verified"
+            local wait_stop="$OUT/FocusHaven-iPhone-focus-window-glance-stopover-wait.png"
+            local wait_study="$OUT/FocusHaven-iPhone-focus-window-glance-study-wait.png"
+            if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-wait-start &&
+               wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-running 65 "Actual running opted-in route glance" &&
+               wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-stopover-ready 105 "Actual natural intermediate study receipt without periodic readout" &&
+               bounded_host 45 xcrun simctl io "$device" screenshot "$wait_stop" &&
+               python3 Scripts/verify_simulator_shots.py "$wait_stop" --single &&
+               wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-stopover-captured &&
+               wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-stopover-started 45 "Actual explicit next stop" &&
+               wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-study-ready 105 "Actual natural stopover and history unchanged" &&
+               bounded_host 45 xcrun simctl io "$device" screenshot "$wait_study" &&
+               python3 Scripts/verify_simulator_shots.py "$wait_study" --single &&
+               wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-study-captured &&
+               wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-study-started 45 "Actual explicit named next study" &&
+               wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" route-glance-wait-complete 105 "Actual final arrival restored ordinary controls" &&
+               capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-route-glance-wait.receipts" \
+                 route-glance-wait-start route-glance-running route-glance-stopover-ready route-glance-stopover-captured \
+                 route-glance-stopover-accepted route-glance-stopover-started route-glance-study-ready route-glance-study-captured \
+                 route-glance-study-accepted route-glance-study-started route-glance-terminal-restored route-glance-wait-complete; then
+              echo "Actual natural intermediate route waiting, explicit starts, unchanged stopover history and final restoration verified"
+            else
+              failures=$((failures+1))
+              local wait_failed
+              for wait_failed in "$wait_stop" "$wait_study"; do
+                if [[ -s "$wait_failed" ]]; then mv "$wait_failed" "${wait_failed%.png}-unverified.png"; fi
+              done
+              bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-route-glance-wait-diagnostic-unverified.png" || true
+              capture_rejected_phase_log "$category" "$pid" "$OUT/$family-route-glance-wait-diagnostic.log"
+            fi
           else
             failures=$((failures+1))
             local artwork_failed
@@ -2134,7 +2174,9 @@ batch_capture() {
       fi
       if [[ "$family" == iPhone ]]; then
         sleep_receipts+=(lights-out-ready lights-out-captured lights-out-accepted lights-out-restored
-          lights-out-from-closed lights-out-closed-restored lights-out-complete)
+          lights-out-from-closed lights-out-closed-restored lights-out-complete
+          blackout-appointment-start blackout-appointment-ready blackout-appointment-captured
+          blackout-appointment-accepted blackout-appointment-restored blackout-appointment-stop-accepted)
       fi
       sleep_receipts+=(calm-sleep-readout pure-ready pure-captured)
       if [[ "$family" == iPhone ]]; then
@@ -2157,7 +2199,7 @@ batch_capture() {
         failures=$((failures+1))
         local rejected
         for rejected in "$target" "$OUT/FocusHaven-$family-sleep-pure.png" "$OUT/FocusHaven-$family-sleep-pure-large.png" \
-          "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-lights-out.png" "$OUT/FocusHaven-$family-sleep-untimed.png" "$OUT/FocusHaven-$family-sleep-ordinary-untimed.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
+          "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-lights-out.png" "$OUT/FocusHaven-$family-sleep-lights-out-appointment.png" "$OUT/FocusHaven-$family-sleep-untimed.png" "$OUT/FocusHaven-$family-sleep-ordinary-untimed.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain.png" "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape-clear.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape.png" "$breathing_target"; do
@@ -2177,6 +2219,31 @@ batch_capture() {
              untimed-black-start untimed-black-ready untimed-black-captured untimed-black-accepted \
              untimed-black-restored untimed-black-stopped untimed-black-restarted untimed-black-real-cutoff untimed-black-complete; then
           echo "Actual untimed blackout media release, original audio and real cutoff override verified"
+          local sleep_gallery="$OUT/FocusHaven-iPhone-sleep-gallery-first-look.png"
+          local sleep_artwork="$OUT/FocusHaven-iPhone-sleep-gallery-artwork.png"
+          if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-start &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-grid-ready 95 "Actual idle sleep visual gallery" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$sleep_gallery" &&
+             python3 Scripts/verify_simulator_shots.py "$sleep_gallery" --single &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-grid-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-art-ready 65 "Actual sleep original static artwork" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$sleep_artwork" &&
+             python3 Scripts/verify_simulator_shots.py "$sleep_artwork" --single &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-art-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-complete 155 "Actual harmless preview/cancel and original idle explicit selection" &&
+             capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-sleep-gallery.receipts" \
+               sleep-gallery-active-refused sleep-gallery-start sleep-gallery-grid-ready sleep-gallery-grid-captured \
+               sleep-gallery-grid-accepted sleep-gallery-art-ready sleep-gallery-art-captured sleep-gallery-art-accepted \
+               sleep-gallery-cancelled sleep-gallery-chosen sleep-gallery-complete; then
+            echo "Actual idle sleep gallery and explicit artwork selection verified without starting audio or changing clocks"
+          else
+            failures=$((failures+1))
+            local rejected_gallery
+            for rejected_gallery in "$sleep_gallery" "$sleep_artwork"; do
+              if [[ -s "$rejected_gallery" ]]; then mv "$rejected_gallery" "${rejected_gallery%.png}-unverified.png"; fi
+            done
+            bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-sleep-gallery-diagnostic-unverified.png" || true
+          fi
         else
           failures=$((failures+1))
           if [[ -s "$untimed_black" ]]; then mv "$untimed_black" "${untimed_black%.png}-unverified.png"; fi

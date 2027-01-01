@@ -173,6 +173,23 @@ enum SleepLightsOutPolicy {
     }
 }
 
+/// Static appointment from the one actual sleep deadline. This is not
+/// a readout of remaining seconds or evidence of an observed stop event.
+struct SleepBlackoutAppointment:Equatable {
+    let deadline:Date
+    let revision:UInt64
+
+    init?(timer:SleepTimerState,revision:UInt64,at now:Date,lightsOut:Bool,closedEyes:Bool,
+          curtainVisible:Bool,ownerActive:Bool,playing:Bool,hasScheduledStop:Bool) {
+        guard lightsOut,!closedEyes,!curtainVisible,ownerActive,playing,hasScheduledStop,
+              now.timeIntervalSinceReferenceDate.isFinite,
+              timer.duration.isFinite,timer.duration>0,
+              let deadline=timer.deadline,deadline.timeIntervalSinceReferenceDate.isFinite,
+              now<deadline else {return nil}
+        self.deadline=deadline;self.revision=revision
+    }
+}
+
 /// A locally selected, untimed place to sit. There is no second timer.
 /// A later real schedule immediately returns ownership to the original night.
 enum SleepUntimedRestPolicy {

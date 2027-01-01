@@ -952,6 +952,37 @@ struct FocusJourney: Equatable {
 
 /// Ephemeral presentation of one actual, naturally reconciled phase.
 /// It never starts a clock, changes a task, or contributes to history.
+/// A static, explicitly opted-in compact ticket after a genuine natural
+/// nonterminal route boundary. The original session/deadline/receipt own
+/// every fact; there is no new timer or persisted route state.
+struct FocusGlanceRouteWaiting:Equatable {
+    let session:FocusSession
+    let arrival:FocusArrivalSnapshot
+    let primary:FocusPrimaryControlIntent
+    let next:FocusRoutePlan.Segment
+    let nextTitle:String
+
+    init?(before:FocusSession,current:FocusSession,arrival:FocusArrivalSnapshot?,at now:Date) {
+        guard now.timeIntervalSinceReferenceDate.isFinite,before.isRunning,before.mode == .countdown,
+              let deadline=before.deadline,deadline.timeIntervalSinceReferenceDate.isFinite,deadline<=now,
+              let route=before.activeRoute,route.isValid,let leg=route.current,let next=route.next,
+              let arrival,arrival.kind == (leg.isStop ? .routeStop:.routeStudy),
+              arrival.completedAt==deadline,arrival.isCurrent(for:current),
+              current.finishedCountdown,!current.isRunning,current.activeRoute==route else {return nil}
+        // Compare the entire actual natural reconciliation, including the
+        // recorded study interval or the actual excluded stopover.
+        var expected=before
+        guard expected.advanceIfDue(at:now,inForeground:false),expected==current else {return nil}
+        let primary=FocusPrimaryControlIntent(session:current)
+        guard primary.action == (next.isStop ? .nextStop:.nextStudy),
+              primary.permits(current:current,at:now) else {return nil}
+        self.session=current;self.arrival=arrival;self.primary=primary;self.next=next
+        let station="第 \(next.station) 站"
+        let name=route.plan.stationName(at:next.station).map {station+" · "+$0} ?? station
+        nextTitle=next.isStop ? name+" · 停靠":name
+    }
+}
+
 struct FocusArrivalSnapshot: Equatable {
     enum Kind: String, Equatable {
         case countdown, routeStudy, routeStop, routeFinal, pomodoroStudy, pomodoroRest

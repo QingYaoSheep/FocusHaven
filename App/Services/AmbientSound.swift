@@ -455,6 +455,14 @@ extension AmbientSourcePresentation {
     /// The combined explicit start-and-hide action is deliberately narrower
     /// than ordinary Start. Never take over an undated, held, retiring or
     /// safety-stopped request, or an undismissed natural completion.
+    /// Read-only scope for the idle visual picker. Unlike start permission,
+    /// it never accepts any previous natural completion, even if dismissed.
+    var permitsIdleSleepGallery:Bool {
+        sleepCompletedAt==nil && !sleepTimer.isActive && !hasPlaybackRequest && requestedScene==nil &&
+            player==nil && layerPlayer==nil && retiringPlayer==nil && retiringLayer==nil &&
+            safetyStopNotice==nil
+    }
+
     var permitsDirectClosedSleepStart:Bool {
         let completionCleared=sleepCompletedAt==nil || dismissedSleepCurtainAt==sleepCompletedAt
         return completionCleared && !sleepTimer.isActive && !hasPlaybackRequest && requestedScene==nil &&
