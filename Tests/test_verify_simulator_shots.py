@@ -85,7 +85,7 @@ class ScreenshotGateTests(unittest.TestCase):
                 for row in range(y,b):
                     value=40+(row%17)*4
                     draw.line((x,row,r-1,row),fill=(value,value+5,value+10))
-        if patterned and name.endswith(("-coast-portrait.png","-coast-landscape.png","-coast-glance-portrait.png")):
+        if patterned and name.endswith(("-coast-portrait.png","-coast-landscape.png","-coast-glance-portrait.png","-rain-pane-portrait.png")):
             w,h=image.size
             portrait=w<=h
             aw=min(w*(.86 if portrait else .84),h*(.40 if portrait else .76)*16/9)
@@ -744,6 +744,20 @@ class ScreenshotGateTests(unittest.TestCase):
         original=path.read_bytes()
         path.unlink()
         with self.assertRaisesRegex(ValueError,"focus-arrival-window"):
+            self.validate(batch=True,family="iPhone")
+        path.write_bytes(original)
+        image=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(image).rectangle((50,50,750,550),fill=(180,180,180))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_sleep_active_gallery_missing_or_wrong_orientation_rejected(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-sleep-active-gallery-artwork.png"
+        original=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-active-gallery-artwork"):
             self.validate(batch=True,family="iPhone")
         path.write_bytes(original)
         image=Image.new("RGB",(800,600),(0,0,0))
@@ -1600,6 +1614,27 @@ class ScreenshotGateTests(unittest.TestCase):
                 ImageDraw.Draw(missing).rectangle(box,fill=(0,0,0))
             with self.assertRaisesRegex(ValueError,"surrounding cabin"):
                 verify_snow_train_window(missing)
+
+    def test_missing_rain_pane_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-rain-pane-portrait.png").unlink()
+        with self.assertRaisesRegex(ValueError,"rain-pane-portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_rain_pane_rejects_flat_source_texture(self):
+        from verify_simulator_shots import verify_coastal_window
+        name="FocusHaven-iPhone-rain-pane-portrait.png"
+        self.fixture(name,patterned=True)
+        with Image.open(self.directory/name) as source:
+            original=source.convert("RGB")
+        verify_coastal_window(original,subject="rain-pane")
+        w,h=original.size
+        aw=min(w*.86,h*.40*16/9)
+        ah=aw*9/16
+        x,y=(w-aw)/2,(h-ah)*.30
+        ImageDraw.Draw(original).rectangle((int(x),int(y),int(x+aw),int(y+ah)),fill=(30,30,30))
+        with self.assertRaisesRegex(ValueError,"rain-pane: expected actual textured"):
+            verify_coastal_window(original,subject="rain-pane")
 
     def test_missing_coastal_window_is_required(self):
         self.batch("iPhone")

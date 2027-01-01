@@ -632,6 +632,39 @@ extension AmbientSourcePresentation {
         return true
     }
 
+    /// Actual current steady timed dual playback. This is a conservative
+    /// preview authorization using the existing visual-only transaction.
+    /// The scheduler, original route/players and configured mix stay intact.
+    struct ActiveSleepWindowPreviewRequest:Equatable {
+        let visual:VisualOnlyWindowRequest
+        fileprivate let settings:SleepCutoffAdjustmentSettings
+        fileprivate let output:AmbientOutputIdentity
+        fileprivate let volume:Double
+        fileprivate let blend:Double
+    }
+    func activeSleepWindowPreviewRequest(visual:AmbientScene,at now:Date = .now)->ActiveSleepWindowPreviewRequest? {
+        let defaults=UserDefaults.standard,settings=adjustmentSettings()
+        guard !defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              !defaults.bool(forKey:"sleep.stillScene"),safetyStopNotice==nil,
+              auditionChoice == .mixed,stereoBalanceChoice == .center,
+              SleepActiveGalleryPolicy.permits(timer:sleepTimer,settings:settings,at:now),
+              steadyDualPlayback(at:now),let output=currentOutputIdentity(),output==playbackOutput,
+              let primary=player,let secondary=layerPlayer,
+              let request=visualOnlyWindowRequest(owner:.sleep,visual:visual) else {return nil}
+        let target=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
+        guard abs(Double(primary.volume)-target.primary)<0.002,
+              abs(Double(secondary.volume)-target.secondary)<0.002 else {return nil}
+        return ActiveSleepWindowPreviewRequest(visual:request,settings:settings,output:output,volume:volume,blend:blendFraction)
+    }
+
+    @discardableResult func applyActiveSleepWindowPreview(_ request:ActiveSleepWindowPreviewRequest,
+                                                          visual:AmbientScene,target:AmbientScene,at now:Date = .now)->Bool {
+        guard activeSleepWindowPreviewRequest(visual:visual,at:now)==request else {return false}
+        // The original explicit choice keeps the same sound independent until
+        // the user restores following. Never call changeScene or start here.
+        return preserveSoundForWindow(request.visual,owner:.sleep,visual:visual,target:target,at:now)
+    }
+
     /// The saved-window action is a precise, current audio snapshot, not
     /// a stored favorite's audio fields. It includes real player identities
     /// and the actual cutoff/intent/configuration before any visual write.
@@ -1046,6 +1079,16 @@ extension AmbientSourcePresentation {
         let blend:Double
         let fade:Int
         let nightLead:Int
+    }
+    func previewActiveGalleryAudioRetained(_ request:ActiveSleepWindowPreviewRequest)->Bool {
+        guard currentOutputIdentity()==request.output,playbackOutput==request.output,
+              adjustmentSettings()==request.settings,volume==request.volume,blendFraction==request.blend,
+              let primary=player,let secondary=layerPlayer,
+              request.visual.primary==ObjectIdentifier(primary),request.visual.secondary==ObjectIdentifier(secondary),
+              primary.isPlaying,secondary.isPlaying,retiringPlayer==nil,retiringLayer==nil,
+              !isAwaitingResume,safetyStopNotice==nil else {return false}
+        let target=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:true)
+        return abs(Double(primary.volume)-target.primary)<0.002 && abs(Double(secondary.volume)-target.secondary)<0.002
     }
     func previewSleepControlAudio()->SleepControlAudioEvidence? {
         guard let player,let layerPlayer,player.isPlaying,layerPlayer.isPlaying,

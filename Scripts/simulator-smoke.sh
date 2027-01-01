@@ -1145,6 +1145,11 @@ batch_capture() {
   local launch pid logpath stage night_controls_token="" local_movie_token="" still_scene_token="" stopover_token="" pure_controls_token="" pure_container="" pure_folder="" cabin_tone_token="" rain_portrait_token="" portrait_folder="" portrait_phase_complete=false portrait_retried=false sleep_original_complete=false sleep_original_retried=false night_window_token="" night_window_folder="" departure_token="" departure_folder="" preparation_token="" preparation_folder="" preparation_phase_complete=false sleep_pure_phase_complete=false focus_pure_phase_complete=false sleep_breathing_archived=false sleep_bedroom_archived=false sleep_bedroom_details_archived=false ticket_token="" ticket_folder="" ticket_phase_complete=false
   local rain_landscape_token="" landscape_folder="" landscape_retried=false landscape_phase_complete=false landscape_lighting_complete=false
   local homeward_token="" homeward_folder="" homeward_phase_complete=false
+  local utility_plan_token=""
+  if [[ "$name" == utility-plan && "$category" == FocusStageSmoke ]]; then
+    if ! utility_plan_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
+    set -- "$@" --utility-plan-token "$utility_plan_token"
+  fi
   if [[ "$category" == HomewardSmoke ]]; then
     if ! homeward_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --homeward-token "$homeward_token"
@@ -1236,6 +1241,37 @@ batch_capture() {
   if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
     echo "Invalid launch PID for $name: $pid" >&2
     failures=$((failures+1)); xcrun simctl terminate "$device" "$BUNDLE" || true; return
+  fi
+  if [[ -n "$utility_plan_token" ]]; then
+    # Original 35s open +15s mounted +2s settle +45s capture budget.
+    # No log query is substituted for the actual native plan and unchanged state.
+    local utility_end=$((SECONDS+97)) utility_ready_end=$((SECONDS+50))
+    local utility_container utility_folder utility_left
+    if utility_container="$(bounded_host 15 xcrun simctl get_app_container "$device" "$BUNDLE" data)" &&
+       [[ -d "$utility_container" ]]; then
+      utility_folder="$utility_container/tmp/utility-plan-$utility_plan_token"
+      utility_left=$((utility_ready_end-SECONDS))
+      if (( utility_left>0 )) &&
+         wind_wait_phase "$utility_folder" "$pid" "$utility_plan_token" utility-plan-mounted "$utility_left" "Actual utility plan mount" &&
+         utility_left=$((utility_end-SECONDS)) && (( utility_left>0 )) &&
+         bounded_host "$((utility_left<45 ? utility_left : 45))" xcrun simctl io "$device" screenshot "$target" &&
+         utility_left=$((utility_end-SECONDS)) && (( utility_left>0 )) &&
+         bounded_host "$utility_left" python3 Scripts/verify_simulator_shots.py "$target" --single &&
+         wind_send_phase "$utility_folder" "$pid" "$utility_plan_token" utility-plan-captured &&
+         utility_left=$((utility_end-SECONDS)) && (( utility_left>0 )) &&
+         wind_wait_phase "$utility_folder" "$pid" "$utility_plan_token" utility-plan-complete "$utility_left" "Actual unchanged utility plan after capture" &&
+         (( SECONDS<utility_end )) &&
+         capture_phase_receipts "$utility_folder" "$pid" "$utility_plan_token" "$OUT/$family-$name.receipts" \
+           utility-plan-opened utility-plan-mounted utility-plan-captured utility-plan-complete; then
+        echo "Actual unchanged utility plan and native capture verified (PID $pid)"
+        bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+        return
+      fi
+    fi
+    failures=$((failures+1))
+    if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
+    bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
+    return
   fi
   if [[ -n "$standard_video_token" ]]; then
     local standard_container
@@ -1851,7 +1887,15 @@ batch_capture() {
          route-early-action route-early-confirmation route-early-modal-restored route-early-started route-shortened-rail route-named-next route-early-captured \
          route-adjust-next-mounted route-adjust-next-verified route-adjust-next-departed \
          route-ticket-entry route-ticket-model-native route-ticket-ready route-ticket-captured route-ticket-accepted route-ticket-restored route-complete; then
-      :
+      if ! capture_phase_receipts "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-next-stop-adjustment.receipts" \
+         route-next-stop-mounted route-next-stop-adjusted route-next-stop-restored route-next-stop-complete; then
+        failures=$((failures+1))
+        echo "Independent next-stop adjustment did not complete; original route proof retained."
+        if [[ -s "$editor_folder/diagnostic-route-next-stop-rejected" ]] &&
+           [[ "$(head -n 1 "$editor_folder/diagnostic-route-next-stop-rejected")" == "$pid $stopover_token route-next-stop-rejected" ]]; then
+          cat "$editor_folder/diagnostic-route-next-stop-rejected" > "$OUT/$family-next-stop-adjustment-diagnostic.txt" || true
+        fi
+      fi
     else
       failures=$((failures+1))
       local rejected
@@ -2103,6 +2147,7 @@ batch_capture() {
   fi
   if [[ -n "$standard_video_token" ]]; then
     local standard_receipts=(standard-native-ready standard-captured standard-complete)
+    local standard_window_end=$((SECONDS+50))
     if [[ "$standard_video_retried" == true ]]; then standard_receipts+=(standard-retry-request standard-retry-ready); fi
     if ! python3 Scripts/verify_simulator_shots.py "$target" --single ||
        ! wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" standard-captured ||
@@ -2111,6 +2156,34 @@ batch_capture() {
       failures=$((failures+1))
       if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
       capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
+    fi
+    if [[ "$name" == standard-window && -s "$target" && -s "$OUT/$family-$name.receipts" ]]; then
+      local pane_target="$OUT/FocusHaven-$family-rain-pane-portrait.png"
+      local pane_left=$((standard_window_end-SECONDS))
+      if (( pane_left>0 )) &&
+         wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" rain-pane-start &&
+         pane_left=$((standard_window_end-SECONDS)) && (( pane_left>0 )) &&
+         wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" rain-pane-portrait-ready "$pane_left" "Actual rain pane native portrait" &&
+         pane_left=$((standard_window_end-SECONDS)) && (( pane_left>0 )) &&
+         bounded_host "$((pane_left<45 ? pane_left : 45))" xcrun simctl io "$device" screenshot "$pane_target" &&
+         pane_left=$((standard_window_end-SECONDS)) && (( pane_left>0 )) &&
+         bounded_host "$pane_left" python3 Scripts/verify_simulator_shots.py "$pane_target" --single &&
+         wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" rain-pane-portrait-captured &&
+         pane_left=$((standard_window_end-SECONDS)) && (( pane_left>0 )) &&
+         wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" rain-pane-complete "$pane_left" "Actual rain pane landscape and portrait restored" &&
+         (( SECONDS<standard_window_end )) &&
+         capture_phase_receipts "$standard_video_folder" "$pid" "$standard_video_token" "$OUT/$family-rain-pane.receipts" \
+           rain-pane-start rain-pane-original rain-pane-portrait-ready rain-pane-portrait-captured rain-pane-portrait-accepted \
+           rain-pane-landscape-verified rain-pane-complete; then
+        echo "Actual rain pane same standard player in both orientations and restored original state"
+      else
+        failures=$((failures+1))
+        if [[ -s "$pane_target" ]]; then mv "$pane_target" "${pane_target%.png}-unverified.png"; fi
+        if [[ -s "$standard_video_folder/failure-detail" ]] &&
+           [[ "$(head -n 1 "$standard_video_folder/failure-detail")" == "$pid $standard_video_token failure" ]]; then
+          cat "$standard_video_folder/failure-detail" > "$OUT/$family-rain-pane-diagnostic.txt" || true
+        fi
+      fi
     fi
     if [[ "$name" == standard-snow && -s "$target" && -s "$OUT/$family-$name.receipts" ]]; then
       local snow_portrait="$OUT/FocusHaven-$family-snow-train-portrait.png"
@@ -2187,8 +2260,15 @@ batch_capture() {
         fi
       fi
     fi
-    if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
-      echo "Standard video unified-log diagnostic unavailable; actual native full frame and same player capture receipts remain required."
+    local standard_diagnostic_budget=20
+    if [[ "$name" == standard-window ]]; then
+      standard_diagnostic_budget=$((standard_window_end-SECONDS))
+      if (( standard_diagnostic_budget>20 )); then standard_diagnostic_budget=20; fi
+    fi
+    if (( standard_diagnostic_budget>0 )); then
+      if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" "$standard_diagnostic_budget"; then
+        echo "Standard video unified-log diagnostic unavailable; actual native full frame and same player capture receipts remain required."
+      fi
     fi
     if [[ -f "$OUT/$family-$name.log" ]]; then cat "$OUT/$family-$name.log"; fi
     bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
@@ -2572,6 +2652,7 @@ batch_capture() {
           fi
           local sleep_gallery="$OUT/FocusHaven-iPhone-sleep-gallery-first-look.png"
           local sleep_artwork="$OUT/FocusHaven-iPhone-sleep-gallery-artwork.png"
+          local sleep_gallery_final_end=0
           if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-start &&
              wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-grid-ready 95 "Actual idle sleep visual gallery" &&
              bounded_host 45 xcrun simctl io "$device" screenshot "$sleep_gallery" &&
@@ -2581,12 +2662,39 @@ batch_capture() {
              bounded_host 45 xcrun simctl io "$device" screenshot "$sleep_artwork" &&
              python3 Scripts/verify_simulator_shots.py "$sleep_artwork" --single &&
              wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-art-captured &&
+             sleep_gallery_final_end=$((SECONDS+155)) &&
              wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-complete 155 "Actual harmless preview/cancel and original idle explicit selection" &&
              capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-sleep-gallery.receipts" \
                sleep-gallery-active-refused sleep-gallery-start sleep-gallery-grid-ready sleep-gallery-grid-captured \
                sleep-gallery-grid-accepted sleep-gallery-art-ready sleep-gallery-art-captured sleep-gallery-art-accepted \
                sleep-gallery-cancelled sleep-gallery-chosen sleep-gallery-complete; then
             echo "Actual idle sleep gallery and explicit artwork selection verified without starting audio or changing clocks"
+            local active_gallery_target="$OUT/FocusHaven-iPhone-sleep-active-gallery-artwork.png"
+            local active_gallery_left=$((sleep_gallery_final_end-SECONDS))
+            if (( active_gallery_left>0 )) &&
+               wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" active-sleep-gallery-start &&
+               active_gallery_left=$((sleep_gallery_final_end-SECONDS)) && (( active_gallery_left>0 )) &&
+               wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" active-sleep-gallery-art-ready "$active_gallery_left" "Actual active sleep visual-only artwork" &&
+               active_gallery_left=$((sleep_gallery_final_end-SECONDS)) && (( active_gallery_left>0 )) &&
+               bounded_host "$((active_gallery_left<45 ? active_gallery_left : 45))" xcrun simctl io "$device" screenshot "$active_gallery_target" &&
+               active_gallery_left=$((sleep_gallery_final_end-SECONDS)) && (( active_gallery_left>0 )) &&
+               bounded_host "$active_gallery_left" python3 Scripts/verify_simulator_shots.py "$active_gallery_target" --single &&
+               wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" active-sleep-gallery-art-captured &&
+               active_gallery_left=$((sleep_gallery_final_end-SECONDS)) && (( active_gallery_left>0 )) &&
+               wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" active-sleep-gallery-complete "$active_gallery_left" "Actual selected window only with same timed sound" &&
+               (( SECONDS<sleep_gallery_final_end )) &&
+               capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-sleep-active-gallery.receipts" \
+                 active-sleep-gallery-start active-sleep-gallery-original active-sleep-gallery-grid active-sleep-gallery-art-ready \
+                 active-sleep-gallery-art-captured active-sleep-gallery-art-accepted active-sleep-gallery-visual-selected active-sleep-gallery-complete; then
+              echo "Actual active timed gallery retained original sound and selected only the new window"
+            else
+              failures=$((failures+1))
+              if [[ -s "$active_gallery_target" ]]; then mv "$active_gallery_target" "${active_gallery_target%.png}-unverified.png"; fi
+              if [[ -s "$pure_folder/failure-detail" ]] &&
+                 [[ "$(head -n 1 "$pure_folder/failure-detail")" == "$pid $pure_controls_token failure" ]]; then
+                cat "$pure_folder/failure-detail" > "$OUT/$family-sleep-active-gallery-diagnostic.txt" || true
+              fi
+            fi
           else
             failures=$((failures+1))
             local rejected_gallery
@@ -3351,7 +3459,11 @@ while IFS=$'\t' read -r family device state model; do
       batch_capture focus-routine-running 8 FocusRoutineSmoke "deep focus routine started; journey goal verified" --preview-focus-routine-run
       # Actual AVPlayer readiness for every newly encoded standard HEVC scene.
       for scene in window snow ocean fireplace; do
-        if [[ "$scene" == ocean ]]; then
+        if [[ "$scene" == window ]]; then
+          batch_capture standard-window 8 StandardVideoSmoke "Standard video ready: window-live-loop.mp4" --preview-immersive --preview-rain-pane \
+            -workspace.mode focus -scene.v1 window -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES \
+            -appearance.trainJourney YES -appearance.economyRendering NO -focus.quietWindow NO -rain.useVideo NO -rain.useBilibili NO
+        elif [[ "$scene" == ocean ]]; then
           # Mutable quiet is seeded in the real app, not locked to an
           # argument-domain override during the later native quiet test.
           batch_capture standard-ocean 8 StandardVideoSmoke "Standard video ready: ocean-live-loop.mp4" --preview-immersive --preview-coastal-window \

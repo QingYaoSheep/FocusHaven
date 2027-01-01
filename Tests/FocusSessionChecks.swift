@@ -827,6 +827,40 @@ import Foundation
         assertEqual(coastWide.x>=0 && coastWide.y>=0 && coastWide.x+coastWide.width<=956 && coastWide.y+coastWide.height<=440,true,"landscape opening within viewport")
         assertEqual(TrainJourneyPolicy.coastalAperture(width:.nan,height:900),nil,"invalid coast viewport rejected")
         do {
+            let origin=Date(timeIntervalSinceReferenceDate:1000)
+            var activeGalleryTimer=SleepTimerState()
+            _=activeGalleryTimer.start(until:origin.addingTimeInterval(1800),at:origin)
+            func gallerySettings(manual:Bool=false,automatic:Bool=false,restored:Bool=false)->SleepCutoffAdjustmentSettings {
+                SleepCutoffAdjustmentSettings(fadeSeconds:30,dimEnabled:true,dimLead:10,baseDim:0.24,finalDim:0.78,
+                    quietLead:5,manualQuiet:manual,automaticQuiet:automatic,restoredAutomaticQuiet:restored)
+            }
+            assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(),at:origin),true,"real steady active before earliest boundary")
+            assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(),at:origin.addingTimeInterval(1200)),false,"exact dim boundary veto")
+            assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(),at:origin.addingTimeInterval(1800)),false,"actual cutoff veto")
+            assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(manual:true),at:origin),false,"manual quiet veto")
+            assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(automatic:true),at:origin),false,"automatic quiet veto")
+            assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(restored:true),at:origin),false,"restored automatic curtain veto")
+            assertEqual(SleepActiveGalleryPolicy.permits(timer:SleepTimerState(),settings:gallerySettings(),at:origin),false,"idle keeps separate original gallery")
+            assertEqual(SleepActiveGalleryPolicy.permits(timer:activeGalleryTimer,settings:gallerySettings(),at:origin.addingTimeInterval(-1)),false,"future departure cannot be active")
+        }
+        do {
+            func rainPaneEligible(enabled:Bool=true,quiet:Bool=false,still:Bool=false,scene:String="window",
+                                  photos:Bool=true,videos:Bool=true,local:Bool=false,online:Bool=false)->Bool {
+                TrainJourneyPolicy.allowsRainPane(enabled:enabled,quiet:quiet,still:still,sceneKey:scene,
+                    photos:photos,videos:videos,localVideo:local,onlineVideo:online)
+            }
+            assertEqual(rainPaneEligible(),true,"explicit original normal window source allows frame")
+            assertEqual(rainPaneEligible(enabled:false),false,"disabled train")
+            assertEqual(rainPaneEligible(quiet:true),false,"quiet never retains rain pane")
+            assertEqual(rainPaneEligible(still:true),false,"still never forces media")
+            assertEqual(rainPaneEligible(scene:"rain"),false,"rain forest cabin remains independent")
+            assertEqual(rainPaneEligible(scene:"ocean"),false,"coast remains independent")
+            assertEqual(rainPaneEligible(photos:false),false,"do not force photography")
+            assertEqual(rainPaneEligible(videos:false),false,"do not force video")
+            assertEqual(rainPaneEligible(local:true),false,"authorized local remains independent")
+            assertEqual(rainPaneEligible(online:true),false,"online remains independent")
+        }
+        do {
             assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:false,still:false,sceneKey:"snow",localVideo:false,onlineVideo:false),true,"selected bundled snow side window")
             assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:true,still:false,sceneKey:"snow",localVideo:false,onlineVideo:false),false,"quiet removes snow pane")
             assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:false,still:true,sceneKey:"snow",localVideo:false,onlineVideo:false),false,"still removes temporary snow pane")
@@ -1798,6 +1832,44 @@ import Foundation
         assertEqual(routeSession.deadline,depart.addingTimeInterval(720),"new real study receives revised duration only on departure")
         assertEqual(FocusNextStudyAdjustmentIntent(session:routeSession,at:depart),nil,"active next study no longer editable")
         assertEqual(routeSession.history,before.history,"no stopover or menu event added learning time")
+        do {
+            let onlyPlan=FocusRoutePlan(goal:"两站",studyMinutes:[1,2],stopMinutes:3,stationNames:["基础","复盘"])!
+            var only=FocusSession()
+            _=only.startRoute(onlyPlan,at:base)
+            let first=only
+            var proof=FocusRouteTraversalProof(session:only,at:base)!
+            assertEqual(FocusNextStopAdjustmentIntent(session:only,at:base),nil,"active first study never adjusts stop")
+            _=only.reconcile(at:firstEnd)
+            let original=only
+            let actual=FocusArrivalSnapshot(before:first,after:only,at:firstEnd,intention:onlyPlan.goal,taskTitle:nil)!
+            assertEqual(proof.recordNatural(before:first,after:only,arrival:actual),true,"real first leg observed")
+            let stopEdit=FocusNextStopAdjustmentIntent(session:only,at:firstEnd)!
+            assertEqual(stopEdit.choices,[1,2,4,5],"bounded explicit plan choices")
+            assertEqual(only.adjustNextStop(ifUnchanged:stopEdit,minutes:0,at:firstEnd),false,"never erase or skip stop")
+            assertEqual(only.adjustNextStop(ifUnchanged:stopEdit,minutes:2,at:firstEnd),true,"actual waiting adjusts one stop")
+            let edited=only
+            assertEqual(only.activeRoute?.plan.studyMinutes,onlyPlan.studyMinutes,"all studying remains original")
+            assertEqual(only.activeRoute?.plan.stationNames,onlyPlan.stationNames,"names retained")
+            assertEqual(only.activeRoute?.plan.totalMinutes,5,"total plan reflects real edit")
+            assertEqual(only.deadline,nil,"still waiting")
+            assertEqual(only.history,original.history,"actual focus history untouched")
+            let retained=actual.afterUpcomingStopAdjustment(before:original,after:only,request:stopEdit,minutes:2,at:firstEnd)!
+            assertEqual(retained.completedAt,actual.completedAt,"first true receipt completion retained")
+            assertEqual(retained.isCurrent(for:only),true,"rebound exact nonterminal route")
+            assertEqual(proof.acceptUpcomingStopEdit(before:original,after:only,request:stopEdit,minutes:2,at:firstEnd),true,"actual traversal proof retained")
+            assertEqual(only.adjustNextStop(ifUnchanged:stopEdit,minutes:4,at:firstEnd),false,"stale snapshot cannot replace new plan")
+            let revise=FocusNextStopAdjustmentIntent(session:only,at:firstEnd)!
+            assertEqual(only.adjustNextStop(ifUnchanged:revise,minutes:3,at:firstEnd),true,"fresh explicit restore")
+            assertEqual(only,original,"exact prior waiting route restored")
+            assertEqual(proof.acceptUpcomingStopEdit(before:edited,after:only,request:revise,minutes:3,at:firstEnd),true,"prior proof stays intact")
+            only.start(at:firstEnd)
+            assertEqual(only.deadline,firstEnd.addingTimeInterval(180),"only real departure starts planned stop")
+            assertEqual(FocusNextStopAdjustmentIntent(session:only,at:firstEnd),nil,"no edit active stop")
+            var three=FocusSession()
+            _=three.startRoute(FocusRoutePlan(goal:"",studyMinutes:[1,2,3],stopMinutes:3)!,at:base)
+            _=three.reconcile(at:firstEnd)
+            assertEqual(FocusNextStopAdjustmentIntent(session:three,at:firstEnd),nil,"do not rewrite shared scalar across multiple stops")
+        }
         var zeroStops=FocusSession()
         _=zeroStops.startRoute(FocusRoutePlan(goal:"",studyMinutes:[1,1],stopMinutes:0)!,at:base)
         _=zeroStops.reconcile(at:firstEnd)

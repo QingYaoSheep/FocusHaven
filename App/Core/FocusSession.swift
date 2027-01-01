@@ -101,6 +101,28 @@ struct FocusStopoverAdvanceIntent: Equatable {
     }
 }
 
+/// Only the one planned stop in an actual two-study route, after the first
+/// real study completed and before the user explicitly starts the stop.
+struct FocusNextStopAdjustmentIntent:Equatable {
+    private let original:FocusSession
+    let minutes:Int
+    let totalMinutes:Int
+    let choices:[Int]
+    init?(session:FocusSession,at now:Date = .now) {
+        guard now.timeIntervalSinceReferenceDate.isFinite,session.mode == .countdown,
+              session.finishedCountdown,!session.isRunning,session.elapsed==session.duration,
+              let route=session.activeRoute,route.isValid,route.segmentIndex==0,
+              route.plan.studyMinutes.count==2,route.current?.isStop==false,
+              let next=route.next,next.isStop,(1...30).contains(next.minutes) else {return nil}
+        original=session;minutes=next.minutes;totalMinutes=route.plan.totalMinutes
+        let alternatives=[max(1,next.minutes-2),max(1,next.minutes-1),min(30,next.minutes+1),min(30,next.minutes+2)]
+        choices=Array(Set(alternatives.filter{$0 != next.minutes})).sorted()
+    }
+    func permits(current:FocusSession,minutes:Int,at now:Date)->Bool {
+        current==original && choices.contains(minutes) && Self(session:current,at:now)==self
+    }
+}
+
 /// The next unstarted study, never the running/paused study or current stop.
 /// A rendered explicit minute choice owns exactly this session snapshot.
 struct FocusNextStudyAdjustmentIntent:Equatable {
@@ -795,6 +817,13 @@ struct FocusSession: Codable, Equatable {
         }
         startedAt = now
     }
+    @discardableResult mutating func adjustNextStop(ifUnchanged request:FocusNextStopAdjustmentIntent,
+                                                    minutes:Int,at now:Date)->Bool {
+        guard request.permits(current:self,minutes:minutes,at:now),
+              var route=activeRoute,route.replaceOnlyUpcomingStop(minutes:minutes) else {return false}
+        activeRoute=route
+        return true
+    }
     func upcomingStudyForAdjustment(at now:Date)->FocusRoutePlan.Segment? {
         guard now.timeIntervalSinceReferenceDate.isFinite,mode == .countdown,
               let route=activeRoute,route.isValid,let current=route.current,
@@ -1364,6 +1393,12 @@ enum TrainJourneyPolicy {
     static func allowsCoastalWindow(enabled:Bool,quiet:Bool,still:Bool,sceneKey:String,
                                     localVideo:Bool,onlineVideo:Bool)->Bool {
         enabled && !quiet && !still && sceneKey=="ocean" && !localVideo && !onlineVideo
+    }
+    /// The existing standard and HD window-rain sources are both 16:9.
+    /// Framing never changes the selected quality or enables video.
+    static func allowsRainPane(enabled:Bool,quiet:Bool,still:Bool,sceneKey:String,
+                               photos:Bool,videos:Bool,localVideo:Bool,onlineVideo:Bool)->Bool {
+        enabled && !quiet && !still && sceneKey=="window" && photos && videos && !localVideo && !onlineVideo
     }
     /// The standard lawful photo/wave loop is 16:9. A panoramic opening
     /// remains 16:9 even on a tall device, rather than enlarging a landscape

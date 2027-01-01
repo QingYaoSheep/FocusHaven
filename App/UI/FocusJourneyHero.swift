@@ -18,6 +18,31 @@ import OSLog
         return true
     }
 }
+@MainActor final class UpcomingStopMenuEvidence {
+    static let shared=UpcomingStopMenuEvidence()
+    private struct Mount {
+        let request:FocusNextStopAdjustmentIntent
+        weak var view:UIView?
+        let action:@MainActor (Int)->Bool
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,request:FocusNextStopAdjustmentIntent,view:UIView?,action:@escaping @MainActor (Int)->Bool) {
+        if let view {mounts[id]=Mount(request:request,view:view,action:action)} else {mounts[id]=nil}
+    }
+    func mounted(_ request:FocusNextStopAdjustmentIntent,window:UIWindow,cover:UIViewController)->Bool {
+        let live=mounts.values.filter {$0.view?.window != nil}
+        guard live.count==1,let mount=live.first,mount.request==request,let view=mount.view,
+              view.window===window,window.isKeyWindow,!window.isHidden,
+              window.rootViewController?.presentedViewController===cover,
+              let root=cover.viewIfLoaded,view.isDescendant(of:root) else {return false}
+        return NativeSmokeScrollVisibility.reveal(view) && NativeSmokeScrollVisibility.visible(view)
+    }
+    func choose(_ request:FocusNextStopAdjustmentIntent,minutes:Int,window:UIWindow,cover:UIViewController)->Bool {
+        guard mounted(request,window:window,cover:cover),request.choices.contains(minutes),
+              let action=mounts.values.first(where:{$0.request==request && $0.view?.window===window})?.action else {return false}
+        return action(minutes)
+    }
+}
 /// The existing route fixture invokes the same action captured by the actual
 /// fullscreen Menu. It cannot substitute a model-only mutation for mounting.
 @MainActor final class UpcomingStudyMenuEvidence {
@@ -329,6 +354,19 @@ struct PausedStudyRestPreparation:Equatable {
         return mount.action
     }
     func absent(_ part:Part)->Bool {!mounts.values.contains {$0.part==part && $0.view?.window != nil}}
+    func diagnostic(_ part:Part,window:UIWindow,cover:UIViewController?)->String {
+        let live=mounts.values.filter {$0.part==part && $0.view?.window != nil}
+        let owned=live.filter {mount in
+            guard let view=mount.view,view.window===window else {return false}
+            if let cover {return cover.viewIfLoaded.map {view.isDescendant(of:$0)}==true}
+            return window.rootViewController?.presentedViewController==nil
+        }
+        let visible=owned.filter {mount in
+            guard let view=mount.view else {return false}
+            return NativeSmokeScrollVisibility.visible(view)
+        }
+        return "live=\(live.count) owned=\(owned.count) visible=\(visible.count)"
+    }
 }
 
 #endif
@@ -1261,6 +1299,7 @@ struct WindowlineFocusHero: View {
     var arrivalRestChoices:[ArrivalRestRequest]=[]
     var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
     var onExtendCountdown:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?=nil
+    var onAdjustUpcomingStop:(@MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)?=nil
 
     var body: some View {
         VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
@@ -1286,7 +1325,8 @@ struct WindowlineFocusHero: View {
         return WindowlineFocusActions(session:session,accent:accent,elaborate:elaborate,
                                       onPrimary:onPrimary,onReset:onReset,onSkipRest:onSkipRest,onAdvanceStop:onAdvanceStop,
                                       onAdjustUpcomingStudy:onAdjustUpcomingStudy,onEditContinuation:onEditContinuation,
-                                      resetPreviewDeadline:resetPreviewDeadline,onExtendCountdown:extensionAction)
+                                      resetPreviewDeadline:resetPreviewDeadline,onExtendCountdown:extensionAction,
+                                      onAdjustUpcomingStop:quiet ? nil:onAdjustUpcomingStop)
     }
 }
 
@@ -1996,6 +2036,7 @@ struct WindowlineFocusActions:View {
     var resetPreviewDeadline:Date?=nil
     var onExtendCountdown:(@MainActor (FocusCountdownExtensionIntent,Int)->Bool)?=nil
     var previewPauseCabinMount=false
+    var onAdjustUpcomingStop:(@MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
@@ -2027,6 +2068,8 @@ struct WindowlineFocusActions:View {
             }
             if let request=FocusNextStudyAdjustmentIntent(session:session) {
                 upcomingStudyMenu(request)
+            } else if let request=FocusNextStopAdjustmentIntent(session:session),let onAdjustUpcomingStop {
+                upcomingStopMenu(request,apply:onAdjustUpcomingStop)
             }
             if upcomingStudyRejected {
                 Text("当前旅途已变化，未调整下一站。").font(.caption2)
@@ -2063,6 +2106,36 @@ struct WindowlineFocusActions:View {
             }
         }
         #endif
+    }
+
+    private func upcomingStopMenu(_ request:FocusNextStopAdjustmentIntent,
+                                  apply:@escaping @MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)->some View {
+        Menu {
+            Section("仅本程停靠 · 当前 \(request.minutes) 分钟") {
+                ForEach(request.choices,id:\.self) {minutes in
+                    Button("\(minutes) 分钟停靠 · 本程计划 \(request.totalMinutes-request.minutes+minutes) 分钟") {
+                        upcomingStudyRejected = !apply(request,minutes)
+                    }
+                }
+            }
+        } label: {
+            Label("中途停靠 \(request.minutes) 分钟 · 调整",systemImage:"clock.arrow.circlepath")
+                .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+        }.tint(accent).frame(minWidth:44,minHeight:44)
+            .accessibilityHint("只修改本程唯一尚未开始的停靠，不改变学习时长、不自动开始")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
+                    NativeScrollableControlProbe {id,view in
+                        UpcomingStopMenuEvidence.shared.observe(id:id,request:request,view:view) {minutes in
+                            let accepted=apply(request,minutes)
+                            upcomingStudyRejected = !accepted
+                            return accepted
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
     }
 
     private func upcomingStudyMenu(_ request:FocusNextStudyAdjustmentIntent)->some View {

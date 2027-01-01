@@ -622,6 +622,23 @@ struct FocusRouteState: Codable, Equatable {
                 seconds.isFinite && seconds>=0 && seconds<Double(parts[index].minutes*60)
         }
     }
+    /// In the existing two-study encoded plan the scalar describes exactly
+    /// one stop. Never rewrite a three/four-station shared stop duration.
+    mutating func replaceOnlyUpcomingStop(minutes:Int)->Bool {
+        guard isValid,segmentIndex==0,plan.studyMinutes.count==2,
+              current?.isStop==false,let next,next.isStop,
+              (1...30).contains(minutes),minutes != next.minutes,
+              let changed=FocusRoutePlan(goal:plan.goal,studyMinutes:plan.studyMinutes,
+                                        stopMinutes:minutes,stationNames:plan.stationNames),
+              changed.segments.count==plan.segments.count,
+              changed.segments.first==current else {return false}
+        var replacement=self
+        replacement.plan=changed
+        guard replacement.isValid else {return false}
+        self=replacement
+        return true
+    }
+
     /// Preserve the active segment and every completed/other future leg.
     /// The encoded plan shape is unchanged; only its one not-yet-started
     /// study duration differs. Saved departure templates are separate.
@@ -1188,6 +1205,16 @@ struct FocusArrivalSnapshot: Equatable {
         session.finishedCountdown == finished && session.duration == resultingDuration
     }
 
+    func afterUpcomingStopAdjustment(before:FocusSession,after:FocusSession,
+                                     request:FocusNextStopAdjustmentIntent,minutes:Int,at now:Date)->Self? {
+        guard kind == .routeStudy,isCurrent(for:before) else {return nil}
+        var exact=before
+        guard exact.adjustNextStop(ifUnchanged:request,minutes:minutes,at:now),exact==after else {return nil}
+        var retained=self
+        retained.route=after.activeRoute
+        return retained.isCurrent(for:after) ? retained:nil
+    }
+
     /// Carry the original nonterminal receipt over the exact authorized
     /// next-study edit. No new completion or elapsed time is fabricated.
     func afterUpcomingStudyAdjustment(before:FocusSession,after:FocusSession,
@@ -1485,6 +1512,14 @@ struct FocusRouteTraversalProof {
               after.startedAt==now,after.elapsed==0,!after.finishedCountdown,
               append(session:after,segment:part,index:old.segmentIndex,kind:.shortenedStop,end:now,seconds:seconds) else {return false}
         beganAt=now
+        return compatible(after)
+    }
+    mutating func acceptUpcomingStopEdit(before:FocusSession,after:FocusSession,
+                                         request:FocusNextStopAdjustmentIntent,minutes:Int,at now:Date)->Bool {
+        guard compatible(before),let next=after.activeRoute else {return false}
+        var exact=before
+        guard exact.adjustNextStop(ifUnchanged:request,minutes:minutes,at:now),exact==after else {return false}
+        plan=next.plan
         return compatible(after)
     }
     /// Called only after the original exact upcoming-study authorization.

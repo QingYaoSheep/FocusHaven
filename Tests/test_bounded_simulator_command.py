@@ -138,6 +138,19 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.receipt("failure")
         self.assert_rejected()
 
+    def test_utility_plan_requires_open_mount_capture_and_postcapture_state(self):
+        self.phases = ("utility-plan-opened", "utility-plan-mounted",
+                       "utility-plan-captured", "utility-plan-complete")
+        for phase in self.phases:
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode, 0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("utility-plan-complete", token="wrong-token")
+        self.assert_rejected()
+
     def test_clock_capture_staging_preserves_original_bytes(self):
         script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
         start = script.index("stage_clock_captures() {")

@@ -16,6 +16,8 @@ import ImageIO
     private struct Action {
         weak var view:UIView?
         let action:@MainActor ()->Void
+        var requestID:UUID?=nil
+        var activeSleep=false
     }
     private var photos:[UUID:Photo]=[:]
     private var entries:[UUID:Action]=[:]
@@ -24,8 +26,8 @@ import ImageIO
         if let view {photos[id]=Photo(view:view,scene:scene,selected:selected)}
         else {photos[id]=nil}
     }
-    func entry(id:UUID,view:UIView?,action:@escaping @MainActor ()->Void) {
-        if let view {entries[id]=Action(view:view,action:action)} else {entries[id]=nil}
+    func entry(id:UUID,view:UIView?,requestID:UUID?=nil,activeSleep:Bool=false,action:@escaping @MainActor ()->Void) {
+        if let view {entries[id]=Action(view:view,action:action,requestID:requestID,activeSleep:activeSleep)} else {entries[id]=nil}
     }
     func close(id:UUID,view:UIView?,action:@escaping @MainActor ()->Void) {
         if let view {closes[id]=Action(view:view,action:action)} else {closes[id]=nil}
@@ -36,6 +38,10 @@ import ImageIO
         return item.action
     }
     var openAction:(@MainActor ()->Void)? {visibleAction(entries)}
+    var activeSleepOpenAction:(@MainActor ()->Void)? {
+        guard entries.count==1,entries.values.first?.requestID != nil,entries.values.first?.activeSleep==true else {return nil}
+        return visibleAction(entries)
+    }
     var closeAction:(@MainActor ()->Void)? {visibleAction(closes)}
     var dismissed:Bool {photos.isEmpty && closes.isEmpty}
     var diagnostic:String {
@@ -451,6 +457,7 @@ struct SceneGalleryPicker: View {
     // Explicit inspection-first sleep variant. All original Focus callers
     // retain their existing complete gallery and direct-select behavior.
     var sleepIdleUse:((AmbientScene)->Bool)?=nil
+    var sleepPreservedSource:String?=nil
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
@@ -594,10 +601,11 @@ struct SceneGalleryPicker: View {
     @ViewBuilder private func sleepArtworkUse(_ displayed:GalleryArtworkInspection)->some View {
         if sleepIdleUse != nil {
             Button {useSleepArtwork(displayed)} label: {
-                Label("使用此窗景",systemImage:"checkmark")
+                Label(sleepPreservedSource==nil ? "使用此窗景":"只换此窗景",systemImage:"checkmark")
                     .font(.subheadline.weight(.medium)).frame(maxWidth:.infinity,minHeight:44)
             }.buttonStyle(.glass).tint(displayed.scene.accent)
-                .accessibilityHint("只选择窗景，不开始播放或计时")
+                .disabled(sleepPreservedSource != nil && displayed.scene == selected)
+                .accessibilityHint(sleepPreservedSource.map{"保留"+$0+"及当前停声时刻，原声音将保持独立直到恢复跟随背景"} ?? "只选择窗景，不开始播放或计时")
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
                     if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
@@ -619,7 +627,8 @@ struct SceneGalleryPicker: View {
                         HStack {artworkAspectButton(displayed,.portrait);artworkAspectButton(displayed,.landscape)}
                         artworkImage(displayed).frame(height:max(150,geometry.size.height-(sleepIdleUse == nil ? 136:188)))
                         sleepArtworkUse(displayed)
-                        Text(sleepIdleUse == nil ? "只看照片，不切换背景或环境音。":"预览不切换窗景；明确使用后才选择。").font(.caption).foregroundStyle(.secondary)
+                        Text(sleepPreservedSource.map{"保留 "+$0+"；声音独立直到恢复跟随。预览不改变停声时刻。"} ??
+                             (sleepIdleUse == nil ? "只看照片，不切换背景或环境音。":"预览不切换窗景；明确使用后才选择。")).font(.caption).foregroundStyle(.secondary)
                     }.padding(12)
                 }
             } else {
@@ -628,7 +637,8 @@ struct SceneGalleryPicker: View {
                     HStack {artworkAspectButton(displayed,.portrait);artworkAspectButton(displayed,.landscape)}
                     artworkImage(displayed)
                     sleepArtworkUse(displayed)
-                    Text(sleepIdleUse == nil ? "只看照片，不切换背景或环境音。":"预览不切换窗景；明确使用后才选择。").font(.caption).foregroundStyle(.secondary)
+                    Text(sleepPreservedSource.map{"保留 "+$0+"；声音独立直到恢复跟随。预览不改变停声时刻。"} ??
+                             (sleepIdleUse == nil ? "只看照片，不切换背景或环境音。":"预览不切换窗景；明确使用后才选择。")).font(.caption).foregroundStyle(.secondary)
                 }.padding(12)
             }
         }.toolbar(.hidden,for:.navigationBar)
@@ -646,7 +656,8 @@ struct SceneGalleryPicker: View {
                     }.buttonStyle(.glass).accessibilityLabel("切换场景高清画质")
                 }
             }
-            Text(sleepIdleUse == nil ? "点照片选择窗景；点展开图标只看原画幅。":"先看摄影原画幅，再明确选择使用。不自动播放。")
+            Text(sleepPreservedSource.map{"先看原画幅，再只换窗景。保持 "+$0+"，不改变停声时刻。"} ??
+                 (sleepIdleUse == nil ? "点照片选择窗景；点展开图标只看原画幅。":"先看摄影原画幅，再明确选择使用。不自动播放。"))
                 .font(.caption).foregroundStyle(.secondary)
             GlassEffectContainer(spacing:10) {
                 LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
@@ -793,18 +804,22 @@ struct SceneGalleryPicker: View {
                     if showsTrainChoice,let coastalWindowOn,let onCoastalWindow {
                         Button {_=onCoastalWindow(coastalWindowOn)} label: {
                             Label(selected == .snow ? (coastalWindowOn ? "恢复雪夜全景":"雪夜侧窗 · 完整画幅"):
-                                  (coastalWindowOn ? "恢复夜海全景":"沿海车窗 · 夜海"),
+                                  (selected == .window ? (coastalWindowOn ? "恢复窗雨全景":"雨滴车窗 · 完整画幅"):
+                                   (coastalWindowOn ? "恢复夜海全景":"沿海车窗 · 夜海")),
                                   systemImage:selected == .snow ? "window.vertical.closed":"window.horizontal")
                                 .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
                         }.buttonStyle(.glass)
                             .accessibilityValue(coastalWindowOn ? "已开启":"已关闭")
                             .accessibilityHint(selected == .snow ?
                                 "竖向侧窗完整显示已有雪景画幅，只改变取景，不改来源、计时或声音":
-                                "横向窗洞保留已选夜海构图，只改变取景，不改当前画面来源、计时或声音")
+                                (selected == .window ?
+                                 "横向窗洞保留当前窗雨原画幅，不改变画质、来源、计时或声音":
+                                 "横向窗洞保留已选夜海构图，只改变取景，不改当前画面来源、计时或声音"))
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
                                 if ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ||
-                                   ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") {
+                                   ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") ||
+                                   ProcessInfo.processInfo.arguments.contains("--preview-rain-pane") {
                                     NativeScrollableControlProbe {id,view in
                                         CoastalWindowNativeSmoke.shared.observe(id:id,on:coastalWindowOn,view:view,action:onCoastalWindow)
                                     }.allowsHitTesting(false).accessibilityHidden(true)

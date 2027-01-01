@@ -47,6 +47,28 @@ struct LiveActivityReturnSmokeSnapshot:Equatable {
 }
 
 #if targetEnvironment(simulator)
+/// The utility-plan proof uses the same real Dashboard plan header, not a
+/// generated view or a later broad unified-log query.
+@MainActor final class UtilityPlanNativeSmoke {
+    static let shared=UtilityPlanNativeSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--utility-plan-token")}
+    private struct Mount {weak var view:UIView?}
+    private var mounts:[UUID:Mount]=[:]
+    var appeared=false
+    func observe(id:UUID,view:UIView?) {
+        if let view {mounts[id]=Mount(view:view)} else {mounts[id]=nil}
+    }
+    func owner()->UUID? {
+        let live=mounts.filter {$0.value.view?.window != nil}
+        guard appeared,live.count==1,let item=live.first,let view=item.value.view,
+              let window=view.window,window.isKeyWindow,!window.isHidden,
+              window.rootViewController?.presentedViewController==nil,
+              let root=window.rootViewController?.viewIfLoaded,view.isDescendant(of:root),
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item.key
+    }
+}
+
 /// Observe the actual returning Dashboard render. A suspended older View's
 /// @AppStorage-backed binding can retain an earlier scene value even after
 /// the real sheet dismissed and the live scene preference/render restored.
@@ -96,6 +118,7 @@ struct WorkspacePreviewFlags {
     var didPrepareResetProtection = false
     var didPrepareLocalMovieFit=false
     var didPrepareStandardVideo=false
+    var didPrepareUtilityPlan=false
     var resetProtectionDeadline:Date?
 }
 
@@ -1683,12 +1706,15 @@ struct WorkspacePreviewFlags {
               abs(last.end.timeIntervalSince(last.start)-60)<0.02 else {
             log.error("early stopover fixture first study did not naturally arrive");return
         }
+        let outcomeLimit=Date.now.addingTimeInterval(30)
+        #if targetEnvironment(simulator)
+        guard await verifyOnlyUpcomingStop(outcomeLimit:outcomeLimit) else {return}
+        #endif
         store.toggleTimer()
         guard store.session.isRunning,!store.session.isStudyPhase,
               store.session.activeRoute?.segmentIndex == 1 else {log.error("early stopover fixture stop did not begin");return}
         let stopHistory=store.session.history,oldCount=store.session.completedFocusSessions
         let oldStopStarted=store.session.startedAt
-        let outcomeLimit=Date.now.addingTimeInterval(30)
         while store.session.activeRoute?.segmentIndex == 1 && Date.now<outcomeLimit {
             do {try await Task.sleep(for:.milliseconds(200))} catch {return}
         }
@@ -1726,6 +1752,67 @@ struct WorkspacePreviewFlags {
     }
 
     #if targetEnvironment(simulator)
+    private func verifyOnlyUpcomingStop(outcomeLimit:Date) async->Bool {
+        guard let bridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-"),
+              let request=FocusNextStopAdjustmentIntent(session:store.session),request.minutes==3,
+              let receipt=store.arrivalSnapshot,let audio=sound.previewSleepControlAudio(),
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}),
+              let window=scene.windows.first(where:{$0.isKeyWindow}),let cover=window.rootViewController?.presentedViewController else {
+            // No new mutation happened. The original early-stop proof may
+            // still run; missing independent new receipts fail on the host.
+            return true
+        }
+        let original=store.session,originalSleep=sound.sleepTimer,originalScene=sceneKey
+        let originalRevision=store.nextStopRevision
+        let tasks=store.tasks,lastPlan=store.lastRoutePlan,intention=store.focusIntention
+        let probe=UpcomingStopMenuEvidence.shared
+        let clock=ContinuousClock()
+        let bound=min(10,max(0,outcomeLimit.timeIntervalSinceNow))
+        let limit=clock.now.advanced(by:.seconds(bound))
+        @MainActor func remaining(_ predicate:()->Bool) async->Bool {
+            let delta=clock.now.duration(to:limit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func same()->Bool {
+            immersive && window.isKeyWindow && window.rootViewController?.presentedViewController===cover &&
+                workspaceKey==FocusWorkspaceMode.focus.rawValue && store.tasks==tasks &&
+                store.lastRoutePlan==lastPlan && store.focusIntention==intention &&
+                sound.sleepTimer==originalSleep && sound.previewSleepControlAudio()==audio && sceneKey==originalScene
+        }
+        guard await remaining({probe.mounted(request,window:window,cover:cover)}),
+              same(),store.session==original,store.arrivalSnapshot==receipt,
+              bridge.publish("route-next-stop-mounted"),probe.choose(request,minutes:2,window:window,cover:cover) else {
+            return same() && store.session==original && store.arrivalSnapshot==receipt
+        }
+        let edited=store.session,editedRevision=store.nextStopRevision
+        var exact=original
+        guard exact.adjustNextStop(ifUnchanged:request,minutes:2,at:.now),edited==exact,
+              let revisedReceipt=receipt.afterUpcomingStopAdjustment(before:original,after:edited,request:request,minutes:2,at:.now),
+              store.arrivalSnapshot==revisedReceipt,same(),edited.deadline==nil,
+              !store.adjustUpcomingStop(request,minutes:4,expectedRevision:originalRevision),store.session==edited,
+              let revised=FocusNextStopAdjustmentIntent(session:edited),revised.minutes==2,
+              await remaining({probe.mounted(revised,window:window,cover:cover)}),
+              bridge.publish("route-next-stop-adjusted"),
+              probe.choose(revised,minutes:3,window:window,cover:cover),
+              store.session==original,store.arrivalSnapshot==receipt,same(),
+              !store.adjustUpcomingStop(revised,minutes:3,expectedRevision:editedRevision),
+              !store.adjustUpcomingStop(request,minutes:4,expectedRevision:originalRevision),
+              await remaining({probe.mounted(request,window:window,cover:cover)}),
+              bridge.publish("route-next-stop-restored"),bridge.publish("route-next-stop-complete") else {
+            // Do not manufacture a restore or a new old receipt. An actual
+            // unsafe change stops the prior route; a safe unchanged return
+            // may preserve its originally independent acceptance.
+            let restored=same() && store.session==original && store.arrivalSnapshot==receipt
+            bridge.diagnostic("route-next-stop-rejected","sameOriginal=\(restored)")
+            if !restored {bridge.fail("actual adjusted stop did not return the original real waiting route",category:"MultiRouteSmoke")}
+            return restored
+        }
+        return true
+    }
+
     private func verifyUpcomingStudyAdjustment(bridge:PureControlsCaptureBridge) async ->Bool {
         let category="MultiRouteSmoke"
         @MainActor func fail(_ reason:String)->Bool {bridge.fail(reason,category:category);return false}
@@ -3448,15 +3535,44 @@ struct WorkspacePreviewFlags {
             sample.changeMode(.pomodoro, at: now)
             store.session = sample
         }
-        if ProcessInfo.processInfo.arguments.contains("--preview-utility-plan") {
+        if ProcessInfo.processInfo.arguments.contains("--preview-utility-plan"),!flags.didPrepareUtilityPlan {
+            flags.didPrepareUtilityPlan=true
             let before=store.session
             let playback=sound.hasPlaybackRequest
             let sleepDeadline=sound.sleepTimer.deadline
+            let tasks=store.tasks
             selectPlanner()
-            if plannerIsOpen() && store.session == before && sound.hasPlaybackRequest == playback && sound.sleepTimer.deadline == sleepDeadline {
+            @MainActor func unchanged()->Bool {
+                plannerIsOpen() && store.session==before && sound.hasPlaybackRequest==playback &&
+                    sound.sleepTimer.deadline==sleepDeadline && store.tasks==tasks &&
+                    workspaceKey==FocusWorkspaceMode.focus.rawValue && !immersive
+            }
+            if unchanged() {
                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke")
                     .notice("plan utility opened without changing timer or audio")
             }
+            #if targetEnvironment(simulator)
+            if let bridge=PureControlsCaptureBridge(argument:"--utility-plan-token",directoryPrefix:"utility-plan-") {
+                let actual=UtilityPlanNativeSmoke.shared
+                guard unchanged(),bridge.publish("utility-plan-opened") else {
+                    bridge.fail("actual original utility plan changed timer, audio or tasks",category:"FocusStageSmoke");return
+                }
+                Task { @MainActor in
+                    let clock=ContinuousClock(),limit=clock.now.advanced(by:.seconds(92))
+                    guard await bridge.wait(seconds:35,condition:{unchanged() && actual.owner() != nil}),
+                          let owner=actual.owner(),bridge.publish("utility-plan-mounted") else {
+                        bridge.fail("actual plan utility native mount or unchanged original state rejected",category:"FocusStageSmoke");return
+                    }
+                    let delta=clock.now.duration(to:limit).components
+                    let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+                    guard seconds>0,await bridge.wait(seconds:seconds,condition:{
+                        clock.now<limit && bridge.received("utility-plan-captured")
+                    }),unchanged(),actual.owner()==owner,bridge.publish("utility-plan-complete") else {
+                        bridge.fail("actual utility plan screenshot or original mounted state did not survive",category:"FocusStageSmoke");return
+                    }
+                }
+            }
+            #endif
         }
     }
 }

@@ -429,6 +429,17 @@ struct SleepCutoffAdjustmentSettings:Equatable {
     }
 }
 
+/// A visual-only preview can neither cross the current natural cutoff nor
+/// claim ownership once any real wind-down boundary has already begun.
+enum SleepActiveGalleryPolicy {
+    static func permits(timer:SleepTimerState,settings:SleepCutoffAdjustmentSettings,at now:Date)->Bool {
+        guard settings.permitsAdjustment,now.timeIntervalSinceReferenceDate.isFinite,
+              let deadline=timer.deadline,timer.duration.isFinite,(60...10800).contains(timer.duration),
+              deadline.addingTimeInterval(-timer.duration)<=now else {return false}
+        return deadline.timeIntervalSince(now)>settings.stableLead
+    }
+}
+
 /// User-visible delta from the existing absolute stop, not from the tap
 /// time. Reconstruct the single deadline and total duration from the same
 /// original departure so the progress fraction is not reset.

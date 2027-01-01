@@ -343,12 +343,18 @@ enum RainVideoStorage {
     private weak var view:UIView?
     private weak var layer:AVPlayerLayer?
     private weak var player:AVQueuePlayer?
+    private var sleepGalleryOriginalWindow:Identity?
+    private var sleepGalleryRetiredWindow:ObjectIdentifier?
+    private var rainPaneLayers=Set<ObjectIdentifier>()
     private var coastalLayers=Set<ObjectIdentifier>()
     private var retiredCoastalLayer:ObjectIdentifier?
     private var snowLayers=Set<ObjectIdentifier>()
     private var retiredSnowLayer:ObjectIdentifier?
     func observe(filename:String,view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
         self.filename=filename;self.view=view;self.layer=layer;self.player=player
+        if filename=="window-live-loop.mp4",ProcessInfo.processInfo.arguments.contains("--preview-rain-pane") {
+            rainPaneLayers.insert(ObjectIdentifier(layer))
+        }
         if filename=="ocean-live-loop.mp4",ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {
             coastalLayers.insert(ObjectIdentifier(layer))
         }
@@ -357,6 +363,7 @@ enum RainVideoStorage {
         }
     }
     func remove(layer:AVPlayerLayer) {
+        rainPaneLayers.remove(ObjectIdentifier(layer))
         coastalLayers.remove(ObjectIdentifier(layer))
         snowLayers.remove(ObjectIdentifier(layer))
         if self.layer===layer {filename=nil;view=nil;self.layer=nil;player=nil}
@@ -369,6 +376,30 @@ enum RainVideoStorage {
         let frame=view.flatMap {item in item.window.map{item.convert(item.bounds,to:$0)}}
         let layerInfo="layerBounds=\(String(describing:layer?.bounds)) videoRect=\(String(describing:layer?.videoRect))"
         return "coastalLayers=\(coastalLayers.count) nativeFirstFrame=\(identity != nil) sameIdentity=\(identity==original) exactGeometry=\(geometry != nil) exactSame=\(geometry==original) frame=\(String(describing:frame)) \(layerInfo)"
+    }
+    func rainPaneReady(aperture:TrainJourneyPolicy.Aperture?)->Identity? {
+        guard rainPaneLayers.count==1,let identity=ready(filename:"window-live-loop.mp4"),
+              rainPaneLayers.contains(identity.layer),let view,let layer,let window=view.window,
+              window.isKeyWindow,window.windowScene?.activationState == .foregroundActive else {return nil}
+        let frame=view.convert(view.bounds,to:window)
+        let expected:CGRect
+        if let aperture {
+            expected=CGRect(x:CGFloat(aperture.x)+window.bounds.minX,y:CGFloat(aperture.y)+window.bounds.minY,
+                            width:CGFloat(aperture.width),height:CGFloat(aperture.height))
+            let source=layer.videoRect
+            guard abs(aperture.width/aperture.height-16.0/9.0)<0.001,
+                  layer.videoGravity == .resizeAspect,
+                  abs(source.width-layer.bounds.width)<=2.5,abs(source.height-layer.bounds.height)<=2.5,
+                  abs(source.midX-layer.bounds.midX)<=2.5,abs(source.midY-layer.bounds.midY)<=2.5 else {return nil}
+        } else {
+            expected=window.bounds
+            guard layer.videoGravity == .resizeAspectFill else {return nil}
+        }
+        guard window.bounds.insetBy(dx:-2.5,dy:-2.5).contains(expected),
+              abs(frame.minX-expected.minX)<=2.5,abs(frame.minY-expected.minY)<=2.5,
+              abs(frame.width-expected.width)<=2.5,abs(frame.height-expected.height)<=2.5,
+              abs(layer.bounds.width-expected.width)<=2.5,abs(layer.bounds.height-expected.height)<=2.5 else {return nil}
+        return identity
     }
     func coastReady(aperture:TrainJourneyPolicy.Aperture?)->Identity? {
         guard coastalLayers.count==1,let identity=ready(filename:"ocean-live-loop.mp4"),
@@ -465,6 +496,20 @@ enum RainVideoStorage {
     }
     /// The explicitly selected sleep gallery window must be the real
     /// new bundled movie in the actual immersive owner, not an old photo.
+    func rememberActiveSleepGalleryWindow(filename:String,window:UIWindow)->Identity? {
+        guard sleepGalleryWindowReady(filename:filename,window:window),let identity=ready(filename:filename) else {return nil}
+        sleepGalleryOriginalWindow=identity;sleepGalleryRetiredWindow=nil
+        return identity
+    }
+    func activeSleepGalleryWindowRetired(layer:AVPlayerLayer,player:AVQueuePlayer) {
+        guard let original=sleepGalleryOriginalWindow,original.layer==ObjectIdentifier(layer),
+              original.player==ObjectIdentifier(player),layer.player==nil,player.rate==0,player.items().isEmpty else {return}
+        sleepGalleryRetiredWindow=original.layer
+    }
+    func activeSleepGalleryWindowReleased(_ original:Identity)->Bool {
+        sleepGalleryOriginalWindow==original && sleepGalleryRetiredWindow==original.layer &&
+            layer.map{ObjectIdentifier($0)} != original.layer && player.map{ObjectIdentifier($0)} != original.player
+    }
     func sleepGalleryWindowReady(filename expected:String,window:UIWindow)->Bool {
         guard ["window-live-loop.mp4","window-hd-loop.mp4"].contains(expected),
               let identity=ready(filename:expected),let view,let player,
@@ -1507,6 +1552,7 @@ struct RainVideoBackdrop: UIViewRepresentable {
         #if DEBUG
         let coastalPlayer=ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ? coordinator.player:nil
         let snowPlayer=ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") ? coordinator.player:nil
+        let sleepGalleryPlayer=ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") ? coordinator.player:nil
         #endif
         uiView.playerLayer.player = nil
         coordinator.reset()
@@ -1516,6 +1562,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
         }
         if let snowPlayer {
             StandardVideoCaptureSmoke.shared.snowRetired(layer:uiView.playerLayer,player:snowPlayer)
+        }
+        if let sleepGalleryPlayer {
+            StandardVideoCaptureSmoke.shared.activeSleepGalleryWindowRetired(layer:uiView.playerLayer,player:sleepGalleryPlayer)
         }
         #endif
         #if DEBUG && targetEnvironment(simulator)

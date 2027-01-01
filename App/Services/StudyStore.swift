@@ -16,8 +16,10 @@ import OSLog
             liveActivity.sync(session,arrival:arrivalSnapshot,enabled:liveActivityEnabled)
         }
     }
+    private(set) var nextStopRevision=UUID()
     var session = FocusSession() {
         didSet {
+            if oldValue != session {nextStopRevision=UUID()}
             if let arrivalSnapshot,!arrivalSnapshot.isCurrent(for:session) {clearCompletionPresentation()}
             if let routeTraversal,!routeTraversal.compatible(session) {self.routeTraversal=nil;completedRouteReceipt=nil}
             #if DEBUG
@@ -672,6 +674,22 @@ import OSLog
 
     func configureRules(longBreak: Int, rounds: Int, autoAdvance: Bool) {
         session.configurePomodoro(longBreak: longBreak, rounds: rounds, autoAdvance: autoAdvance)
+    }
+    @discardableResult func adjustUpcomingStop(_ request:FocusNextStopAdjustmentIntent,minutes:Int,expectedRevision:UUID,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,expectedRevision==nextStopRevision else {return false}
+        tick(now:now)
+        guard expectedRevision==nextStopRevision else {return false}
+        let before=session
+        var next=before
+        // No inferred or reconstructed receipt after a process restart.
+        guard let receipt=arrivalSnapshot,next.adjustNextStop(ifUnchanged:request,minutes:minutes,at:now),
+              let retained=receipt.afterUpcomingStopAdjustment(before:before,after:next,request:request,minutes:minutes,at:now) else {return false}
+        if var evidence=routeTraversal,evidence.acceptUpcomingStopEdit(before:before,after:next,request:request,minutes:minutes,at:now) {
+            routeTraversal=evidence
+        } else {routeTraversal=nil}
+        arrivalSnapshot=retained
+        session=next
+        return true
     }
     @discardableResult func adjustUpcomingStudy(_ request:FocusNextStudyAdjustmentIntent,minutes:Int,at now:Date = .now)->Bool {
         guard now.timeIntervalSinceReferenceDate.isFinite else {return false}

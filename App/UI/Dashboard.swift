@@ -1126,7 +1126,7 @@ struct Dashboard: View {
             return await bridge.wait(seconds:seconds,condition:{clock.now<limit && condition()})
         }
         @MainActor func reject(_ reason:String) {
-            let detail="workspace=\(workspace.rawValue) immersive=\(immersive) pending=\(pendingPausedStudyRest != nil) prepared=\(visiblePausedStudyRest?.minutes ?? -1) running=\(store.session.isRunning) sleep=\(sound.sleepTimer.isActive)"
+            let detail="workspace=\(workspace.rawValue) immersive=\(immersive) pending=\(pendingPausedStudyRest != nil) prepared=\(visiblePausedStudyRest?.minutes ?? -1) running=\(store.session.isRunning) sleep=\(sound.sleepTimer.isActive) remainingSeconds=\(clock.now.duration(to:limit).components.seconds)"
             bridge.diagnostic("paused-rest-rejected",reason+"; "+detail)
             _=bridge.publish("paused-rest-rejected")
         }
@@ -1205,13 +1205,18 @@ struct Dashboard: View {
             reject("actual preparation, native cancel, stale start or original paused return");return
         }
         immersive=true
-        guard await chooseEntry() != nil,await remaining({prepared() != nil}),
-              let fresh=prepared(),fresh.id != first.id,!staleStart(),
-              bridge.publish("paused-rest-ready"),
-              await remaining({bridge.received("paused-rest-captured")}),
+        guard await chooseEntry() != nil else {
+            let actualCover=cover()
+            reject("actual renewed entry unavailable; cover=\(actualCover != nil) request=\(pausedStudyRestRequest != nil) same=\(sameUntimed()) "+probe.diagnostic(.entry,window:window,cover:actualCover));return
+        }
+        guard await remaining({prepared() != nil}),let fresh=prepared(),fresh.id != first.id,!staleStart(),
+              bridge.publish("paused-rest-ready") else {
+            reject("actual renewed preparation or stale action rejected; same=\(sameUntimed()) "+probe.diagnostic(.start,window:window,cover:nil));return
+        }
+        guard await remaining({bridge.received("paused-rest-captured")}),
               prepared()==fresh,bridge.publish("paused-rest-accepted"),
               let start=probe.action(.start,window:window,reveal:true) else {
-            reject("actual renewed preparation or fresh screenshot unavailable");return
+            reject("actual fresh capture or exact preparation recheck unavailable; captured=\(bridge.received("paused-rest-captured")) same=\(sameUntimed()) "+probe.diagnostic(.start,window:window,cover:nil));return
         }
         let revision=sound.sleepScheduleRevision,lower=Date.now
         guard start(),!start() else {reject("explicit current Start or stale Start");return}
@@ -2120,6 +2125,15 @@ struct Dashboard: View {
                     selectUtility(nil)
                 } label: {Image(systemName:"xmark").frame(width:44,height:44)}
                     .buttonStyle(.glass).accessibilityLabel("返回计时")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if item == .plan,UtilityPlanNativeSmoke.requested {
+                            NativeControlMountProbe {id,view in
+                                UtilityPlanNativeSmoke.shared.observe(id:id,view:view)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
             }
             ScrollView {
                 VStack(spacing:12) {
@@ -2144,6 +2158,9 @@ struct Dashboard: View {
             #if DEBUG
             if item == .plan,ProcessInfo.processInfo.arguments.contains("--preview-utility-plan") {
                 Logger(subsystem:"com.focushaven.study",category:"FocusStageSmoke").notice("plan utility visibly mounted")
+                #if targetEnvironment(simulator)
+                if UtilityPlanNativeSmoke.requested {UtilityPlanNativeSmoke.shared.appeared=true}
+                #endif
             }
             if item == .ambience,ProcessInfo.processInfo.arguments.contains("--preview-mixer") {
                 Logger(subsystem:"com.focushaven.study",category:"MixerSmoke").notice("mixer ambience utility mounted")
@@ -2224,7 +2241,21 @@ struct Dashboard: View {
                             onOpenRemaining:requestRemainingRoute,hasCompletedRouteReceipt:store.currentCompletedRouteReceipt != nil,
                             arrivalRestChoices:arrivalRestChoices,
                             onPrepareArrivalRest:requestArrivalRest,
-                            onExtendCountdown:extensionAction)
+                            onExtendCountdown:extensionAction,onAdjustUpcomingStop:dashboardUpcomingStopAction)
+    }
+
+    private var dashboardUpcomingStopAction:(@MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)? {
+        guard workspace == .focus,!quietWindow,!immersive,utility==nil,!destinationEditorOpen,
+              let receipt=store.arrivalSnapshot,receipt.kind == .routeStudy,receipt.isCurrent(for:store.session),
+              let root=arrivalRestPresenter,root.presentedViewController==nil else {return nil}
+        let owner=ObjectIdentifier(root),revision=store.nextStopRevision
+        return {request,minutes in
+            guard workspace == .focus,actualArrivalRestWorkspace(.focus),!quietWindow,!immersive,
+                  utility==nil,!destinationEditorOpen,continuationRequest==nil,!hasPendingCoverNavigation,
+                  store.arrivalSnapshot==receipt,
+                  let actual=arrivalRestPresenter,ObjectIdentifier(actual)==owner,actual.presentedViewController==nil else {return false}
+            return store.adjustUpcomingStop(request,minutes:minutes,expectedRevision:revision)
+        }
     }
 
     @MainActor private func performFocusCountdownExtension(_ request:FocusCountdownExtensionIntent, _ minutes:Int)->Bool {

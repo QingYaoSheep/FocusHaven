@@ -154,9 +154,12 @@ struct FocusJourneyBackdrop:View {
     var readingLamp=false
     var rainGlass=false
     var coastalWindow=false
+    var rainPane=false
     var snowWindow=false
     var pauseReflection=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
+    @AppStorage("appearance.photoScenes") private var photoScenes=true
+    @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos=true
     @AppStorage("appearance.trainSeatPerspective") private var seatPerspectiveKey=TrainSeatPerspective.rightSeat.rawValue
     @AppStorage("rain.useVideo") private var useLocal=false
     @AppStorage("rain.useBilibili") private var useOnline=false
@@ -195,6 +198,15 @@ struct FocusJourneyBackdrop:View {
                 TrainCabinBackdrop(immersiveSurface:true,enabled:coast,
                     tone:TrainCabinTone(rainLightKey:"night",sceneDim:sceneDim),perspective:perspective,panoramic:true) {
                     SceneBackdrop(scene:scene,quiet:quiet,still:still)
+                }
+            } else if scene == .window && immersiveSurface {
+                // Both original selected standard/HD sources share the same
+                // panorama; preserve the one original scene/player structure.
+                let framed=rainPane && TrainJourneyPolicy.allowsRainPane(enabled:trainJourney,quiet:quiet,still:still,
+                    sceneKey:scene.rawValue,photos:photoScenes,videos:liveSceneVideos,localVideo:useLocal,onlineVideo:useOnline)
+                TrainCabinBackdrop(immersiveSurface:true,enabled:framed,
+                    tone:TrainCabinTone(rainLightKey:"night",sceneDim:sceneDim),perspective:perspective,panoramic:true) {
+                    SceneBackdrop(scene:scene,quiet:quiet,still:still,fitBundledRainPane:framed)
                 }
             } else if scene == .snow && immersiveSurface {
                 // One stable existing snow exterior in the full view or its
@@ -237,6 +249,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         return args.contains("--cabin-tone-token") ||
             (immersiveSurface && (args.contains("--preview-pause-cabin") || args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
                                   args.contains("--preview-coastal-window") || args.contains("--preview-snow-train-window") ||
+                                  args.contains("--preview-rain-pane") ||
                                   args.contains("--completion-task-token"))) ||
             (!immersiveSurface && (args.contains("--day-trace-token") || args.contains("--mixer-audition-token")))
     }
