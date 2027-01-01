@@ -1,6 +1,11 @@
-# 静屿 · Focus Haven (v2.33.0 · 候选)
+# 静屿 · Focus Haven (v2.33.1 · 候选)
 
 面向高中生的 iOS 27 / iPadOS 27 原生沉浸式学习和休息空间。本工程持续迭代，名称与视觉方向均可后续调整。
+
+## v2.33.1（build98）真实Core编译失败窄修
+- v2.33.0/build97 正式main 0718278da849d059f61576ad1ea7255483c06816，run53133692795、job164535679597进入Xcode27.1真实构建工作流，截图固定用例181个（96.255秒）与宿主命令25个（6.226秒）＝206全部实际通过；随后的真实Swift Core CLI编译失败。App/Core/PlaybackProgress.swift:44–54报告CGRect没有isNull/isEmpty/minX/minY/width/height等成员，随后排序闭包出现连带诊断。当前可核的正常Core入口是Scripts/check-core.sh的Foundation-only Swift 5 CLI源集合；未在该源集合发现另外声明的CGRect。不猜测具体SDK内部原因，不变更原Core工具链、不引入额外平台模块或几何shadow。此轮没有成功App Release/IPA，两端模拟器依赖任务跳过，没有v2.33的新原生图、录屏或业务验收成功证据。因此最近真实成功未签名IPA及原生证据仍是v2.32：118296322字节SHA256 65b93602760a222b5b3f58f81eb24267efa58abe064fe70514139480647796f8，iPad11/12、iPhone95/120（见下列真实诊断/录像）。
+- 本次只窄修D新增Core OCR合同的矩形类型：用独立纯数值ElapsedOCRPixelRect（Double x/y/width/height、正且有限的宽高、有限端点与明确包含边界）替换该Core路径中的CGRect及其便利成员；实际Vision DEBUG路径仍仅从同一真实PNG原crop与当前boundingBox转换到真实像素值，一次不重采样，不改原图、OCR策略、两片段全量原字符、横向非重叠/邻接15%及上下边12%几何、实际同一合法mm:ss与实际mounted观察集合检查，不放松原规范。12个新增Core正负例保持同样的数值/条件，仅改用纯数值类型；原倒计时双图OCR及全部旧验收不变。无生产钟面/音频/计时/媒体/场景行为改动。
+- App与Widget统一2.33.1/build98（上一正式build97真实Core编译失败）。保留原206个固定宿主用例、120张iPhone＋12张iPad规范原图、真实无声到站录屏与原全部实际同PID/token验收，24项授权素材门、48 App Swift源＋2 Widget引用＋45资源，iPhone 58/68分钟、iPad 32/40分钟有限预算；无新增资源、权限、网络、第二计时、额外付费或重试。当前修复必须再经真实Swift Core编译、Release和双端DEBUG/原生验收证实；旧成功宿主、静态语法或前版证据均不能冒充这次新构建成功。
 
 ## v2.33.0（build97）真实原生质量收口 · 雪夜展开钟面与严谨取证
 - v2.32.0 正式 main 84055b51b95f4d8de14d64f445990180422dcaa7，实际 Xcode27.1/iPhoneOS27.1 Release、Swift Core 和181个截图固定用例＋23个宿主命令用例＝204成功并 BUILD SUCCEEDED。已交付未签名IPA118296322字节，SHA256 65b93602760a222b5b3f58f81eb24267efa58abe064fe70514139480647796f8。此证据不是当前v2.33的新构建或真机签名。

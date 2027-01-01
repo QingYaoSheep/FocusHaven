@@ -140,18 +140,19 @@ import Vision
             return (candidate.string.trimmingCharacters(in:.whitespacesAndNewlines),cropDetail+" native-crop-observations=1")
         }
         guard count==2 else {return (nil,cropDetail+" native-crop-observations=\(count)")}
-        let w=CGFloat(crop.width),h=CGFloat(crop.height)
-        let fragments=recognized.compactMap {item -> (text:String,rect:CGRect)? in
+        let w=Double(crop.width),h=Double(crop.height)
+        let fragments=recognized.compactMap {item -> (text:String,rect:ElapsedOCRPixelRect)? in
             guard let candidate=item.topCandidates(1).first else {return nil}
             let box=item.boundingBox
-            return (candidate.string,CGRect(x:box.minX*w,y:box.minY*h,width:box.width*w,height:box.height*h))
+            return (candidate.string,ElapsedOCRPixelRect(x:Double(box.minX)*w,y:Double(box.minY)*h,
+                                                         width:Double(box.width)*w,height:Double(box.height)*h))
         }
         let geometry=fragments.map {fragment in
             let safe=fragment.text.utf8.count<6 && fragment.text.utf8.allSatisfy({(48...57).contains($0) || $0==58})
                 ? fragment.text:"non-clock"
             return "\(safe)@\(fragment.rect)"
         }.joined(separator:", ")
-        let joined=JourneyClockLabel.matchesElapsedFragments(fragments,canvas:CGRect(x:0,y:0,width:w,height:h),observed:observed)
+        let joined=JourneyClockLabel.matchesElapsedFragments(fragments,canvas:ElapsedOCRPixelRect(x:0,y:0,width:w,height:h),observed:observed)
         return (joined,cropDetail+" native-crop-observations=2 fragments=[\(geometry)] joined=\(joined != nil)")
     }
     func verify(first:URL,second:URL) async ->Bool {

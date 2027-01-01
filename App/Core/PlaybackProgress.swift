@@ -25,6 +25,27 @@ struct PlaybackProgress: Equatable {
     }
 }
 
+/// Strict checking of actual Vision crop geometry is numeric, independent
+/// of UI or platform-specific CoreGraphics convenience APIs.
+struct ElapsedOCRPixelRect {
+    let x:Double
+    let y:Double
+    let width:Double
+    let height:Double
+    var minX:Double {x}
+    var minY:Double {y}
+    var maxX:Double {x+width}
+    var maxY:Double {y+height}
+    var valid:Bool {
+        x.isFinite && y.isFinite && width.isFinite && height.isFinite &&
+            width>0 && height>0 && maxX.isFinite && maxY.isFinite
+    }
+    func contains(_ rect:ElapsedOCRPixelRect)->Bool {
+        valid && rect.valid && minX<=rect.minX && minY<=rect.minY &&
+            maxX>=rect.maxX && maxY>=rect.maxY
+    }
+}
+
 /// The complete text is a single readout, independent of rail and scenery
 /// motion. Both real clocks retain their own existing rounding semantics.
 enum JourneyClockLabel {
@@ -39,15 +60,13 @@ enum JourneyClockLabel {
     /// fragments. Accept all of them only if they form one adjacent
     /// horizontal line in the actual crop and the raw label was mounted.
     /// Never select alternatives, correct characters or infer a colon.
-    static func matchesElapsedFragments(_ fragments:[(text:String,rect:CGRect)],canvas:CGRect,
+    static func matchesElapsedFragments(_ fragments:[(text:String,rect:ElapsedOCRPixelRect)],canvas:ElapsedOCRPixelRect,
                                         observed:Set<String>)->String? {
-        guard fragments.count==2,!canvas.isNull,!canvas.isEmpty,
-              [canvas.minX,canvas.minY,canvas.width,canvas.height].allSatisfy(\.isFinite),
+        guard fragments.count==2,canvas.valid,
               fragments.allSatisfy({fragment in
                   !fragment.text.isEmpty && fragment.text.utf8.count<5 &&
                   fragment.text.utf8.allSatisfy({(48...57).contains($0) || $0==58}) &&
-                  [fragment.rect.minX,fragment.rect.minY,fragment.rect.width,fragment.rect.height].allSatisfy(\.isFinite) &&
-                  !fragment.rect.isNull && !fragment.rect.isEmpty && canvas.contains(fragment.rect)
+                  fragment.rect.valid && canvas.contains(fragment.rect)
               }) else {return nil}
         let ordered=fragments.sorted {$0.rect.minX<$1.rect.minX}
         let a=ordered[0],b=ordered[1],h=min(a.rect.height,b.rect.height)
