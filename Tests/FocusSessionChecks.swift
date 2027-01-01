@@ -3984,7 +3984,7 @@ import Foundation
         let elapsedCropCanvas=ElapsedOCRPixelRect(x:0,y:0,width:712,height:309)
         let elapsedLeft=(text:"00:",rect:ElapsedOCRPixelRect(x:27,y:68,width:320,height:152))
         let elapsedRight=(text:"03",rect:ElapsedOCRPixelRect(x:357,y:69,width:300,height:151))
-        let elapsedObserved:Set<String> =["00:02","00:03","00:04"]
+        let elapsedObserved: Set<String> = ["00:02","00:03","00:04"]
         assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,elapsedRight],canvas:elapsedCropCanvas,observed:elapsedObserved),"00:03","all actual adjacent OCR fragments form one mounted label")
         assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedRight,elapsedLeft],canvas:elapsedCropCanvas,observed:elapsedObserved),"00:03","geometry determines order, not Vision array order")
         assertEqual(JourneyClockLabel.matchesElapsedFragments([elapsedLeft,elapsedRight],canvas:elapsedCropCanvas,observed:["00:04"]),nil,"different actual observed label fails")

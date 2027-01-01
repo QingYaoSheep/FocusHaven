@@ -1,6 +1,11 @@
-# 静屿 · Focus Haven (v2.33.1 · 候选)
+# 静屿 · Focus Haven (v2.33.2 · 候选)
 
 面向高中生的 iOS 27 / iPadOS 27 原生沉浸式学习和休息空间。本工程持续迭代，名称与视觉方向均可后续调整。
+
+## v2.33.2（build99）真实Swift Core词法错误窄修
+- v2.33.1/build98 正式main 9d5ca3a01114cd6123f480948dbe34db79057e48，run53136009243、job164542886678真正进入Xcode27.1构建工作流，181个截图固定用例＋25个宿主命令用例＝206实际通过，随后真实Swift Core CLI编译失败。实际诊断Tests/FocusSessionChecks.swift:3987:41：`'=' must have consistent whitespace on both sides`，新增elapsed OCR合同测试的集合声明等号仅一侧有空格。没有成功App Release/IPA；两端模拟器依赖任务未执行，没有v2.33.1的新原生截图、录屏或业务成功证据。不能据此次错误称前次几何修正已通过真实Core，最近真实已交付IPA/原生仍为v2.32（见以下历史证据）。
+- 本次唯一源码修复为该测试声明的Swift等号两侧一致空格：`let elapsedObserved: Set<String> = ["00:02","00:03","00:04"]`，集合内容不变，全部12个原OCR合同断言、纯Double严格几何与真实PNG/同一实际owner观测合同不变。复核本轮前序所有新增Swift源码的已改行，未发现其他同样确定的空格错误；不更换编译器/SDK、不改业务或降低验收。本地环境未提供实际swiftc/Xcode，复核不等于编译。
+- App与Widget统一2.33.2/build99，原206固定宿主用例、120张iPhone＋12张iPad规范原图、真实无声到站录屏和实际原全部同PID/token业务门、24项授权素材门、48 App Swift源＋2 Widget引用＋45资源、原iPhone58/68与iPad32/40有限CI预算全保留，无新素材、权限、额外时钟或播放改变、付费runner。当前窄修仍须真实Swift Core、Release、DEBUG与原生重验，旧宿主成功或静态核验不冒充新成功。
 
 ## v2.33.1（build98）真实Core编译失败窄修
 - v2.33.0/build97 正式main 0718278da849d059f61576ad1ea7255483c06816，run53133692795、job164535679597进入Xcode27.1真实构建工作流，截图固定用例181个（96.255秒）与宿主命令25个（6.226秒）＝206全部实际通过；随后的真实Swift Core CLI编译失败。App/Core/PlaybackProgress.swift:44–54报告CGRect没有isNull/isEmpty/minX/minY/width/height等成员，随后排序闭包出现连带诊断。当前可核的正常Core入口是Scripts/check-core.sh的Foundation-only Swift 5 CLI源集合；未在该源集合发现另外声明的CGRect。不猜测具体SDK内部原因，不变更原Core工具链、不引入额外平台模块或几何shadow。此轮没有成功App Release/IPA，两端模拟器依赖任务跳过，没有v2.33的新原生图、录屏或业务验收成功证据。因此最近真实成功未签名IPA及原生证据仍是v2.32：118296322字节SHA256 65b93602760a222b5b3f58f81eb24267efa58abe064fe70514139480647796f8，iPad11/12、iPhone95/120（见下列真实诊断/录像）。

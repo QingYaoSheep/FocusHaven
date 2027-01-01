@@ -4,7 +4,12 @@
 ## 产品方向
 让学习像一场安静、有真实终点的窗景旅途；让助眠成为另一段逐渐安静下来的夜旅。专注和助眠为主，作业计划及 Apple Music 为辅助。使用原创 Windowline 视觉设计，保留真实计时、自然环境、清晰声音和原生 iOS 27 Liquid Glass；不仿制其他应用界面，不引入地图定位、过度打卡或社交功能。
 
-## 最新阶段：v2.33.1（build98）真实Core编译失败窄修
+## 最新阶段：v2.33.2（build99）真实Swift Core词法错误窄修
+- v2.33.1/build98 正式main 9d5ca3a01114cd6123f480948dbe34db79057e48，run53136009243、job164542886678真正进入Xcode27.1构建工作流，181个截图固定用例＋25个宿主命令用例＝206实际通过，随后真实Swift Core CLI编译失败。实际诊断Tests/FocusSessionChecks.swift:3987:41：`'=' must have consistent whitespace on both sides`，新增elapsed OCR合同测试的集合声明等号仅一侧有空格。没有成功App Release/IPA；两端模拟器依赖任务未执行，没有v2.33.1的新原生截图、录屏或业务成功证据。不能据此次错误称前次几何修正已通过真实Core，最近真实已交付IPA/原生仍为v2.32（见以下历史证据）。
+- 本次唯一源码修复为该测试声明的Swift等号两侧一致空格：`let elapsedObserved: Set<String> = ["00:02","00:03","00:04"]`，集合内容不变，全部12个原OCR合同断言、纯Double严格几何与真实PNG/同一实际owner观测合同不变。复核本轮前序所有新增Swift源码的已改行，未发现其他同样确定的空格错误；不更换编译器/SDK、不改业务或降低验收。本地环境未提供实际swiftc/Xcode，复核不等于编译。
+- App与Widget统一2.33.2/build99，原206固定宿主用例、120张iPhone＋12张iPad规范原图、真实无声到站录屏和实际原全部同PID/token业务门、24项授权素材门、48 App Swift源＋2 Widget引用＋45资源、原iPhone58/68与iPad32/40有限CI预算全保留，无新素材、权限、额外时钟或播放改变、付费runner。当前窄修仍须真实Swift Core、Release、DEBUG与原生重验，旧宿主成功或静态核验不冒充新成功。
+
+## 既往阶段：v2.33.1（build98）真实Core编译失败窄修
 - v2.33.0/build97 正式main 0718278da849d059f61576ad1ea7255483c06816，run53133692795、job164535679597进入Xcode27.1真实构建工作流，截图固定用例181个（96.255秒）与宿主命令25个（6.226秒）＝206全部实际通过；随后的真实Swift Core CLI编译失败。App/Core/PlaybackProgress.swift:44–54报告CGRect没有isNull/isEmpty/minX/minY/width/height等成员，随后排序闭包出现连带诊断。当前可核的正常Core入口是Scripts/check-core.sh的Foundation-only Swift 5 CLI源集合；未在该源集合发现另外声明的CGRect。不猜测具体SDK内部原因，不变更原Core工具链、不引入额外平台模块或几何shadow。此轮没有成功App Release/IPA，两端模拟器依赖任务跳过，没有v2.33的新原生图、录屏或业务验收成功证据。因此最近真实成功未签名IPA及原生证据仍是v2.32：118296322字节SHA256 65b93602760a222b5b3f58f81eb24267efa58abe064fe70514139480647796f8，iPad11/12、iPhone95/120（见下列真实诊断/录像）。
 - 本次只窄修D新增Core OCR合同的矩形类型：用独立纯数值ElapsedOCRPixelRect（Double x/y/width/height、正且有限的宽高、有限端点与明确包含边界）替换该Core路径中的CGRect及其便利成员；实际Vision DEBUG路径仍仅从同一真实PNG原crop与当前boundingBox转换到真实像素值，一次不重采样，不改原图、OCR策略、两片段全量原字符、横向非重叠/邻接15%及上下边12%几何、实际同一合法mm:ss与实际mounted观察集合检查，不放松原规范。12个新增Core正负例保持同样的数值/条件，仅改用纯数值类型；原倒计时双图OCR及全部旧验收不变。无生产钟面/音频/计时/媒体/场景行为改动。
 - App与Widget统一2.33.1/build98（上一正式build97真实Core编译失败）。保留原206个固定宿主用例、120张iPhone＋12张iPad规范原图、真实无声到站录屏与原全部实际同PID/token验收，24项授权素材门、48 App Swift源＋2 Widget引用＋45资源，iPhone 58/68分钟、iPad 32/40分钟有限预算；无新增资源、权限、网络、第二计时、额外付费或重试。当前修复必须再经真实Swift Core编译、Release和双端DEBUG/原生验收证实；旧成功宿主、静态语法或前版证据均不能冒充这次新构建成功。
