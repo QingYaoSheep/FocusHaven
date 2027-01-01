@@ -1153,12 +1153,39 @@ struct ImmersiveView: View {
         let oldQuiet=quiet
         defer {quiet=oldQuiet}
         quiet=false
-        guard await bridge.wait(seconds:35,condition:{pauseCabinOwner && cabin.mounted != nil && native.musicOwner != nil}),
+        // This is the current actual UIWindow/cover, not the SwiftUI
+        // scenePhase value captured by this long-lived async View. The
+        // production Pause still must arm from its own real mounted action.
+        @MainActor func actualWindow()->Bool {
+            guard coverIsPresented,actionWindow.foreground,let window=actionWindow.window,
+                  window.isKeyWindow,!window.isHidden,
+                  let cover=window.rootViewController?.presentedViewController,
+                  cover.viewIfLoaded?.window===window,!cover.isBeingDismissed,!cover.isBeingPresented else {return false}
+            return true
+        }
+        @MainActor func actualOwner()->Bool {
+            actualWindow() && visibleChrome && cabinReadout==nil &&
+                quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue && !presetLibrary && !showSceneGallery &&
+                continuationRequest==nil && quickTaskDraft==nil && remainingRouteRequest==nil &&
+                arrivalTicketRequest==nil && !readingLampActive &&
+                TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:sceneKey,
+                    localVideo:useRainVideo,onlineVideo:useBilibili)
+        }
+        @MainActor func initialDetail()->String {
+            let owner="retainedOwner=\(pauseCabinOwner) actualOwner=\(actualOwner()) actualWindow=\(actualWindow()) foreground=\(actionWindow.foreground) key=\(actionWindow.window?.isKeyWindow==true) hidden=\(actionWindow.window?.isHidden==true) retainedPhase=\(scenePhase) cover=\(coverIsPresented) chrome=\(visibleChrome)"
+            let layout="rain=\(scene == .rain) quiet=\(quiet) still=\(still) train=\(trainJourney) local=\(useRainVideo) online=\(useBilibili) reading=\(readingLampActive) glass=\(rainGlassActive) cabin=\(String(describing:cabin.mounted?.aperture)) music=\(native.musicOwner != nil)"
+            let media=cabin.mounted.map{cabin.pauseCabinReturnedPortraitReady($0)} ?? false
+            return owner+"; "+layout+" portraitMediaReady=\(media)"
+        }
+        guard await bridge.wait(seconds:35,condition:{actualOwner() && cabin.mounted != nil && native.musicOwner != nil}),
               scene == .rain,!still,!readingLampActive,!rainGlassActive,
               let exterior=cabin.mounted,exterior.aperture.portrait,
-              cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective),
-              let music=native.musicOwner,sound.prepareMixerPreview(scene:.rain) else {
-            bridge.fail("actual original rain cabin or immersive owner unavailable",category:category);return
+              let music=native.musicOwner else {
+            bridge.fail("actual original rain cabin or immersive owner unavailable: "+initialDetail(),category:category);return
+        }
+        guard cabin.captureBaseline(tone:exterior.tone,landscape:false,perspective:exterior.perspective),
+              sound.prepareMixerPreview(scene:.rain) else {
+            bridge.fail("actual original native photo or audio preparation refused: "+initialDetail(),category:category);return
         }
         store.resetTimer();store.setMode(.countdown)
         store.configure(focus:25,rest:5,countdown:25)
@@ -1196,10 +1223,16 @@ struct ImmersiveView: View {
                 store.arrivalSnapshot==arrival && store.tasks==tasks && store.focusIntention==goal && store.selectedTask==selected &&
                 store.selectedTask?.id==task.id && sceneKey==sceneBefore && !still && !readingLampActive && !rainGlassActive &&
                 planPresentation==originalPlan && widePlanVisible==originalWide && soundDetails==originalDetails &&
-                native.musicOwner==music && native.singleTimeline(glance:false) && coverIsPresented && actionWindow.foreground
+                native.musicOwner==music && native.singleTimeline(glance:false) && actualWindow()
+        }
+        @MainActor func exactPauseReceipt(_ lit:Bool)->Bool {
+            if lit {
+                return TrainPauseReflectionPolicy.visible(paused:pausedCabinSession,current:store.session,owner:actualOwner())
+            }
+            return pausedCabinSession==nil
         }
         @MainActor func originalMedia(_ lit:Bool)->Bool {
-            common() && pauseCabinOwner && pausedCabinReflection==lit &&
+            common() && actualOwner() && exactPauseReceipt(lit) &&
                 cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,
                               perspective:exterior.perspective,pauseReflection:lit)
         }
@@ -1248,7 +1281,7 @@ struct ImmersiveView: View {
         }
         guard await bridge.wait(seconds:35,condition:{
                   windowScene.effectiveGeometry.interfaceOrientation.isLandscape && self.store.session==resumed && common() &&
-                      !pausedCabinReflection && cabin.mounted?.aperture.portrait==false &&
+                      exactPauseReceipt(false) && cabin.mounted?.aperture.portrait==false &&
                       cabin.captureBaseline(tone:exterior.tone,landscape:true,perspective:exterior.perspective)
               }),let landscape=cabin.mounted,
               let landscapePause=controls.action(FocusPrimaryControlIntent(session:resumed)),landscapePause(),
@@ -1260,7 +1293,7 @@ struct ImmersiveView: View {
         let landscapePaused=store.session
         guard landscapePaused==exactLandscapePause,!landscapePause(),
               await bridge.wait(seconds:25,condition:{
-                  common() && self.store.session==landscapePaused && pausedCabinReflection &&
+                  common() && self.store.session==landscapePaused && exactPauseReceipt(true) &&
                       cabin.matches(tone:landscape.tone,aperture:landscape.aperture,landscape:true,
                                     perspective:landscape.perspective,pauseReflection:true)
               }),bridge.publish("pause-cabin-landscape-held"),
@@ -1273,7 +1306,7 @@ struct ImmersiveView: View {
         let afterLandscape=store.session
         guard afterLandscape==exactLandscapeResume,!landscapeResume(),
               await bridge.wait(seconds:25,condition:{
-                  common() && self.store.session==afterLandscape && !pausedCabinReflection &&
+                  common() && self.store.session==afterLandscape && exactPauseReceipt(false) &&
                       cabin.matches(tone:landscape.tone,aperture:landscape.aperture,landscape:true,
                                     perspective:landscape.perspective)
               }),bridge.publish("pause-cabin-landscape-restored") else {
@@ -1300,13 +1333,13 @@ struct ImmersiveView: View {
         let lastPaused=store.session
         quiet=true
         guard await bridge.wait(seconds:25,condition:{
-                  !pausedCabinReflection && pausedCabinSession==nil && cabin.measuredExteriorReleased
+                  exactPauseReceipt(false) && cabin.measuredExteriorReleased
               }),common(),store.session==lastPaused,!second(),bridge.publish("pause-cabin-quiet-cleared") else {
             bridge.fail("actual quiet retained pause reflection or changed real state",category:category);return
         }
         quiet=false
         guard await bridge.wait(seconds:25,condition:{
-                  !pausedCabinReflection && pausedCabinSession==nil && self.store.session==lastPaused &&
+                  exactPauseReceipt(false) && self.store.session==lastPaused &&
                       cabin.pauseCabinReturnedPortraitReady(exterior)
               }),common(),bridge.publish("pause-cabin-complete") else {
             bridge.fail("quiet return rearmed an old pause or failed to restore rain",category:category);return
@@ -1471,9 +1504,23 @@ struct ImmersiveView: View {
             unchanged() && framed() && visibleChrome && cabinReadout==nil &&
                 native.singleTimeline(glance:false) && previewFocusDockMounted && cleared()
         }
+        // Real UIKit owner and the same unchanged Core geometry/clock
+        // eligibility. The production gallery must still mount and execute
+        // its own real currently-rendered action; never use the stale
+        // phase of this retained async View as a native owner observation.
+        @MainActor func nativeCandidate()->Bool {
+            guard actionWindow.foreground,window.isKeyWindow,!window.isHidden,
+                  root.presentedViewController===cover,cover.viewIfLoaded?.window===window,
+                  !cover.isBeingDismissed,!cover.isBeingPresented,
+                  sceneWindow.effectiveGeometry.interfaceOrientation.isPortrait else {return false}
+            return FocusWindowGlancePolicy.coastalEligible(session:store.session,at:.now,selected:coastalWindowActive,
+                train:trainJourney,quiet:quiet,still:still,sceneKey:sceneKey,
+                localVideo:useRainVideo,onlineVideo:useBilibili,accessibility:dynamicType.isAccessibilitySize,
+                width:Double(window.bounds.width),height:Double(window.bounds.height))
+        }
         @MainActor func rejectCoast(_ stage:String) {
             let layout="show=\(showSceneGallery) cleared=\(cleared()) visibleChrome=\(visibleChrome) ticketAbsent=\(cabinReadout==nil) timeline=\(native.singleTimeline(glance:false)) dock=\(previewFocusDockMounted) requested=\(coastalWindowRequested) active=\(coastalWindowActive)"
-            let owner="foreground=\(actionWindow.foreground) key=\(window.isKeyWindow) hidden=\(window.isHidden) phase=\(scenePhase) orientation=\(sceneWindow.effectiveGeometry.interfaceOrientation.rawValue) window=\(window.bounds) accessibility=\(dynamicType.isAccessibilitySize) eligible=\(coastalGlanceAvailable)"
+            let owner="foreground=\(actionWindow.foreground) key=\(window.isKeyWindow) hidden=\(window.isHidden) phase=\(scenePhase) orientation=\(sceneWindow.effectiveGeometry.interfaceOrientation.rawValue) window=\(window.bounds) accessibility=\(dynamicType.isAccessibilitySize) retainedEligible=\(coastalGlanceAvailable) nativeCandidate=\(nativeCandidate())"
             let state="unchanged=\(unchanged()) focus=\(store.session==focus) sleep=\(sound.sleepTimer==sleep) audio=\(sound.previewSleepControlAudio()==audio) music=\(native.musicOwner==music) framed=\(framed())"
             let exterior=String(describing:cabin.mounted?.aperture)
             let mediaStatus=media.coastDiagnostic(aperture:cabin.mounted?.aperture,original:originalPlayer)
@@ -1486,7 +1533,7 @@ struct ImmersiveView: View {
         guard coast.choose(on:false) else {
             rejectCoast("explicit framed choice rejected");return
         }
-        guard await bridge.wait(seconds:30,condition:{normal() && coastalGlanceAvailable}),
+        guard await bridge.wait(seconds:30,condition:{normal() && nativeCandidate()}),
               bridge.publish("coast-glance-original") else {
             rejectCoast("framed restore or eligible compact layout");return
         }
@@ -1495,7 +1542,7 @@ struct ImmersiveView: View {
             action();return true
         }
         @MainActor func openGlance() async->Bool {
-            guard normal(),coastalGlanceAvailable,glance.absent(.entry) else {return false}
+            guard normal(),nativeCandidate(),glance.absent(.entry) else {return false}
             showSceneGallery=true
             guard await bridge.wait(seconds:25,condition:{
                       showSceneGallery && unchanged() && framed() && glance.action(.entry,reveal:true) != nil
@@ -1507,7 +1554,7 @@ struct ImmersiveView: View {
             return frames.count==1 ? frames.first:nil
         }
         @MainActor func compact()->Bool {
-            guard unchanged(),framed(),coastalGlanceAvailable,windowGlanceRequested,windowGlanceActive,
+            guard unchanged(),framed(),nativeCandidate(),windowGlanceRequested,
                   cleared(),glance.absent(.entry),glance.action(.restore) != nil,
                   native.singleTimeline(glance:true),!previewFocusDockMounted,pureFocusMounted == .pause,
                   let exterior=cabin.mounted,let ticket=one(.ticket),let clock=one(.clock),let goal=one(.goal),
@@ -1538,7 +1585,7 @@ struct ImmersiveView: View {
         }
         @MainActor func compactDetail()->String {
             let geometry=previewGlanceFrames.map{"\($0.area):\($0.rect)"}.joined(separator:" | ")
-            return "eligible=\(coastalGlanceAvailable) requested=\(windowGlanceRequested) active=\(windowGlanceActive) unchanged=\(unchanged()) media=\(framed()) galleryCleared=\(cleared()) timeline=\(native.singleTimeline(glance:true)) dock=\(previewFocusDockMounted) viewport=\(previewPlanViewport) aperture=\(String(describing:cabin.mounted?.aperture)) frames=[\(geometry)]"
+            return "retainedEligible=\(coastalGlanceAvailable) nativeCandidate=\(nativeCandidate()) requested=\(windowGlanceRequested) retainedActive=\(windowGlanceActive) unchanged=\(unchanged()) media=\(framed()) galleryCleared=\(cleared()) timeline=\(native.singleTimeline(glance:true)) dock=\(previewFocusDockMounted) viewport=\(previewPlanViewport) aperture=\(String(describing:cabin.mounted?.aperture)) frames=[\(geometry)]"
         }
         guard await openGlance(),bridge.publish("coast-glance-portrait-ready"),
               await bridge.wait(seconds:100,condition:{bridge.received("coast-glance-portrait-captured")}),
@@ -1558,7 +1605,7 @@ struct ImmersiveView: View {
             Logger(subsystem:"com.focushaven.study",category:category).error("coastal glance landscape denied: \(error.localizedDescription,privacy:.public)")
         }
         guard await bridge.wait(seconds:35,condition:{
-                  sceneWindow.effectiveGeometry.interfaceOrientation.isLandscape && !coastalGlanceAvailable &&
+                  sceneWindow.effectiveGeometry.interfaceOrientation.isLandscape && !nativeCandidate() &&
                       normal() && glance.absent(.restore) && !requestWindowGlance(displayed:focus)
               }),bridge.publish("coast-glance-landscape-fallback") else {
             bridge.fail("actual landscape did not restore original controls and same coastal player",category:category);return
@@ -1569,7 +1616,7 @@ struct ImmersiveView: View {
         }
         guard await bridge.wait(seconds:35,condition:{
                   sceneWindow.effectiveGeometry.interfaceOrientation.isPortrait && normal() &&
-                      coastalGlanceAvailable && glance.absent(.restore)
+                      nativeCandidate() && glance.absent(.restore)
               }),bridge.publish("coast-glance-complete") else {
             bridge.fail("coastal portrait return re-entered compact mode or changed native states",category:category);return
         }
@@ -1850,6 +1897,82 @@ struct ImmersiveView: View {
                       native.singleTimeline(glance:false) && previewFocusDockMounted
               }),bridge.publish("gallery-first-look-complete") else {
             bridge.fail("actual gallery close changed the original scene, clocks, audio or native cabin",category:category);return
+        }
+        // The old gallery's complete receipt is already accepted. A distinct
+        // host request now tests read-only original-aspect inspection.
+        guard await bridge.wait(seconds:120,condition:{bridge.received("gallery-artwork-start")}),
+              bridge.received("gallery-first-look-complete"),unchanged(),
+              let liveOpen=gallery.openAction else {return}
+        let artwork=GalleryArtworkSmoke.shared
+        guard artwork.previewAbsent else {
+            bridge.fail("actual artwork inspection was not initially removed",category:category);return
+        }
+        liveOpen()
+        guard await bridge.wait(seconds:25,condition:{
+                  showSceneGallery && gallery.firstLookReady && unchanged() &&
+                      cover.presentedViewController?.viewIfLoaded?.window===window &&
+                      artwork.action(.inspect,scene:.window,window:window) != nil
+              }),let pickerOwner=cover.presentedViewController,
+              let inspect=artwork.action(.inspect,scene:.window,window:window) else {
+            bridge.fail("actual unselected window photography inspection entry unavailable",category:category);return
+        }
+        @MainActor func inspectionOwner()->Bool {
+            showSceneGallery && unchanged() && actionWindow.foreground &&
+                cover.presentedViewController===pickerOwner && pickerOwner.viewIfLoaded?.window===window &&
+                !pickerOwner.isBeingDismissed && !pickerOwner.isBeingPresented
+        }
+        @MainActor func photo(_ aspect:GalleryArtworkAspect,snapshot:UUID?=nil)->UUID? {
+            guard inspectionOwner(),gallery.dismissed,
+                  let live=artwork.ready(scene:.window,aspect:aspect,window:window),
+                  snapshot==nil || live==snapshot else {return nil}
+            return live
+        }
+        inspect()
+        guard await bridge.wait(seconds:20,condition:{photo(.portrait) != nil}),
+              let upright=photo(.portrait),
+              let oldBack=artwork.action(.back,scene:.window,window:window,snapshot:upright),
+              bridge.publish("gallery-artwork-upright-ready"),
+              await bridge.wait(seconds:75,condition:{bridge.received("gallery-artwork-upright-captured")}),
+              photo(.portrait,snapshot:upright)==upright,bridge.publish("gallery-artwork-upright-accepted"),
+              let wide=artwork.action(.landscape,scene:.window,window:window,snapshot:upright) else {
+            bridge.fail("actual portrait bundled photograph geometry, source, capture or original state missing",category:category);return
+        }
+        wide()
+        guard await bridge.wait(seconds:20,condition:{photo(.landscape) != nil}),
+              let horizontal=photo(.landscape),horizontal != upright else {
+            bridge.fail("actual landscape photograph did not replace the original preview",category:category);return
+        }
+        oldBack()
+        guard photo(.landscape,snapshot:horizontal)==horizontal,
+              bridge.publish("gallery-artwork-wide-ready"),
+              await bridge.wait(seconds:75,condition:{bridge.received("gallery-artwork-wide-captured")}),
+              photo(.landscape,snapshot:horizontal)==horizontal,bridge.publish("gallery-artwork-wide-accepted"),
+              let back=artwork.action(.back,scene:.window,window:window,snapshot:horizontal) else {
+            bridge.fail("actual wide fit, stale back rejection or capture changed original state",category:category);return
+        }
+        back()
+        guard await bridge.wait(seconds:25,condition:{
+                  inspectionOwner() && artwork.previewAbsent && gallery.firstLookReady &&
+                      artwork.action(.select,scene:.rain,window:window) != nil
+              }),let selectOriginal=artwork.action(.select,scene:.rain,window:window),
+              bridge.publish("gallery-artwork-returned") else {
+            bridge.fail("artwork inspection did not return to genuine selected rain and unselected window choices",category:category);return
+        }
+        // The existing selection action remains a distinct real mounted
+        // control. Selecting the already selected rain is its original no-op;
+        // do not change or recreate either actual ambient player here.
+        selectOriginal()
+        guard inspectionOwner(),gallery.firstLookReady,artwork.previewAbsent,unchanged(),
+              bridge.publish("gallery-artwork-original-selected"),let done=gallery.closeAction else {
+            bridge.fail("actual original selection action or original state changed",category:category);return
+        }
+        done()
+        guard await bridge.wait(seconds:30,condition:{
+                  !showSceneGallery && gallery.dismissed && artwork.previewAbsent && unchanged() && actionWindow.foreground &&
+                      cover.presentedViewController==nil && cover.transitionCoordinator==nil &&
+                      native.singleTimeline(glance:false) && previewFocusDockMounted
+              }),bridge.publish("gallery-artwork-complete") else {
+            bridge.fail("actual artwork close changed original native cabin, focus, sleep or audio",category:category);return
         }
     }
 

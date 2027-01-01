@@ -1597,6 +1597,23 @@ struct Dashboard: View {
         // Only real production Store start/pause/resume, at the actual
         // elapsed times. Never seed a FocusRecord or create a fake history.
         let sleep=sound.sleepTimer,revision=sound.sleepScheduleRevision
+        // The recorded and live intervals must both belong to the actual
+        // current local calendar day. When CI starts seconds before midnight,
+        // wait for that real boundary (never construct/backdate a record).
+        let traceCalendar=Calendar.current
+        let traceNow=Date.now
+        guard let initialDay=traceCalendar.dateInterval(of:.day,for:traceNow) else {
+            fail("actual local day boundary unavailable");return
+        }
+        let remainingToday=initialDay.end.timeIntervalSince(traceNow)
+        if remainingToday>=0 && remainingToday<=60 {
+            guard await bridge.wait(seconds:min(65,remainingToday+4),condition:{
+                traceCalendar.dateInterval(of:.day,for:.now).map{$0.start != initialDay.start}==true
+            }),sound.sleepTimer==sleep,sound.sleepScheduleRevision==revision,
+                sound.previewSleepControlAudio()==audio else {
+                fail("actual midnight wait or original independent audio changed");return
+            }
+        }
         store.resetTimer()
         guard store.startProgram(.classic,intention:"今日真实专注",taskSelection:.unlinked),
               let started=store.session.startedAt,
@@ -1654,7 +1671,8 @@ struct Dashboard: View {
             let traceOK=request.map{actualTrace($0)} ?? false
             let sameData=request.map{baseline.dayTrace(at:$0.trace.reference,calendar:$0.trace.calendar)==$0.trace} ?? false
             let native=root.presentedViewController
-            return probe.diagnostics(request)+" requested=\(dayTraceRequest != nil) actualTrace=\(traceOK) snapshotSame=\(sameData) recorded=\((request?.trace.recordedSeconds ?? 0)>0) current=\((request?.trace.currentSeconds ?? 0)>0) native=\(native?.viewIfLoaded?.window != nil) transition=\(native?.transitionCoordinator != nil) unchanged=\(unchanged()) exteriorSame=\(originalExterior())"
+            let dates="recordStart=\(recorded.start) recordEnd=\(recorded.end) resumed=\(resumed) traceDay=\(String(describing:request?.trace.day.start)) reference=\(String(describing:request?.trace.reference))"
+            return probe.diagnostics(request)+" requested=\(dayTraceRequest != nil) actualTrace=\(traceOK) snapshotSame=\(sameData) recorded=\((request?.trace.recordedSeconds ?? 0)>0) current=\((request?.trace.currentSeconds ?? 0)>0) native=\(native?.viewIfLoaded?.window != nil) transition=\(native?.transitionCoordinator != nil) unchanged=\(unchanged()) exteriorSame=\(originalExterior()) "+dates
         }
         guard await bridge.wait(seconds:15,condition:{dayTraceRequest != nil}),
               let request=dayTraceRequest,bridge.publish("trace-requested") else {

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 #if DEBUG && targetEnvironment(simulator)
 /// Actual first-view decoded thumbnail branches and the native entry/close
@@ -52,6 +53,140 @@ import UIKit
         }
         return visible.contains(where:{$0.scene == .rain && $0.selected}) &&
             visible.contains(where:{$0.scene == .window && !$0.selected})
+    }
+}
+#endif
+
+/// Existing, independently prepared portrait and landscape photographic
+/// plates. The source is always the bundled, credited derivative, not a
+/// remote video frame, an uncropped camera original or a running scene.
+enum GalleryArtworkAspect:String,CaseIterable {
+    case portrait,landscape
+    var title:String {self == .portrait ? "竖幅":"横幅"}
+}
+
+private struct GalleryArtworkInspection {
+    let id=UUID()
+    let scene:AmbientScene
+    let aspect:GalleryArtworkAspect
+    let highDefinition:Bool
+    let resource:String
+    let sourcePixels:CGSize
+    let image:UIImage
+
+    static func resource(scene:AmbientScene,aspect:GalleryArtworkAspect,highDefinition:Bool)->String? {
+        let normal="photo-\(scene.rawValue)-\(aspect.rawValue)"
+        let preferred="photo-hd-\(scene.rawValue)-\(aspect.rawValue)"
+        if highDefinition,Bundle.main.url(forResource:preferred,withExtension:"jpg") != nil {return preferred}
+        return Bundle.main.url(forResource:normal,withExtension:"jpg") != nil ? normal:nil
+    }
+    @MainActor static func load(scene:AmbientScene,aspect:GalleryArtworkAspect,highDefinition:Bool)->Self? {
+        guard let resource=Self.resource(scene:scene,aspect:aspect,highDefinition:highDefinition),
+              let url=Bundle.main.url(forResource:resource,withExtension:"jpg"),
+              let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+              let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let rawWidth=(properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let rawHeight=(properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+              rawWidth.isFinite,rawHeight.isFinite,rawWidth>0,rawHeight>0 else {return nil}
+        let orientation=(properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        guard (1...8).contains(orientation) else {return nil}
+        let rotated=(5...8).contains(orientation)
+        let pixels=CGSize(width:CGFloat(rotated ? rawHeight:rawWidth),height:CGFloat(rotated ? rawWidth:rawHeight))
+        guard aspect == .portrait ? pixels.height>pixels.width:pixels.width>pixels.height else {return nil}
+        // One bounded bitmap on explicit inspection, released on return.
+        // This is not the live-photo cache or another media decoder.
+        let options:[CFString:Any]=[
+            kCGImageSourceCreateThumbnailFromImageAlways:true,
+            kCGImageSourceCreateThumbnailWithTransform:true,
+            kCGImageSourceThumbnailMaxPixelSize:1536,
+            kCGImageSourceShouldCacheImmediately:true
+        ]
+        guard let decoded=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary),
+              decoded.width>0,decoded.height>0,max(decoded.width,decoded.height)<=1536 else {return nil}
+        let ratio=Double(decoded.width)/Double(decoded.height)
+        let originalRatio=Double(pixels.width/pixels.height)
+        guard abs(ratio/originalRatio-1)<0.005 else {return nil}
+        return Self(scene:scene,aspect:aspect,highDefinition:highDefinition,resource:resource,
+                    sourcePixels:pixels,image:UIImage(cgImage:decoded))
+    }
+    func fit(in viewport:CGSize)->CGSize {
+        guard viewport.width>0,viewport.height>0,image.size.width>0,image.size.height>0 else {return .zero}
+        let scale=min(viewport.width/image.size.width,viewport.height/image.size.height)
+        return CGSize(width:image.size.width*scale,height:image.size.height*scale)
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+/// Native evidence for the actual existing picker, independent of old
+/// gallery first-look receipts. No preview renderer or fake image.
+@MainActor final class GalleryArtworkSmoke {
+    static let shared=GalleryArtworkSmoke()
+    enum Part:Equatable {case inspect,select,portrait,landscape,back}
+    private struct Action {
+        let part:Part
+        let scene:AmbientScene
+        let snapshot:UUID?
+        weak var view:UIView?
+        let action:@MainActor ()->Void
+    }
+    private struct Picture {
+        let snapshot:UUID
+        let scene:AmbientScene
+        let aspect:GalleryArtworkAspect
+        let resource:String
+        let source:CGSize
+        let decoded:CGSize
+        weak var view:UIView?
+    }
+    private struct Viewport {
+        let snapshot:UUID
+        weak var view:UIView?
+    }
+    private var actions:[UUID:Action]=[:]
+    private var pictures:[UUID:Picture]=[:]
+    private var viewports:[UUID:Viewport]=[:]
+    func control(id:UUID,view:UIView?,part:Part,scene:AmbientScene,snapshot:UUID?=nil,
+                 action:@escaping @MainActor ()->Void) {
+        if let view {actions[id]=Action(part:part,scene:scene,snapshot:snapshot,view:view,action:action)}
+        else {actions[id]=nil}
+    }
+    func picture(id:UUID,view:UIView?,snapshot:UUID,scene:AmbientScene,aspect:GalleryArtworkAspect,
+                 resource:String,source:CGSize,decoded:CGSize) {
+        if let view {pictures[id]=Picture(snapshot:snapshot,scene:scene,aspect:aspect,resource:resource,
+                                            source:source,decoded:decoded,view:view)}
+        else {pictures[id]=nil}
+    }
+    func viewport(id:UUID,view:UIView?,snapshot:UUID) {
+        if let view {viewports[id]=Viewport(snapshot:snapshot,view:view)} else {viewports[id]=nil}
+    }
+    func action(_ part:Part,scene:AmbientScene,window:UIWindow,snapshot:UUID?=nil)->(@MainActor ()->Void)? {
+        let matches=actions.values.filter {$0.part==part && $0.scene==scene && $0.snapshot==snapshot}
+        guard matches.count==1,let match=matches.first,let view=match.view,view.window===window,
+              window.isKeyWindow,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return match.action
+    }
+    func ready(scene:AmbientScene,aspect:GalleryArtworkAspect,window:UIWindow)->UUID? {
+        guard pictures.count==1,viewports.count==1,let p=pictures.values.first,let v=viewports.values.first,
+              p.snapshot==v.snapshot,p.scene==scene,p.aspect==aspect,
+              p.resource=="photo-\(scene.rawValue)-\(aspect.rawValue)" ||
+              p.resource=="photo-hd-\(scene.rawValue)-\(aspect.rawValue)",
+              let photo=p.view,let area=v.view,photo.window===window,area.window===window,
+              window.isKeyWindow,!window.isHidden,NativeSmokeScrollVisibility.visible(photo),
+              p.source.width>0,p.source.height>0,p.decoded.width>0,p.decoded.height>0 else {return nil}
+        let rect=photo.convert(photo.bounds,to:window),viewport=area.convert(area.bounds,to:window)
+        guard window.bounds.contains(viewport),viewport.contains(rect),rect.width>70,rect.height>70,
+              aspect == .portrait ? p.source.height>p.source.width:p.source.width>p.source.height else {return nil}
+        let sourceRatio=p.source.width/p.source.height
+        let decodedRatio=p.decoded.width/p.decoded.height
+        guard abs(decodedRatio/sourceRatio-1)<0.005 else {return nil}
+        let scale=min(viewport.width/p.decoded.width,viewport.height/p.decoded.height)
+        guard abs(rect.width-p.decoded.width*scale)<1.5,abs(rect.height-p.decoded.height*scale)<1.5,
+              abs(rect.midX-viewport.midX)<1.5,abs(rect.midY-viewport.midY)<1.5,
+              action(.back,scene:scene,window:window,snapshot:p.snapshot) != nil else {return nil}
+        return p.snapshot
+    }
+    var previewAbsent:Bool {
+        pictures.isEmpty && viewports.isEmpty && actions.values.allSatisfy{$0.snapshot==nil}
     }
 }
 #endif
@@ -314,6 +449,8 @@ struct SceneGalleryPicker: View {
     @Environment(\.accessibilityReduceMotion) private var sourceReduceMotion
     @State private var sourceLowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var sourceThermal=ProcessInfo.processInfo.thermalState
+    @State private var artworkInspection:GalleryArtworkInspection?
+    @Environment(\.dynamicTypeSize) private var artworkType
     @AppStorage("rain.localMoviePresentation") private var localMoviePresentationKey=LocalMoviePresentation.complete.rawValue
     @AppStorage("rain.useVideo") private var selectedLocalMovie=false
     @AppStorage("rain.useBilibili") private var selectedOnlineMovie=false
@@ -339,6 +476,122 @@ struct SceneGalleryPicker: View {
                     reduceMotion:sourceReduceMotion,economy:sourceEconomy,lowPower:sourceLowPower,
                     thermalPressure:sourceThermal == .serious || sourceThermal == .critical))
     }
+    private func chooseGalleryScene(_ scene:AmbientScene) {
+        withAnimation(motion ? .spring(response:0.40,dampingFraction:1) : nil) {select(scene)}
+    }
+    private func artworkHD(_ scene:AmbientScene)->Bool {
+        HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:sourceBundledRain)
+    }
+    private func inspectArtwork(_ scene:AmbientScene) {
+        guard !quiet,artworkInspection==nil else {return}
+        artworkInspection=GalleryArtworkInspection.load(scene:scene,aspect:.portrait,highDefinition:artworkHD(scene))
+    }
+    private func changeArtwork(_ displayed:GalleryArtworkInspection,to aspect:GalleryArtworkAspect) {
+        guard !quiet,artworkInspection?.id==displayed.id,displayed.aspect != aspect,
+              let next=GalleryArtworkInspection.load(scene:displayed.scene,aspect:aspect,
+                                                      highDefinition:displayed.highDefinition) else {return}
+        artworkInspection=next
+    }
+    private func closeArtwork(_ displayed:GalleryArtworkInspection) {
+        guard artworkInspection?.id==displayed.id else {return}
+        artworkInspection=nil
+    }
+    private func artworkAspectButton(_ displayed:GalleryArtworkInspection,_ aspect:GalleryArtworkAspect)->some View {
+        Button {changeArtwork(displayed,to:aspect)} label: {
+            Text(aspect.title).font(.subheadline.weight(.medium))
+                .frame(maxWidth:.infinity,minHeight:44)
+        }.buttonStyle(.glass)
+            .tint(displayed.aspect == aspect ? displayed.scene.accent:.secondary)
+            .accessibilityAddTraits(displayed.aspect == aspect ? .isSelected:[])
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if SceneGalleryFirstLookSmoke.requested {
+                    NativeControlMountProbe {id,view in
+                        GalleryArtworkSmoke.shared.control(id:id,view:view,
+                            part:aspect == .portrait ? .portrait:.landscape,scene:displayed.scene,snapshot:displayed.id) {
+                            changeArtwork(displayed,to:aspect)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+    private func artworkHeader(_ displayed:GalleryArtworkInspection)->some View {
+        HStack(spacing:12) {
+            VStack(alignment:.leading,spacing:3) {
+                Text(displayed.scene.title).font(.headline).accessibilityAddTraits(.isHeader)
+                Text("内置摄影 · 静态原画幅").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength:6)
+            Button {closeArtwork(displayed)} label: {
+                Label("返回窗景",systemImage:"chevron.left")
+                    .font(.subheadline.weight(.medium)).frame(minWidth:44,minHeight:44)
+            }.buttonStyle(.glass)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if SceneGalleryFirstLookSmoke.requested {
+                        NativeControlMountProbe {id,view in
+                            GalleryArtworkSmoke.shared.control(id:id,view:view,part:.back,scene:displayed.scene,snapshot:displayed.id) {
+                                closeArtwork(displayed)
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }
+    }
+    private func artworkImage(_ displayed:GalleryArtworkInspection)->some View {
+        GeometryReader {geometry in
+            let fitted=displayed.fit(in:geometry.size)
+            ZStack {
+                Color.black
+                Image(uiImage:displayed.image).resizable()
+                    .frame(width:fitted.width,height:fitted.height)
+                    .accessibilityLabel(displayed.scene.title+"，"+displayed.aspect.title+"静态摄影")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if SceneGalleryFirstLookSmoke.requested {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                GalleryArtworkSmoke.shared.picture(id:id,view:view,snapshot:displayed.id,
+                                    scene:displayed.scene,aspect:displayed.aspect,resource:displayed.resource,
+                                    source:displayed.sourcePixels,decoded:displayed.image.size)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+            }.frame(width:geometry.size.width,height:geometry.size.height)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if SceneGalleryFirstLookSmoke.requested {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            GalleryArtworkSmoke.shared.viewport(id:id,view:view,snapshot:displayed.id)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }
+    }
+    private func artworkPage(_ displayed:GalleryArtworkInspection)->some View {
+        GeometryReader {geometry in
+            if artworkType.isAccessibilitySize || geometry.size.height<265 {
+                ScrollView {
+                    VStack(spacing:10) {
+                        artworkHeader(displayed)
+                        HStack {artworkAspectButton(displayed,.portrait);artworkAspectButton(displayed,.landscape)}
+                        artworkImage(displayed).frame(height:max(150,geometry.size.height-136))
+                        Text("只看照片，不切换背景或环境音。").font(.caption).foregroundStyle(.secondary)
+                    }.padding(12)
+                }
+            } else {
+                VStack(spacing:8) {
+                    artworkHeader(displayed)
+                    HStack {artworkAspectButton(displayed,.portrait);artworkAspectButton(displayed,.landscape)}
+                    artworkImage(displayed)
+                    Text("只看照片，不切换背景或环境音。").font(.caption).foregroundStyle(.secondary)
+                }.padding(12)
+            }
+        }.toolbar(.hidden,for:.navigationBar)
+    }
     private var sceneChoiceGrid:some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
@@ -350,16 +603,52 @@ struct SceneGalleryPicker: View {
                         .padding(.horizontal,8).frame(minHeight:44)
                 }.buttonStyle(.glass).accessibilityLabel("切换场景高清画质")
             }
+            Text("点照片选择窗景；点展开图标只看原画幅。")
+                .font(.caption).foregroundStyle(.secondary)
             GlassEffectContainer(spacing:10) {
                 LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) {
                     ForEach(AmbientScene.allCases) { scene in
-                        Button {
-                            withAnimation(motion ? .spring(response:0.40,dampingFraction:1) : nil) { select(scene) }
+                        ZStack(alignment:.topLeading) {
+                        Button {chooseGalleryScene(scene)
                         } label: {
                             SceneThumbnailTile(scene:scene,selected:selected==scene,motion:motion,
                                                selectionNamespace:selectionGlass)
                         }.buttonStyle(.plain).accessibilityLabel(scene.title)
                             .accessibilityAddTraits(selected==scene ? .isSelected:[])
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if SceneGalleryFirstLookSmoke.requested {
+                                    NativeControlMountProbe {id,view in
+                                        GalleryArtworkSmoke.shared.control(id:id,view:view,part:.select,scene:scene) {
+                                            chooseGalleryScene(scene)
+                                        }
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                                if GalleryArtworkInspection.resource(scene:scene,aspect:.portrait,
+                                                                     highDefinition:artworkHD(scene)) != nil {
+                                    Button {inspectArtwork(scene)} label: {
+                                        Image(systemName:"arrow.up.left.and.arrow.down.right")
+                                            .font(.system(size:15,weight:.medium)).frame(width:44,height:44)
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
+                                        .accessibilityLabel("查看"+scene.title+"摄影原画幅")
+                                        .accessibilityHint("只预览，不切换窗景或声音")
+                                        #if DEBUG && targetEnvironment(simulator)
+                                        .background {
+                                            if SceneGalleryFirstLookSmoke.requested {
+                                                NativeControlMountProbe {id,view in
+                                                    GalleryArtworkSmoke.shared.control(id:id,view:view,part:.inspect,scene:scene) {
+                                                        inspectArtwork(scene)
+                                                    }
+                                                }.allowsHitTesting(false).accessibilityHidden(true)
+                                            }
+                                        }
+                                        #endif
+                                }
+                            }
+                        .accessibilityElement(children:.contain)
                     }
                 }
             }
@@ -388,6 +677,9 @@ struct SceneGalleryPicker: View {
 
     var body: some View {
         NavigationStack {
+            if let inspection=artworkInspection,!quiet {
+                artworkPage(inspection)
+            } else {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     WindowSceneModePicker(quiet:$quiet,still:$still,accent:selected.accent)
@@ -554,7 +846,9 @@ struct SceneGalleryPicker: View {
                 // system toolbar had no mounted 44pt close-control probe.
                 .safeAreaInset(edge:.top,spacing:0) {galleryHeader}
                 .toolbar(.hidden,for:.navigationBar)
+            }
         }.frame(idealWidth:460,idealHeight:550)
+        .onChange(of:quiet) {_,value in if value {artworkInspection=nil}}
         .onReceive(NotificationCenter.default.publisher(for:.NSProcessInfoPowerStateDidChange)) {_ in
             sourceLowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
         }

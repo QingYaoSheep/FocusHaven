@@ -468,8 +468,26 @@ run_wind_down_case() {
       mv "$receipt_target" "${receipt_target%.png}-unverified.png"
     fi
   fi
+  local direct_passed=false direct_target="$OUT/FocusHaven-iPhone-sleep-direct-closed-start.png"
+  if [[ "$receipt_passed" == true ]]; then
+    if wind_send_phase "$dir" "$wind_pid" "$wind_token" direct-closed-start &&
+       wind_wait_phase "$dir" "$wind_pid" "$wind_token" direct-closed-ready 110 "Actual direct timed closed-eye command" &&
+       bounded_host 45 xcrun simctl io "$device" screenshot "$direct_target" &&
+       python3 Scripts/verify_simulator_shots.py "$direct_target" --single &&
+       wind_send_phase "$dir" "$wind_pid" "$wind_token" direct-closed-captured &&
+       wind_wait_phase "$dir" "$wind_pid" "$wind_token" direct-closed-complete 70 "Actual restored and stopped direct night" &&
+       capture_phase_receipts "$dir" "$wind_pid" "$wind_token" "$OUT/sleep-direct-closed-start.receipts" \
+         direct-closed-start direct-closed-old-duration-rejected direct-closed-idle direct-closed-ready direct-closed-captured \
+         direct-closed-accepted direct-closed-restored direct-closed-stopped direct-closed-complete; then
+      direct_passed=true
+    else
+      if [[ -s "$direct_target" ]]; then mv "$direct_target" "${direct_target%.png}-unverified.png"; fi
+      bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/iPhone-direct-closed-diagnostic-unverified.png" || true
+      capture_rejected_phase_log WindDownSmoke "$wind_pid" "$OUT/direct-closed-diagnostic.log"
+    fi
+  fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
-  [[ "$passed" == true && "$receipt_passed" == true ]]
+  [[ "$passed" == true && "$receipt_passed" == true && "$direct_passed" == true ]]
 }
 capture_pure_toolbar_stress() {
   local folder="$1" pid="$2" token="$3" target="$4"
@@ -2022,6 +2040,32 @@ batch_capture() {
            capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-focus-gallery-first-look.receipts" \
              gallery-first-look-start gallery-first-look-ready gallery-first-look-captured gallery-first-look-accepted gallery-first-look-complete; then
           echo "Actual scene-first gallery and original focus/sleep/audio/media verified"
+          local artwork_upright="$OUT/FocusHaven-iPhone-focus-gallery-artwork-upright.png"
+          local artwork_wide="$OUT/FocusHaven-iPhone-focus-gallery-artwork-wide.png"
+          if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-artwork-start &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-artwork-upright-ready 55 "Actual bundled upright fit" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$artwork_upright" &&
+             python3 Scripts/verify_simulator_shots.py "$artwork_upright" --single &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-artwork-upright-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-artwork-wide-ready 35 "Actual bundled wide fit" &&
+             bounded_host 45 xcrun simctl io "$device" screenshot "$artwork_wide" &&
+             python3 Scripts/verify_simulator_shots.py "$artwork_upright" --gallery-artwork-pair "$artwork_wide" &&
+             wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-artwork-wide-captured &&
+             wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" gallery-artwork-complete 65 "Actual artwork return and original selection" &&
+             capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-focus-gallery-artwork.receipts" \
+               gallery-artwork-start gallery-artwork-upright-ready gallery-artwork-upright-captured gallery-artwork-upright-accepted \
+               gallery-artwork-wide-ready gallery-artwork-wide-captured gallery-artwork-wide-accepted gallery-artwork-returned \
+               gallery-artwork-original-selected gallery-artwork-complete; then
+            echo "Actual same-owner bundled portrait/wide photography fit and original selection verified"
+          else
+            failures=$((failures+1))
+            local artwork_failed
+            for artwork_failed in "$artwork_upright" "$artwork_wide"; do
+              if [[ -s "$artwork_failed" ]]; then mv "$artwork_failed" "${artwork_failed%.png}-unverified.png"; fi
+            done
+            bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-focus-gallery-artwork-diagnostic-unverified.png" || true
+            capture_rejected_phase_log "$category" "$pid" "$OUT/$family-focus-gallery-artwork-diagnostic.log"
+          fi
         else
           failures=$((failures+1))
           if [[ -s "$gallery_target" ]]; then mv "$gallery_target" "${gallery_target%.png}-unverified.png"; fi

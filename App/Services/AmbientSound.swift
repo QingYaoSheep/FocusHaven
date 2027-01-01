@@ -452,6 +452,15 @@ extension AmbientSourcePresentation {
     private(set) var dismissedSleepCurtainAt:Date?
     /// Existing natural completion, with the actual AV teardown checked.
     /// A new request, safety stop or timer invalidates this read-only snapshot.
+    /// The combined explicit start-and-hide action is deliberately narrower
+    /// than ordinary Start. Never take over an undated, held, retiring or
+    /// safety-stopped request, or an undismissed natural completion.
+    var permitsDirectClosedSleepStart:Bool {
+        let completionCleared=sleepCompletedAt==nil || dismissedSleepCurtainAt==sleepCompletedAt
+        return completionCleared && !sleepTimer.isActive && !hasPlaybackRequest && requestedScene==nil &&
+            player==nil && layerPlayer==nil && retiringPlayer==nil && retiringLayer==nil &&
+            safetyStopNotice==nil
+    }
     var currentSleepStopReceipt:SleepStopReceipt? {
         SleepStopReceipt.resolve(completedAt:sleepCompletedAt,dismissedAt:dismissedSleepCurtainAt,
             revision:sleepScheduleRevision,timer:sleepTimer,

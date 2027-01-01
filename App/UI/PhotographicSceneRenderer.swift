@@ -104,6 +104,37 @@ import Vision
               let candidate=recognized.first?.topCandidates(1).first else {return nil}
         return candidate.string.trimmingCharacters(in:.whitespacesAndNewlines)
     }
+    /// Elapsed uses the very same native normalized Text region and
+    /// byte-for-byte original PNG. Crop its exact pixels in memory before
+    /// Vision, rather than asking full-screen OCR to infer context beyond
+    /// that region. No rescale, enhancement, text correction or relaxed
+    /// recognition count; the separate countdown pair is unchanged.
+    nonisolated fileprivate static func recognizeElapsedCrop(_ file:URL,rect:CGRect,pixels:CGSize)->(label:String?,detail:String) {
+        guard let source=CGImageSourceCreateWithURL(file as CFURL,nil),
+              let image=CGImageSourceCreateImageAtIndex(source,0,nil),
+              abs(CGFloat(image.width)-pixels.width)<=1,
+              abs(CGFloat(image.height)-pixels.height)<=1 else {return (nil,"original-dimensions-unavailable")}
+        let region=rect.insetBy(dx:-0.008,dy:0).intersection(CGRect(x:0,y:0,width:1,height:1))
+        guard !region.isNull,!region.isEmpty else {return (nil,"native-region-unavailable")}
+        let width=CGFloat(image.width),height=CGFloat(image.height)
+        let pixelRegion=CGRect(x:region.minX*width,y:region.minY*height,
+                               width:region.width*width,height:region.height*height).integral
+            .intersection(CGRect(x:0,y:0,width:width,height:height))
+        guard !pixelRegion.isNull,!pixelRegion.isEmpty,
+              let crop=image.cropping(to:pixelRegion) else {return (nil,"native-pixel-crop-unavailable")}
+        let request=VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection=false
+        request.recognitionLanguages=["en-US"]
+        do {try VNImageRequestHandler(cgImage:crop,options:[:]).perform([request])}
+        catch {return (nil,"native-crop-vision-error")}
+        let count=request.results?.count ?? 0
+        guard let recognized=request.results,recognized.count==1,
+              let candidate=recognized.first?.topCandidates(1).first else {
+            return (nil,"native-crop-observations=\(count)")
+        }
+        return (candidate.string.trimmingCharacters(in:.whitespacesAndNewlines),"native-crop-observations=1")
+    }
     func verify(first:URL,second:URL) async ->Bool {
         guard retained,let original=mount else {return false}
         let rect=original.rect,pixels=original.pixels
@@ -205,12 +236,12 @@ import Vision
             verificationDetail="actual-visible-readout-missing";return false
         }
         let id=entry.key,original=entry.value,rect=original.rect,pixels=original.pixels
-        // The new caption sits immediately beneath this clock. Read only
-        // the actual Text's vertical bounds; do not include its caption in
-        // the region. The existing pair's original padding is unchanged.
-        let label=await Task.detached(priority:.utility) {
-            FocusClockFrameSmoke.recognize(file,rect:rect,pixels:pixels,verticalPadding:0)
+        // Read only the actual Text's vertical bounds from the original
+        // pixel crop. The existing countdown pair is unchanged.
+        let recognition=await Task.detached(priority:.utility) {
+            FocusClockFrameSmoke.recognizeElapsedCrop(file,rect:rect,pixels:pixels)
         }.value
+        let label=recognition.label
         let current=readouts[id]
         let sameOwner=current?.owner==original.owner
         let sameRect=current?.rect==rect
@@ -220,7 +251,7 @@ import Vision
         let numeric=label.map{value in
             !value.isEmpty && value.allSatisfy{$0.isNumber || $0==":"} ? value:"non-numeric"
         } ?? "none-or-multiple"
-        verificationDetail="recognized=\(numeric) observed=\(original.labels.sorted()) ownerSame=\(sameOwner) rectSame=\(sameRect) pixelsSame=\(samePixels) matching=\(matching)"
+        verificationDetail="\(recognition.detail) recognized=\(numeric) observed=\(original.labels.sorted()) ownerSame=\(sameOwner) rectSame=\(sameRect) pixelsSame=\(samePixels) matching=\(matching)"
         guard !Task.isCancelled,ready(session:session),sameOwner,sameRect,samePixels,matching else {return false}
         return true
     }
@@ -353,6 +384,14 @@ struct PhotographicSceneRenderer: View {
                         .frame(width:size.width,height:size.height)
                         .background(Color(red:0.035,green:0.085,blue:0.065)).clipped()
                         #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if SleepDirectClosedStartSmoke.requested,staticOnly {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    SleepDirectClosedStartSmoke.shared.photo(id:id,view:view,
+                                        source:preferred != nil ? name:ordinaryName,image:ObjectIdentifier(picture))
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .background {
                             if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"),
                                economy,scene == .snow,snowBedroomAperture==nil,!staticOnly {

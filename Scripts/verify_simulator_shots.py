@@ -14,11 +14,12 @@ def required_batch_shots(family=None):
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
-            "wind-down-active", "wind-down-curtain", "wind-down-dismissed", "sleep-stop-receipt",
+            "wind-down-active", "wind-down-curtain", "wind-down-dismissed", "sleep-stop-receipt", "sleep-direct-closed-start",
             "sleep-bedroom-sill-clear", "sleep-bedroom-sill-dim",
             "focus-pause-cabin-running", "focus-pause-cabin-paused", "focus-pause-cabin-resumed",
             "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp",
             "focus-destination-only", "focus-destination-only-landscape", "focus-seat-away", "focus-gallery-first-look",
+            "focus-gallery-artwork-upright", "focus-gallery-artwork-wide",
             "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "sleep-bedroom-curtain", "sleep-bedroom-curtain-landscape-clear", "sleep-bedroom-curtain-landscape",
             "soundscapes", "mixer", "mixer-audition", "mixer-stereo-balance", "mixer-quick-mute", "focus-routine", "focus-routine-running", "focus-route-ticket",
@@ -111,7 +112,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape","-coast-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-focus-gallery-artwork-upright","-focus-gallery-artwork-wide","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-direct-closed-start","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -601,6 +602,16 @@ def verify_snow_bedroom_landscape(image):
         raise ValueError("sleep-bedroom-landscape: expected warm room at the right edge")
 
 
+def verify_gallery_artwork_pair(upright, wide):
+    # Both photographs are inspected in the original phone portrait picker.
+    # Real source orientation, fit, native mount/owner and zero state changes
+    # are independently asserted by the actual app; no invented photo ROI.
+    if upright.size != wide.size or upright.height <= upright.width:
+        raise ValueError("gallery-artwork: expected same native portrait screenshots")
+    if ImageChops.difference(upright, wide).getbbox() is None:
+        raise ValueError("gallery-artwork: expected two distinct actual frames")
+
+
 def verify(directory: Path, *, batch=False, family=None):
     captures = {p.name: p for p in directory.glob("FocusHaven-*.png")}
     if family is not None:
@@ -644,6 +655,9 @@ def verify(directory: Path, *, batch=False, family=None):
             with Image.open(captures[f"{stem}.png"]) as original, Image.open(captures[f"{stem}-lamp.png"]) as lit:
                 verify_cabin_reading_lamp(original.convert("RGB"),lit.convert("RGB"),orientation)
         prefix="FocusHaven-iPhone-"
+        with Image.open(captures[prefix+"focus-gallery-artwork-upright.png"]) as upright, \
+             Image.open(captures[prefix+"focus-gallery-artwork-wide.png"]) as wide:
+            verify_gallery_artwork_pair(upright.convert("RGB"),wide.convert("RGB"))
         with Image.open(captures[prefix+"focus-window-glance-glass-clear.png"]) as clear, \
              Image.open(captures[prefix+"focus-window-glance-glass.png"]) as marked:
             verify_rain_glass_capture(clear.convert("RGB"),marked.convert("RGB"))
@@ -680,6 +694,8 @@ if __name__ == "__main__":
     parser.add_argument("--rain-glass-capture",type=Path,help="Verify sparse actual near-glass marks against the same original static portrait before acknowledgment")
     parser.add_argument("--half-curtain-capture",type=Path,help="Verify actual same-native static half curtain pair")
     parser.add_argument("--snow-sill-pair",type=Path,help="Verify actual local sill attenuation against surrounding global dim")
+    parser.add_argument("--gallery-artwork-pair",type=Path,
+                        help="Verify the two actual portrait picker frames before acknowledgment")
     parser.add_argument("--pause-cabin-pair",nargs=2,type=Path,metavar=("PAUSED","RESUMED"),
                         help="Verify actual pause reflection and original cabin restore")
     parser.add_argument("--snow-bedroom-captures",nargs=3,type=Path,metavar=("DYNAMIC","STILL","SECOND"),
@@ -702,6 +718,11 @@ if __name__ == "__main__":
                 verify_capture(path)
                 with Image.open(path) as source: images.append(source.convert("RGB"))
             verify_pause_cabin(*images)
+        elif args.gallery_artwork_pair is not None:
+            verify_capture(args.directory)
+            verify_capture(args.gallery_artwork_pair)
+            with Image.open(args.directory) as upright,Image.open(args.gallery_artwork_pair) as wide:
+                verify_gallery_artwork_pair(upright.convert("RGB"),wide.convert("RGB"))
         elif args.snow_sill_pair is not None:
             verify_capture(args.directory)
             verify_capture(args.snow_sill_pair)

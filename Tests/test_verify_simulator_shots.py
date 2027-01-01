@@ -65,6 +65,8 @@ class ScreenshotGateTests(unittest.TestCase):
                 ImageDraw.Draw(image).rectangle((150, 280, 450, 520), fill=(160, 160, 160))
             else:
                 ImageDraw.Draw(image).rectangle((0, 0, 300, 800), fill=(160, 160, 160))
+        if patterned and name.endswith("-focus-gallery-artwork-wide.png"):
+            ImageDraw.Draw(image).rectangle((140,260,470,500),fill=(90,125,105))
         if "-second" in name:
             ImageDraw.Draw(image).rectangle((450, 450, 550, 550), fill=(220, 100, 30))
         if name.endswith("-rain-portrait-second.png"):
@@ -226,6 +228,19 @@ class ScreenshotGateTests(unittest.TestCase):
         ImageDraw.Draw(overdark).rectangle(target,fill=(4,4,4))
         with self.assertRaisesRegex(ValueError,"excessive local blackout"):
             verify_snow_sill_pair(clear,overdark)
+
+    def test_direct_closed_start_capture_is_required_and_portrait(self):
+        from verify_simulator_shots import verify_capture
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-sleep-direct-closed-start.png"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-direct-closed-start"):
+            self.validate(batch=True,family="iPhone")
+        image=Image.new("RGB",(800,600),(30,40,50))
+        ImageDraw.Draw(image).rectangle((50,50,400,440),fill=(160,160,160))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"actual portrait"):
+            verify_capture(path)
 
     def test_missing_quiet_stop_receipt_is_required(self):
         self.batch("iPhone")
@@ -1345,6 +1360,25 @@ class ScreenshotGateTests(unittest.TestCase):
         image.save(path)
         with self.assertRaisesRegex(ValueError,"actual portrait"):
             verify_capture(path)
+
+    def test_gallery_artwork_requires_both_actual_frames(self):
+        for suffix in ("upright","wide"):
+            with self.subTest(suffix=suffix):
+                self.batch("iPhone")
+                (self.directory/f"FocusHaven-iPhone-focus-gallery-artwork-{suffix}.png").unlink()
+                with self.assertRaisesRegex(ValueError,f"focus-gallery-artwork-{suffix}"):
+                    self.validate(batch=True,family="iPhone")
+
+    def test_gallery_artwork_rejects_duplicate_or_wrong_device_shape(self):
+        from verify_simulator_shots import verify_gallery_artwork_pair
+        upright=Image.new("RGB",(600,800),(30,40,50))
+        wide=upright.copy()
+        ImageDraw.Draw(wide).rectangle((100,200,500,500),fill=(100,120,140))
+        verify_gallery_artwork_pair(upright,wide)
+        with self.assertRaisesRegex(ValueError,"distinct actual frames"):
+            verify_gallery_artwork_pair(upright,upright.copy())
+        with self.assertRaisesRegex(ValueError,"native portrait screenshots"):
+            verify_gallery_artwork_pair(upright,Image.new("RGB",(800,600),(40,50,60)))
 
     def test_missing_elapsed_perspective_is_required(self):
         self.batch("iPhone")
