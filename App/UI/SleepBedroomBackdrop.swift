@@ -196,6 +196,13 @@ extension EnvironmentValues {
         surfaceID==nil && surface==nil && foregroundID==nil && photoID==nil && photo==nil &&
             view==nil && layer==nil && player==nil && expectedSize==nil && releasedOriginal
     }
+    /// The ordinary bedroom surface may remain after a selected different
+    /// scene, but the remembered original snow decoder must really retire.
+    var gallerySnowReleased:Bool {
+        view==nil && layer==nil && player==nil && expectedSize==nil &&
+            foregroundID==nil && photo==nil && releasedOriginal &&
+            (originalPlayer?.items().isEmpty ?? true)
+    }
     var lightsOutReplacementReady:Bool {
         plainReady && releasedOriginal &&
             (originalLayer==nil || originalLayer !== layer) && (originalPlayer==nil || originalPlayer !== player)

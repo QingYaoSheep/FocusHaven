@@ -1275,10 +1275,17 @@ struct WorkspacePreviewFlags {
               result.permitsHomeward(for:store.session),result.completedAt==cutoff,
               let newRecord=store.session.history?.last,newRecord.start==start,newRecord.end==cutoff,
               newRecord.taskID==target.id,store.session.history==Optional((previousHistory ?? [])+[newRecord]),
-              store.session.completedFocusSessions==previousTotal+1,store.tasks==previousTasks+[target],
+              // Countdown commits the exact study record but does not
+              // increment the separate Pomodoro completed-round counter.
+              store.session.completedFocusSessions==previousTotal,store.tasks==previousTasks+[target],
               originalEnvironment(),let ticket=FocusArrivalTicket(receipt:result,session:store.session),
               let first=store.arrivalTaskCompletion else {
-            bridge.fail("actual natural arrival did not preserve original records or linked task",category:category);return
+            let receipt=store.arrivalSnapshot
+            let record=store.session.history?.last
+            let timing="finished=\(store.session.finishedCountdown) running=\(store.session.isRunning) receiptKind=\(String(describing:receipt?.kind)) deadlineSame=\(receipt?.completedAt==cutoff) recordedSeconds=\(String(describing:receipt?.focusSeconds))"
+            let records="recordStart=\(record?.start==start) recordEnd=\(record?.end==cutoff) recordTask=\(record?.taskID==target.id) count=\(store.session.history?.count ?? 0) expectedCount=\((previousHistory?.count ?? 0)+1) roundCount=\(store.session.completedFocusSessions) expectedRounds=\(previousTotal)"
+            let state="tasksSame=\(store.tasks==previousTasks+[target]) stillLinked=\(store.session.selectedTaskID==target.id) currentReceipt=\(receipt?.isCurrent(for:store.session)==true) actualEnvironment=\(originalEnvironment()) actualOffer=\(store.arrivalTaskCompletion != nil)"
+            bridge.fail("actual natural arrival did not preserve original records or linked task: "+timing+"; "+records+"; "+state,category:category);return
         }
         let terminal=store.session
         guard await bridge.wait(seconds:25,condition:{checkoff.action(first,window:window) != nil}),

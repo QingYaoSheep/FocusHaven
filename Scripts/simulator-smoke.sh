@@ -130,6 +130,9 @@ refresh_case_log() {
   # HD rain's two actual captures alone took >60s in v2.13. Its
   # launch-time marker remains required, with the exact original PID.
   if [[ "$category" == HDSceneSmoke ]]; then lookback=5m; fi
+  # v2.28.1 iPad's real host launch/capture gap exceeded two minutes.
+  # Preserve its original plan checkoff event and require the exact PID.
+  if [[ "$category" == ImmersivePlanSmoke ]]; then lookback=5m; fi
   # The two captured pure-size phases may outlive the normal two-minute
   # log window. Only this named launch gets a larger bounded lookback;
   # accepted markers still require its exact PID and successful query.
@@ -568,6 +571,7 @@ capture_snow_bedroom() {
   local folder="$1" pid="$2" token="$3" original="$4"
   if [[ "$family" != iPhone || "$name" != sleep-sanctuary ]]; then return 0; fi
   local dynamic="$OUT/FocusHaven-iPhone-sleep-bedroom.png"
+  local details="$OUT/FocusHaven-iPhone-sleep-bedroom-details.png"
   local landscape="$OUT/FocusHaven-iPhone-sleep-bedroom-landscape.png"
   local still="$OUT/FocusHaven-iPhone-sleep-bedroom-still.png"
   local second="$OUT/FocusHaven-iPhone-sleep-bedroom-still-second.png"
@@ -578,6 +582,11 @@ capture_snow_bedroom() {
      bounded_host 45 xcrun simctl io "$device" screenshot "$dynamic" &&
      python3 Scripts/verify_simulator_shots.py "$dynamic" --single &&
      wind_send_phase "$folder" "$pid" "$token" snow-bedroom-dynamic-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" bedroom-details-ready 45 "Actual bedroom clock, cutoff and fixed Stop outside the aperture" &&
+     bounded_host 45 xcrun simctl io "$device" screenshot "$details" &&
+     python3 Scripts/verify_simulator_shots.py "$dynamic" --snow-bedroom-details "$details" &&
+     wind_send_phase "$folder" "$pid" "$token" bedroom-details-captured &&
+     wind_wait_phase "$folder" "$pid" "$token" bedroom-details-restored 65 "Actual deep scroll with unchanged fixed Stop, then explicit collapse" &&
      wind_wait_phase "$folder" "$pid" "$token" half-curtain-portrait-dynamic 85 "Same original portrait AV with temporary curtain" &&
      wind_wait_phase "$folder" "$pid" "$token" snow-bedroom-landscape-ready 55 "Snow bedroom landscape" &&
      bounded_host 45 xcrun simctl io "$device" screenshot "$landscape" &&
@@ -622,7 +631,7 @@ capture_snow_bedroom() {
     wind_send_phase "$folder" "$pid" "$token" snow-bedroom-diagnostic-captured || true
   fi
   local failed
-  for failed in "$dynamic" "$landscape" "$still" "$second" "$curtain" "$curtain_landscape_clear" "$curtain_landscape"; do
+  for failed in "$dynamic" "$details" "$landscape" "$still" "$second" "$curtain" "$curtain_landscape_clear" "$curtain_landscape"; do
     if [[ -s "$failed" ]]; then mv "$failed" "${failed%.png}-unverified.png"; fi
   done
   return 1
@@ -1853,7 +1862,7 @@ batch_capture() {
          wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" snow-train-complete 240 "Actual snow restore and quiet decoder release" &&
          capture_phase_receipts "$standard_video_folder" "$pid" "$standard_video_token" "$OUT/$family-snow-train.receipts" \
            snow-train-start snow-train-original snow-train-portrait-ready snow-train-portrait-captured snow-train-portrait-accepted \
-           snow-train-landscape-ready snow-train-landscape-captured snow-train-landscape-accepted snow-train-unframed \
+           snow-train-separated-ready snow-train-landscape-ready snow-train-landscape-captured snow-train-separated-accepted snow-train-landscape-accepted snow-train-unframed \
            snow-train-quiet-released snow-train-complete; then
         echo "Actual snow side window retained the full original portrait source in both device orientations"
       else
@@ -2158,7 +2167,8 @@ batch_capture() {
         sleep_receipts+=(snow-original-ready breathing-both-real-phases breathing-ready breathing-captured breathing-accepted
           breathing-economy-static breathing-pure-hidden breathing-closed-hidden breathing-restored
           snow-bedroom-dynamic-ready snow-bedroom-dynamic-captured
-          snow-bedroom-portrait-accepted half-curtain-portrait-dynamic snow-bedroom-landscape-ready snow-bedroom-landscape-captured
+          snow-bedroom-portrait-accepted bedroom-details-ready bedroom-details-captured bedroom-details-accepted
+          bedroom-details-scrolled bedroom-details-restored half-curtain-portrait-dynamic snow-bedroom-landscape-ready snow-bedroom-landscape-captured
           snow-bedroom-landscape-accepted half-curtain-landscape-dynamic snow-bedroom-still-ready snow-bedroom-still-captured
           snow-bedroom-still-accepted half-curtain-portrait-on-ready half-curtain-portrait-on-captured
           half-curtain-portrait-on-accepted half-curtain-portrait-restored
@@ -2200,7 +2210,7 @@ batch_capture() {
         local rejected
         for rejected in "$target" "$OUT/FocusHaven-$family-sleep-pure.png" "$OUT/FocusHaven-$family-sleep-pure-large.png" \
           "$OUT/FocusHaven-$family-sleep-closed-eyes.png" "$OUT/FocusHaven-$family-sleep-lights-out.png" "$OUT/FocusHaven-$family-sleep-lights-out-appointment.png" "$OUT/FocusHaven-$family-sleep-untimed.png" "$OUT/FocusHaven-$family-sleep-ordinary-untimed.png" "$OUT/FocusHaven-$family-sleep-bedroom.png" "$OUT/FocusHaven-$family-sleep-bedroom-landscape.png" \
-          "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png" \
+          "$OUT/FocusHaven-$family-sleep-bedroom-details.png" "$OUT/FocusHaven-$family-sleep-bedroom-still.png" "$OUT/FocusHaven-$family-sleep-bedroom-still-second.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain.png" "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape-clear.png" \
           "$OUT/FocusHaven-$family-sleep-bedroom-curtain-landscape.png" "$breathing_target"; do
           if [[ -s "$rejected" ]]; then mv "$rejected" "${rejected%.png}-unverified.png"; fi
@@ -2651,6 +2661,7 @@ while IFS=$'\t' read -r family device state model; do
     if [[ "${FOCUSHAVEN_GALLERY_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-scene-gallery); fi
     if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]]; then immersive_args+=(--preview-immersive-plan); fi
     plan_resize_token=""
+    plan_receipts_verified=false
     if [[ "$family" == iPhone && "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
       plan_resize_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"
       immersive_args+=(--immersive-plan-resize-token "$plan_resize_token")
@@ -2678,7 +2689,7 @@ while IFS=$'\t' read -r family device state model; do
                plan-landscape-ready plan-landscape-captured plan-pure-restored plan-portrait-closed \
                plan-task-active plan-task-cancel-typed plan-task-cancel-accepted plan-task-save-typed \
                plan-task-save-accepted plan-task-complete plan-complete; then
-            :
+            plan_receipts_verified=true
           else
             failures=$((failures+1))
             if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
@@ -2686,8 +2697,16 @@ while IFS=$'\t' read -r family device state model; do
             capture_rejected_phase_log ImmersivePlanSmoke "$scene_pid" "$OUT/$family-immersive-plan-diagnostic.log"
           fi
         else failures=$((failures+1)); fi
-      elif ! xcrun simctl io "$device" screenshot "$target"; then
-        if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+      else
+        # The non-token path still requires the original shared checkoff.
+        # Verify before the possibly slow screenshot, not by a stale
+        # two-minute query afterwards. A missing marker stays a hard fail.
+        if [[ "${FOCUSHAVEN_IMMERSIVE_PLAN_SMOKE:-false}" == true ]] &&
+           ! wait_for_marker ImmersivePlanSmoke "$scene_pid" "plan shared task checked" "$OUT/$family-immersive-plan.log" 45; then
+          failures=$((failures+1))
+        elif ! xcrun simctl io "$device" screenshot "$target"; then
+          if [[ -n "${display:-}" ]]; then xcrun simctl io "$device" screenshot --display="$display" "$target" || true; fi
+        fi
       fi
       if [[ "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then
         xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "SleepWorkspaceSmoke"' > "$OUT/$family-sleep-workspace.log" 2>&1 || true
@@ -2698,14 +2717,15 @@ while IFS=$'\t' read -r family device state model; do
         if [[ -n "$plan_resize_token" ]]; then
           # The original checkoff marker is still emitted at the real
           # original guard; its exact same-launch receipt is now required.
-          if ! refresh_case_log ImmersivePlanSmoke "$scene_pid" "$OUT/$family-immersive-plan.log" 20; then
+          # Only an already complete, strictly accepted native receipt
+          # sequence permits a shorter optional unified-log diagnostic.
+          # v2.28.1 spent ~28 wall seconds on this optional failed query.
+          plan_diagnostic_budget=20
+          if [[ "$plan_receipts_verified" == true ]]; then plan_diagnostic_budget=8; fi
+          if ! refresh_case_log ImmersivePlanSmoke "$scene_pid" "$OUT/$family-immersive-plan.log" "$plan_diagnostic_budget"; then
             echo "Actual immersed plan unified-log diagnostic unavailable; strict native receipts remain mandatory."
           fi
           if [[ -f "$OUT/$family-immersive-plan.log" ]]; then cat "$OUT/$family-immersive-plan.log"; fi
-        else
-          xcrun simctl spawn "$device" log show --last 2m --info --style compact --predicate 'subsystem == "com.focushaven.study" AND category == "ImmersivePlanSmoke"' > "$OUT/$family-immersive-plan.log" 2>&1 || true
-          cat "$OUT/$family-immersive-plan.log"
-          if ! grep -F 'plan shared task checked' "$OUT/$family-immersive-plan.log"; then failures=$((failures+1)); fi
         fi
       fi
       scene_pid="${launch##*: }"

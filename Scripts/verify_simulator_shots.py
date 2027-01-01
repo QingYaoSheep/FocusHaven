@@ -20,7 +20,7 @@ def required_batch_shots(family=None):
             "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp",
             "focus-destination-only", "focus-destination-only-landscape", "focus-seat-away", "focus-gallery-first-look",
             "focus-gallery-artwork-upright", "focus-gallery-artwork-wide", "sleep-gallery-first-look", "sleep-gallery-artwork",
-            "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "focus-window-glance-stopover-wait", "focus-window-glance-study-wait", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
+            "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "focus-window-glance-stopover-wait", "focus-window-glance-study-wait", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-details", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "sleep-bedroom-curtain", "sleep-bedroom-curtain-landscape-clear", "sleep-bedroom-curtain-landscape",
             "soundscapes", "mixer", "mixer-audition", "mixer-stereo-balance", "mixer-quick-mute", "focus-routine", "focus-routine-running", "focus-route-ticket",
             "batch-completion-final", "arrival-ticket", "arrival-task", "focus-extension", "focus-extension-active", "homeward", "arrival-rest", "sleep-lights-out", "sleep-lights-out-appointment", "sleep-untimed", "sleep-untimed-black", "sleep-ordinary-untimed", "day-trace", "completed-route", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
@@ -113,7 +113,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape","-coast-landscape","-snow-train-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-arrival-task","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-window-glance-stopover-wait","-focus-window-glance-study-wait","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-focus-gallery-artwork-upright","-focus-gallery-artwork-wide","-sleep-gallery-first-look","-sleep-gallery-artwork","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-lights-out-appointment","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-snow-train-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-direct-closed-start","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-arrival-ticket","-arrival-task","-focus-route-ticket","-day-trace","-completed-route","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-window-glance-stopover-wait","-focus-window-glance-study-wait","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-focus-gallery-artwork-upright","-focus-gallery-artwork-wide","-sleep-gallery-first-look","-sleep-gallery-artwork","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-lights-out-appointment","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-sleep-bedroom","-sleep-bedroom-details","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-snow-train-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-direct-closed-start","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -485,6 +485,39 @@ def verify_snow_bedroom(original, dynamic, still, second):
             print(f"sleep-bedroom original snow static aperture {left:.2f}–{right:.2f}/{top:.2f}–{bottom:.2f}: {fraction:.3%} changed pixels")
 
 
+def verify_snow_bedroom_details(original, expanded):
+    # Native receipts independently bind the same AV, aperture, actual
+    # controls and their real scroll ownership. Pixel evidence preserves
+    # the old portrait, real warm wall regions and a distinct new lower
+    # interface; it does not assert that moving snow frames are identical.
+    if original.size != expanded.size or original.width >= original.height:
+        raise ValueError("sleep-bedroom-details: expected same native portrait viewport")
+    w,h=original.size
+    width=min(w*.84,h*.33*1.28)
+    height=width/1.28
+    x=(w-width)/2
+    y=h*.14
+    def changed(a,b,rect):
+        red,green,blue=ImageChops.difference(a.crop(rect),b.crop(rect)).split()
+        peak=ImageChops.lighter(ImageChops.lighter(red,green),blue)
+        return sum(peak.histogram()[4:])/(peak.width*peak.height)
+    for left,right in ((.018,.045),(.955,.982)):
+        wall=(int(w*left),int(h*.30),int(w*right),int(h*.38))
+        for shot in (original,expanded):
+            red,green,blue=ImageStat.Stat(shot.crop(wall)).mean
+            if red-blue<3 or red<10:
+                raise ValueError("sleep-bedroom-details: real warm walls must remain visible")
+        if changed(original,expanded,wall)>.0015:
+            raise ValueError("sleep-bedroom-details: unchanged room material required")
+    pane=(int(x+width*.10),int(y+height*.10),int(x+width*.90),int(y+height*.90))
+    for shot in (original,expanded):
+        if max(ImageStat.Stat(shot.crop(pane)).stddev)<3:
+            raise ValueError("sleep-bedroom-details: exterior cannot become blank")
+    lower=(int(w*.10),int(h*.52),int(w*.90),int(h*.87))
+    if changed(original,expanded,lower)<.015:
+        raise ValueError("sleep-bedroom-details: distinct actual lower interface required")
+
+
 def half_curtain_regions(image):
     # Exactly the established normal phone aperture in each axis; actual
     # native receipts separately prove the layout and unchanged same photo.
@@ -695,6 +728,9 @@ def verify(directory: Path, *, batch=False, family=None):
              Image.open(captures[prefix+"sleep-bedroom-still.png"]) as still, \
              Image.open(captures[prefix+"sleep-bedroom-still-second.png"]) as second:
             verify_snow_bedroom(*(image.convert("RGB") for image in (original,dynamic,still,second)))
+        with Image.open(captures[prefix+"sleep-bedroom-details.png"]) as details, \
+             Image.open(captures[prefix+"sleep-bedroom.png"]) as dynamic:
+            verify_snow_bedroom_details(dynamic.convert("RGB"),details.convert("RGB"))
         with Image.open(captures[prefix+"sleep-bedroom-landscape.png"]) as landscape:
             verify_snow_bedroom_landscape(landscape.convert("RGB"))
         with Image.open(captures[prefix+"sleep-bedroom-sill-clear.png"]) as clear, \
@@ -727,11 +763,17 @@ if __name__ == "__main__":
                         help="Verify the two actual portrait picker frames before acknowledgment")
     parser.add_argument("--pause-cabin-pair",nargs=2,type=Path,metavar=("PAUSED","RESUMED"),
                         help="Verify actual pause reflection and original cabin restore")
+    parser.add_argument("--snow-bedroom-details",type=Path,help="Verify the genuine expanded lower details capture against its original dynamic portrait")
     parser.add_argument("--snow-bedroom-captures",nargs=3,type=Path,metavar=("DYNAMIC","STILL","SECOND"),
                         help="Strictly check the actual same-process bedroom phase captures before acknowledgment")
     args = parser.parse_args()
     try:
-        if args.snow_bedroom_captures is not None:
+        if args.snow_bedroom_details is not None:
+            verify_capture(args.directory)
+            verify_capture(args.snow_bedroom_details)
+            with Image.open(args.directory) as original,Image.open(args.snow_bedroom_details) as expanded:
+                verify_snow_bedroom_details(original.convert("RGB"),expanded.convert("RGB"))
+        elif args.snow_bedroom_captures is not None:
             paths=(args.directory,*args.snow_bedroom_captures)
             for path in paths:
                 verify_capture(path)

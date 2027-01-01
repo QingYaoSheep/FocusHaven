@@ -463,6 +463,22 @@ enum RainVideoStorage {
         }
         return Identity(view:ObjectIdentifier(view),layer:ObjectIdentifier(layer),player:ObjectIdentifier(player))
     }
+    /// The explicitly selected sleep gallery window must be the real
+    /// new bundled movie in the actual immersive owner, not an old photo.
+    func sleepGalleryWindowReady(filename expected:String,window:UIWindow)->Bool {
+        guard ["window-live-loop.mp4","window-hd-loop.mp4"].contains(expected),
+              let identity=ready(filename:expected),let view,let player,
+              view.window===window,window.isKeyWindow,!window.isHidden,
+              let cover=window.rootViewController?.presentedViewController,
+              let coverView=cover.viewIfLoaded,coverView.window===window,
+              view.isDescendant(of:coverView),
+              let asset=player.currentItem?.asset as? AVURLAsset,
+              let bundled=Bundle.main.url(forResource:String(expected.dropLast(4)),withExtension:"mp4"),
+              asset.url.standardizedFileURL==bundled.standardizedFileURL,
+              let size=player.currentItem?.presentationSize,size.width>0,size.height>0,
+              ObjectIdentifier(player)==identity.player else {return false}
+        return window.bounds.insetBy(dx:-2.5,dy:-2.5).contains(view.convert(view.bounds,to:window))
+    }
     func diagnostic(filename expected:String)->String {
         let asset=player?.currentItem?.asset as? AVURLAsset
         let matches=asset?.url.isFileURL==true && asset?.url.lastPathComponent==expected
@@ -1427,7 +1443,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
         if ((previewArgs.contains("--standard-video-token") &&
                ["window-live-loop.mp4","snow-live-loop.mp4","ocean-live-loop.mp4","fireplace-live-loop.mp4"].contains(url.lastPathComponent)) ||
             (previewArgs.contains("--rain-landscape-token") &&
-               ["rain-landscape-live-loop.mp4","rain-live-loop.mp4"].contains(url.lastPathComponent))),
+               ["rain-landscape-live-loop.mp4","rain-live-loop.mp4"].contains(url.lastPathComponent)) ||
+            (previewArgs.contains("--preview-snow-bedroom") &&
+               ["window-live-loop.mp4","window-hd-loop.mp4"].contains(url.lastPathComponent))),
            let player=context.coordinator.player {
             StandardVideoCaptureSmoke.shared.observe(filename:url.lastPathComponent,view:view,layer:view.playerLayer,player:player)
         }
@@ -1511,7 +1529,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
            ProcessInfo.processInfo.arguments.contains("--movie-pair-token") {
             LocalMovieStillSmoke.shared.removeVideo(layer:uiView.playerLayer)
         }
-        if ProcessInfo.processInfo.arguments.contains("--standard-video-token") || ProcessInfo.processInfo.arguments.contains("--rain-landscape-token") {
+        if ProcessInfo.processInfo.arguments.contains("--standard-video-token") ||
+            ProcessInfo.processInfo.arguments.contains("--rain-landscape-token") ||
+            ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
             StandardVideoCaptureSmoke.shared.remove(layer:uiView.playerLayer)
         }
         #endif

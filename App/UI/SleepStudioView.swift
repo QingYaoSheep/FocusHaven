@@ -228,6 +228,10 @@ struct SleepDirectClosedStartRequest:Equatable {
               control.displayed==displayed,let view=control.view else {return false}
         return rect(view,minimum:44) != nil && NativeSmokeScrollVisibility.visible(view)
     }
+    func visibleView(part:Part,displayed:Bool)->UIView? {
+        guard ready(part:part,displayed:displayed) else {return nil}
+        return controls[part]?.values.first?.view
+    }
     func reveal(part:Part,displayed:Bool)->Bool {
         guard let mounted=controls[part],mounted.count==1,let control=mounted.values.first,
               control.displayed==displayed,let view=control.view else {return false}
@@ -303,12 +307,196 @@ struct SleepStudioView:View {
 }
 
 /// The expanded night preparation lane is intentionally separate from the clock.
+#if DEBUG && targetEnvironment(simulator)
+/// Evidence from the one real fixed Stop, the actual options viewport,
+/// and the existing deep cancel-only control. No fixture writes the timer.
+@MainActor private final class SnowBedroomDetailsNativeSmoke {
+    static let shared=SnowBedroomDetailsNativeSmoke()
+    static var requested:Bool {
+        PureControlsCaptureBridge.requested &&
+            ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")
+    }
+    private struct StopMount {
+        weak var view:UIView?
+        let intent:AmbientPlaybackControlIntent
+        let fixed:Bool
+    }
+    private struct CancelMount {
+        weak var view:UIView?
+        let deadline:Date
+        let revision:UInt64
+    }
+    private struct ViewportMount {
+        weak var view:UIView?
+    }
+    private struct ClockMount {
+        weak var view:UIView?
+        let seconds:Int
+        let text:String
+        let fontPoints:Double
+    }
+    private struct CutoffMount {
+        weak var view:UIView?
+        let date:Date?
+        let text:String
+    }
+    struct Proof:Equatable {
+        let stopID:UUID
+        let cancelID:UUID
+        let viewportID:UUID
+        let clockID:UUID
+        let cutoffID:UUID
+        let detailsOwner:ObjectIdentifier
+        let volumeID:UUID
+        let scrollOwner:ObjectIdentifier
+        let stopRect:CGRect
+        let viewportRect:CGRect
+        let clockRect:CGRect
+        let cutoffRect:CGRect
+        let detailsRect:CGRect
+        let volumeRect:CGRect
+        let offset:CGFloat
+        let cancelVisible:Bool
+        func sameControls(as other:Proof)->Bool {
+            stopID==other.stopID && cancelID==other.cancelID && viewportID==other.viewportID &&
+                clockID==other.clockID && cutoffID==other.cutoffID &&
+                detailsOwner==other.detailsOwner && volumeID==other.volumeID &&
+                detailsRect==other.detailsRect && volumeRect==other.volumeRect &&
+                scrollOwner==other.scrollOwner && stopRect==other.stopRect && viewportRect==other.viewportRect
+        }
+    }
+    private var stops:[UUID:StopMount]=[:]
+    private var cancels:[UUID:CancelMount]=[:]
+    private var viewports:[UUID:ViewportMount]=[:]
+    private var clocks:[UUID:ClockMount]=[:]
+    private var cutoffs:[UUID:CutoffMount]=[:]
+    private var volumes:[UUID:ViewportMount]=[:]
+    var absent:Bool {!stops.values.contains(where:{$0.fixed}) && cancels.isEmpty && viewports.isEmpty && clocks.isEmpty && cutoffs.isEmpty && volumes.isEmpty}
+    func volume(id:UUID,view:UIView?) {
+        if let view {volumes[id]=ViewportMount(view:view)} else {volumes[id]=nil}
+    }
+    func clock(id:UUID,view:UIView?,seconds:Int,text:String,fontPoints:Double) {
+        if let view {clocks[id]=ClockMount(view:view,seconds:seconds,text:text,fontPoints:fontPoints)}
+        else {clocks[id]=nil}
+    }
+    func cutoff(id:UUID,view:UIView?,date:Date?,text:String) {
+        if let view {cutoffs[id]=CutoffMount(view:view,date:date,text:text)}
+        else {cutoffs[id]=nil}
+    }
+    func stop(id:UUID,view:UIView?,intent:AmbientPlaybackControlIntent,fixed:Bool) {
+        if let view {stops[id]=StopMount(view:view,intent:intent,fixed:fixed)} else {stops[id]=nil}
+    }
+    func originalStopRect(window:UIWindow,intent:AmbientPlaybackControlIntent)->CGRect? {
+        guard stops.count==1,let stop=stops.values.first,!stop.fixed,stop.intent==intent,
+              let view=stop.view,view.window===window,view.bounds.width>=44,view.bounds.height>=44,
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return view.convert(view.bounds,to:window)
+    }
+    func cancel(id:UUID,view:UIView?,deadline:Date,revision:UInt64) {
+        if let view {cancels[id]=CancelMount(view:view,deadline:deadline,revision:revision)} else {cancels[id]=nil}
+    }
+    func viewport(id:UUID,view:UIView?) {
+        if let view {viewports[id]=ViewportMount(view:view)} else {viewports[id]=nil}
+    }
+    private func scrollAncestor(_ view:UIView)->UIScrollView? {
+        var parent=view.superview
+        while let current=parent {
+            if let scroll=current as? UIScrollView {return scroll}
+            parent=current.superview
+        }
+        return nil
+    }
+    // Unlike a button, a real rendered clock/cutoff Text is not required
+    // to be a 44pt hit target. Check the same actual window/clipping/alpha
+    // predicates without treating its smaller textual height as a control.
+    private func visibleText(_ view:UIView,window:UIWindow)->Bool {
+        guard view.window===window,window.isKeyWindow,!window.isHidden,!view.isHidden,view.alpha>0.01,
+              view.bounds.width>0,view.bounds.height>0 else {return false}
+        let rect=view.convert(view.bounds,to:window)
+        guard window.bounds.insetBy(dx:-1,dy:-1).contains(rect) else {return false}
+        var parent=view.superview
+        while let ancestor=parent {
+            guard !ancestor.isHidden,ancestor.alpha>0.01 else {return false}
+            if ancestor.clipsToBounds &&
+                !ancestor.convert(ancestor.bounds,to:window).insetBy(dx:-1,dy:-1).contains(rect) {return false}
+            parent=ancestor.superview
+        }
+        return true
+    }
+    func proof(window:UIWindow,intent:AmbientPlaybackControlIntent,timer:SleepTimerState,
+               revision:UInt64,detailsView:UIView)->Proof? {
+        guard let deadline=timer.deadline,let endpoint=JourneyEndpoint.sleep(timer) else {return nil}
+        guard window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
+              let cover=window.rootViewController?.presentedViewController,let coverView=cover.viewIfLoaded,
+              coverView.window===window,!cover.isBeingDismissed,!cover.isBeingPresented,cover.presentedViewController==nil,
+              stops.count==1,cancels.count==1,viewports.count==1,clocks.count==1,cutoffs.count==1,volumes.count==1,
+              let stop=stops.first,let cancel=cancels.first,let viewport=viewports.first,
+              let clock=clocks.first,let cutoff=cutoffs.first,let volume=volumes.first,
+              let stopView=stop.value.view,let cancelView=cancel.value.view,let viewportView=viewport.value.view,
+              let clockView=clock.value.view,let cutoffView=cutoff.value.view,let volumeView=volume.value.view,
+              clock.value.fontPoints>=38,clock.value.seconds>0,
+              clock.value.text==SleepRoutine.label(seconds:Double(clock.value.seconds)),
+              abs(clock.value.seconds-SleepRoutine.displaySeconds(timer.remaining(at:.now)))<=2,
+              cutoff.value.date==deadline,cutoff.value.text==endpoint.label(relativeTo:.now),
+              stop.value.fixed,stop.value.intent==intent,intent.includesSchedule,intent.action == .stop,
+              cancel.value.deadline==deadline,cancel.value.revision==revision,
+              [stopView,cancelView,viewportView,clockView,cutoffView,detailsView,volumeView].allSatisfy({$0.window===window && $0.isDescendant(of:coverView)}),
+              NativeSmokeScrollVisibility.visible(stopView),NativeSmokeScrollVisibility.visible(viewportView),
+              NativeSmokeScrollVisibility.visible(detailsView),NativeSmokeScrollVisibility.visible(volumeView),
+              visibleText(clockView,window:window),visibleText(cutoffView,window:window),
+              clockView.bounds.width>=98,clockView.bounds.height>=38,
+              cutoffView.bounds.width>0,cutoffView.bounds.height>0,
+              stopView.bounds.width>=44,stopView.bounds.height>=44,
+              cancelView.bounds.width>=44,cancelView.bounds.height>=44,
+              let scroll=scrollAncestor(cancelView),!stopView.isDescendant(of:scroll) else {return nil}
+        let stopRect=stopView.convert(stopView.bounds,to:window)
+        let viewportRect=viewportView.convert(viewportView.bounds,to:window)
+        let scrollRect=scroll.convert(scroll.bounds,to:window)
+        let clockRect=clockView.convert(clockView.bounds,to:window)
+        let cutoffRect=cutoffView.convert(cutoffView.bounds,to:window)
+        let detailsRect=detailsView.convert(detailsView.bounds,to:window)
+        let volumeRect=volumeView.convert(volumeView.bounds,to:window)
+        guard !clockView.isDescendant(of:scroll),!cutoffView.isDescendant(of:scroll),
+              !detailsView.isDescendant(of:scroll),!volumeView.isDescendant(of:scroll),
+              detailsRect.minY>=stopRect.maxY-1,volumeRect.minY>=stopRect.maxY-1,
+              detailsRect.maxY<=viewportRect.minY+1,volumeRect.maxY<=viewportRect.minY+1,
+              !detailsRect.insetBy(dx:0.5,dy:0.5).intersects(volumeRect.insetBy(dx:0.5,dy:0.5)),
+              cutoffRect.minY>=clockRect.maxY-1,stopRect.minY>=cutoffRect.maxY-1,
+              window.bounds.insetBy(dx:-1,dy:-1).contains(clockRect),
+              window.bounds.insetBy(dx:-1,dy:-1).contains(cutoffRect),
+              scrollRect.insetBy(dx:-2,dy:-2).contains(viewportRect),
+              viewportRect.insetBy(dx:-2,dy:-2).contains(scrollRect),
+              viewportRect.height>=CGFloat(SnowBedroomPolicy.detailsMinimumScrollHeight)-1,
+              viewportRect.minY>=stopRect.maxY,
+              window.bounds.insetBy(dx:-1,dy:-1).contains(stopRect),
+              window.bounds.insetBy(dx:-1,dy:-1).contains(viewportRect) else {return nil}
+        let visible=NativeSmokeScrollVisibility.visible(cancelView) &&
+            viewportRect.insetBy(dx:-1,dy:-1).contains(cancelView.convert(cancelView.bounds,to:window))
+        return Proof(stopID:stop.key,cancelID:cancel.key,viewportID:viewport.key,clockID:clock.key,cutoffID:cutoff.key,
+                     detailsOwner:ObjectIdentifier(detailsView),volumeID:volume.key,
+                     scrollOwner:ObjectIdentifier(scroll),stopRect:stopRect,viewportRect:viewportRect,
+                     clockRect:clockRect,cutoffRect:cutoffRect,detailsRect:detailsRect,volumeRect:volumeRect,
+                     offset:scroll.contentOffset.y,cancelVisible:visible)
+    }
+    func revealCancel(_ expected:Proof)->Bool {
+        guard let view=cancels[expected.cancelID]?.view,let scroll=scrollAncestor(view),
+              ObjectIdentifier(scroll)==expected.scrollOwner,!expected.cancelVisible else {return false}
+        return NativeSmokeScrollVisibility.reveal(view)
+    }
+    var diagnostic:String {
+        "fixedStop=\(stops.count) clock=\(clocks.count) cutoff=\(cutoffs.count) volume=\(volumes.count) detailsViewport=\(viewports.count) deepCancel=\(cancels.count); "
+            + "stop=\(NativeSmokeScrollVisibility.describe(stops.values.first?.view)); viewport=\(NativeSmokeScrollVisibility.describe(viewports.values.first?.view)); cancel=\(NativeSmokeScrollVisibility.describe(cancels.values.first?.view))"
+    }
+}
+#endif
+
 struct SleepSetupPanel:View {
     @Bindable var sound:AmbientSound
     let scene:AmbientScene
     let compact:Bool
     let elaborate:Bool
     var nativeBreathingEvidence=false
+    var nativeBedroomDetailsEvidence=false
     @AppStorage("appearance.sleepDim") private var sleepDim=0.24
     var body:some View {
         VStack(spacing:14) {
@@ -322,7 +510,8 @@ struct SleepSetupPanel:View {
             SleepWindDownSettings(sound:sound,accent:scene.accent)
             AmbientOutputStatusLine(readout:sound.outputReadout)
             if let deadline=sound.sleepTimer.deadline {
-                SleepCancellationControl(sound:sound,deadline:deadline,accent:scene.accent)
+                SleepCancellationControl(sound:sound,deadline:deadline,accent:scene.accent,
+                                         nativeBedroomDetailsEvidence:nativeBedroomDetailsEvidence)
             }
             Text("仅调暗应用内背景，到时停止环境音，不影响 Apple Music 或专注计时。")
                 .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -344,6 +533,7 @@ struct SleepClockFace:View {
     var closedEyesEvidence=false
     var breathingVisible=true
     var allowsUntimedStatus=true
+    var nativeBedroomDetailsEvidence=false
     @AppStorage("appearance.sleepDim") private var baseDim=0.24
     @AppStorage("sleep.dimFinal") private var finalDim=0.78
     @AppStorage("sleep.autoDim") private var autoDim=true
@@ -473,6 +663,17 @@ struct SleepClockFace:View {
                     #endif
                     .font(JourneyClockStyle.font(size:diameter*(windowline ? 0.33:0.22),compact:!windowline))
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if nativeBedroomDetailsEvidence,SnowBedroomDetailsNativeSmoke.requested {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                SnowBedroomDetailsNativeSmoke.shared.clock(id:id,view:view,
+                                    seconds:SleepRoutine.displaySeconds(seconds),text:SleepRoutine.label(seconds:seconds),
+                                    fontPoints:Double(diameter*(windowline ? 0.33:0.22)))
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
                     // A complete, atomic time string; surrounding breathing,
                     // dimming and completion transitions remain independent.
                     .contentTransition(.identity)
@@ -518,6 +719,16 @@ struct SleepClockFace:View {
                 }
                 if let endpoint,roomForBoth || !criticalAudio {
                     JourneyDeadlineLabel(endpoint:endpoint,accent:scene.accent)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if nativeBedroomDetailsEvidence,SnowBedroomDetailsNativeSmoke.requested {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    SnowBedroomDetailsNativeSmoke.shared.cutoff(id:id,view:view,date:sound.sleepTimer.deadline,
+                                        text:endpoint.label(relativeTo:.now))
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
                 }
             }.padding(18)
         }.frame(width:diameter-24,height:dynamicType.isAccessibilitySize ? nil:diameter-24)
@@ -638,6 +849,7 @@ private struct SleepCancellationControl:View {
     let sound:AmbientSound
     let deadline:Date
     let accent:Color
+    var nativeBedroomDetailsEvidence=false
     #if DEBUG && targetEnvironment(simulator)
     @State private var didRunControlPreview=false
     @State private var adjustmentMenuID=UUID()
@@ -702,6 +914,15 @@ private struct SleepCancellationControl:View {
                     .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
             }.buttonStyle(.plain).foregroundStyle(accent)
                 .accessibilityHint(explanation)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if nativeBedroomDetailsEvidence,SnowBedroomDetailsNativeSmoke.requested {
+                        NativeScrollableControlProbe {id,view in
+                            SnowBedroomDetailsNativeSmoke.shared.cancel(id:id,view:view,deadline:deadline,revision:observedRevision)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
             Text(explanation).font(.caption2).foregroundStyle(.secondary)
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -1133,6 +1354,7 @@ struct SleepSessionControls:View {
     var onCancelArrivalRest:((ArrivalRestPreparation)->Void)?=nil
     var nativeBreathingEvidence=false
     var nativeOrdinaryEvidence=false
+    var nativeBedroomDetailsEvidence=false
     var directClosedStart:SleepDirectClosedStartRequest?=nil
     var onDirectClosedStart:(@MainActor (SleepDirectClosedStartRequest)->Bool)?=nil
     @AppStorage("sleep.durationMinutes") private var minutes=30
@@ -1237,7 +1459,18 @@ struct SleepSessionControls:View {
                         .accessibilityHint(presentation.primaryHint)
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
-                            if wasActive,SleepDirectClosedStartSmoke.requested {
+                            if wasActive,nativeOrdinaryEvidence,SnowBedroomDetailsNativeSmoke.requested {
+                                NativeScrollableControlProbe {id,view in
+                                    SnowBedroomDetailsNativeSmoke.shared.stop(id:id,view:view,intent:displayedStop,
+                                        fixed:nativeBedroomDetailsEvidence)
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        .background {
+                            // The covered home may still render its own
+                            // ordinary Stop in this same UIWindow. Only the
+                            // actual immersive dock owns this native receipt.
+                            if wasActive,nativeOrdinaryEvidence,SleepDirectClosedStartSmoke.requested {
                                 NativeScrollableControlProbe {id,view in
                                     SleepDirectClosedStartSmoke.shared.control(id:id,view:view,part:.stop) {
                                         SleepControlActions.stopNow(sound,intent:displayedStop)
@@ -3053,6 +3286,10 @@ struct SleepImmersiveView:View {
         log.notice("bedroom snow actual original silent player and native window aperture progressed without replacing player")
         log.notice("bedroom portrait actual clock and primary control separated below native window")
         guard bridge.publish("snow-bedroom-portrait-accepted") else {return false}
+        // The old portrait/window/clock/primary gate passed independently.
+        // Exercise the actual existing details command and its real scroll
+        // viewport before continuing every original curtain/orientation gate.
+        guard await verifyBedroomDetails(bridge:bridge,focus:focus,sleep:sleep,audio:audio) else {return false}
         guard await verifyDynamicCurtain(false) else {
             bridge.fail("half curtain portrait did not retain real original exterior and menu",category:category);return false
         }
@@ -3203,6 +3440,82 @@ struct SleepImmersiveView:View {
               !probe.framedCurtain,curtainStateSame() else {return false}
         log.notice("bedroom snow returned to original native full scene with exact focus sleep audio and original visual settings")
         return bridge.publish("snow-bedroom-complete")
+    }
+
+    @MainActor private func verifyBedroomDetails(bridge:PureControlsCaptureBridge,focus:FocusSession,
+                                                   sleep:SleepTimerState,audio:AmbientSound.SleepControlAudioEvidence) async->Bool {
+        let category="SleepWorkspaceSmoke",room=SnowBedroomSmoke.shared,details=SleepBreathingNativeSmoke.shared
+        let native=SnowBedroomDetailsNativeSmoke.shared,visual=ClosedEyesVisualSmoke.shared
+        @MainActor func reject(_ reason:String)->Bool {
+            bridge.fail("bedroom details "+reason+"; "+native.diagnostic+"; "+room.captureDiagnostic(landscape:false),category:category)
+            return false
+        }
+        guard !nightDetails,native.absent,room.framedReady,room.layoutReady(landscape:false),
+              let opening=room.mountedOpening,let viewport=room.mountedViewportFrame,
+              let music=visual.single(.musicOwner),let sceneID=visual.single(.scene),
+              let deadline=sleep.deadline,deadline>Date.now,
+              let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                  .first(where:{$0.activationState == .foregroundActive})?.windows.first(where:{$0.isKeyWindow}),
+              window.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true else {return reject("original native bedroom or owner missing")}
+        let revision=sound.sleepScheduleRevision,intent=sound.playbackControlIntent
+        let originalScene=sceneKey,originalDim=dim,originalDuration=minutes,originalVolume=sound.volume,originalBlend=sound.blendFraction
+        let originalFade=sound.sleepFadeSeconds
+        let originalBreathing=UserDefaults.standard.bool(forKey:"sleep.breathing")
+        let settingsKeys=["appearance.sleepDim","sleep.dimFinal","sleep.autoDim","sleep.dimLead","ambient.sleepFadeSeconds","sleep.blankOnComplete","sleep.durationMinutes","scene.v1"]
+        let defaults=UserDefaults.standard
+        let settings=settingsKeys.map {defaults.object(forKey:$0) as? NSObject}
+        let exterior=CGRect(x:viewport.minX+CGFloat(opening.x),y:viewport.minY+CGFloat(opening.y),
+                            width:CGFloat(opening.width),height:CGFloat(opening.height))
+        @MainActor func unchanged()->Bool {
+            focusSnapshot()==focus && sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision &&
+                sound.playbackControlIntent==intent && sound.previewSleepControlAudio()==audio &&
+                sound.volume==originalVolume && sound.blendFraction==originalBlend && sound.sleepFadeSeconds==originalFade &&
+                sceneKey==originalScene && dim==originalDim && minutes==originalDuration && snowBedroom && chrome && !quiet && !still &&
+                !closedEyes && !lightsOut && !curtainVisible && coverIsPresented && lightsOutOwnerActive &&
+                visual.single(.musicOwner)==music && visual.single(.scene)==sceneID &&
+                visual.single(.clock) != nil && visual.single(.periodic) != nil &&
+                room.framedReady && room.mountedOpening==opening && room.mountedViewportFrame==viewport &&
+                room.layoutReady(landscape:false) && defaults.bool(forKey:"sleep.breathing")==originalBreathing &&
+                settingsKeys.map({defaults.object(forKey:$0) as? NSObject})==settings
+        }
+        @MainActor func actual()->SnowBedroomDetailsNativeSmoke.Proof? {
+            guard nightDetails,unchanged(),let detailView=details.visibleView(part:.details,displayed:true),
+                  let proof=native.proof(window:window,intent:intent,timer:sleep,revision:revision,detailsView:detailView),
+                  proof.clockRect.minY>exterior.maxY+1,proof.cutoffRect.minY>exterior.maxY+1,
+                  proof.stopRect.minY>exterior.maxY+1,proof.viewportRect.minY>=proof.stopRect.maxY,
+                  proof.viewportRect.minY>exterior.maxY+1 else {return nil}
+            return proof
+        }
+        guard await bridge.wait(seconds:15,condition:{
+                  unchanged() && details.ready(part:.details,displayed:false) &&
+                      native.originalStopRect(window:window,intent:intent).map{$0.minY>exterior.maxY+1}==true
+              }),
+              details.choose(part:.details,displayed:false),
+              await bridge.wait(seconds:25,condition:{actual()?.cancelVisible==false}),
+              let before=actual(),!before.cancelVisible,
+              bridge.publish("bedroom-details-ready"),
+              await bridge.wait(seconds:90,condition:{bridge.received("bedroom-details-captured")}),
+              let captured=actual(),captured.sameControls(as:before),!captured.cancelVisible,
+              abs(captured.offset-before.offset)<1,bridge.publish("bedroom-details-accepted") else {
+            return reject("measured fixed original controls and actual expanded capture missing")
+        }
+        // Scroll the actual deep existing cancel-only button into view;
+        // do not activate it or alter any real timing or audio state.
+        // UIScrollView can settle after scrollRectToVisible returns.
+        // Only the real later visible target/changed offset/IDs count.
+        _=native.revealCancel(captured)
+        guard await bridge.wait(seconds:15,condition:{
+                  guard let after=actual() else {return false}
+                  return after.sameControls(as:before) && after.cancelVisible && abs(after.offset-before.offset)>1
+              }),bridge.publish("bedroom-details-scrolled"),
+              details.choose(part:.details,displayed:true),
+              await bridge.wait(seconds:25,condition:{
+                  !nightDetails && native.absent && unchanged() && details.ready(part:.details,displayed:false) &&
+                      native.originalStopRect(window:window,intent:intent).map{$0.minY>exterior.maxY+1}==true
+              }),bridge.publish("bedroom-details-restored") else {
+            return reject("actual settings scroll, always-visible Stop, or explicit collapse missing")
+        }
+        return true
     }
 
     /// After all original bedroom/pure/Stop and actual idle level checks,
@@ -3866,9 +4179,17 @@ struct SleepImmersiveView:View {
     @MainActor private func verifyIdleSleepGallery(bridge:PureControlsCaptureBridge,originalFocus:FocusSession) async {
         let category="SleepWorkspaceSmoke",gallery=SceneGalleryFirstLookSmoke.shared,art=GalleryArtworkSmoke.shared
         let probe=ClosedEyesVisualSmoke.shared,media=SnowBedroomSmoke.shared
+        let selectedMedia=StandardVideoCaptureSmoke.shared,defaults=UserDefaults.standard
+        @MainActor func actualScene()->AmbientScene? {
+            AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue)
+        }
+        let useHD=HDScenePolicy.video(sceneKey:"window",enabled:defaults.object(forKey:"appearance.hdScenes")==nil ||
+            defaults.bool(forKey:"appearance.hdScenes"))
+        let expectedWindow=(useHD && Bundle.main.url(forResource:"window-hd-loop",withExtension:"mp4") != nil)
+            ? "window-hd-loop.mp4":"window-live-loop.mp4"
         guard bridge.received("untimed-black-complete"),
               await bridge.wait(seconds:60,condition:{bridge.received("sleep-gallery-start")}),
-              scene == .snow,sound.previewSleepControlStopped(),sound.permitsIdleSleepGallery,
+              actualScene() == .snow,sound.previewSleepControlStopped(),sound.permitsIdleSleepGallery,
               let music=probe.single(.musicOwner),let owner=directStartOwner.current(),
               let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
                 .filter({$0.activationState == .foregroundActive}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),
@@ -3876,12 +4197,16 @@ struct SleepImmersiveView:View {
             bridge.fail("actual stopped snow night unavailable after old archive",category:category);return
         }
         let timer=sound.sleepTimer,playback=sound.playbackControlIntent,revision=sound.sleepScheduleRevision
-        let original=scene,source=sound.overrideScene,layer=sound.layerScene,volume=sound.volume,blend=sound.blendFraction
+        let original:AmbientScene = .snow
+        let source=sound.overrideScene,layer=sound.layerScene,volume=sound.volume,blend=sound.blendFraction
         let originalMinutes=minutes,originalDim=dim,originalBreathing=breathing,originalBedroom=snowBedroom
         let originalFade=sound.sleepFadeSeconds,originalLead=sound.sleepNightWindowMinutes
         @MainActor func unchanged(scene wanted:AmbientScene)->Bool {
             guard let current=directStartOwner.current(),current.0==owner.0,current.1==owner.1 else {return false}
-            return scene==wanted && sound.previewSleepControlStopped() && sound.permitsIdleSleepGallery &&
+            // The retained async View's @AppStorage still reported snow
+            // after actual explicit Use visibly switched the live scene.
+            // Read the authoritative shared selection, not its stale copy.
+            return actualScene()==wanted && sound.previewSleepControlStopped() && sound.permitsIdleSleepGallery &&
                 sound.sleepTimer==timer && sound.playbackControlIntent==playback && sound.sleepScheduleRevision==revision &&
                 sound.overrideScene==source && sound.layerScene==layer && sound.volume==volume && sound.blendFraction==blend &&
                 minutes==originalMinutes && dim==originalDim && breathing==originalBreathing && snowBedroom==originalBedroom &&
@@ -3898,7 +4223,7 @@ struct SleepImmersiveView:View {
                 art.action(.inspect,scene:.window,window:window) != nil && art.previewAbsent
         }
         @MainActor func fail(_ stage:String) {
-            let detail="scene=\(scene.rawValue) idle=\(sound.permitsIdleSleepGallery) stopped=\(sound.previewSleepControlStopped()) request=\(idleGalleryRequest != nil) unchanged=\(unchanged(scene:original)) sameMedia=\(media.sameOriginalPlainReady) previewAbsent=\(art.previewAbsent) \(gallery.diagnostic)"
+            let detail="retainedScene=\(scene.rawValue) actualScene=\(String(describing:actualScene())) idle=\(sound.permitsIdleSleepGallery) stopped=\(sound.previewSleepControlStopped()) request=\(idleGalleryRequest != nil) unchangedOriginal=\(unchanged(scene:original)) unchangedWindow=\(unchanged(scene:.window)) sameMedia=\(media.sameOriginalPlainReady) snowReleased=\(media.gallerySnowReleased) windowReady=\(selectedMedia.sleepGalleryWindowReady(filename:expectedWindow,window:window)) previewAbsent=\(art.previewAbsent) \(gallery.diagnostic) "+selectedMedia.diagnostic(filename:expectedWindow)
             bridge.fail("actual idle sleep gallery "+stage+": "+detail,category:category)
         }
         guard await bridge.wait(seconds:25,condition:{unchanged(scene:original) && gallery.openAction != nil}),
@@ -3940,8 +4265,11 @@ struct SleepImmersiveView:View {
               let choose=art.action(.select,scene:.window,window:window,snapshot:next) else {fail("explicit use");return}
         choose()
         guard await bridge.wait(seconds:30,condition:{
-                  idleGalleryRequest==nil && gallery.dismissed && art.previewAbsent && unchanged(scene:.window)
-              }),!useIdleGallery(firstRequest,scene:original),bridge.publish("sleep-gallery-chosen"),
+                  idleGalleryRequest==nil && gallery.dismissed && art.previewAbsent && unchanged(scene:.window) &&
+                      media.gallerySnowReleased && selectedMedia.sleepGalleryWindowReady(filename:expectedWindow,window:window)
+              }),!useIdleGallery(firstRequest,scene:original),unchanged(scene:.window),
+              media.gallerySnowReleased,selectedMedia.sleepGalleryWindowReady(filename:expectedWindow,window:window),
+              bridge.publish("sleep-gallery-chosen"),
               bridge.publish("sleep-gallery-complete") else {fail("selection changed actual idle state");return}
     }
 
@@ -4409,12 +4737,26 @@ struct SleepImmersiveView:View {
             #endif
     }
 
+    private func bedroomDetailsAvailable(width:CGFloat,lower:CGFloat,diameter:CGFloat)->Bool {
+        guard nightDetails,chrome,snowBedroom,scene == .snow,!quiet,!still,
+              !closedEyes,!lightsOut,!untimedRestRequested,!untimedBlackRequested,!curtainVisible,
+              !presetLibrary,!mixerLibrary,masterVolumeRequest==nil,coverIsPresented,
+              sleepCoverPresented,lightsOutOwnerActive,untimedRestPhase != .background,
+              untimedRestWorkspace==FocusWorkspaceMode.sleep.rawValue,
+              ([DynamicTypeSize.xSmall,.small,.medium,.large]).contains(dynamicType),
+              sound.sleepTimer.isActive,sound.sleepCompletedAt==nil,
+              sound.isPlaying,!sound.isAwaitingResume,!sound.masterLevel.isZero,sound.masterLevel.value != nil,
+              let deadline=sound.sleepTimer.deadline,deadline>Date.now,
+              Double(diameter)>=SnowBedroomPolicy.detailsClockDiameter else {return false}
+        return SnowBedroomPolicy.canKeepDetailsBelowWindow(width:Double(width),lower:Double(lower),
+            diameter:SnowBedroomPolicy.detailsClockDiameter)
+    }
+
     @ViewBuilder private func sleepContent(size:CGSize,wideAndShort:Bool,room:SnowBedroomPolicy.Composition,roomBottom:CGFloat?,roomRight:CGFloat?)->some View {
-        if room != .original && (!chrome || !nightDetails) {
-            // The explicit bedroom's actual aperture gets the calm visual
-            // priority. The clock/actions occupy a separate room surface.
-            // Normal/quiet, accessibility and expanded settings keep the
-            // established responsive scrolling path.
+        if room != .original && (!chrome || !nightDetails || room == .windowAbove) {
+            // Preserve the genuine bedroom's aperture. Expanded portrait
+            // details may keep the original primary/readout outside it,
+            // but only if the available lower area and measured controls fit.
             GeometryReader {available in
                 let area=available.size
                 if room == .windowBeside {
@@ -4429,18 +4771,41 @@ struct SleepImmersiveView:View {
                 } else {
                     let top=max(0,min(area.height,max(0,(roomBottom ?? available.frame(in:.global).minY)-available.frame(in:.global).minY)))
                     let lower=max(1,area.height-top)
-                    ScrollView {
-                        VStack(spacing:6) {
-                            sleepReadout(diameter:min(208,area.width*0.60,max(112,lower*0.57)),bedroom:true)
-                            if chrome {sleepDock(maxHeight:nil,bedroom:true)}
-                        }.frame(maxWidth:.infinity,minHeight:lower,alignment:.center)
-                    }.scrollIndicators(.hidden).frame(height:lower).padding(.top,top)
+                    let diameter=min(208,area.width*0.60,max(112,lower*0.57))
+                    if nightDetails && chrome {
+                        if roomBottom != nil,bedroomDetailsAvailable(width:area.width,lower:lower,diameter:diameter) {
+                            // Measure the real fixed clock, original controls
+                            // and minimum scroll viewport as a full candidate.
+                            // If these cannot fit, use the unchanged ordinary
+                            // layout in the full area, not a clipped bedroom.
+                            ViewThatFits(in:.vertical) {
+                                expandedBedroomDetails(diameter:CGFloat(SnowBedroomPolicy.detailsClockDiameter))
+                                    .padding(.top,top)
+                                ordinarySleepContent(size:size,wideAndShort:wideAndShort)
+                            }
+                        } else {
+                            ordinarySleepContent(size:size,wideAndShort:wideAndShort)
+                        }
+                    } else {
+                        ScrollView {
+                            VStack(spacing:6) {
+                                sleepReadout(diameter:diameter,bedroom:true)
+                                if chrome {sleepDock(maxHeight:nil,bedroom:true)}
+                            }.frame(maxWidth:.infinity,minHeight:lower,alignment:.center)
+                        }.scrollIndicators(.hidden).frame(height:lower).padding(.top,top)
+                    }
                 }
             }
             #if DEBUG
             .modifier(SnowBedroomConditionalEvidence(enabled:true,part:.content))
             #endif
-        } else if wideAndShort && chrome && !dynamicType.isAccessibilitySize {
+        } else {
+            ordinarySleepContent(size:size,wideAndShort:wideAndShort)
+        }
+    }
+
+    @ViewBuilder private func ordinarySleepContent(size:CGSize,wideAndShort:Bool)->some View {
+        if wideAndShort && chrome && !dynamicType.isAccessibilitySize {
             HStack(spacing:12) {
                 sleepReadout(diameter:min(248,size.height*0.52,size.width*0.48))
                     .frame(maxWidth:.infinity)
@@ -4469,27 +4834,52 @@ struct SleepImmersiveView:View {
         }
     }
 
-    private func sleepReadout(diameter:CGFloat,bedroom:Bool=false)->some View {
+    private func expandedBedroomDetails(diameter:CGFloat)->some View {
+        VStack(spacing:6) {
+            sleepReadout(diameter:diameter,bedroom:true,nativeBedroomDetailsEvidence:true)
+            // One existing Stop and existing detail/volume row remain
+            // fixed. Only the original expanded settings can scroll.
+            sleepDock(maxHeight:nil,bedroom:true,includesDetails:false)
+            ScrollView {
+                sleepNightDetailsContent(nativeBedroomDetailsEvidence:true)
+            }
+            .scrollIndicators(.visible)
+            .frame(minHeight:CGFloat(SnowBedroomPolicy.detailsMinimumScrollHeight),
+                   idealHeight:CGFloat(SnowBedroomPolicy.detailsMinimumScrollHeight),maxHeight:.infinity)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if SnowBedroomDetailsNativeSmoke.requested {
+                    NativeControlMountProbe(minimum:1) {id,view in
+                        SnowBedroomDetailsNativeSmoke.shared.viewport(id:id,view:view)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+    }
+
+    private func sleepReadout(diameter:CGFloat,bedroom:Bool=false,nativeBedroomDetailsEvidence:Bool=false)->some View {
         VStack(spacing:0) {
             if !bedroom {WindowlineEyebrow(title:"静夜旅程",symbol:"moon.stars")}
             SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
                 breathing:breathing && sound.sleepCompletedAt == nil,
                 elaborate:elaborate,quiet:quiet,diameter:max(112,diameter),windowline:true,pure:!chrome,closedEyesEvidence:true,
                 breathingVisible:coverIsPresented && sleepCoverPresented && untimedRestWorkspace==FocusWorkspaceMode.sleep.rawValue &&
-                    chrome && !nightDetails && !presetLibrary && !mixerLibrary && masterVolumeRequest==nil)
+                    chrome && !nightDetails && !presetLibrary && !mixerLibrary && masterVolumeRequest==nil,
+                nativeBedroomDetailsEvidence:nativeBedroomDetailsEvidence)
         }.frame(maxWidth:.infinity)
         #if DEBUG
         .modifier(SnowBedroomConditionalEvidence(enabled:bedroom,part:.readout))
         #endif
     }
 
-    private func sleepDock(maxHeight:CGFloat?,bedroom:Bool=false)->some View {
+    private func sleepDock(maxHeight:CGFloat?,bedroom:Bool=false,includesDetails:Bool=true)->some View {
         Group {
             if let maxHeight {
-                ScrollView {sleepDockContents(bedroom:bedroom)}
+                ScrollView {sleepDockContents(bedroom:bedroom,includesDetails:includesDetails)}
                     .scrollIndicators(.hidden).frame(maxHeight:maxHeight)
             } else {
-                sleepDockContents(bedroom:bedroom)
+                sleepDockContents(bedroom:bedroom,includesDetails:includesDetails)
             }
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -4528,10 +4918,11 @@ struct SleepImmersiveView:View {
             }
             #endif
     }
-    private func sleepDockContents(bedroom:Bool)->some View {
+    private func sleepDockContents(bedroom:Bool,includesDetails:Bool)->some View {
         VStack(spacing:8) {
             SleepSessionControls(sound:sound,scene:scene,compact:true,elaborate:elaborate,
                                  showsOptions:false,showsDurationGlance:true,nativeOrdinaryEvidence:true,
+                                 nativeBedroomDetailsEvidence:bedroom && !includesDetails,
                                  directClosedStart:directClosedStartRequest,onDirectClosedStart:startAndCloseEyes)
                 .frame(maxWidth:340)
                 #if DEBUG
@@ -4549,25 +4940,35 @@ struct SleepImmersiveView:View {
                     .accessibilityValue(sound.masterLevel.percentageLabel)
                     .accessibilityHint("打开环境音音量调节，不改变定时或音乐")
                     #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if bedroom && !includesDetails && SnowBedroomDetailsNativeSmoke.requested {
+                            NativeControlMountProbe {id,view in
+                                SnowBedroomDetailsNativeSmoke.shared.volume(id:id,view:view)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     .modifier(PreviewVisibleDockMount {id,mounted in
                         guard PureControlsCaptureBridge.requested else {return}
                         if mounted {previewMasterButtons.insert(id)} else {previewMasterButtons.remove(id)}
                     })
                     #endif
             }
-            if nightDetails {
-                VStack(spacing:12) {
-                    SleepSetupPanel(sound:sound,scene:scene,compact:true,elaborate:elaborate,nativeBreathingEvidence:true)
-                    HStack(spacing:8) {
-                        AmbientSourceControl(sound:sound,scene:scene,onOpenMixer:{mixerLibrary=true})
-                        Spacer(minLength:0)
-                        Button {presetLibrary=true} label: {
-                            Image(systemName:"bookmark").frame(width:44,height:44)
-                        }.buttonStyle(.glass).accessibilityLabel("助眠音景收藏")
-                    }
-                }
-                .padding(10).background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:18))
+            if nightDetails && includesDetails {sleepNightDetailsContent()}
+        }
+    }
+
+    private func sleepNightDetailsContent(nativeBedroomDetailsEvidence:Bool=false)->some View {
+        VStack(spacing:12) {
+            SleepSetupPanel(sound:sound,scene:scene,compact:true,elaborate:elaborate,nativeBreathingEvidence:true,
+                            nativeBedroomDetailsEvidence:nativeBedroomDetailsEvidence)
+            HStack(spacing:8) {
+                AmbientSourceControl(sound:sound,scene:scene,onOpenMixer:{mixerLibrary=true})
+                Spacer(minLength:0)
+                Button {presetLibrary=true} label: {
+                    Image(systemName:"bookmark").frame(width:44,height:44)
+                }.buttonStyle(.glass).accessibilityLabel("助眠音景收藏")
             }
         }
+        .padding(10).background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:18))
     }
 }

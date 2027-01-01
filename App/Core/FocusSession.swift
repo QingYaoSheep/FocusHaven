@@ -1395,6 +1395,24 @@ enum TrainJourneyPolicy {
         return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.23:0.35),
                         width:w,height:h,cornerRadius:min(36,w*0.11),portrait:portrait)
     }
+    /// The existing portrait-shaped snow aperture remains untouched.
+    /// Reserve real safe-area side bands only when the normal landscape
+    /// control/readout layout has room on both sides (never shrink the pane).
+    struct SnowCabinSideBands:Equatable {
+        let left:Double
+        let right:Double
+    }
+    static func snowCabinSideBands(width:Double,height:Double,leading:Double,trailing:Double,
+                                   top:Double,bottom:Double,horizontalPadding:Double)->SnowCabinSideBands? {
+        guard [width,height,leading,trailing,top,bottom,horizontalPadding].allSatisfy({$0.isFinite && $0>=0}),
+              width>height*1.15,width<=1200,height-top-bottom>=350,
+              let opening=snowWindowAperture(width:width,height:height),!opening.portrait else {return nil}
+        let gap=12.0
+        let left=opening.x-leading-horizontalPadding-gap
+        let right=width-trailing-horizontalPadding-opening.x-opening.width-gap
+        guard left>=280,right>=280 else {return nil}
+        return SnowCabinSideBands(left:left,right:right)
+    }
     /// Only an explicitly selected, actually available user-owned local clip
     /// can enter this focus cabin. The official online player stays separate.
     static func framesLocalRain(enabled:Bool,quiet:Bool,sceneKey:String,localVideo:Bool,localFileExists:Bool,
@@ -1466,6 +1484,21 @@ enum SnowBedroomPolicy {
         if width/height<=0.60 {return .windowAbove}
         if width>height*1.15 && height<510 {return .windowBeside}
         return .original
+    }
+    /// A lower bedroom details area is only offered with room for
+    /// the existing full-size clock, original controls and a usable
+    /// scroll viewport. The actual SwiftUI candidate is also measured.
+    // 160 is the existing smallest windowline clock diameter that
+    // retains both the status and absolute cutoff lines. Only the
+    // expanded, otherwise eligible composition may use this size.
+    static let detailsClockDiameter=160.0
+    static let detailsMinimumScrollHeight=96.0
+    static func canKeepDetailsBelowWindow(width:Double,lower:Double,diameter:Double)->Bool {
+        guard [width,lower,diameter].allSatisfy({$0.isFinite && $0>0}),
+              width>=320,diameter==detailsClockDiameter else {return false}
+        // Existing minimum 60pt primary + spacing + 44pt action row,
+        // two 6pt gaps and one independently scrolling details viewport.
+        return lower>=diameter+112+12+detailsMinimumScrollHeight
     }
     struct Aperture:Equatable {
         let x:Double

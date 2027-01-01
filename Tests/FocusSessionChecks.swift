@@ -847,6 +847,15 @@ import Foundation
                     abs(fit.x)<0.001 && abs(fit.y)<0.001,true,"entire actual portrait source fits without crop or stretch")
             }
             assertEqual(TrainJourneyPolicy.snowWindowAperture(width:.nan,height:900),nil,"invalid snow viewport rejected")
+            let bands=TrainJourneyPolicy.snowCabinSideBands(width:956,height:440,leading:62,trailing:62,top:0,bottom:21,horizontalPadding:12)!
+            let opening=TrainJourneyPolicy.snowWindowAperture(width:956,height:440)!
+            assertEqual(abs(62+12+bands.left+12-opening.x)<0.001,true,"left controls reserve the existing unmodified snow pane")
+            assertEqual(abs(956-62-12-bands.right-12-opening.x-opening.width)<0.001,true,"right controls reserve the existing unmodified snow pane")
+            assertEqual(TrainJourneyPolicy.snowCabinSideBands(width:440,height:956,leading:0,trailing:0,top:60,bottom:20,horizontalPadding:12),nil,"portrait keeps the old layout")
+            assertEqual(TrainJourneyPolicy.snowCabinSideBands(width:844,height:390,leading:62,trailing:62,top:0,bottom:21,horizontalPadding:12),nil,"narrow side region keeps the old layout")
+            assertEqual(TrainJourneyPolicy.snowCabinSideBands(width:956,height:440,leading:105,trailing:62,top:0,bottom:21,horizontalPadding:12),nil,"asymmetric safe area cannot intrude on the pane")
+            assertEqual(TrainJourneyPolicy.snowCabinSideBands(width:956,height:440,leading:62,trailing:62,top:60,bottom:60,horizontalPadding:12),nil,"short safe area keeps ordinary scroll layout")
+            assertEqual(TrainJourneyPolicy.snowCabinSideBands(width:956,height:440,leading:.nan,trailing:62,top:0,bottom:21,horizontalPadding:12),nil,"invalid safe area rejected")
         }
         do {
             let now=Date(timeIntervalSinceReferenceDate:1000)
@@ -896,6 +905,14 @@ import Foundation
         assertEqual(SnowHalfCurtainPolicy.eligible(sceneKey:"snow",bedroom:true,quiet:false,normal:true,owner:false),false,"lost native owner")
         assertEqual(SnowBedroomPolicy.aperture(width:0,height:960),nil,"invalid bedroom geometry")
         assertEqual(SnowBedroomPolicy.composition(width:440,height:850,accessibility:false,enabled:true),.windowAbove,"tall portrait uses independent lower readout")
+        assertEqual(SnowBedroomPolicy.detailsClockDiameter,160,"expanded clock retains status and cutoff threshold")
+        assertEqual(SnowBedroomPolicy.detailsMinimumScrollHeight,96,"expanded choices retain useful actual scroll viewport")
+        assertEqual(SnowBedroomPolicy.canKeepDetailsBelowWindow(width:404,lower:410,diameter:160),true,"normal lower bedroom room can offer measured details")
+        assertEqual(SnowBedroomPolicy.canKeepDetailsBelowWindow(width:404,lower:379,diameter:160),false,"short room does not compress fixed controls or scroll")
+        assertEqual(SnowBedroomPolicy.canKeepDetailsBelowWindow(width:319,lower:410,diameter:160),false,"narrow bedroom preserves ordinary layout")
+        assertEqual(SnowBedroomPolicy.canKeepDetailsBelowWindow(width:404,lower:410,diameter:159),false,"do not shrink the expanded clock below its status and cutoff threshold")
+        assertEqual(SnowBedroomPolicy.canKeepDetailsBelowWindow(width:404,lower:410,diameter:208),false,"collapsed diameter is not the expanded details composition")
+        assertEqual(SnowBedroomPolicy.canKeepDetailsBelowWindow(width:404,lower:.nan,diameter:160),false,"invalid measured lower region rejected")
         assertEqual(SnowBedroomPolicy.composition(width:900,height:380,accessibility:false,enabled:true),.windowBeside,"short landscape reserves independent side readout")
         assertEqual(SnowBedroomPolicy.composition(width:900,height:380,accessibility:true,enabled:true),.original,"accessibility uses original flexible layout")
         assertEqual(SnowBedroomPolicy.composition(width:440,height:850,accessibility:false,enabled:false),.original,"ordinary sleep untouched")

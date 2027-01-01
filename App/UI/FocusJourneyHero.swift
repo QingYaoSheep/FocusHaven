@@ -1050,6 +1050,10 @@ struct WindowlineFocusReadout: View {
                               : .system(size:tight ? 17:(clockSize >= 94 ? 30:24),weight:.medium,design:.rounded))
                         .multilineTextAlignment(.center).lineLimit(dynamicType.isAccessibilitySize ? nil:(tight ? 1:2))
                         .accessibilityAddTraits(.isHeader)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .modifier(WindowGlanceFrameProbe(area:.snowGoal,
+                            enabled:immersiveSurface && ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window")))
+                        #endif
                     // Compact JourneyRoute already owns the current and next
                     // station summaries. Keep only the actual goal above the
                     // time, avoiding a second copy of the station index.
@@ -1475,6 +1479,11 @@ struct WindowlineFocusReadout: View {
                 // accessibility size or after a stopwatch passes an hour.
                 .lineLimit(1).minimumScaleFactor(dynamicType.isAccessibilitySize ? 0.22:(orbit ? 0.32:0.43))
                 #if DEBUG && targetEnvironment(simulator)
+                .modifier(WindowGlanceFrameProbe(area:.snowClock,
+                    enabled:immersiveSurface && ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window"),
+                    value:"\(fontSize)",seconds:seconds))
+                #endif
+                #if DEBUG && targetEnvironment(simulator)
                 .background {
                     if !showsElapsed,FocusClockFrameSmoke.requested,!immersiveSurface,readoutVisible,
                        contextVisible,!quiet,phase == .active {
@@ -1541,6 +1550,11 @@ struct WindowlineFocusReadout: View {
            !NativeSmokeScrollVisibility.reveal(view) {return nil}
         guard NativeSmokeScrollVisibility.visible(view) else {return nil}
         return item.invoke
+    }
+    func visibleRect(_ intent:FocusPrimaryControlIntent,window:UIWindow)->CGRect? {
+        guard mounts.count==1,let item=mounts.values.first,item.intent==intent,let view=item.view,
+              view.window===window,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return view.convert(view.bounds,to:window)
     }
 }
 #endif

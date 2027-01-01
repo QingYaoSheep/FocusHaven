@@ -299,7 +299,10 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
         return action()
     }
 }
-enum WindowGlanceFrameArea:Equatable {case ticket,clock,goal,station,restore,safeControl,exit,seatStatus}
+enum WindowGlanceFrameArea:Equatable {
+    case ticket,clock,goal,station,restore,safeControl,exit,seatStatus
+    case snowHeader,snowMusic,snowReadout,snowDock,snowClock,snowGoal,snowScene,snowPlan,snowQuiet,snowChrome
+}
 struct WindowGlanceFrame:Equatable {
     let area:WindowGlanceFrameArea
     let rect:CGRect
@@ -318,7 +321,8 @@ struct WindowGlanceFrameProbe:ViewModifier {
     func body(content:Content)->some View {
         content.background {
             if enabled,(ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
-                ProcessInfo.processInfo.arguments.contains("--preview-coastal-window")) {
+                ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ||
+                ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window")) {
                 GeometryReader {geometry in
                     Color.clear.preference(key:WindowGlanceFrames.self,value:[
                         WindowGlanceFrame(area:area,rect:geometry.frame(in:.global),value:value,seconds:seconds)])
@@ -653,6 +657,24 @@ struct ImmersiveView: View {
         return BilibiliVideoReference(bilibiliURL)
     }
 
+    private func snowCabinSideBands(_ geometry:GeometryProxy,planVisible:Bool,short:Bool)->TrainJourneyPolicy.SnowCabinSideBands? {
+        // This is only a composition of the existing normal controls,
+        // never a new mode or a change to the selected window/source.
+        guard snowWindowActive,visibleChrome,!planVisible,!soundDetails,!sound.isAwaitingResume,
+              coverIsPresented,actionWindow.foreground,scenePhase != .background,
+              actionWindow.window?.isKeyWindow==true,actionWindow.window?.isHidden==false,
+              actionWindow.window?.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape==true,
+              ([DynamicTypeSize.xSmall,.small,.medium,.large]).contains(dynamicType),
+              store.session.activeRoute==nil,store.session.isRunning,store.session.isStudyPhase,
+              store.session.mode != .stopwatch,let deadline=store.session.deadline,deadline>Date.now else {return nil}
+        let insets=geometry.safeAreaInsets
+        return TrainJourneyPolicy.snowCabinSideBands(
+            width:Double(geometry.size.width+insets.leading+insets.trailing),
+            height:Double(geometry.size.height+insets.top+insets.bottom),
+            leading:Double(insets.leading),trailing:Double(insets.trailing),
+            top:Double(insets.top),bottom:Double(insets.bottom),horizontalPadding:short ? 12:18)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let size=geometry.size
@@ -660,6 +682,7 @@ struct ImmersiveView: View {
             let wide=size.width>=700
             let short=size.height<510
             let planVisible=planPresentation.visible(chrome:visibleChrome,wide:wide,widePreference:widePlanVisible)
+            let snowBands=snowCabinSideBands(geometry,planVisible:planVisible,short:short)
             ZStack {
                 if seatAwayActive {
                     // Actual pause presentation removes the entire window
@@ -675,7 +698,14 @@ struct ImmersiveView: View {
                 VStack(spacing:short ? 5:10) {
                     header(wide:wide)
                         .modifier(PanelReveal(visible:revealed,order:0,elaborate:elaborateMotion))
-                    if planVisible && (wide || landscape) {
+                        .frame(width:snowBands.map {CGFloat($0.left)})
+                        #if DEBUG && targetEnvironment(simulator)
+                        .modifier(WindowGlanceFrameProbe(area:.snowHeader,enabled:snowBands != nil))
+                        #endif
+                        .frame(maxWidth:.infinity,alignment:snowBands == nil ? .center:.leading)
+                    if let snowBands {
+                        snowCabinContent(snowBands)
+                    } else if planVisible && (wide || landscape) {
                         HStack(spacing:12) {
                             immersiveContent
                             planPanel(compact:short)
@@ -697,6 +727,11 @@ struct ImmersiveView: View {
                         .modifier(PlanCaptureProbe(area:.music))
                         .modifier(WindowGlanceMusicOwnerMount())
                         #endif
+                        .frame(width:snowBands.map {CGFloat($0.right)})
+                        #if DEBUG && targetEnvironment(simulator)
+                        .modifier(WindowGlanceFrameProbe(area:.snowMusic,enabled:snowBands != nil))
+                        #endif
+                        .frame(maxWidth:.infinity,alignment:snowBands == nil ? .center:.trailing)
                 }
                 .padding(.horizontal,short ? 12:18)
                 .padding(.vertical,short ? 4:11)
@@ -710,12 +745,14 @@ struct ImmersiveView: View {
             }
             .onPreferenceChange(WindowGlanceFrames.self) {actual in
                 if ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
-                    ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {previewGlanceFrames=actual}
+                    ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ||
+                    ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") {previewGlanceFrames=actual}
             }
             .onChange(of:geometry.frame(in:.global),initial:true) {_,actual in
                 if ProcessInfo.processInfo.arguments.contains("--immersive-plan-resize-token") ||
                     ProcessInfo.processInfo.arguments.contains("--preview-window-glance") ||
-                    ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {previewPlanViewport=actual}
+                    ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ||
+                    ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") {previewPlanViewport=actual}
             }
             #endif
             .onChange(of:size,initial:true) {_,actual in
@@ -986,7 +1023,8 @@ struct ImmersiveView: View {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出沉浸模式")
             #if DEBUG && targetEnvironment(simulator)
-            .modifier(WindowGlanceFrameProbe(area:.exit,enabled:cabinTicketActive))
+            .modifier(WindowGlanceFrameProbe(area:.exit,enabled:cabinTicketActive ||
+                ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window")))
             #endif
         } center: {
             if cabinTicketActive {
@@ -1025,6 +1063,9 @@ struct ImmersiveView: View {
                             .foregroundStyle(planPresentation.visibleChoice(wide:wide,widePreference:widePlanVisible) ? scene.accent:.white)
                     }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
                         .accessibilityLabel(planPresentation.visibleChoice(wide:wide,widePreference:widePlanVisible) ? "隐藏学习计划":"显示学习计划")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .modifier(WindowGlanceFrameProbe(area:.snowPlan,enabled:ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window")))
+                        #endif
                 }
                 if let waiting=routeGlanceWaiting {
                     Button {_=continueRouteGlance(waiting)} label: {
@@ -1053,7 +1094,12 @@ struct ImmersiveView: View {
                         #endif
                 }
                 if !cabinTicketActive {
-                    if showChrome || quiet {QuietWindowButton(enabled:$quiet,accent:scene.accent)}
+                    if showChrome || quiet {
+                        QuietWindowButton(enabled:$quiet,accent:scene.accent)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .modifier(WindowGlanceFrameProbe(area:.snowQuiet,enabled:ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window")))
+                            #endif
+                    }
                     let displayed=store.session
                     Button {
                         toggleChrome()
@@ -1062,6 +1108,9 @@ struct ImmersiveView: View {
                             .contentTransition(elaborateMotion ? .symbolEffect(.replace):.identity)
                     }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle())
                         .accessibilityLabel(showChrome ? "开启纯净模式":"显示计时和声音控件")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .modifier(WindowGlanceFrameProbe(area:.snowChrome,enabled:ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window")))
+                        #endif
                         .accessibilityHint(seatAwayAvailable ? "长按可暂离座位，保留实际暂停":(windowGlanceAvailable ? "长按可进入望窗时刻":""))
                         .contextMenu {
                             if windowGlanceAvailable {
@@ -1536,7 +1585,9 @@ struct ImmersiveView: View {
         let media=StandardVideoCaptureSmoke.shared,cabin=CabinToneSmoke.shared,native=WindowGlanceNativeSmoke.shared
         let primary=PauseCabinPrimarySmoke.shared
         @MainActor func fail(_ reason:String) {
+            let frames=previewGlanceFrames.map{"\($0.area):\($0.rect)"}.joined(separator:" | ")
             let detail=media.snowDiagnostic(aperture:cabin.mounted?.aperture)+"; "+controls.diagnostic
+                + "; viewport=\(previewPlanViewport) frames=[\(frames)]"
             bridge.fail("actual snow side window: "+reason+"; "+detail,category:category)
         }
         // Original standard snow is accepted independently before any
@@ -1581,18 +1632,72 @@ struct ImmersiveView: View {
             cover.presentedViewController==nil && cover.transitionCoordinator==nil &&
                 !cover.isBeingPresented && !cover.isBeingDismissed && !showSceneGallery
         }
+        @MainActor func separatedFrame(_ area:WindowGlanceFrameArea)->WindowGlanceFrame? {
+            let found=previewGlanceFrames.filter{$0.area==area}
+            return found.count==1 ? found.first:nil
+        }
+        @MainActor func separatedLayout()->Bool {
+            guard let aperture=cabin.mounted?.aperture,!aperture.portrait,
+                  previewPlanViewport.width>previewPlanViewport.height,
+                  let header=separatedFrame(.snowHeader),let musicBar=separatedFrame(.snowMusic),
+                  let readout=separatedFrame(.snowReadout),let dock=separatedFrame(.snowDock),
+                  let digits=separatedFrame(.snowClock),let goalFrame=separatedFrame(.snowGoal),
+                  let primaryRect=primary.visibleRect(pause,window:window),
+                  let clockPoints=digits.value.flatMap({Double($0)}),clockPoints>=38,
+                  digits.rect.width>=120,digits.rect.height>=38,
+                  let seconds=digits.seconds,seconds>0,
+                  abs(seconds-focus.displaySeconds(at:.now))<=2 else {return false}
+            let pane=CGRect(x:CGFloat(aperture.x),y:CGFloat(aperture.y),
+                            width:CGFloat(aperture.width),height:CGFloat(aperture.height))
+            let safe=previewPlanViewport.insetBy(dx:-1,dy:-1)
+            let leftFrames=[header.rect,readout.rect,digits.rect,goalFrame.rect]
+            let rightFrames=[musicBar.rect,dock.rect,primaryRect]
+            func valid(_ rect:CGRect,left:Bool)->Bool {
+                rect.width>0 && rect.height>0 && safe.contains(rect) &&
+                    (left ? rect.maxX<=pane.minX-1:rect.minX>=pane.maxX+1)
+            }
+            let headerControls:[WindowGlanceFrameArea]=[.exit,.snowScene,.snowPlan,.snowQuiet,.snowChrome]
+            guard leftFrames.allSatisfy({valid($0,left:true)}),rightFrames.allSatisfy({valid($0,left:false)}),
+                  primaryRect.width>=43,primaryRect.height>=43,
+                  dock.rect.insetBy(dx:-1,dy:-1).contains(primaryRect),
+                  readout.rect.insetBy(dx:-1,dy:-1).contains(digits.rect),
+                  readout.rect.insetBy(dx:-1,dy:-1).contains(goalFrame.rect) else {return false}
+            let controls=headerControls.compactMap {separatedFrame($0)?.rect}
+            guard controls.count==headerControls.count,
+                  controls.allSatisfy({$0.width>=43 && $0.height>=43 && valid($0,left:true) &&
+                      header.rect.insetBy(dx:-1,dy:-1).contains($0)}) else {return false}
+            for i in controls.indices {
+                for j in controls.indices where j>i {
+                    if controls[i].insetBy(dx:0.5,dy:0.5).intersects(controls[j].insetBy(dx:0.5,dy:0.5)) {
+                        return false
+                    }
+                }
+            }
+            return true
+        }
+        @MainActor func separationAbsent()->Bool {
+            let areas:[WindowGlanceFrameArea]=[.snowHeader,.snowMusic,.snowReadout,.snowDock]
+            return areas.allSatisfy {area in
+                !previewGlanceFrames.contains(where:{$0.area==area})
+            }
+        }
         @MainActor func framed(_ landscape:Bool)->Bool {
             guard window.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape==landscape,
                   snowWindowActive,snowWindowRequested,snowWindowAvailable,quiet==originalQuiet,
                   unchanged(),cleared(),controls.absent,controls.noBlack,
-                  previewFocusDockMounted,primary.action(pause) != nil,
+                  previewFocusDockMounted,
+                  // The original helper may reveal its control if needed.
+                  // The new layout must already have the real primary
+                  // fully visible before that helper is allowed to run.
+                  (!landscape || primary.visibleRect(pause,window:window) != nil),
+                  primary.action(pause) != nil,
                   let mounted=cabin.mounted,mounted.aperture.portrait != landscape,
                   let expected=TrainJourneyPolicy.snowWindowAperture(width:Double(window.bounds.width),height:Double(window.bounds.height)),
                   abs(mounted.aperture.x-expected.x)<=1,abs(mounted.aperture.y-expected.y)<=1,
                   abs(mounted.aperture.width-expected.width)<=1,abs(mounted.aperture.height-expected.height)<=1,
                   !mounted.readingLamp,!mounted.rainGlass,!mounted.pauseReflection,
                   media.snowReady(aperture:mounted.aperture)==originalPlayer else {return false}
-            return true
+            return landscape ? separatedLayout():separationAbsent()
         }
         @MainActor func setWindow(from old:Bool) async->Bool {
             guard unchanged(),snowWindowAvailable,snowWindowRequested==old,snowWindowActive==old,
@@ -1616,13 +1721,14 @@ struct ImmersiveView: View {
         windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:.landscape)) {error in
             Logger(subsystem:"com.focushaven.study",category:category).error("snow side-window landscape denied: \(error.localizedDescription,privacy:.public)")
         }
-        guard await bridge.wait(seconds:35,condition:{framed(true)}),bridge.publish("snow-train-landscape-ready"),
+        guard await bridge.wait(seconds:35,condition:{framed(true)}),
+              bridge.publish("snow-train-separated-ready"),bridge.publish("snow-train-landscape-ready"),
               await bridge.wait(seconds:100,condition:{bridge.received("snow-train-landscape-captured")}),
-              framed(true),bridge.publish("snow-train-landscape-accepted"),
+              framed(true),bridge.publish("snow-train-separated-accepted"),bridge.publish("snow-train-landscape-accepted"),
               await setWindow(from:true),
               await bridge.wait(seconds:25,condition:{
                   !snowWindowActive && cabin.mounted==nil && media.snowReady(aperture:nil)==originalPlayer &&
-                      unchanged() && cleared() && primary.action(pause) != nil
+                      unchanged() && cleared() && primary.action(pause) != nil && separationAbsent()
               }),bridge.publish("snow-train-unframed") else {fail("landscape original 9:16 fit or explicit restore failed");return}
         guard await setWindow(from:false),await bridge.wait(seconds:25,condition:{framed(true)}) else {
             fail("second actual snow side pane missing");return
@@ -1632,7 +1738,7 @@ struct ImmersiveView: View {
         guard await bridge.wait(seconds:30,condition:{
             quiet && !snowWindowRequested && !snowWindowAvailable && !snowWindowActive &&
                 cabin.mounted==nil && controls.blackOnly && media.snowReleased(originalPlayer) &&
-                unchanged() && cleared()
+                unchanged() && cleared() && separationAbsent()
         }),bridge.publish("snow-train-quiet-released") else {fail("actual quiet retained original decoder or temporary cabin");return}
         quiet=originalQuiet
         guard await bridge.wait(seconds:30,condition:{
@@ -3022,6 +3128,31 @@ struct ImmersiveView: View {
         ImmersivePlanPanel(store:store,accent:scene.accent,elaborate:elaborateMotion,
                            compact:compact,filter:$planPresentation.filter,onAdd:requestQuickTask)
     }
+    private func snowCabinContent(_ bands:TrainJourneyPolicy.SnowCabinSideBands)->some View {
+        GeometryReader {geometry in
+            let available=geometry.size.height
+            let leading=CGFloat(bands.left),trailing=CGFloat(bands.right)
+            HStack(spacing:0) {
+                // Preserve the original readable clock and real controls.
+                // Both sides can scroll vertically without covering the
+                // exterior, instead of reducing text or button sizes.
+                ScrollView {
+                    readout(size:CGSize(width:leading,height:available),tight:true)
+                        .frame(minHeight:available)
+                }.scrollIndicators(.hidden).frame(width:leading)
+                #if DEBUG && targetEnvironment(simulator)
+                .modifier(WindowGlanceFrameProbe(area:.snowReadout))
+                #endif
+                Spacer(minLength:0).accessibilityHidden(true)
+                focusDock(maxHeight:available)
+                    .frame(width:trailing).frame(maxHeight:.infinity)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .modifier(WindowGlanceFrameProbe(area:.snowDock))
+                    #endif
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+    }
+
     private var immersiveContent:some View {
         GeometryReader { geometry in
             let size=geometry.size
@@ -3101,6 +3232,7 @@ struct ImmersiveView: View {
             .accessibilityLabel("切换沉浸背景")
             .accessibilityValue(quiet ? "静听模式":(still ? "静态照片":(online == nil ? scene.title : "B 站雨声")))
             #if DEBUG && targetEnvironment(simulator)
+            .modifier(WindowGlanceFrameProbe(area:.snowScene,enabled:ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window")))
             .background {
                 if SceneGalleryFirstLookSmoke.requested {
                     NativeControlMountProbe {id,view in

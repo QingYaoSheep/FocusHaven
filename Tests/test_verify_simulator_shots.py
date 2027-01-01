@@ -143,6 +143,11 @@ class ScreenshotGateTests(unittest.TestCase):
             draw=ImageDraw.Draw(image)
             for left,right in ((.018,.045),(.955,.982)):
                 draw.rectangle((int(w*left),int(h*.30),int(w*right),int(h*.38)),fill=(76,57,43))
+        if patterned and name.endswith("-sleep-bedroom-details.png"):
+            # Synthetic lower interface only. Actual native scroll and same
+            # real timer/player evidence are separately required.
+            w,h=image.size
+            ImageDraw.Draw(image).rectangle((int(w*.23),int(h*.67),int(w*.77),int(h*.80)),fill=(90,118,102))
         if patterned and name.endswith(("-sleep-bedroom-still.png","-sleep-bedroom-still-second.png",
                                       "-sleep-bedroom-curtain.png","-sleep-bedroom-curtain-landscape-clear.png",
                                       "-sleep-bedroom-curtain-landscape.png")):
@@ -1122,6 +1127,41 @@ class ScreenshotGateTests(unittest.TestCase):
         image.save(self.directory / "FocusHaven-iPhone-train-landscape-night.png")
         with self.assertRaisesRegex(ValueError,"landscape"):
             self.validate(batch=True,family="iPhone")
+
+    def test_missing_bedroom_details_original_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-sleep-bedroom-details.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-bedroom-details"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_bedroom_details_preserves_exterior_and_requires_distinct_lower_interface(self):
+        from verify_simulator_shots import verify_snow_bedroom_details
+        for suffix in ("sleep-bedroom","sleep-bedroom-details"):
+            self.fixture("FocusHaven-iPhone-"+suffix+".png",patterned=True)
+        with Image.open(self.directory/"FocusHaven-iPhone-sleep-bedroom.png") as source:
+            original=source.convert("RGB")
+        with Image.open(self.directory/"FocusHaven-iPhone-sleep-bedroom-details.png") as source:
+            expanded=source.convert("RGB")
+        verify_snow_bedroom_details(original,expanded)
+        with self.assertRaisesRegex(ValueError,"distinct actual lower"):
+            verify_snow_bedroom_details(original,original)
+        w,h=original.size
+        width=min(w*.84,h*.33*1.28)
+        height=width/1.28
+        x=(w-width)/2
+        y=h*.14
+        blank=expanded.copy()
+        ImageDraw.Draw(blank).rectangle((int(x+width*.10),int(y+height*.10),
+                                        int(x+width*.90),int(y+height*.90)),fill=(0,0,0))
+        with self.assertRaisesRegex(ValueError,"exterior cannot become blank"):
+            verify_snow_bedroom_details(original,blank)
+        contaminated=expanded.copy()
+        ImageDraw.Draw(contaminated).rectangle((int(w*.018),int(h*.30),
+                                                 int(w*.045),int(h*.38)),fill=(85,57,43))
+        with self.assertRaisesRegex(ValueError,"unchanged room material"):
+            verify_snow_bedroom_details(original,contaminated)
+        with self.assertRaisesRegex(ValueError,"same native portrait"):
+            verify_snow_bedroom_details(original,expanded.transpose(Image.Transpose.ROTATE_90))
 
     def test_missing_bedroom_static_pair_rejected(self):
         self.batch("iPhone")
