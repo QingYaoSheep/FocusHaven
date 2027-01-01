@@ -191,7 +191,9 @@ struct Dashboard: View {
     private var elaborateMotion: Bool { !quietWindow && MotionPolicy.allowsElaborate(enabled:cinematicMotion,reduceMotion:reduceMotion,economy:economyMotion,lowPower:lowPowerMotion) }
     private var scene: AmbientScene { AmbientScene(rawValue: sceneKey) ?? .rain }
 
-    var body: some View {
+    // Typed view boundaries keep this same modifier order without asking
+    // the DEBUG compiler to infer one enormous nested generic expression.
+    private var dashboardSurface:some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 760
             let shortWide=WindowlineLayoutPolicy.usesSideDock(width:Double(geometry.size.width),height:Double(geometry.size.height))
@@ -238,6 +240,10 @@ struct Dashboard: View {
             }
         }
         #endif
+    }
+
+    private var dashboardLifecycle:some View {
+        dashboardSurface
         .onAppear {
             #if DEBUG
             WorkspacePreviewDriver(store:store,sound:sound,presets:presets,shortcutBridge:shortcutBridge,
@@ -309,6 +315,10 @@ struct Dashboard: View {
             reconcilePausedStudyRestPreparation()
             sound.reconcileStereoBalance()
         }
+    }
+
+    private var dashboardObservers:some View {
+        dashboardLifecycle
         .onChange(of:sound.arrivalRestAudioSnapshot(visual:scene)) {_,_ in reconcileArrivalRestPreparation()}
         .onChange(of:sleepMinutes) {_,_ in reconcileArrivalRestPreparation();pausedStudyRestGeneration=UUID();reconcilePausedStudyRestPreparation()}
         .onChange(of:observedPausedRestAudio) {_,_ in
@@ -392,6 +402,10 @@ struct Dashboard: View {
                 }
             }
         }
+    }
+
+    var body:some View {
+        dashboardObservers
         .fileImporter(isPresented:$showVideoImporter,allowedContentTypes:[.movie],allowsMultipleSelection:false,
                       onCompletion:{result in completeLocalMoviePicker(result,pickerID:localMoviePickerID)},
                       onCancellation:{completeLocalMovieCancellation(pickerID:localMoviePickerID)})
@@ -437,32 +451,7 @@ struct Dashboard: View {
             homewardTrace("SwiftUI cover onDismiss received")
             finishPendingCoverNavigation(confirmed:true)
         }) {
-            if workspace == .sleep {
-                SleepImmersiveView(sound:sound,presets:presets,coverIsPresented:$immersive,focusSnapshot:{store.session})
-                    #if DEBUG
-                    .onAppear {
-                        if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return"),
-                           store.previewLiveActivityReturnBaseline != nil,
-                           workspace == .sleep,immersive {
-                            store.previewLiveActivitySleepMounted=true
-                        }
-                    }
-                    #endif
-                    .onDisappear {
-                        if pendingLiveActivityReturn != nil,!immersive {observeWorkspaceCoverDeparture()}
-                    }
-            } else {
-                ImmersiveView(store:store,sound:sound,presets:presets,coverIsPresented:$immersive,
-                    onPrepareSleep:requestHomeward,onPrepareDestination:requestDestination,
-                    availableArrivalRestChoices:{arrivalRestChoices},onPrepareArrivalRest:requestArrivalRest,
-                    availablePausedStudyRest:{pausedStudyRestRequest},onPreparePausedStudyRest:requestPausedStudyRest)
-                    .onDisappear {
-                        if (pendingHomeward != nil || pendingDestination != nil || pendingPausedStudyRest != nil),!immersive {
-                            homewardTrace("focus cover content disappeared")
-                            observeWorkspaceCoverDeparture()
-                        }
-                    }
-            }
+            dashboardImmersivePresentation
         }
         .sheet(isPresented:$showBilibiliPicker,onDismiss:{
             if !showBilibiliPicker {bilibiliPickerIntent=nil}
@@ -517,6 +506,35 @@ struct Dashboard: View {
         .alert("环境音", isPresented: Binding(get: { sound.errorMessage != nil }, set: { if !$0 { sound.errorMessage = nil } })) {
             Button("好", role: .cancel) { sound.errorMessage = nil }
         } message: { Text(sound.errorMessage ?? "") }
+    }
+
+    @ViewBuilder private var dashboardImmersivePresentation:some View {
+        if workspace == .sleep {
+            SleepImmersiveView(sound:sound,presets:presets,coverIsPresented:$immersive,focusSnapshot:{store.session})
+                #if DEBUG
+                .onAppear {
+                    if ProcessInfo.processInfo.arguments.contains("--preview-live-activity-return"),
+                       store.previewLiveActivityReturnBaseline != nil,
+                       workspace == .sleep,immersive {
+                        store.previewLiveActivitySleepMounted=true
+                    }
+                }
+                #endif
+                .onDisappear {
+                    if pendingLiveActivityReturn != nil,!immersive {observeWorkspaceCoverDeparture()}
+                }
+        } else {
+            ImmersiveView(store:store,sound:sound,presets:presets,coverIsPresented:$immersive,
+                onPrepareSleep:requestHomeward,onPrepareDestination:requestDestination,
+                availableArrivalRestChoices:{arrivalRestChoices},onPrepareArrivalRest:requestArrivalRest,
+                availablePausedStudyRest:{pausedStudyRestRequest},onPreparePausedStudyRest:requestPausedStudyRest)
+                .onDisappear {
+                    if (pendingHomeward != nil || pendingDestination != nil || pendingPausedStudyRest != nil),!immersive {
+                        homewardTrace("focus cover content disappeared")
+                        observeWorkspaceCoverDeparture()
+                    }
+                }
+        }
     }
 
     /// Keeps the brand, workspace selection and existing fullscreen/settings
