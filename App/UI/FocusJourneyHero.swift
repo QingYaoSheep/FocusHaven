@@ -347,6 +347,82 @@ struct ArrivalRestPreparation:Equatable {
 }
 #endif
 
+/// Static existing label/rail tint. No second clock or animation schedule.
+enum FocusArrivalApproachAppearance {
+    static var tint:Color {Color(red:1,green:0.78,blue:0.48)}
+}
+
+#if DEBUG && targetEnvironment(simulator)
+/// Records the actual two mounted presentation parts during the already
+/// existing natural one-minute linked task fixture. No extra wait or clock.
+@MainActor final class FocusArrivalApproachNativeSmoke {
+    static let shared=FocusArrivalApproachNativeSmoke()
+    enum Part:Equatable {case status,lamp}
+    private struct Mount {
+        let part:Part
+        let phase:FocusArrivalApproachPhase
+        let label:String?
+        weak var view:UIView?
+    }
+    private var mounts:[UUID:Mount]=[:]
+    private var running:FocusSession?
+    private weak var window:UIWindow?
+    private weak var cover:UIViewController?
+    private var bridge:PureControlsCaptureBridge?
+    private var ordinary=false,approaching=false
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--completion-task-token")}
+    func begin(session:FocusSession,window:UIWindow,cover:UIViewController,bridge:PureControlsCaptureBridge) {
+        mounts.removeAll();ordinary=false;approaching=false
+        running=session;self.window=window;self.cover=cover;self.bridge=bridge
+    }
+    private func visible(_ view:UIView)->Bool {
+        guard let window,let cover,let coverView=cover.viewIfLoaded,
+              view.window===window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController===cover,
+              coverView.window===window,view.isDescendant(of:coverView),
+              !cover.isBeingDismissed,!view.isHidden,view.alpha>0.01,
+              view.bounds.width>0,view.bounds.height>0 else {return false}
+        let rect=view.convert(view.bounds,to:window)
+        guard window.bounds.insetBy(dx:-1,dy:-1).contains(rect) else {return false}
+        var parent=view.superview
+        while let ancestor=parent {
+            guard !ancestor.isHidden,ancestor.alpha>0.01 else {return false}
+            if ancestor.clipsToBounds &&
+                !ancestor.convert(ancestor.bounds,to:window).insetBy(dx:-1,dy:-1).contains(rect) {return false}
+            parent=ancestor.superview
+        }
+        return true
+    }
+    func observe(id:UUID,view:UIView?,part:Part,session:FocusSession,phase:FocusArrivalApproachPhase,label:String?=nil) {
+        guard let running,let view,running==session,phase != .hidden else {mounts[id]=nil;return}
+        mounts[id]=Mount(part:part,phase:phase,label:label,view:view)
+        let now=Date.now
+        guard let bridge,FocusArrivalApproachPhase.resolve(session:running,at:now,eligible:true)==phase,
+              mounts.count==2,let status=mounts.values.first(where:{$0.part == .status}),
+              let lamp=mounts.values.first(where:{$0.part == .lamp}),
+              status.phase==phase,lamp.phase==phase,let statusView=status.view,let lampView=lamp.view,
+              visible(statusView),visible(lampView),statusView !== lampView else {return}
+        if phase == .ordinary,!ordinary,
+           status.label==FocusJourney(session:running,intention:nil,taskTitle:nil,at:now).momentTitle,
+           bridge.publish("approach-ordinary") {ordinary=true}
+        if phase == .approaching,ordinary,!approaching,status.label=="即将抵达",
+           bridge.publish("approach-lit") {approaching=true}
+    }
+    func finish(receipt:FocusArrivalSnapshot,terminal:FocusSession)->Bool {
+        guard let running,let bridge,ordinary,approaching,mounts.isEmpty,
+              let deadline=running.deadline,receipt.kind == .countdown,receipt.completedAt==deadline,
+              receipt.isCurrent(for:terminal),terminal.finishedCountdown,!terminal.isRunning,
+              let window,let cover,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController===cover,
+              cover.viewIfLoaded?.window===window else {return false}
+        return bridge.publish("approach-terminal")
+    }
+    var diagnostic:String {"ordinary=\(ordinary) lit=\(approaching) mounts=\(mounts.count)"}
+}
+#endif
+
 /// The exact user-requested view snapshot belongs to the stable presentation
 /// owner, not the TimelineView or a responsive ViewThatFits alternative.
 struct RouteRemainingRequest:Identifiable {
@@ -988,20 +1064,37 @@ struct WindowlineFocusReadout: View {
                 : session.progress(at:now)
             let sideRail=TrainJourneyPolicy.verticalRail(enabled:trainJourney,quiet:quiet,
                 journeyStyle:effectiveStyle == .journey,hasProgress:journey.progress != nil,largeAccessibility:dynamicType.isAccessibilitySize)
+            let approach=FocusArrivalApproachPhase.resolve(session:session,at:now,
+                eligible:immersiveSurface && contextVisible && readoutVisible && departureOwnerVisible &&
+                    phase == .active && !quiet && !windowGlance && sideRail)
+            let approaching=approach == .approaching
             if windowGlance {
                 glanceTicket(journey:journey,seconds:session.displaySeconds(at:now))
             } else {
             HStack(alignment:.center,spacing:tight ? 8:14) {
             if sideRail {
-                VerticalJourneyRail(journey:journey,accent:accent,tight:tight,elaborate:readoutMotion)
+                VerticalJourneyRail(journey:journey,accent:accent,tight:tight,elaborate:readoutMotion,
+                                     approach:approach,approachSession:approach == .hidden ? nil:session)
                     .frame(width:tight ? 52:(clockSize>=94 ? 72:58))
                     .landscapeEvidence(.rail)
             }
             VStack(alignment:.center,spacing:tight ? 6:14) {
                 if (contextVisible && effectiveStyle != .minimal) || effectiveStyle == .journey {
-                    Label(journey.momentTitle,systemImage:journey.statusSymbol)
+                    let statusTitle=approaching ? "即将抵达":journey.momentTitle
+                    Label(statusTitle,systemImage:journey.statusSymbol)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(FocusJourneyMomentStyle.tint(journey.signal,accent:accent))
+                        .foregroundStyle(approaching ? FocusArrivalApproachAppearance.tint:
+                            FocusJourneyMomentStyle.tint(journey.signal,accent:accent))
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if approach != .hidden,FocusArrivalApproachNativeSmoke.requested {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    FocusArrivalApproachNativeSmoke.shared.observe(id:id,view:view,part:.status,
+                                        session:session,phase:approach,label:statusTitle)
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
                         .contentTransition(readoutMotion ? .opacity:.identity)
                         .animation(readoutMotion ? .easeOut(duration:0.22):nil,value:journey.signal)
                         .modifier(DepartureMomentFeedback(pulse:departurePulse,session:session,

@@ -1256,6 +1256,8 @@ struct WorkspacePreviewFlags {
               bridge.publish("arrival-task-running") else {
             bridge.fail("actual independent natural one-minute countdown or prearrival absence rejected",category:category);return
         }
+        let approachProof=FocusArrivalApproachNativeSmoke.shared
+        approachProof.begin(session:store.session,window:window,cover:cover,bridge:bridge)
         @MainActor func originalEnvironment()->Bool {
             soundUnchanged() && sound.sleepScheduleRevision==originalRevision &&
                 sound.playbackControlIntent==actualPlayback && sceneKey==beforeScene &&
@@ -1291,6 +1293,13 @@ struct WorkspacePreviewFlags {
         guard await bridge.wait(seconds:25,condition:{checkoff.action(first,window:window) != nil}),
               let oldAction=checkoff.action(first,window:window),originalEnvironment() else {
             bridge.fail("actual terminal native task checkoff unavailable: "+checkoff.diagnostic,category:category);return
+        }
+        // The existing natural minute also exercises the actual final
+        // approach. Its independent failure must not demote the original
+        // already genuine task/receipt gate or change the old timer.
+        if !approachProof.finish(receipt:result,terminal:terminal) {
+            bridge.diagnostic("approach-rejected",approachProof.diagnostic)
+            _=bridge.publish("approach-rejected")
         }
         // Real task title edit revokes the original offered command; it
         // cannot complete a renamed task or fabricate a new arrival.

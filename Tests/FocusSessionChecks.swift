@@ -3117,6 +3117,23 @@ import Foundation
         }
         do {
             let untimedTimer=SleepTimerState()
+            func appointmentAllowed(_ timer:SleepTimerState?=nil,minutes:Int=30,fade:Int=30,lead:Int=5,
+                                    playing:Bool=true,held:Bool=false,audible:Bool=true,stable:Bool=true,
+                                    owner:Bool=true,blocked:Bool=false)->Bool {
+                SleepUntimedAppointmentPolicy.permits(timer:timer ?? untimedTimer,minutes:minutes,fadeSeconds:fade,quietLead:lead,
+                    playing:playing,awaitingResume:held,positiveMaster:audible,stable:stable,ownerActive:owner,blocked:blocked)
+            }
+            assertEqual(appointmentAllowed(),true,"explicit stable currently playing untimed request")
+            assertEqual(appointmentAllowed(eyesTimer),false,"actual existing schedule cannot be replaced")
+            assertEqual(appointmentAllowed(playing:false),false,"silent state never creates sound")
+            assertEqual(appointmentAllowed(held:true),false,"held recovery cannot be scheduled here")
+            assertEqual(appointmentAllowed(audible:false),false,"zero or unknown master is not offered")
+            assertEqual(appointmentAllowed(stable:false),false,"retiring, changed or masked playback is not authorized")
+            assertEqual(appointmentAllowed(owner:false),false,"actual inactive or old cover")
+            assertEqual(appointmentAllowed(blocked:true),false,"untimed black and other covered states")
+            assertEqual(appointmentAllowed(minutes:1,fade:60,lead:0),false,"immediate fade cannot promise steady current sound")
+            assertEqual(appointmentAllowed(minutes:5,lead:5),false,"immediately hidden night window is not a retained view")
+            assertEqual(appointmentAllowed(minutes:0),false,"invalid duration does not become a timer")
             assertEqual(SleepUntimedRestPolicy.mayEnter(timer:untimedTimer,awaitingResume:false,ownerActive:true,blocked:false),true,"explicit idle rest can show no timer")
             assertEqual(SleepUntimedRestPolicy.mayEnter(timer:untimedTimer,awaitingResume:true,ownerActive:true,blocked:false),false,"cannot enter while recovery awaits")
             assertEqual(SleepUntimedRestPolicy.mayEnter(timer:untimedTimer,awaitingResume:false,ownerActive:false,blocked:false),false,"foreign/inactive owner cannot enter")
@@ -3970,6 +3987,65 @@ import Foundation
         perspectiveOther.changeMode(.pomodoro,at:base.addingTimeInterval(124))
         assertEqual(FocusElapsedPerspective(session:perspectiveOther,at:base.addingTimeInterval(125)),nil,"not a Pomodoro stage")
         assertEqual(FocusElapsedPerspective(session:multiExtension,at:base.addingTimeInterval(10)),nil,"not a multi-route or stopover")
+        let budgetSession=FocusSession()
+        let budgetDraft35=FocusDepartureDraft(destination:.single(FocusSingleDeparture(minutes:35)!),
+            intention:"自习",withSound:false,enterImmersive:true,taskSelection:.unlinked)
+        let budgetIntent35=FocusBudgetRouteIntent(session:budgetSession,arrival:nil,draft:budgetDraft35)!
+        assertEqual(budgetIntent35.plan.studyMinutes,[16,16],"even split of actual fixed available study minutes")
+        assertEqual(budgetIntent35.plan.stopMinutes,3,"two stations include one real planned stop")
+        assertEqual(budgetIntent35.plan.totalMinutes,35,"rest is included, not extra time")
+        assertEqual(budgetIntent35.reviewLabel,"专注 16 分钟 · 停靠 3 分钟 · 专注 16 分钟","explicit per-leg review")
+        assertEqual(budgetIntent35.preparedDraft.taskSelection,budgetDraft35.taskSelection,"preserve explicit original local task choice")
+        assertEqual(budgetIntent35.preparedDraft.withSound,false,"preparing must not change explicit sound choice")
+        for budgetValue in [19,20,55,56,120,121] {
+            let draft=FocusDepartureDraft(destination:.single(FocusSingleDeparture(minutes:budgetValue)!),
+                intention:"",withSound:false,enterImmersive:true,taskSelection:.unlinked)
+            let intent=FocusBudgetRouteIntent(session:budgetSession,arrival:nil,draft:draft)
+            if (20...120).contains(budgetValue) {
+                assertEqual(intent?.plan.totalMinutes,budgetValue,"complete original budget")
+                assertEqual(intent?.plan.studyMinutes.count,budgetValue<=55 ? 2:3,"bounded station count")
+                let study=intent!.plan.studyMinutes
+                assertEqual(study.max()! - study.min()! <= 1,true,"remaining study minutes differ by at most one")
+            } else {assertEqual(intent,nil,"unsupported fixed duration is not offered")}
+        }
+        assertEqual(budgetIntent35.mayAdopt(current:budgetSession,arrival:nil,draft:budgetDraft35,tasks:[]),true,"exact fixed source")
+        assertEqual(budgetIntent35.mayRestore(current:budgetSession,arrival:nil,draft:budgetIntent35.preparedDraft,tasks:[]),true,"exact adopted draft can restore")
+        assertEqual(budgetIntent35.mayAdopt(current:budgetSession,arrival:nil,draft:budgetIntent35.preparedDraft,tasks:[]),false,"old adopt after use is stale")
+        assertEqual(budgetIntent35.mayRestore(current:budgetSession,arrival:nil,draft:budgetDraft35,tasks:[]),false,"old restore after return is stale")
+        let editedBudgetDraft=FocusDepartureDraft(destination:.route(budgetIntent35.plan),intention:"后来手改",withSound:false,enterImmersive:true,taskSelection:.unlinked)
+        assertEqual(budgetIntent35.mayRestore(current:budgetSession,arrival:nil,draft:editedBudgetDraft,tasks:[]),false,"do not overwrite a later goal")
+        let budgetLinkedTask=StudyTask(title:"本次预算任务")
+        let budgetLinkedChoice=FocusDepartureTaskSelection(task:budgetLinkedTask)!
+        let budgetLinkedDraft=FocusDepartureDraft(destination:budgetDraft35.destination,intention:"自习",withSound:false,
+            enterImmersive:true,taskSelection:budgetLinkedChoice)
+        let budgetLinkedIntent=FocusBudgetRouteIntent(session:budgetSession,arrival:nil,draft:budgetLinkedDraft)!
+        assertEqual(budgetLinkedIntent.mayAdopt(current:budgetSession,arrival:nil,draft:budgetLinkedDraft,tasks:[budgetLinkedTask]),true,"current explicit task is valid")
+        var budgetRenamedTask=budgetLinkedTask
+        budgetRenamedTask.title="后来重命名"
+        assertEqual(budgetLinkedIntent.mayAdopt(current:budgetSession,arrival:nil,draft:budgetLinkedDraft,tasks:[budgetRenamedTask]),false,"stale task name cannot be carried into a route")
+        assertEqual(budgetLinkedIntent.mayRestore(current:budgetSession,arrival:nil,draft:budgetLinkedIntent.preparedDraft,tasks:[]),false,"deleted task cannot be restored")
+        var budgetChangedSession=budgetSession
+        budgetChangedSession.changeMode(.stopwatch,at:base)
+        assertEqual(budgetIntent35.mayAdopt(current:budgetChangedSession,arrival:nil,draft:budgetDraft35,tasks:[]),false,"changed actual session rejects a stale suggestion")
+        assertEqual(FocusBudgetRouteIntent(session:budgetSession,arrival:nil,
+            draft:FocusDepartureDraft(destination:.program(.classic),intention:"",withSound:false,enterImmersive:true)),nil,"no fabricated fixed source")
+        var approachDemo=FocusSession()
+        approachDemo.changeMode(.countdown,at:base)
+        approachDemo.configure(focus:25,rest:5,countdown:1,at:base)
+        approachDemo.start(at:base)
+        let approachUnchanged=approachDemo
+        assertEqual(FocusArrivalApproachPhase.resolve(session:approachDemo,at:base.addingTimeInterval(44.99),eligible:true),.ordinary,"actual remaining above fifteen seconds")
+        assertEqual(FocusArrivalApproachPhase.resolve(session:approachDemo,at:base.addingTimeInterval(45),eligible:true),.approaching,"exact fifteen second boundary")
+        assertEqual(FocusArrivalApproachPhase.resolve(session:approachDemo,at:base.addingTimeInterval(59.99),eligible:true),.approaching,"still before actual cutoff")
+        assertEqual(FocusArrivalApproachPhase.resolve(session:approachDemo,at:base.addingTimeInterval(60),eligible:true),.hidden,"expired never predicts arrival")
+        assertEqual(FocusArrivalApproachPhase.resolve(session:approachDemo,at:base.addingTimeInterval(46),eligible:false),.hidden,"hidden or pure owner never signals")
+        assertEqual(approachDemo,approachUnchanged,"presentation does not change the exact session")
+        approachDemo.pause(at:base.addingTimeInterval(46))
+        assertEqual(FocusArrivalApproachPhase.resolve(session:approachDemo,at:base.addingTimeInterval(46),eligible:true),.hidden,"paused never claims imminent arrival")
+        approachDemo.changeMode(.stopwatch,at:base.addingTimeInterval(47))
+        approachDemo.start(at:base.addingTimeInterval(47))
+        assertEqual(FocusArrivalApproachPhase.resolve(session:approachDemo,at:base.addingTimeInterval(59),eligible:true),.hidden,"free journey has no terminal approach")
+        assertEqual(FocusArrivalApproachPhase.resolve(session:multiExtension,at:base.addingTimeInterval(10),eligible:true),.hidden,"multi-route journey retains its actual station semantics")
         assertEqual(JourneyClockLabel.format(seconds:0),"00:00","complete arrival readout")
         assertEqual(JourneyClockLabel.format(seconds:840),"14:00","all four digits across a minute boundary")
         assertEqual(JourneyClockLabel.format(seconds:839),"13:59","one atomic next value")
@@ -4275,6 +4351,9 @@ import Foundation
         let localTarget=planningCalendar.date(from:DateComponents(year:2026,month:12,day:26,hour:10,minute:35))!
         let timeReference=FocusArrivalTimeReference(selected:localTarget,at:referenceNow,calendar:planningCalendar)!
         assertEqual(timeReference.minutes,34,"reference floors genuine available seconds, never rounds past local target")
+        let wallBudgetDraft=FocusDepartureDraft(destination:.single(FocusSingleDeparture(reference:timeReference)),
+            intention:"",withSound:false,enterImmersive:true,taskSelection:.unlinked)
+        assertEqual(FocusBudgetRouteIntent(session:FocusSession(),arrival:nil,draft:wallBudgetDraft),nil,"do not discard the genuine absolute local reference")
         assertEqual(timeReference.matches(at:referenceNow.addingTimeInterval(20),calendar:planningCalendar),true,"same whole minutes still valid")
         assertEqual(timeReference.matches(at:referenceNow.addingTimeInterval(41),calendar:planningCalendar),false,"elapsed complete minute rejects old displayed reference")
         assertEqual(FocusArrivalTimeReference(selected:referenceNow,at:referenceNow,calendar:planningCalendar),nil,"past local target rejected")

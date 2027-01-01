@@ -522,6 +522,8 @@ struct VerticalJourneyRail:View {
     let accent:Color
     let tight:Bool
     let elaborate:Bool
+    var approach:FocusArrivalApproachPhase = .hidden
+    var approachSession:FocusSession?=nil
     private var presentation:FocusRoutePresentation {journey.routePresentation}
 
     var body:some View {
@@ -543,8 +545,11 @@ struct VerticalJourneyRail:View {
                             .frame(width:10,height:10).position(x:mid,y:inset)
                         ForEach(presentation.legs) {leg in
                             let final=leg.end>=1
-                            Circle().fill(leg.state == .completed ? accent:Color(red:0.08,green:0.12,blue:0.15))
-                                .overlay {Circle().strokeBorder(leg.state == .completed || leg.state == .shortened ? accent:.white.opacity(0.72),lineWidth:1.3)}
+                            let lampLit=final && approach == .approaching
+                            Circle().fill(lampLit ? FocusArrivalApproachAppearance.tint:
+                                (leg.state == .completed ? accent:Color(red:0.08,green:0.12,blue:0.15)))
+                                .overlay {Circle().strokeBorder(lampLit ? FocusArrivalApproachAppearance.tint:
+                                    (leg.state == .completed || leg.state == .shortened ? accent:.white.opacity(0.72)),lineWidth:1.3)}
                                 .overlay {
                                     if leg.state == .shortened {
                                         Capsule().fill(accent).frame(width:5,height:1.2).rotationEffect(.degrees(-45))
@@ -557,10 +562,24 @@ struct VerticalJourneyRail:View {
                             .font(.system(size:13,weight:.semibold))
                             .foregroundStyle(.black.opacity(0.88))
                             .frame(width:26,height:26)
-                            .background(FocusJourneyMomentStyle.tint(journey.signal,accent:accent),in:Circle())
+                            // The moving marker may overlap the final dot;
+                            // use the same warm tint on the original marker,
+                            // not an extra glow or animation.
+                            .background(approach == .approaching ? FocusArrivalApproachAppearance.tint:
+                                FocusJourneyMomentStyle.tint(journey.signal,accent:accent),in:Circle())
                             .overlay {Circle().strokeBorder(.white.opacity(0.45),lineWidth:0.8)}
                             .contentTransition(elaborate ? .symbolEffect(.replace):.identity)
                             .animation(FocusMomentMotion.change(enabled:elaborate),value:journey.statusSymbol)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if let approachSession,FocusArrivalApproachNativeSmoke.requested {
+                                    NativeControlMountProbe(minimum:1) {id,view in
+                                        FocusArrivalApproachNativeSmoke.shared.observe(id:id,view:view,part:.lamp,
+                                            session:approachSession,phase:approach)
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
                             .position(x:mid,y:inset+CGFloat(progress)*length)
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
                     #if DEBUG

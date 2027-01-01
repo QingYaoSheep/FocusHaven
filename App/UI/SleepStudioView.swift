@@ -14,6 +14,17 @@ struct SleepDirectClosedStartRequest:Equatable {
     let playback:AmbientPlaybackControlIntent
     let scene:AmbientScene
 }
+/// Explicit local appointment for one already playing untimed request.
+private struct UntimedSleepAppointmentRequest:Equatable {
+    let owner:UUID
+    let cover:ObjectIdentifier
+    let preparation:SleepDisplayedPreparation
+    let scene:AmbientScene
+    let audio:AmbientSound.ArrivalRestAudioSnapshot
+    let playback:AmbientPlaybackControlIntent
+    let sourceSummary:String
+}
+
 @MainActor private final class SleepDirectStartOwner:ObservableObject {
     @Published private(set) var token:UUID?
     private weak var view:UIView?
@@ -32,6 +43,14 @@ struct SleepDirectClosedStartRequest:Equatable {
               let coverView=cover.viewIfLoaded,coverView.window===window,view.isDescendant(of:coverView),
               !cover.isBeingDismissed,!requiresStablePresentation || !cover.isBeingPresented else {return nil}
         return (token,ObjectIdentifier(cover))
+    }
+    func currentOrdinaryPortrait()->(UUID,ObjectIdentifier)? {
+        guard let owner=current(requiresStablePresentation:true),let window=view?.window,
+              window.bounds.height>window.bounds.width,
+              window.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true,
+              let cover=window.rootViewController?.presentedViewController,
+              cover.presentedViewController==nil,cover.transitionCoordinator==nil else {return nil}
+        return owner
     }
 }
 @MainActor private struct SleepDirectStartOwnerProbe:UIViewRepresentable {
@@ -63,6 +82,48 @@ struct SleepDirectClosedStartRequest:Equatable {
 }
 
 #if DEBUG && targetEnvironment(simulator)
+/// Native receipts for the new real visible appointment and the existing
+/// closed-eye Restore and Stop. No separate fixture view or audio source.
+@MainActor private final class UntimedSleepAppointmentNativeSmoke {
+    static let shared=UntimedSleepAppointmentNativeSmoke()
+    static var requested:Bool {
+        PureControlsCaptureBridge.requested && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")
+    }
+    enum Part:Equatable {case entry,restore,stop}
+    private struct Mount {
+        weak var view:UIView?
+        let part:Part
+        let request:UntimedSleepAppointmentRequest?
+        let stop:SleepPureStopIntent?
+        let action:@MainActor ()->Bool
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,view:UIView?,part:Part,request:UntimedSleepAppointmentRequest?=nil,
+                 stop:SleepPureStopIntent?=nil,action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[id]=Mount(view:view,part:part,request:request,stop:stop,action:action)}
+        else {mounts[id]=nil}
+    }
+    private func mounted(_ part:Part,window:UIWindow)->Mount? {
+        let matching=mounts.values.filter{$0.part==part}
+        guard matching.count==1,let value=matching.first,let view=value.view,view.window===window,
+              window.isKeyWindow,!window.isHidden,let cover=window.rootViewController?.presentedViewController,
+              let coverView=cover.viewIfLoaded,view.isDescendant(of:coverView),cover.presentedViewController==nil,
+              !cover.isBeingDismissed,!cover.isBeingPresented,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return value
+    }
+    typealias Action = @MainActor ()->Bool
+    func entry(window:UIWindow)->(UntimedSleepAppointmentRequest,Action)? {
+        guard let mount=mounted(.entry,window:window),let request=mount.request else {return nil}
+        return (request,mount.action)
+    }
+    func control(_ part:Part,window:UIWindow,stop:SleepPureStopIntent)->(@MainActor ()->Bool)? {
+        guard let value=mounted(part,window:window),value.stop==stop else {return nil}
+        return value.action
+    }
+    var entryAbsent:Bool {!mounts.values.contains(where:{$0.part == .entry})}
+    var diagnostic:String {"entry=\(mounts.values.filter{$0.part == .entry}.count) restore=\(mounts.values.filter{$0.part == .restore}.count) stop=\(mounts.values.filter{$0.part == .stop}.count)"}
+}
+
 /// The actual visible duration-menu closure and existing restore/Stop
 /// actions, with the real mounted static photo (not a fixture renderer).
 @MainActor final class SleepDirectClosedStartSmoke {
@@ -2237,6 +2298,60 @@ struct SleepImmersiveView:View {
         untimedBlackRequested=false
         untimedRestRequested=false
     }
+    private var untimedAppointmentRequest:UntimedSleepAppointmentRequest? {
+        guard untimedRestActive,!untimedBlackRequested,!untimedBlackActive,chrome,!nightDetails,
+              !quiet,!still,!curtainVisible,!closedEyes,!lightsOut,!presetLibrary,!mixerLibrary,
+              masterVolumeRequest==nil,coverIsPresented,lightsOutOwnerActive,untimedRestPhase == .active,
+              let owner=directStartOwner.currentOrdinaryPortrait() else {return nil}
+        let displayed=SleepRoutine.clampedMinutes(minutes),playback=sound.playbackControlIntent
+        guard displayed==SleepControlActions.actualPreparedMinutes,playback.action == .stop,!playback.includesSchedule,
+              let audio=sound.untimedAppointmentAudioSnapshot(visual:scene,minutes:displayed) else {return nil}
+        return UntimedSleepAppointmentRequest(owner:owner.0,cover:owner.1,
+            preparation:SleepDisplayedPreparation(revision:sound.sleepScheduleRevision,minutes:displayed),
+            scene:scene,audio:audio,playback:playback,sourceSummary:sound.sourcePresentation(visual:scene).summary)
+    }
+
+    @discardableResult private func appointUntimedSleep(_ displayed:UntimedSleepAppointmentRequest)->Bool {
+        let defaults=UserDefaults.standard
+        let actualScene=AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue) ?? .rain
+        guard let owner=directStartOwner.currentOrdinaryPortrait(),owner.0==displayed.owner,owner.1==displayed.cover,
+              actualScene==displayed.scene,!defaults.bool(forKey:"sleep.quietWindow"),
+              untimedAppointmentRequest==displayed,sound.playbackControlIntent==displayed.playback,
+              let draft=displayed.preparation.relativeDraft(currentRevision:sound.sleepScheduleRevision,
+                  currentMinutes:SleepControlActions.actualPreparedMinutes,timer:sound.sleepTimer),
+              sound.appointPlayingUntimedSleep(draft,visual:displayed.scene,expected:displayed.audio) else {return false}
+        // This one explicit action starts only the existing sound's real
+        // stop schedule. Keep the window and suppress its numeric readout
+        // through the original close-eye action; fallback is the real normal
+        // timed screen and its safe Stop, never an attempted rollback.
+        restoreUntimedRest()
+        _=requestClosedEyes()
+        return true
+    }
+
+    private func untimedAppointmentButton(_ displayed:UntimedSleepAppointmentRequest)->some View {
+        Button {_=appointUntimedSleep(displayed)} label: {
+            VStack(spacing:3) {
+                Label("\(displayed.preparation.minutes) 分钟后停声 · 留在窗边",systemImage:"moon.zzz")
+                    .font(.subheadline.weight(.medium))
+                Text(displayed.sourceSummary).font(.caption2).foregroundStyle(.secondary)
+            }.multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                .padding(.horizontal,12).frame(minWidth:44,minHeight:44)
+        }.buttonStyle(.glass).tint(scene.accent)
+            .accessibilityHint("只为正在播放的环境音预约停声，保留窗景，不启动新的声音；不影响专注和 Apple Music")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if UntimedSleepAppointmentNativeSmoke.requested {
+                    NativeControlMountProbe {id,view in
+                        UntimedSleepAppointmentNativeSmoke.shared.observe(id:id,view:view,part:.entry,request:displayed) {
+                            appointUntimedSleep(displayed)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+    }
+
     private var untimedBlackAvailable:Bool {
         SleepUntimedRestPolicy.mayDarken(timer:sound.sleepTimer,awaitingResume:sound.isAwaitingResume,
             ownerActive:coverIsPresented && lightsOutOwnerActive && untimedRestPhase == .active,
@@ -2372,6 +2487,9 @@ struct SleepImmersiveView:View {
                             // No clock, orbit, TimelineView or dock behind this
                             // empty surface. The actual scene has its own policy.
                             Spacer(minLength:0).accessibilityHidden(true)
+                            if !horizontal,let appointment=untimedAppointmentRequest {
+                                untimedAppointmentButton(appointment).frame(maxWidth:500)
+                            }
                         }
                     }
                     NowPlayingBar(immersive:true,quiet:quiet || lightsOut || untimedBlackActive,summaryOnly:!chrome || closedEyes || lightsOut || untimedRestActive,showsBar:!curtainVisible)
@@ -3125,6 +3243,14 @@ struct SleepImmersiveView:View {
                                 }
                             }.allowsHitTesting(false).accessibilityHidden(true)
                         }
+                        if UntimedSleepAppointmentNativeSmoke.requested,let stop=sound.pureStopIntent {
+                            NativeControlMountProbe {id,view in
+                                UntimedSleepAppointmentNativeSmoke.shared.observe(id:id,view:view,part:.restore,stop:stop) {
+                                    guard closedEyes,!curtainVisible,lightsOutOwnerActive,sound.pureStopIntent==stop else {return false}
+                                    restoreClosedEyes();return !closedEyes
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
                     }
                     #endif
             } else if automaticNightWindow {
@@ -3241,6 +3367,13 @@ struct SleepImmersiveView:View {
                 if SleepBlackoutAppointmentSmoke.requested {
                     NativeControlMountProbe {id,view in
                         SleepBlackoutAppointmentSmoke.shared.control(id:id,view:view,restore:false,intent:intent) {
+                            sound.performPureStop(intent)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+                if UntimedSleepAppointmentNativeSmoke.requested,closedEyes {
+                    NativeControlMountProbe {id,view in
+                        UntimedSleepAppointmentNativeSmoke.shared.observe(id:id,view:view,part:.stop,stop:intent) {
                             sound.performPureStop(intent)
                         }
                     }.allowsHitTesting(false).accessibilityHidden(true)
@@ -4216,12 +4349,21 @@ struct SleepImmersiveView:View {
               blackReady(),bridge.publish("untimed-black-accepted") else {
             rejectBlack("capture acknowledgement or unchanged black");return
         }
+        let sharedAppointmentLimit=ContinuousClock().now.advanced(by:.seconds(25))
         guard let restore=control.action(black:true,playback:stop),restore(),
               await bridge.wait(seconds:25,condition:{sceneRestored()}),
               !restore(),bridge.publish("untimed-black-restored"),media.rememberOriginal() else {
             rejectBlack("explicit restore or replacement native media");return
         }
-        guard let secondDarken=control.action(black:false,playback:stop),secondDarken(),
+        // Use the already playing returned window, with only the remainder
+        // of the original restore window. A rejected new subcase must
+        // leave the actual original untimed request and media safe.
+        guard await verifyUntimedAppointment(bridge:bridge,originalFocus:originalFocus,music:music,
+                  audio:activeAudio,originalTimer:originalTimer,limit:sharedAppointmentLimit) else {
+            rejectBlack("new explicit appointment could not safely return the original untimed playback");return
+        }
+        stop=sound.playbackControlIntent;revision=sound.sleepScheduleRevision
+        guard unchanged(),let secondDarken=control.action(black:false,playback:stop),secondDarken(),
               await bridge.wait(seconds:20,condition:{blackReady()}) else {
             rejectBlack("second actual darken");return
         }
@@ -4260,6 +4402,112 @@ struct SleepImmersiveView:View {
               }),bridge.publish("untimed-black-complete") else {
             bridge.fail("actual new cutoff or explicit stop failed to supersede untimed black safely",category:category);return
         }
+    }
+
+    /// Independent same-player, same-window appointment within the
+    /// original bounded first restoration, without another natural wait.
+    @MainActor private func verifyUntimedAppointment(bridge:PureControlsCaptureBridge,originalFocus:FocusSession,
+                music:UUID,audio:AmbientSound.SleepControlAudioEvidence,originalTimer:SleepTimerState,
+                limit:ContinuousClock.Instant) async->Bool {
+        let control=UntimedSleepAppointmentNativeSmoke.shared,probe=ClosedEyesVisualSmoke.shared
+        let media=SnowBedroomSmoke.shared
+        let originalSource=sceneKey,originalMinutes=minutes,originalDim=dim,originalStill=still
+        let originalBedroom=snowBedroom,originalChrome=chrome,originalBreathing=breathing,originalQuiet=manualQuiet
+        let originalBlank=blankOnComplete,originalDetails=nightDetails
+        let oldStop=sound.playbackControlIntent,originalRevision=sound.sleepScheduleRevision
+        guard let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                  .first(where:{$0.activationState == .foregroundActive})?.windows.first(where:{$0.isKeyWindow}),
+              let cover=window.rootViewController?.presentedViewController,
+              let sceneOwner=probe.single(.scene) else {return false}
+        var ownedCutoff:Date?,ownedRevision:UInt64?
+        @MainActor func originalContext()->Bool {
+            focusSnapshot()==originalFocus && sceneKey==originalSource && minutes==originalMinutes &&
+                dim==originalDim && still==originalStill && snowBedroom==originalBedroom && chrome==originalChrome &&
+                breathing==originalBreathing && manualQuiet==originalQuiet && blankOnComplete==originalBlank &&
+                nightDetails==originalDetails && sound.previewSleepControlAudio()==audio &&
+                probe.single(.musicOwner)==music &&
+                probe.single(.scene)==sceneOwner && media.sameOriginalPlainReady &&
+                coverIsPresented && lightsOutOwnerActive && !curtainVisible && !lightsOut && !untimedBlackRequested &&
+                window.isKeyWindow && window.rootViewController?.presentedViewController===cover &&
+                cover.viewIfLoaded?.window===window
+        }
+        @MainActor func stable()->Bool {originalContext() && sound.previewUntimedAppointmentGainsMatch}
+        @MainActor func originalSitting()->Bool {
+            originalContext() && untimedRestActive && !closedEyes && sound.sleepTimer==originalTimer &&
+                probe.absent(.clock) && probe.absent(.periodic) && probe.hasUntimedAction(.stop) &&
+                probe.single(.untimedRestore) != nil
+        }
+        @MainActor func sitting()->Bool {originalSitting() && sound.previewUntimedAppointmentGainsMatch}
+        @MainActor func within(_ condition:()->Bool) async->Bool {
+            let components=ContinuousClock().now.duration(to:limit).components
+            let remaining=Double(components.seconds)+Double(components.attoseconds)/1e18
+            guard remaining>0 else {return false}
+            return await bridge.wait(seconds:remaining,condition:condition)
+        }
+        @MainActor func recover(_ stage:String) async->Bool {
+            bridge.diagnostic("untimed-appointment-rejected","stage=\(stage) owner=\(lightsOutOwnerActive) stable=\(stable()) sitting=\(sitting()) closed=\(closedEyes) timer=\(sound.sleepTimer.isActive) "+control.diagnostic)
+            _=bridge.publish("untimed-appointment-rejected")
+            if sitting() {return true}
+            // If the new strict entry refused before installing anything,
+            // do not demote the independently true original restored state.
+            if ownedCutoff==nil,originalSitting() {return true}
+            // Only restore this exact appointment, never another schedule
+            // or new sound. A real mounted original Restore is mandatory.
+            guard stable(),let cutoff=ownedCutoff,let revision=ownedRevision,
+                  sound.sleepTimer.deadline==cutoff,sound.sleepScheduleRevision==revision else {return false}
+            if closedEyes {
+                guard let stop=sound.pureStopIntent,let restore=control.control(.restore,window:window,stop:stop),
+                      restore() else {return false}
+            }
+            guard !closedEyes,SleepControlActions.cancelOnly(sound,deadline:cutoff,revision:revision),
+                  let entry=untimedRestEntry,requestUntimedRest(entry,scene:scene) else {return false}
+            if sitting() {return true}
+            return await within({sitting()})
+        }
+
+        guard await within({sitting() && control.entry(window:window) != nil}),
+              let displayed=control.entry(window:window),
+              displayed.0.preparation.minutes==SleepRoutine.clampedMinutes(originalMinutes),
+              displayed.0.playback==oldStop,displayed.0.sourceSummary==sound.sourcePresentation(visual:scene).summary,
+              bridge.publish("untimed-appointment-ready") else {return await recover("entry")}
+        let lower=Date.now
+        let requested=displayed.1()
+        if requested {ownedCutoff=sound.sleepTimer.deadline;ownedRevision=sound.sleepScheduleRevision}
+        guard requested,let cutoff=ownedCutoff,let revision=ownedRevision,
+              revision==(originalRevision &+ 1),
+              sound.sleepTimer.duration==Double(displayed.0.preparation.minutes*60),
+              cutoff>=lower.addingTimeInterval(sound.sleepTimer.duration),
+              cutoff<=Date.now.addingTimeInterval(sound.sleepTimer.duration),
+              !displayed.1(),!performUntimedPlayback(oldStop,scene:scene),
+              await within({
+                  stable() && closedEyes && !untimedRestRequested && !untimedRestActive &&
+                      sound.sleepTimer.deadline==cutoff && sound.sleepScheduleRevision==revision &&
+                      probe.absent(.clock) && probe.absent(.periodic) && !previewSleepDockMounted &&
+                      control.entryAbsent && sound.pureStopIntent.map{
+                          control.control(.restore,window:window,stop:$0) != nil &&
+                          control.control(.stop,window:window,stop:$0) != nil
+                      }==true
+              }),let scheduledStop=sound.pureStopIntent,scheduledStop.includesSchedule,
+              let restore=control.control(.restore,window:window,stop:scheduledStop),
+              bridge.publish("untimed-appointment-closed"),restore(),
+              await within({
+                  stable() && !closedEyes && !untimedRestActive && sound.sleepTimer.deadline==cutoff &&
+                      probe.single(.clock) != nil && probe.single(.periodic) != nil && previewSleepDockMounted
+              }),!restore(),bridge.publish("untimed-appointment-restored"),
+              SleepControlActions.cancelOnly(sound,deadline:cutoff,revision:revision),
+              !sound.performPureStop(scheduledStop),sound.sleepTimer==originalTimer,
+              let current=untimedRestEntry,requestUntimedRest(current,scene:scene),
+              await within({sitting() && control.entry(window:window) != nil}),
+              !displayed.1(),!restore(),bridge.publish("untimed-appointment-complete") else {
+            // If cancellation already truly restored the no-cutoff request,
+            // preserve it only if the original real sitting UI is back.
+            if sitting() {
+                bridge.diagnostic("untimed-appointment-rejected","late proof missing "+control.diagnostic)
+                _=bridge.publish("untimed-appointment-rejected");return true
+            }
+            return await recover("schedule-restore")
+        }
+        return sitting()
     }
 
     /// The previous timed, untimed, blackout and explicit Stop groups

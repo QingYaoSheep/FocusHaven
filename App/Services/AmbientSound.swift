@@ -750,6 +750,34 @@ extension AmbientSourcePresentation {
             gentle:gentleSleepOnsetEnabled,control:playbackControlIntent)
     }
 
+    /// Existing steady playback only; the actual output, recording IDs,
+    /// gain configuration and current unmasked mix are captured together.
+    func untimedAppointmentAudioSnapshot(visual:AmbientScene,minutes:Int)->ArrivalRestAudioSnapshot? {
+        guard UserDefaults.standard.string(forKey:"workspace.mode")==FocusWorkspaceMode.sleep.rawValue,
+              let output=currentOutputIdentity(),output==playbackOutput,
+              auditionChoice == .mixed,stereoBalanceChoice == .center,!gentleOnsetActive,
+              let snapshot=arrivalRestAudioSnapshot(visual:visual),
+              SleepUntimedAppointmentPolicy.permits(timer:sleepTimer,minutes:minutes,
+                fadeSeconds:SleepRoutine.normalizedFade(sleepFadeSeconds),quietLead:sleepNightWindowMinutes,
+                playing:isPlaying,awaitingResume:isAwaitingResume,positiveMaster:masterLevel.value.map{$0>0} == true,
+                stable:true,ownerActive:true,blocked:false) else {return nil}
+        return snapshot
+    }
+
+    /// Unlike the ordinary Start action, this path is forbidden to create
+    /// playback if the previously rendered untimed sound is now gone.
+    @discardableResult func appointPlayingUntimedSleep(_ draft:SleepRelativeStartDraft,visual:AmbientScene,
+                                                        expected:ArrivalRestAudioSnapshot)->Bool {
+        let now=Date.now
+        guard untimedAppointmentAudioSnapshot(visual:visual,minutes:draft.minutes)==expected,
+              let primary=player,primary.isPlaying,let cutoff=draft.resolvedDeadline(
+                currentRevision:sleepScheduleRevision,timer:sleepTimer,now:now) else {return false}
+        let target=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:layerPlayer?.isPlaying == true)
+        guard abs(Double(primary.volume)-target.primary)<0.002,
+              layerPlayer.map({abs(Double($0.volume)-target.secondary)<0.002}) ?? (target.secondary==0) else {return false}
+        return installSleepSchedule(cutoff:cutoff,at:now,scene:visual,existingPlaybackOnly:true)
+    }
+
     /// Only truly silent preparation. A retained request, pending system
     /// recovery, completed curtain, or any player (including retiring) vetoes it.
     func savedNightPreparationSnapshot(visual:AmbientScene)->ArrivalRestAudioSnapshot? {
@@ -1016,6 +1044,12 @@ extension AmbientSourcePresentation {
                   source:requestedScene,layer:playingLayerScene,overrideSource:overrideScene,configuredLayer:layerScene,
                   volume:volume,blend:blendFraction,
                   fade:sleepFadeSeconds,nightLead:sleepNightWindowMinutes)
+    }
+    var previewUntimedAppointmentGainsMatch:Bool {
+        guard let player,player.isPlaying else {return false}
+        let target=AmbientMixGains.make(master:volume,blend:blendFraction,sleepGain:1,hasDistinctSecondary:layerPlayer?.isPlaying == true)
+        return abs(Double(player.volume)-target.primary)<0.002 &&
+            (layerPlayer.map{abs(Double($0.volume)-target.secondary)<0.002} ?? (target.secondary==0))
     }
     /// Actual two zero-gain AVAudioPlayers, not a meter or playback
     /// approximation. Used by the real full-screen master-level fixture.
@@ -1817,7 +1851,8 @@ extension AmbientSourcePresentation {
         guard let cutoff=draft.resolvedDeadline(currentRevision:sleepScheduleRevision,timer:sleepTimer,now:now) else {return false}
         return installSleepSchedule(cutoff:cutoff,at:now,scene:scene)
     }
-    private func installSleepSchedule(cutoff:Date,at now:Date,scene:AmbientScene)->Bool {
+    private func installSleepSchedule(cutoff:Date,at now:Date,scene:AmbientScene,existingPlaybackOnly:Bool=false)->Bool {
+        if existingPlaybackOnly,(!isPlaying || isAwaitingResume || player?.isPlaying != true) {return false}
         var next=SleepTimerState()
         guard next.start(until:cutoff,at:now) else {return false}
         invalidateMixerAudition()
@@ -1834,7 +1869,10 @@ extension AmbientSourcePresentation {
         #endif
         // Only this explicit user action can create an environment playback
         // request. Existing interrupted playback stays waiting as before.
-        if !hasPlaybackRequest {play(resolvedSource(visual:scene),respectingSleepDeadline:true)}
+        if !hasPlaybackRequest {
+            if existingPlaybackOnly {clearSleepSchedule();return false}
+            play(resolvedSource(visual:scene),respectingSleepDeadline:true)
+        }
         // If synchronous preparation crossed the deadline, the ordinary
         // natural completion path has already released players. Never extend it.
         tickSleep()

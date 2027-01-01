@@ -1610,7 +1610,16 @@ batch_capture() {
          route-name-save-mounted route-name-saved route-name-save-dismissed departure-named-route-verified \
          route-ticket-save-open route-ticket-cancelled route-ticket-saved route-ticket-preview-ready \
          route-ticket-preview-captured route-ticket-prepared route-ticket-complete departure-complete; then
-      :
+      # The independent budget preview must not retire the now complete
+      # original canonical departure and saved route ticket evidence.
+      if ! capture_phase_receipts "$departure_folder" "$pid" "$departure_token" "$OUT/$family-budget-route.receipts" \
+           budget-preview budget-cancelled budget-adopted budget-restored; then
+        failures=$((failures+1))
+        local budget_detail="$departure_folder/diagnostic-budget-rejected"
+        if [[ -s "$budget_detail" ]] && [[ "$(head -n 1 "$budget_detail")" == "$pid $departure_token budget-rejected" ]]; then
+          cat "$budget_detail" > "$OUT/$family-budget-route-diagnostic.txt" || true
+        fi
+      fi
     else
       failures=$((failures+1))
       if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-board-unverified.png"; fi
@@ -2443,6 +2452,16 @@ batch_capture() {
              untimed-black-start untimed-black-ready untimed-black-captured untimed-black-accepted \
              untimed-black-restored untimed-black-stopped untimed-black-restarted untimed-black-real-cutoff untimed-black-complete; then
           echo "Actual untimed blackout media release, original audio and real cutoff override verified"
+          # The previously accepted original black case remains valid even
+          # if the separate explicit untimed-to-timed action failed.
+          if ! capture_phase_receipts "$pure_folder" "$pid" "$pure_controls_token" "$OUT/$family-sleep-untimed-appointment.receipts" \
+               untimed-appointment-ready untimed-appointment-closed untimed-appointment-restored untimed-appointment-complete; then
+            failures=$((failures+1))
+            local appointment_detail="$pure_folder/diagnostic-untimed-appointment-rejected"
+            if [[ -s "$appointment_detail" ]] && [[ "$(head -n 1 "$appointment_detail")" == "$pid $pure_controls_token untimed-appointment-rejected" ]]; then
+              cat "$appointment_detail" > "$OUT/$family-sleep-untimed-appointment-diagnostic.txt" || true
+            fi
+          fi
           local sleep_gallery="$OUT/FocusHaven-iPhone-sleep-gallery-first-look.png"
           local sleep_artwork="$OUT/FocusHaven-iPhone-sleep-gallery-artwork.png"
           if wind_send_phase "$pure_folder" "$pid" "$pure_controls_token" sleep-gallery-start &&
@@ -3188,6 +3207,17 @@ while IFS=$'\t' read -r family device state model; do
                      arrival-task-start arrival-task-running arrival-task-renamed-rejected arrival-task-ready arrival-task-captured \
                      arrival-task-accepted arrival-task-checked arrival-task-receipt-retained arrival-task-complete; then
                   echo "Actual one natural arrival and explicit single linked task checkoff verified"
+                  # The new real approach proof belongs to that same
+                  # existing natural minute, not the seeded short video.
+                  # Keep the independently completed old gate on failure.
+                  if ! capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-arrival-approach.receipts" \
+                    approach-ordinary approach-lit approach-terminal; then
+                    failures=$((failures+1))
+                    approach_detail="$completion_task_folder/diagnostic-approach-rejected"
+                    if [[ -s "$approach_detail" ]] && [[ "$(head -n 1 "$approach_detail")" == "$completion_pid $completion_task_token approach-rejected" ]]; then
+                      cat "$approach_detail" > "$OUT/batch-arrival-approach-diagnostic.txt" || true
+                    fi
+                  fi
                 else
                   failures=$((failures+1))
                   if [[ -s "$arrival_task_shot" ]]; then mv "$arrival_task_shot" "${arrival_task_shot%.png}-unverified.png"; fi

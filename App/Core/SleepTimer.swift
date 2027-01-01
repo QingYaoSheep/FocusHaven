@@ -190,6 +190,18 @@ struct SleepBlackoutAppointment:Equatable {
     }
 }
 
+/// Explicitly schedule only an existing steady audible request, from its
+/// current ordinary untimed window. No immediate fade or automatic black
+/// state may contradict the "留在窗边" promise.
+enum SleepUntimedAppointmentPolicy {
+    static func permits(timer:SleepTimerState,minutes:Int,fadeSeconds:Int,quietLead:Int,playing:Bool,
+                        awaitingResume:Bool,positiveMaster:Bool,stable:Bool,ownerActive:Bool,blocked:Bool)->Bool {
+        timer.deadline==nil && !timer.isActive && (1...180).contains(minutes) &&
+            fadeSeconds>=0 && quietLead>=0 && minutes*60>fadeSeconds && minutes>quietLead &&
+            playing && !awaitingResume && positiveMaster && stable && ownerActive && !blocked
+    }
+}
+
 /// A locally selected, untimed place to sit. There is no second timer.
 /// A later real schedule immediately returns ownership to the original night.
 enum SleepUntimedRestPolicy {

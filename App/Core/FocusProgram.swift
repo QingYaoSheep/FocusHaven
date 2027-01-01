@@ -484,6 +484,46 @@ struct FocusRoutePlan: Codable, Equatable {
 
 }
 
+/// A fixed, explicitly chosen time budget. Never discard a wall-clock
+/// reference to create a misleading promise of an absolute arrival.
+struct FocusBudgetRouteIntent:Equatable {
+    let session:FocusSession
+    let arrival:FocusArrivalSnapshot?
+    let draft:FocusDepartureDraft
+    let plan:FocusRoutePlan
+
+    init?(session:FocusSession,arrival:FocusArrivalSnapshot?,draft:FocusDepartureDraft) {
+        guard !session.isRunning,case .single(let source)=draft.destination,
+              source.arrivalReference==nil,(20...120).contains(source.minutes) else {return nil}
+        let count=source.minutes<=55 ? 2:3
+        let rest=count==2 ? 3:5
+        let study=source.minutes-rest*(count-1)
+        guard let plan=FocusRoutePlan(goal:draft.intention,
+            studyMinutes:(0..<count).map{study/count+($0<study%count ? 1:0)},stopMinutes:rest),
+            plan.totalMinutes==source.minutes else {return nil}
+        self.session=session;self.arrival=arrival;self.draft=draft;self.plan=plan
+    }
+
+    var preparedDraft:FocusDepartureDraft {
+        FocusDepartureDraft(destination:.route(plan),intention:draft.intention,withSound:draft.withSound,
+            enterImmersive:draft.enterImmersive,taskSelection:draft.taskSelection)
+    }
+    var reviewLabel:String {
+        plan.segments.map{($0.isStop ? "停靠 ":"专注 ")+String($0.minutes)+" 分钟"}.joined(separator:" · ")
+    }
+
+    func mayAdopt(current:FocusSession,arrival:FocusArrivalSnapshot?,draft:FocusDepartureDraft?,
+                  tasks:[StudyTask])->Bool {
+        current==session && !current.isRunning && arrival==self.arrival && draft==self.draft &&
+            self.draft.taskSelection.permits(tasks:tasks)
+    }
+    func mayRestore(current:FocusSession,arrival:FocusArrivalSnapshot?,draft:FocusDepartureDraft?,
+                    tasks:[StudyTask])->Bool {
+        current==session && !current.isRunning && arrival==self.arrival && draft==preparedDraft &&
+            self.draft.taskSelection.permits(tasks:tasks)
+    }
+}
+
 /// Planning-only arithmetic, not a timer or predicted running deadline.
 /// No completed record is created by this estimate. Waiting or pausing may
 /// make the actual arrival later and every real leg still requires the
@@ -887,6 +927,20 @@ enum FocusJourneySignal:Equatable {
             return isRest ? "停靠完成 · 待续程":"本站已完成 · 待续程"
         }
         return original
+    }
+}
+
+/// A quiet final approach to the real single countdown endpoint.
+enum FocusArrivalApproachPhase: Equatable {
+    case hidden, ordinary, approaching
+
+    static func resolve(session:FocusSession,at now:Date,eligible:Bool)->Self {
+        guard eligible,session.mode == .countdown,session.activeRoute==nil,
+              session.isStudyPhase,session.isRunning,!session.finishedCountdown,
+              let deadline=session.deadline,deadline>now else {return .hidden}
+        let remaining=deadline.timeIntervalSince(now)
+        guard remaining.isFinite,remaining>0 else {return .hidden}
+        return remaining<=15 ? .approaching:.ordinary
     }
 }
 

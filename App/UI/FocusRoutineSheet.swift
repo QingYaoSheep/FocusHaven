@@ -45,6 +45,52 @@ private struct RoutineRouteEditorRequest:Identifiable {
     #endif
 }
 
+private struct RoutineBudgetRouteRequest:Identifiable {
+    let id=UUID()
+    let intent:FocusBudgetRouteIntent
+    let owner:UUID
+    let generation:UUID
+}
+
+#if DEBUG && targetEnvironment(simulator)
+@MainActor private final class RoutineBudgetRouteNativeSmoke {
+    static let shared=RoutineBudgetRouteNativeSmoke()
+    enum Part:Equatable {case entry,preview,cancel,adopt,restore}
+    private struct Mount {
+        let part:Part
+        let requestID:UUID?
+        let plan:FocusRoutePlan
+        let label:String?
+        weak var view:UIView?
+        let action:(@MainActor ()->Bool)?
+    }
+    private var mounts:[UUID:Mount]=[:]
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--departure-board-token")}
+    func observe(id:UUID,view:UIView?,part:Part,request:RoutineBudgetRouteRequest?,
+                 plan:FocusRoutePlan,label:String?,action:(@MainActor ()->Bool)?) {
+        if let view {mounts[id]=Mount(part:part,requestID:request?.id,plan:plan,label:label,view:view,action:action)}
+        else {mounts[id]=nil}
+    }
+    private func visibleMount(_ part:Part,request:RoutineBudgetRouteRequest?,plan:FocusRoutePlan,board:UIViewController)->Mount? {
+        let matches=mounts.values.filter{$0.part==part}
+        guard matches.count==1,let mount=matches.first,mount.requestID==request?.id,mount.plan==plan,
+              let view=mount.view,let boardView=board.viewIfLoaded,let window=boardView.window,
+              view.window===window,view.isDescendant(of:boardView),window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,board.presentedViewController==nil,
+              !board.isBeingDismissed,!board.isBeingPresented,board.transitionCoordinator==nil,
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return mount
+    }
+    func action(_ part:Part,request:RoutineBudgetRouteRequest?,plan:FocusRoutePlan,board:UIViewController)->(@MainActor ()->Bool)? {
+        visibleMount(part,request:request,plan:plan,board:board)?.action
+    }
+    func preview(_ request:RoutineBudgetRouteRequest,board:UIViewController)->Bool {
+        visibleMount(.preview,request:request,plan:request.intent.plan,board:board)?.label==request.intent.reviewLabel
+    }
+    var diagnostic:String {"entry=\(mounts.values.filter{$0.part == .entry}.count) preview=\(mounts.values.filter{$0.part == .preview}.count) adopt=\(mounts.values.filter{$0.part == .adopt}.count) restore=\(mounts.values.filter{$0.part == .restore}.count)"}
+}
+#endif
+
 private struct RoutineRouteTicketRequest:Identifiable {
     let id=UUID()
     let intent:FocusRouteTicketIntent
@@ -61,6 +107,7 @@ private struct RoutineRouteTicketRequest:Identifiable {
         else if self.id==id {clear()}
     }
     func clear() {id=nil;view=nil;window=nil}
+    var lease:UUID? {active ? id:nil}
     var active:Bool {
         guard let view,let window,view.window===window,window.isKeyWindow,!window.isHidden else {return false}
         return UIApplication.shared.applicationState == .active &&
@@ -94,6 +141,9 @@ struct FocusRoutineSheet:View {
     @State private var editor: FocusTicketEditorRequest?
     @State private var pendingDeletion: FocusTicket?
     @State private var routeTicketRequest:RoutineRouteTicketRequest?
+    @State private var budgetRequest:RoutineBudgetRouteRequest?
+    @State private var budgetAdoption:RoutineBudgetRouteRequest?
+    @State private var budgetGeneration=UUID()
     @State private var routeTicketOwner=RoutineRouteTicketOwner()
     @AppStorage("workspace.mode") private var routeTicketWorkspace=FocusWorkspaceMode.focus.rawValue
     private var selectedTicket: FocusTicket? { store.focusTickets.first { $0.id == ticketID } }
@@ -166,6 +216,7 @@ struct FocusRoutineSheet:View {
                         DisclosureGroup(isExpanded:$journeyOptions) {
                             VStack(alignment:.leading,spacing:14) {
                                 routeChoice
+                                budgetRouteChoice
                                 ticketShelf
                             }.padding(.top,10)
                         } label: {
@@ -219,7 +270,7 @@ struct FocusRoutineSheet:View {
                 NativeControlMountProbe(minimum:1) {id,view in routeTicketOwner.report(id:id,view:view)}
                     .frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
             }
-            .onDisappear {routeTicketOwner.clear();routeTicketRequest=nil}
+            .onDisappear {routeTicketOwner.clear();routeTicketRequest=nil;clearBudgetRoute()}
             #if DEBUG && targetEnvironment(simulator)
             .task {await verifyDepartureBoard()}
             .task {await verifyDestinationCancellation()}
@@ -231,16 +282,25 @@ struct FocusRoutineSheet:View {
                     Button("保持当前计时",role:.cancel) {pendingDeparture=nil}
                 } message: { _ in Text("已记录的专注时长会保留，但当前暂停的计时或尚未走完的路线将重置。") }
             .onChange(of:scenePhase) {_,value in
-                if value == .background {pendingDeparture=nil;singleDurationRequest=nil;timeOrigin=nil;routeTicketRequest=nil}
+                if value == .background {pendingDeparture=nil;singleDurationRequest=nil;timeOrigin=nil;routeTicketRequest=nil;clearBudgetRoute()}
             }
             .onChange(of:routeTicketWorkspace) {_,value in
-                if value != FocusWorkspaceMode.focus.rawValue {routeTicketRequest=nil}
+                if value != FocusWorkspaceMode.focus.rawValue {routeTicketRequest=nil;clearBudgetRoute()}
             }
             .onChange(of:routeTicketCurrent) {_,valid in
                 if !valid {routeTicketRequest=nil}
             }
+            .onChange(of:journeyOptions) {_,visible in
+                if !visible,budgetRequest != nil {clearBudgetRoute()}
+            }
+            .onChange(of:store.session) {_,_ in clearBudgetRoute()}
+            .onChange(of:store.arrivalSnapshot) {_,_ in clearBudgetRoute()}
+            .onChange(of:departureDraft) {_,current in
+                if let budgetRequest,current != budgetRequest.intent.draft {clearBudgetRoute()}
+                if let budgetAdoption,current != budgetAdoption.intent.preparedDraft {clearBudgetRoute()}
+            }
             .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in
-                routeTicketRequest=nil
+                routeTicketRequest=nil;clearBudgetRoute()
             }
             .sheet(item:$routeTicketRequest) {request in
                 if request.intent.matches(current:store.session,arrival:store.arrivalSnapshot,
@@ -279,6 +339,7 @@ struct FocusRoutineSheet:View {
             }) {request in
                 let routeEditor=FocusRouteEditor(plan:request.plan,goal:request.goal,accent:scene.accent) {route in
                     guard routeEditorRequest?.id==request.id else {return}
+                    clearBudgetRoute()
                     routeDraft = route
                     routeReference = .now
                     ticketID = nil
@@ -347,6 +408,7 @@ struct FocusRoutineSheet:View {
 
     private func chooseTask(_ choice:FocusDepartureTaskSelection) {
         guard choice.permits(tasks:store.tasks) else {return}
+        clearBudgetRoute()
         chosenTask=choice
     }
 
@@ -369,6 +431,7 @@ struct FocusRoutineSheet:View {
             departureRejected=true;return false
         }
         withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88):nil) {
+            clearBudgetRoute()
             singlePlan=plan;ticketID=nil;routeDraft=nil
         }
         departureRejected=false
@@ -521,7 +584,7 @@ struct FocusRoutineSheet:View {
                 Label(displayed == nil ? "重新选择旅途":"出发 · \(departureMinutes) 分钟",systemImage:"tram.fill")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:44).padding(.vertical,5)
             }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
-                .disabled(store.session.isRunning || displayed == nil)
+                .disabled(store.session.isRunning || displayed == nil || budgetRequest != nil)
                 #if DEBUG && targetEnvironment(simulator)
                 .modifier(DepartureBoardEvidence(part:.action))
                 .onChange(of:displayed.map {_ in departureMinutes},initial:true) {_,actual in
@@ -704,6 +767,7 @@ struct FocusRoutineSheet:View {
         }
         customSmokeChoice = .cancelAfterEdit(40)
         customSmokeDismissed=false;customSmokeVerified=nil
+        let sharedBudgetLimit=ContinuousClock().now.advanced(by:.seconds(20))
         requestSingleDuration()
         guard singleDurationRequest?.minutes==35,
               await bridge.wait(seconds:20,condition:{
@@ -714,6 +778,12 @@ struct FocusRoutineSheet:View {
               }) else {
             let details="requestClear=\(singleDurationRequest==nil) dismissed=\(customSmokeDismissed) verified=\(customSmokeVerified == .cancelAfterEdit(40)) renderedPlan=\(boardRenderedPlan == .single(custom)) renderedMinutes=\(boardRenderedActionMinutes==35) actualDraft=\(departureDraft?.destination == .single(custom)) unchanged=\(unchanged())"
             bridge.fail("actual native custom cancel did not prove the existing one-off draft: "+details,category:category);return
+        }
+        // This new native subcase shares the remainder of the original
+        // twenty-second custom-cancel window. It cannot change real time
+        // or promote a failed preview, nor weaken the later original case.
+        guard await verifyBudgetRoute(bridge:bridge,board:originalDurationBoard,limit:sharedBudgetLimit) else {
+            bridge.fail("actual fixed budget subcase failed to preserve or safely restore the original 35 minute draft",category:category);return
         }
         // Try the real local-time option while the older 35-minute draft is
         // still present. Near midnight or a clock transition the honest
@@ -798,6 +868,81 @@ struct FocusRoutineSheet:View {
             bridge.fail("original departure board did not restore after named route and saved route ticket",category:category);return
         }
         _=bridge.publish("departure-complete")
+    }
+
+    /// Independent real actions on the existing fixed 35-minute local
+    /// draft. Only the remaining original cancel budget is available.
+    @MainActor private func verifyBudgetRoute(bridge:PureControlsCaptureBridge,board:UIViewController,
+                                               limit:ContinuousClock.Instant) async->Bool {
+        let probe=RoutineBudgetRouteNativeSmoke.shared
+        guard let intent=availableBudgetRoute,intent.plan.studyMinutes==[16,16],
+              intent.plan.stopMinutes==3,intent.plan.totalMinutes==35 else {return false}
+        let original=LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)
+        let audio=sound.previewSleepControlAudio(),silent=sound.previewSleepControlStopped()
+        let revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
+        let tasks=store.tasks,goal=store.focusIntention,last=store.lastRoutePlan
+        let singles=store.focusTickets,routes=store.focusRouteTickets,arrival=store.arrivalSnapshot
+        @MainActor func unchanged()->Bool {
+            LiveActivityReturnSmokeSnapshot.capture(store:store,sound:sound)==original &&
+                sound.previewSleepControlAudio()==audio && sound.previewSleepControlStopped()==silent &&
+                sound.sleepScheduleRevision==revision && sound.playbackControlIntent==playback &&
+                store.tasks==tasks && store.focusIntention==goal && store.lastRoutePlan==last &&
+                store.focusTickets==singles && store.focusRouteTickets==routes && store.arrivalSnapshot==arrival
+        }
+        @MainActor func within(_ condition:()->Bool) async->Bool {
+            let components=ContinuousClock().now.duration(to:limit).components
+            let remaining=Double(components.seconds)+Double(components.attoseconds)/1e18
+            guard remaining>0 else {return false}
+            return await bridge.wait(seconds:remaining,condition:condition)
+        }
+        @MainActor func safeOriginal()->Bool {
+            budgetRequest==nil && budgetAdoption==nil && departureDraft==intent.draft && unchanged()
+        }
+        @MainActor func rejected(_ stage:String)->Bool {
+            bridge.diagnostic("budget-rejected","stage=\(stage) same=\(unchanged()) original=\(departureDraft==intent.draft) "+probe.diagnostic)
+            _=bridge.publish("budget-rejected")
+            // Cancel a local preview without changing its still-original
+            // draft. If it was adopted, only the real mounted restore
+            // action may return that exact source draft.
+            if departureDraft==intent.draft {clearBudgetRoute()}
+            else if let request=budgetAdoption,
+                    let restore=probe.action(.restore,request:request,plan:intent.plan,board:board) {_=restore()}
+            journeyOptions=false
+            routeTicketScrollTarget="route-ticket-board-top"
+            return safeOriginal()
+        }
+        journeyOptions=true
+        routeTicketScrollTarget=nil
+        await Task.yield()
+        routeTicketScrollTarget="time-budget-route"
+        guard await within({probe.action(.entry,request:nil,plan:intent.plan,board:board) != nil && unchanged()}),
+              let firstEntry=probe.action(.entry,request:nil,plan:intent.plan,board:board),firstEntry(),
+              let first=budgetRequest,
+              await within({probe.preview(first,board:board) && unchanged()}),
+              bridge.publish("budget-preview"),
+              await within({probe.action(.adopt,request:first,plan:intent.plan,board:board) != nil}),
+              let staleAdopt=probe.action(.adopt,request:first,plan:intent.plan,board:board),
+              await within({probe.action(.cancel,request:first,plan:intent.plan,board:board) != nil}),
+              let cancel=probe.action(.cancel,request:first,plan:intent.plan,board:board),cancel(),safeOriginal(),
+              !staleAdopt(),!firstEntry(),safeOriginal(),
+              bridge.publish("budget-cancelled") else {return rejected("preview-cancel")}
+        guard await within({probe.action(.entry,request:nil,plan:intent.plan,board:board) != nil}),
+              let fresh=probe.action(.entry,request:nil,plan:intent.plan,board:board),fresh(),
+              let second=budgetRequest,second.id != first.id,
+              await within({probe.preview(second,board:board) && unchanged()}),
+              await within({probe.action(.adopt,request:second,plan:intent.plan,board:board) != nil}),
+              let adopt=probe.action(.adopt,request:second,plan:intent.plan,board:board),adopt(),
+              await within({departureDraft==intent.preparedDraft && boardRenderedPlan == .route(intent.plan) &&
+                  boardRenderedActionMinutes==35 && unchanged()}),
+              !adopt(),!staleAdopt(),bridge.publish("budget-adopted"),
+              await within({probe.action(.restore,request:second,plan:intent.plan,board:board) != nil}),
+              let restore=probe.action(.restore,request:second,plan:intent.plan,board:board),
+              restore(),safeOriginal(),!restore(),await within({
+                  boardRenderedPlan==intent.draft.destination && boardRenderedActionMinutes==35 && safeOriginal()
+              }),bridge.publish("budget-restored") else {return rejected("adopt-restore")}
+        journeyOptions=false
+        routeTicketScrollTarget="route-ticket-board-top"
+        return safeOriginal()
     }
 
     /// The already proven native named-route editor remains the original
@@ -944,7 +1089,10 @@ struct FocusRoutineSheet:View {
 
     private var routeChoice: some View {
         Button {
-            if routeEditorRequest==nil,routeTicketRequest==nil {routeEditorRequest=makeRouteEditorRequest()}
+            if routeEditorRequest==nil,routeTicketRequest==nil {
+                if budgetRequest != nil {clearBudgetRoute()}
+                routeEditorRequest=makeRouteEditorRequest()
+            }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "tram.fill")
@@ -975,6 +1123,147 @@ struct FocusRoutineSheet:View {
             .accessibilityAddTraits(routeDraft != nil ? .isSelected : [])
     }
 
+    private func clearBudgetRoute() {
+        budgetRequest=nil;budgetAdoption=nil;budgetGeneration=UUID()
+    }
+
+    private var budgetOwnerReady:Bool {
+        routineOwnerIsCurrent() && routeTicketOwner.active && journeyOptions &&
+            pendingDeparture==nil && singleDurationRequest==nil && routeEditorRequest==nil &&
+            routeTicketRequest==nil && editor==nil && pendingDeletion==nil
+    }
+
+    private var availableBudgetRoute:FocusBudgetRouteIntent? {
+        guard let draft=departureDraft else {return nil}
+        return FocusBudgetRouteIntent(session:store.session,arrival:store.arrivalSnapshot,draft:draft)
+    }
+
+    @discardableResult private func reviewBudgetRoute(_ intent:FocusBudgetRouteIntent,generation:UUID)->Bool {
+        guard budgetOwnerReady,budgetRequest==nil,budgetAdoption==nil,budgetGeneration==generation,
+              let owner=routeTicketOwner.lease,
+              intent.mayAdopt(current:store.session,arrival:store.arrivalSnapshot,draft:departureDraft,tasks:store.tasks) else {return false}
+        budgetRequest=RoutineBudgetRouteRequest(intent:intent,owner:owner,generation:generation)
+        return true
+    }
+
+    @discardableResult private func cancelBudgetRoute(_ request:RoutineBudgetRouteRequest)->Bool {
+        guard budgetRequest?.id==request.id,budgetGeneration==request.generation,
+              budgetOwnerReady,routeTicketOwner.lease==request.owner else {return false}
+        clearBudgetRoute();return true
+    }
+
+    @discardableResult private func adoptBudgetRoute(_ request:RoutineBudgetRouteRequest)->Bool {
+        let intent=request.intent
+        guard budgetRequest?.id==request.id,budgetGeneration==request.generation,
+              budgetOwnerReady,routeTicketOwner.lease==request.owner,
+              intent.mayAdopt(current:store.session,arrival:store.arrivalSnapshot,draft:departureDraft,tasks:store.tasks) else {return false}
+        budgetRequest=nil;budgetAdoption=request
+        routeDraft=intent.plan;routeReference = .now;ticketID=nil;singlePlan=nil;timeOrigin=nil
+        departureRejected=false
+        return true
+    }
+
+    @discardableResult private func restoreBudgetRoute(_ request:RoutineBudgetRouteRequest)->Bool {
+        let intent=request.intent
+        guard budgetAdoption?.id==request.id,budgetGeneration==request.generation,
+              budgetOwnerReady,routeTicketOwner.lease==request.owner,
+              intent.mayRestore(current:store.session,arrival:store.arrivalSnapshot,draft:departureDraft,tasks:store.tasks),
+              case .single(let original)=intent.draft.destination else {return false}
+        clearBudgetRoute();routeDraft=nil;ticketID=nil;singlePlan=original;timeOrigin=nil
+        departureRejected=false
+        return true
+    }
+
+    @ViewBuilder private var budgetRouteChoice:some View {
+        if let request=budgetRequest {
+            let plan=request.intent.plan
+            VStack(alignment:.leading,spacing:8) {
+                VStack(alignment:.leading,spacing:6) {
+                    Text("本次时段 · \(plan.totalMinutes) 分钟").font(.headline)
+                    Text(request.intent.reviewLabel).font(.subheadline.weight(.medium))
+                    Text("专注 \(plan.studyMinutes.reduce(0,+)) 分钟，停靠 \(plan.totalMinutes-plan.studyMinutes.reduce(0,+)) 分钟。每站结束后需主动继续；额外等待会延后抵达。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if RoutineBudgetRouteNativeSmoke.requested {
+                        NativeScrollableControlProbe {id,view in
+                            RoutineBudgetRouteNativeSmoke.shared.observe(id:id,view:view,part:.preview,request:request,
+                                plan:plan,label:request.intent.reviewLabel,action:nil)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+                let layout=dynamicType.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)):AnyLayout(HStackLayout(spacing:8))
+                layout {
+                    Button {_=cancelBudgetRoute(request)} label: {
+                        Text("取消").frame(minWidth:44,minHeight:44)
+                    }.buttonStyle(.glass)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if RoutineBudgetRouteNativeSmoke.requested {
+                            NativeScrollableControlProbe {id,view in
+                                RoutineBudgetRouteNativeSmoke.shared.observe(id:id,view:view,part:.cancel,request:request,
+                                    plan:plan,label:nil,action:{cancelBudgetRoute(request)})
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+                    Button {_=adoptBudgetRoute(request)} label: {
+                        Label("采用这份安排",systemImage:"checkmark").frame(minWidth:44,minHeight:44)
+                    }.buttonStyle(.glassProminent).tint(scene.accent)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if RoutineBudgetRouteNativeSmoke.requested {
+                            NativeScrollableControlProbe {id,view in
+                                RoutineBudgetRouteNativeSmoke.shared.observe(id:id,view:view,part:.adopt,request:request,
+                                    plan:plan,label:nil,action:{adoptBudgetRoute(request)})
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+                }
+            }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                .background(.white.opacity(0.055),in:RoundedRectangle(cornerRadius:18))
+                .id("time-budget-route")
+        } else if let request=budgetAdoption {
+            Button {_=restoreBudgetRoute(request)} label: {
+                Label("恢复原 \(request.intent.plan.totalMinutes) 分钟单段",systemImage:"arrow.uturn.backward")
+                    .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+            }.buttonStyle(.glass).tint(scene.accent)
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if RoutineBudgetRouteNativeSmoke.requested {
+                    NativeScrollableControlProbe {id,view in
+                        RoutineBudgetRouteNativeSmoke.shared.observe(id:id,view:view,part:.restore,request:request,
+                            plan:request.intent.plan,label:nil,action:{restoreBudgetRoute(request)})
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+            .id("time-budget-route")
+        } else if let intent=availableBudgetRoute {
+            let generation=budgetGeneration
+            Button {_=reviewBudgetRoute(intent,generation:generation)} label: {
+                Label("把这 \(intent.plan.totalMinutes) 分钟分成 \(intent.plan.studyMinutes.count) 站",systemImage:"tram.fill")
+                    .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+            }.buttonStyle(.glass).tint(scene.accent)
+                .accessibilityHint("先查看每站与停靠安排，不自动出发")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if RoutineBudgetRouteNativeSmoke.requested {
+                    NativeScrollableControlProbe {id,view in
+                        RoutineBudgetRouteNativeSmoke.shared.observe(id:id,view:view,part:.entry,request:nil,
+                            plan:intent.plan,label:nil,action:{reviewBudgetRoute(intent,generation:generation)})
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
+            .id("time-budget-route")
+        }
+    }
+
     private var preparedRouteForTicket:FocusRoutePlan? {
         guard let draft=departureDraft,case .route(let plan)=draft.destination,plan.isValid else {return nil}
         return plan
@@ -987,7 +1276,7 @@ struct FocusRoutineSheet:View {
     }
     @discardableResult private func openRouteTicket(_ choice:FocusRouteTicketIntent.Choice)->Bool {
         guard routineOwnerIsCurrent(),routeTicketOwner.active,routeTicketRequest==nil,
-              pendingDeparture==nil,singleDurationRequest==nil,routeEditorRequest==nil,editor==nil,
+              pendingDeparture==nil,singleDurationRequest==nil,routeEditorRequest==nil,editor==nil,budgetRequest==nil,
               pendingDeletion==nil,store.routeTicketStorageMatchesCurrent(),let draft=departureDraft,
               let intent=FocusRouteTicketIntent(choice:choice,session:store.session,arrival:store.arrivalSnapshot,
                 draft:draft,tickets:store.focusRouteTickets) else {departureRejected=true;return false}
@@ -1008,6 +1297,7 @@ struct FocusRoutineSheet:View {
         case .reuse:
             guard let next=request.intent.recalledDraft(),case .route(let plan)=next.destination else {return false}
             // An independent draft, never an automatic start or old task link.
+            clearBudgetRoute()
             routeDraft=plan;routeReference = .now;ticketID=nil;singlePlan=nil;timeOrigin=nil
             intention=next.intention;chosenTask = .unlinked
         }
@@ -1134,6 +1424,7 @@ struct FocusRoutineSheet:View {
 
     private func selectTicket(_ ticket: FocusTicket) {
         withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88) : nil) {
+            clearBudgetRoute()
             ticketID = ticket.id
             routeDraft = nil
             singlePlan=nil
@@ -1177,6 +1468,7 @@ struct FocusRoutineSheet:View {
     }
     private func selectProgram(_ program:FocusProgram) {
         withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88):nil) {
+            clearBudgetRoute()
             selected=program;ticketID=nil;routeDraft=nil;singlePlan=nil
         }
     }
@@ -1188,6 +1480,7 @@ struct FocusRoutineSheet:View {
 
     private func requestSingleDuration() {
         guard routineOwnerIsCurrent(),pendingDeparture==nil,singleDurationRequest==nil,routeTicketRequest==nil else {return}
+        if budgetRequest != nil {clearBudgetRoute()}
         var request=RoutineSingleDurationRequest(minutes:min(240,max(1,departureMinutes)),
             originalDraft:departureDraft,session:store.session,arrival:store.arrivalSnapshot)
         #if DEBUG && targetEnvironment(simulator)
@@ -1218,6 +1511,7 @@ struct FocusRoutineSheet:View {
             departureRejected=true;return false
         }
         withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88):nil) {
+            clearBudgetRoute()
             singlePlan=plan;ticketID=nil;routeDraft=nil
             timeOrigin=plan.arrivalReference==nil ? nil:request
         }
@@ -1262,7 +1556,7 @@ struct FocusRoutineSheet:View {
     private func requestDeparture(_ intent:FocusDepartureIntent) {
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,routeTicketRequest==nil,timePreparationCurrent(intent,at:now),
+        guard scenePhase == .active,routeTicketRequest==nil,budgetRequest==nil,timePreparationCurrent(intent,at:now),
               intent.permits(current:store.session,tickets:store.focusTickets,currentDraft:departureDraft,
                              confirmed:true,at:now,tasks:store.tasks) else {
             departureRejected=true;return
@@ -1275,7 +1569,7 @@ struct FocusRoutineSheet:View {
         pendingDeparture=nil
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,routeTicketRequest==nil,timePreparationCurrent(intent,at:now),
+        guard scenePhase == .active,routeTicketRequest==nil,budgetRequest==nil,timePreparationCurrent(intent,at:now),
               store.depart(intent,currentDraft:departureDraft,confirmed:confirmed,at:now) else {
             departureRejected=true;return
         }
