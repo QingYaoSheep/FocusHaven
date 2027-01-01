@@ -25,7 +25,8 @@ import WidgetKit
             defaults.set(false,forKey:"appearance.economyRendering")
         }
         if args.contains("--preview-local-movie-fit") || args.contains("--movie-pair-token") ||
-            args.contains("--preview-window-glance") || args.contains("--preview-coastal-window") {
+            args.contains("--preview-window-glance") || args.contains("--preview-coastal-window") ||
+            args.contains("--preview-snow-train-window") {
             defaults.set(false,forKey:"focus.quietWindow")
             defaults.set(false,forKey:"focus.stillScene")
         }

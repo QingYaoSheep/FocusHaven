@@ -111,8 +111,22 @@ struct SleepDirectClosedStartRequest:Equatable {
     func action(_ part:Part,window:UIWindow)->(@MainActor ()->Bool)? {
         let matching=controls.values.filter{$0.part==part}
         guard matching.count==1,let entry=matching.first,let view=entry.view,view.window===window,
-              window.isKeyWindow,NativeSmokeScrollVisibility.visible(view) else {return nil}
+              window.isKeyWindow else {return nil}
+        // The former closed layout has now remounted the genuine normal
+        // dock. Reveal only the actual attached scroll child, as for the
+        // real duration menu; no invisible Stop invocation is accepted.
+        if part == .stop,!NativeSmokeScrollVisibility.reveal(view) {return nil}
+        guard NativeSmokeScrollVisibility.visible(view) else {return nil}
         return entry.action
+    }
+    func controlDiagnostic(_ part:Part,window:UIWindow)->String {
+        let matches=controls.values.filter{$0.part==part}
+        let descriptions=matches.map {item in
+            let same=item.view?.window===window
+            let visible=item.view.map{NativeSmokeScrollVisibility.visible($0)} ?? false
+            return "sameWindow=\(same) visible=\(visible) "+NativeSmokeScrollVisibility.describe(item.view)
+        }
+        return "mounts=\(matches.count) [\(descriptions.joined(separator:" | "))]"
     }
     func photograph(window:UIWindow,scene:AmbientScene)->PhotoReceipt? {
         guard photos.count==1,let item=photos.first,let view=item.value.view,view.window===window,
@@ -1224,7 +1238,7 @@ struct SleepSessionControls:View {
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
                             if wasActive,SleepDirectClosedStartSmoke.requested {
-                                NativeControlMountProbe {id,view in
+                                NativeScrollableControlProbe {id,view in
                                     SleepDirectClosedStartSmoke.shared.control(id:id,view:view,part:.stop) {
                                         SleepControlActions.stopNow(sound,intent:displayedStop)
                                     }
@@ -2367,16 +2381,38 @@ struct SleepImmersiveView:View {
               bridge.publish("direct-closed-accepted"),let restore=native.action(.restore,window:window),restore() else {
             bridge.fail("actual unchanged closed-eyes capture, stale request refusal or restoration failed");return
         }
+        @MainActor func restoredReady()->Bool {
+            !closedEyes && visual.single(.clock) != nil && visual.single(.periodic) != nil &&
+                visual.absent(.restore) && previewSleepDockMounted &&
+                native.action(.stop,window:window) != nil && native.startAbsent && active()
+        }
+        @MainActor func directDetail()->String {
+            let timing="stopped=\(sound.previewSleepControlStopped()) timerSame=\(sound.sleepTimer==timer) revisionSame=\(sound.sleepScheduleRevision==revision) stopIntentSame=\(sound.pureStopIntent==stop) audioSame=\(sound.previewSleepControlAudio()==audio) beforeCutoff=\(Date.now<cutoff)"
+            let state="unchanged=\(unchanged(30)) focusSame=\(focusSnapshot()==originalFocus) photoSame=\(native.photograph(window:window,scene:scene)==photo) sceneOwnerSame=\(visual.single(.scene)==sceneOwner) musicOwnerSame=\(visual.single(.musicOwner)==musicOwner) curtain=\(curtainVisible)"
+            let mount="closed=\(closedEyes) clock=\(visual.single(.clock) != nil) periodic=\(visual.single(.periodic) != nil) periodicAbsent=\(visual.absent(.periodic)) restoreAbsent=\(visual.absent(.restore)) dock=\(previewSleepDockMounted) startAbsent=\(native.startAbsent)"
+            return timing+"; "+state+"; "+mount+" stop "+native.controlDiagnostic(.stop,window:window)
+        }
+        guard await bridge.wait(seconds:25,condition:{restoredReady()}) else {
+            bridge.fail("actual direct night ordinary restoration did not satisfy all original predicates: "+directDetail());return
+        }
+        let staleRestoreRejected = !restore()
+        guard staleRestoreRejected,active(),bridge.publish("direct-closed-restored") else {
+            bridge.fail("actual direct night restored but stale Restore or original active state failed: staleRejected=\(staleRestoreRejected); "+directDetail());return
+        }
+        guard let stopNormally=native.action(.stop,window:window),stopNormally() else {
+            bridge.fail("actual restored visible native Stop could not execute its original intent: "+directDetail());return
+        }
         guard await bridge.wait(seconds:25,condition:{
-                  !closedEyes && visual.single(.clock) != nil && visual.single(.periodic) != nil &&
-                      visual.absent(.restore) && previewSleepDockMounted &&
-                      native.action(.stop,window:window) != nil && native.startAbsent && active()
-              }),!restore(),active(),bridge.publish("direct-closed-restored"),
-              let stopNormally=native.action(.stop,window:window),stopNormally(),
-              await bridge.wait(seconds:25,condition:{sound.previewSleepControlStopped() && visual.absent(.periodic) &&
-                  visual.single(.clock) != nil && unchanged(30)}),
-              !pureStop(),!selected.1(),sound.previewSleepControlStopped(),bridge.publish("direct-closed-stopped") else {
-            bridge.fail("actual restore or explicit stop lost timer, photo, original focus or stale-request safety");return
+                  sound.previewSleepControlStopped() && visual.absent(.periodic) &&
+                      visual.single(.clock) != nil && unchanged(30)
+              }) else {
+            bridge.fail("actual direct night Stop executed but original stopped state or idle mount did not settle: "+directDetail());return
+        }
+        let stalePureRejected = !pureStop()
+        let staleStartRejected = !selected.1()
+        guard stalePureRejected,staleStartRejected,sound.previewSleepControlStopped(),
+              bridge.publish("direct-closed-stopped") else {
+            bridge.fail("actual direct night stale requests after Stop rejected pure=\(stalePureRejected) start=\(staleStartRejected); "+directDetail());return
         }
         still=oldStill;minutes=oldMinutes
         guard SleepControlActions.actualPreparedMinutes==oldMinutes,still==oldStill,

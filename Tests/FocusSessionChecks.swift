@@ -827,6 +827,28 @@ import Foundation
         assertEqual(coastWide.x>=0 && coastWide.y>=0 && coastWide.x+coastWide.width<=956 && coastWide.y+coastWide.height<=440,true,"landscape opening within viewport")
         assertEqual(TrainJourneyPolicy.coastalAperture(width:.nan,height:900),nil,"invalid coast viewport rejected")
         do {
+            assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:false,still:false,sceneKey:"snow",localVideo:false,onlineVideo:false),true,"selected bundled snow side window")
+            assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:true,still:false,sceneKey:"snow",localVideo:false,onlineVideo:false),false,"quiet removes snow pane")
+            assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:false,still:true,sceneKey:"snow",localVideo:false,onlineVideo:false),false,"still removes temporary snow pane")
+            assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:false,quiet:false,still:false,sceneKey:"snow",localVideo:false,onlineVideo:false),false,"existing train preference owns pane")
+            assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:false,still:false,sceneKey:"ocean",localVideo:false,onlineVideo:false),false,"coastal panorama distinct")
+            assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:false,still:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"rain cabin distinct")
+            assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:false,still:false,sceneKey:"snow",localVideo:true,onlineVideo:false),false,"local movie not snow pane")
+            assertEqual(TrainJourneyPolicy.allowsSnowWindow(enabled:true,quiet:false,still:false,sceneKey:"snow",localVideo:false,onlineVideo:true),false,"online movie not snow pane")
+            for (width,height) in [(440.0,956.0),(956.0,440.0),(320.0,568.0),(568.0,320.0)] {
+                guard let pane=TrainJourneyPolicy.snowWindowAperture(width:width,height:height),
+                      let fit=LocalMoviePresentation.complete.frame(width:pane.width,height:pane.height,
+                                                                   sourceWidth:1080,sourceHeight:1920) else {
+                    fatalError("snow side pane geometry missing")
+                }
+                assertEqual(abs(pane.width/pane.height-9.0/16.0)<0.001,true,"source-shaped snow even in a wide device")
+                assertEqual(pane.x>=0 && pane.y>=0 && pane.x+pane.width<=width && pane.y+pane.height<=height,true,"snow pane remains inside actual viewport")
+                assertEqual(abs(fit.width-pane.width)<0.001 && abs(fit.height-pane.height)<0.001 &&
+                    abs(fit.x)<0.001 && abs(fit.y)<0.001,true,"entire actual portrait source fits without crop or stretch")
+            }
+            assertEqual(TrainJourneyPolicy.snowWindowAperture(width:.nan,height:900),nil,"invalid snow viewport rejected")
+        }
+        do {
             let now=Date(timeIntervalSinceReferenceDate:1000)
             var focus=FocusSession()
             focus.changeMode(.countdown,at:now)
@@ -1477,6 +1499,26 @@ import Foundation
         assertEqual(FocusOnwardDepartureIntent(receipt:receipt,session:terminal,minutes:5,tasks:[completed]),nil,"completed task needs new destination")
         var changed=terminal;changed.selectTask(other.id,at:end)
         assertEqual(request.permits(current:changed,arrival:receipt,tasks:[task,other],at:end),false,"another current association refuses old action")
+        do {
+            let action=FocusArrivalTaskCompletionIntent(receipt:receipt,session:terminal,tasks:[task,other])!
+            assertEqual(action.task,task,"exact incomplete original associated task")
+            assertEqual(action.permits(current:terminal,arrival:receipt,tasks:[task,other],at:end),true,"fresh genuine terminal explicit checkoff")
+            assertEqual(action.permits(current:terminal,arrival:nil,tasks:[task,other],at:end),false,"no ephemeral receipt cannot offer checkoff")
+            assertEqual(action.permits(current:terminal,arrival:receipt,tasks:[task],at:end.addingTimeInterval(-1)),false,"no action before genuine completion")
+            assertEqual(action.permits(current:terminal,arrival:receipt,tasks:[renamed,other],at:end),false,"renamed actual task revokes old native action")
+            assertEqual(action.permits(current:terminal,arrival:receipt,tasks:[other],at:end),false,"deleted task cannot be marked")
+            assertEqual(action.permits(current:terminal,arrival:receipt,tasks:[completed,other],at:end),false,"already completed task cannot be toggled back")
+            assertEqual(action.permits(current:changed,arrival:receipt,tasks:[task,other],at:end),false,"different actual current task rejects old request")
+            assertEqual(FocusArrivalTaskCompletionIntent(receipt:receipt,session:terminal,tasks:[task,task]),nil,"duplicate identity cannot be checked")
+            var editedTask=task;editedTask.notes="另一个实际快照"
+            assertEqual(action.permits(current:terminal,arrival:receipt,tasks:[editedTask,other],at:end),false,"changed task snapshot refuses old request")
+            var unlinked=terminal;unlinked.selectTask(nil,at:end)
+            assertEqual(action.permits(current:unlinked,arrival:receipt,tasks:[completed,other],at:end),false,"actual completed and unlinked action revoked")
+            assertEqual(unlinked.history,terminal.history,"terminal checkoff never records another study")
+            assertEqual(unlinked.completedFocusSessions,terminal.completedFocusSessions,"no invented round")
+            assertEqual(receipt.permitsHomeward(for:unlinked),true,"original actual arrival remains current after legitimate unlink")
+            assertEqual(FocusArrivalTicket(receipt:receipt,session:unlinked),FocusArrivalTicket(receipt:receipt,session:terminal),"anonymous true arrival ticket unchanged")
+        }
         var next=terminal
         assertEqual(request.departure.draft.taskSelection.apply(to:&next,at:end),true,"original actual task remains")
         guard case .single(let single)=request.departure.draft.destination else {fatalError("expected single onward departure")}
@@ -1498,6 +1540,7 @@ import Foundation
         assertEqual(route.reconcile(at:end),true,"first actual intermediate station end")
         let waiting=FocusArrivalSnapshot(before:first,after:route,at:end,intention:nil,taskTitle:nil)!
         assertEqual(FocusOnwardDepartureIntent(receipt:waiting,session:route,minutes:5,tasks:[]),nil,"intermediate station cannot replace route")
+        assertEqual(FocusArrivalTaskCompletionIntent(receipt:waiting,session:route,tasks:[task]),nil,"intermediate station cannot complete homework")
         do {
             let timer=SleepTimerState()
             let playback=AmbientPlaybackControlIntent(revision:0,timer:timer,playing:false,awaitingResume:false)
@@ -1508,6 +1551,7 @@ import Foundation
         let last=route,lastEnd=end.addingTimeInterval(61)
         assertEqual(route.reconcile(at:lastEnd),true,"actual final station end")
         let arrived=FocusArrivalSnapshot(before:last,after:route,at:lastEnd,intention:nil,taskTitle:nil)!
+        assertEqual(FocusArrivalTaskCompletionIntent(receipt:arrived,session:route,tasks:[task]),nil,"multi-stop terminal has no single-task checkoff shortcut")
         do {
             let timer=SleepTimerState()
             let playback=AmbientPlaybackControlIntent(revision:0,timer:timer,playing:false,awaitingResume:false)

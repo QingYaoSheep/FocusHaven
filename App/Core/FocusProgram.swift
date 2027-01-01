@@ -1198,6 +1198,31 @@ struct FocusOnwardDepartureIntent:Equatable {
     }
 }
 
+/// One explicit checkoff of the actual linked task after its genuine
+/// single-segment natural arrival. The receipt is not itself a claim that
+/// homework is complete, and never creates another record or timer.
+struct FocusArrivalTaskCompletionIntent:Equatable {
+    let receipt:FocusArrivalSnapshot
+    let session:FocusSession
+    let task:StudyTask
+
+    init?(receipt:FocusArrivalSnapshot,session:FocusSession,tasks:[StudyTask]) {
+        guard receipt.kind == .countdown,session.activeRoute==nil,receipt.permitsHomeward(for:session),
+              let linked=receipt.onwardTask,case .linked(let id,let title)=linked,
+              session.selectedTaskID==id else {return nil}
+        let matches=tasks.filter{$0.id==id}
+        guard matches.count==1,let task=matches.first,!task.isDone,task.completedAt==nil,
+              task.title==title,linked.permits(tasks:tasks) else {return nil}
+        self.receipt=receipt;self.session=session;self.task=task
+    }
+
+    func permits(current:FocusSession,arrival:FocusArrivalSnapshot?,tasks:[StudyTask],at now:Date)->Bool {
+        now.timeIntervalSinceReferenceDate.isFinite && now>=receipt.completedAt &&
+            current==session && arrival==receipt &&
+            Self(receipt:receipt,session:current,tasks:tasks)==self
+    }
+}
+
 /// A full-journey receipt exists only when the live process observed
 /// every real leg from explicit departure to the final natural arrival.
 /// It is not Codable, a history record, or another timing mechanism.

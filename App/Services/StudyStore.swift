@@ -378,6 +378,25 @@ import OSLog
         }
     }
 
+    var arrivalTaskCompletion:FocusArrivalTaskCompletionIntent? {
+        guard let arrivalSnapshot else {return nil}
+        return FocusArrivalTaskCompletionIntent(receipt:arrivalSnapshot,session:session,tasks:tasks)
+    }
+    /// Check off exactly the real current task through the existing task
+    /// operation. Never make FocusArrivalSnapshot itself complete homework.
+    @discardableResult func completeArrivalTask(_ request:FocusArrivalTaskCompletionIntent,at now:Date = .now)->Bool {
+        guard request.permits(current:session,arrival:arrivalSnapshot,tasks:tasks,at:now) else {return false}
+        tick(now:now)
+        guard request.permits(current:session,arrival:arrivalSnapshot,tasks:tasks,at:now) else {return false}
+        var unlinked=session
+        unlinked.selectTask(nil,at:now)
+        toggle(request.task.id)
+        guard let actual=tasks.first(where:{$0.id==request.task.id}),actual.isDone,
+              actual.completedAt != nil,session==unlinked,
+              arrivalSnapshot==request.receipt,request.receipt.permitsHomeward(for:session) else {return false}
+        return true
+    }
+
     var onwardDepartureOptions:[FocusOnwardDepartureIntent] {
         guard let arrivalSnapshot else {return []}
         return FocusOnwardDepartureIntent.choices.compactMap {

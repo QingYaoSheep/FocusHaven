@@ -122,18 +122,23 @@ import Vision
             .intersection(CGRect(x:0,y:0,width:width,height:height))
         guard !pixelRegion.isNull,!pixelRegion.isEmpty,
               let crop=image.cropping(to:pixelRegion) else {return (nil,"native-pixel-crop-unavailable")}
+        // The real elapsed screenshot crop is a single short numeric clock,
+        // not prose. Use Vision's character-detection recognition path for
+        // this one fixed request; never choose a best-of recognition result.
+        // The original full countdown pair still uses its accurate path.
         let request=VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = .fast
         request.usesLanguageCorrection=false
         request.recognitionLanguages=["en-US"]
+        let cropDetail="native-crop=\(pixelRegion) pixels=\(crop.width)x\(crop.height) recognition=fast"
         do {try VNImageRequestHandler(cgImage:crop,options:[:]).perform([request])}
-        catch {return (nil,"native-crop-vision-error")}
+        catch {return (nil,cropDetail+" native-crop-vision-error")}
         let count=request.results?.count ?? 0
         guard let recognized=request.results,recognized.count==1,
               let candidate=recognized.first?.topCandidates(1).first else {
-            return (nil,"native-crop-observations=\(count)")
+            return (nil,cropDetail+" native-crop-observations=\(count)")
         }
-        return (candidate.string.trimmingCharacters(in:.whitespacesAndNewlines),"native-crop-observations=1")
+        return (candidate.string.trimmingCharacters(in:.whitespacesAndNewlines),cropDetail+" native-crop-observations=1")
     }
     func verify(first:URL,second:URL) async ->Bool {
         guard retained,let original=mount else {return false}
@@ -322,6 +327,7 @@ struct PhotographicSceneRenderer: View {
     var forcedEfficient = false
     var directionAwareRain = false
     var staticOnly = false
+    var fitSource = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @Environment(\.displayScale) private var displayScale
@@ -376,8 +382,8 @@ struct PhotographicSceneRenderer: View {
                     // Use proportional fit with a subdued forest-colored surround
                     // if filling an unusually narrow or square viewport would
                     // discard over 30% of the native photograph.
-                    let fill = !directionAwareRain || RainViewportMediaPolicy.fillsWithoutHeavyCrop(
-                        width:Double(size.width),height:Double(size.height),sourceAspect:Double(picture.size.width/picture.size.height))
+                    let fill = !fitSource && (!directionAwareRain || RainViewportMediaPolicy.fillsWithoutHeavyCrop(
+                        width:Double(size.width),height:Double(size.height),sourceAspect:Double(picture.size.width/picture.size.height)))
                     Image(uiImage:picture).resizable().aspectRatio(contentMode:fill ? .fill:.fit)
                         .colorMultiply(scene == .rain ? light.tint:.white)
                         .brightness(scene == .rain ? light.fallbackBrightness:0)

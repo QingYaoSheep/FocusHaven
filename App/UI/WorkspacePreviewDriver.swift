@@ -1232,6 +1232,107 @@ struct WorkspacePreviewFlags {
             failExtension("actual explicit subsequent pause, recorded prefix or stale action changed state");return
         }
         log.notice("actual mounted extension confirmation moved only the same active countdown by five minutes; stale and paused actions rejected with exact independent night and actual records")
+        // Independent natural one-minute terminal after every original
+        // completion, anonymous ticket, task boundary and extension gate.
+        guard await bridge.wait(seconds:120,condition:{bridge.received("arrival-task-start")}),
+              bridge.received("extension-complete"),store.session==paused,independent() else {return}
+        let checkoff=FocusArrivalTaskNativeSmoke.shared
+        let previousTasks=store.tasks,previousHistory=store.session.history,previousTotal=store.session.completedFocusSessions
+        let target=makeTask("测试本次关联任务")
+        guard store.tasks==previousTasks+[target],
+              let single=FocusSingleDeparture(minutes:1),let linked=FocusDepartureTaskSelection(task:target) else {
+            bridge.fail("actual independent linked departure fixture unavailable",category:category);return
+        }
+        let goal="测试本次自然抵达"
+        let draft=FocusDepartureDraft(destination:.single(single),intention:goal,withSound:false,
+                                      enterImmersive:false,taskSelection:linked)
+        let departure=FocusDepartureIntent(session:store.session,draft:draft)
+        guard store.depart(departure,currentDraft:draft,confirmed:true),store.session.isRunning,
+              store.session.history==previousHistory,store.session.completedFocusSessions==previousTotal,
+              store.session.selectedTaskID==target.id,store.focusIntention==goal,
+              let start=store.session.startedAt,let cutoff=store.session.deadline,
+              cutoff==start.addingTimeInterval(60),store.arrivalSnapshot==nil,
+              store.arrivalTaskCompletion==nil,checkoff.absent,
+              bridge.publish("arrival-task-running") else {
+            bridge.fail("actual independent natural one-minute countdown or prearrival absence rejected",category:category);return
+        }
+        @MainActor func originalEnvironment()->Bool {
+            soundUnchanged() && sound.sleepScheduleRevision==originalRevision &&
+                sound.playbackControlIntent==actualPlayback && sceneKey==beforeScene &&
+                store.focusIntention==goal && workspaceKey==FocusWorkspaceMode.focus.rawValue && immersive &&
+                window.isKeyWindow && !window.isHidden &&
+                window.windowScene?.activationState == .foregroundActive &&
+                root.presentedViewController===cover && cover.viewIfLoaded?.window===window &&
+                native.musicOwner==music && native.singleTimeline(glance:false) &&
+                cabin.matches(tone:exterior.tone,aperture:exterior.aperture,landscape:false,perspective:exterior.perspective)
+        }
+        // No backdated start or advanced mock deadline. The actual store
+        // ticker must observe the real natural minute before a task action.
+        guard await bridge.wait(seconds:85,condition:{
+                  store.arrivalSnapshot?.completedAt==cutoff && store.session.finishedCountdown &&
+                      !store.session.isRunning && store.arrivalTaskCompletion != nil
+              }),let result=store.arrivalSnapshot,result.kind == .countdown,result.focusSeconds==60,
+              result.permitsHomeward(for:store.session),result.completedAt==cutoff,
+              let newRecord=store.session.history?.last,newRecord.start==start,newRecord.end==cutoff,
+              newRecord.taskID==target.id,store.session.history==Optional((previousHistory ?? [])+[newRecord]),
+              store.session.completedFocusSessions==previousTotal+1,store.tasks==previousTasks+[target],
+              originalEnvironment(),let ticket=FocusArrivalTicket(receipt:result,session:store.session),
+              let first=store.arrivalTaskCompletion else {
+            bridge.fail("actual natural arrival did not preserve original records or linked task",category:category);return
+        }
+        let terminal=store.session
+        guard await bridge.wait(seconds:25,condition:{checkoff.action(first,window:window) != nil}),
+              let oldAction=checkoff.action(first,window:window),originalEnvironment() else {
+            bridge.fail("actual terminal native task checkoff unavailable: "+checkoff.diagnostic,category:category);return
+        }
+        // Real task title edit revokes the original offered command; it
+        // cannot complete a renamed task or fabricate a new arrival.
+        let alteredTitle="测试本次关联任务（更名）"
+        store.rename(target.id,to:alteredTitle)
+        guard await bridge.wait(seconds:20,condition:{store.arrivalTaskCompletion==nil && checkoff.absent}),
+              !oldAction(),store.session==terminal,store.arrivalSnapshot==result,
+              store.tasks.last?.title==alteredTitle,store.tasks.last?.isDone==false,
+              originalEnvironment(),bridge.publish("arrival-task-renamed-rejected") else {
+            bridge.fail("actual changed task or obsolete native action mutated the original terminal",category:category);return
+        }
+        store.rename(target.id,to:target.title)
+        guard await bridge.wait(seconds:25,condition:{
+                  store.arrivalTaskCompletion==first && checkoff.action(first,window:window) != nil
+              }),let actualAction=checkoff.action(first,window:window),
+              store.tasks==previousTasks+[target],store.session==terminal,store.arrivalSnapshot==result,
+              originalEnvironment(),bridge.publish("arrival-task-ready"),
+              await bridge.wait(seconds:90,condition:{bridge.received("arrival-task-captured")}),
+              checkoff.action(first,window:window) != nil,store.arrivalTaskCompletion==first,
+              store.session==terminal,store.arrivalSnapshot==result,store.tasks==previousTasks+[target],
+              originalEnvironment(),bridge.publish("arrival-task-accepted") else {
+            bridge.fail("actual correct incomplete task, original terminal or native capture missing",category:category);return
+        }
+        let checkAt=Date.now
+        guard actualAction(),let done=store.tasks.last,done.id==target.id,done.isDone,
+              let completedAt=done.completedAt,completedAt>=checkAt,completedAt<=Date.now else {
+            bridge.fail("actual explicit native task checkoff did not record the correct task",category:category);return
+        }
+        var expectedDone=target
+        expectedDone.toggleCompletion(at:completedAt)
+        var unlinked=terminal;unlinked.selectTask(nil,at:completedAt)
+        let ticketProbe=FocusArrivalTicketNativeSmoke.shared
+        @MainActor func checked()->Bool {
+            store.tasks==previousTasks+[expectedDone] && store.session==unlinked &&
+                store.arrivalSnapshot==result && result.permitsHomeward(for:store.session) &&
+                FocusArrivalTicket(receipt:result,session:store.session)==ticket &&
+                store.arrivalTaskCompletion==nil && originalEnvironment()
+        }
+        guard await bridge.wait(seconds:25,condition:{checked() && checkoff.absent}),
+              !actualAction(),!oldAction(),checked(),bridge.publish("arrival-task-checked"),
+              await bridge.wait(seconds:25,condition:{ticketProbe.openAction(receipt:result,session:unlinked) != nil}),
+              let open=ticketProbe.openAction(receipt:result,session:unlinked),open(),
+              await bridge.wait(seconds:25,condition:{ticketProbe.mounted(ticket) != nil}),
+              let ticketID=ticketProbe.mounted(ticket),checked(),ticketProbe.close(ticket,requestID:ticketID),
+              await bridge.wait(seconds:25,condition:{ticketProbe.absent && checked()}),
+              !actualAction(),checked(),bridge.publish("arrival-task-receipt-retained"),
+              bridge.publish("arrival-task-complete") else {
+            bridge.fail("actual task changed outside the single authorized checkoff, old action or original anonymous receipt changed",category:category);return
+        }
         #endif
     }
 

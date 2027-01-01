@@ -744,15 +744,19 @@ struct SceneGalleryPicker: View {
                     }
                     if showsTrainChoice,let coastalWindowOn,let onCoastalWindow {
                         Button {_=onCoastalWindow(coastalWindowOn)} label: {
-                            Label(coastalWindowOn ? "恢复夜海全景":"沿海车窗 · 夜海",
-                                  systemImage:"window.horizontal")
+                            Label(selected == .snow ? (coastalWindowOn ? "恢复雪夜全景":"雪夜侧窗 · 完整画幅"):
+                                  (coastalWindowOn ? "恢复夜海全景":"沿海车窗 · 夜海"),
+                                  systemImage:selected == .snow ? "window.vertical.closed":"window.horizontal")
                                 .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
                         }.buttonStyle(.glass)
                             .accessibilityValue(coastalWindowOn ? "已开启":"已关闭")
-                            .accessibilityHint("横向窗洞保留已选夜海构图，只改变取景，不改当前画面来源、计时或声音")
+                            .accessibilityHint(selected == .snow ?
+                                "竖向侧窗完整显示已有雪景画幅，只改变取景，不改来源、计时或声音":
+                                "横向窗洞保留已选夜海构图，只改变取景，不改当前画面来源、计时或声音")
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
-                                if ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {
+                                if ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ||
+                                   ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") {
                                     NativeScrollableControlProbe {id,view in
                                         CoastalWindowNativeSmoke.shared.observe(id:id,on:coastalWindowOn,view:view,action:onCoastalWindow)
                                     }.allowsHitTesting(false).accessibilityHidden(true)

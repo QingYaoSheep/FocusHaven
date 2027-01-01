@@ -345,14 +345,20 @@ enum RainVideoStorage {
     private weak var player:AVQueuePlayer?
     private var coastalLayers=Set<ObjectIdentifier>()
     private var retiredCoastalLayer:ObjectIdentifier?
+    private var snowLayers=Set<ObjectIdentifier>()
+    private var retiredSnowLayer:ObjectIdentifier?
     func observe(filename:String,view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
         self.filename=filename;self.view=view;self.layer=layer;self.player=player
         if filename=="ocean-live-loop.mp4",ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") {
             coastalLayers.insert(ObjectIdentifier(layer))
         }
+        if filename=="snow-live-loop.mp4",ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") {
+            snowLayers.insert(ObjectIdentifier(layer))
+        }
     }
     func remove(layer:AVPlayerLayer) {
         coastalLayers.remove(ObjectIdentifier(layer))
+        snowLayers.remove(ObjectIdentifier(layer))
         if self.layer===layer {filename=nil;view=nil;self.layer=nil;player=nil}
     }
     /// Actual source and native geometry for a rejected coastal proof.
@@ -394,6 +400,44 @@ enum RainVideoStorage {
     func resetCoastalRetirement() {retiredCoastalLayer=nil}
     func coastReleased(_ old:Identity)->Bool {
         coastalLayers.isEmpty && retiredCoastalLayer==old.layer && ready(filename:"ocean-live-loop.mp4")==nil
+    }
+    func snowReady(aperture:TrainJourneyPolicy.Aperture?)->Identity? {
+        guard snowLayers.count==1,let identity=ready(filename:"snow-live-loop.mp4"),
+              snowLayers.contains(identity.layer),let view,let layer,let window=view.window,
+              window.isKeyWindow,window.windowScene?.activationState == .foregroundActive else {return nil}
+        let frame=view.convert(view.bounds,to:window)
+        let expected:CGRect
+        if let aperture {
+            expected=CGRect(x:CGFloat(aperture.x)+window.bounds.minX,y:CGFloat(aperture.y)+window.bounds.minY,
+                            width:CGFloat(aperture.width),height:CGFloat(aperture.height))
+            let source=layer.videoRect
+            // The original actual source-size guard is 1080x1920. Even
+            // on a horizontal device this single pane fits all its pixels.
+            guard abs(aperture.width/aperture.height-9.0/16.0)<0.001,
+                  layer.videoGravity == .resizeAspect,
+                  abs(source.width-layer.bounds.width)<=2.5,abs(source.height-layer.bounds.height)<=2.5,
+                  abs(source.midX-layer.bounds.midX)<=2.5,abs(source.midY-layer.bounds.midY)<=2.5 else {return nil}
+        } else {
+            expected=window.bounds
+            guard layer.videoGravity == .resizeAspectFill else {return nil}
+        }
+        guard window.bounds.insetBy(dx:-2.5,dy:-2.5).contains(expected),
+              abs(frame.minX-expected.minX)<=2.5,abs(frame.minY-expected.minY)<=2.5,
+              abs(frame.width-expected.width)<=2.5,abs(frame.height-expected.height)<=2.5,
+              abs(layer.bounds.width-expected.width)<=2.5,abs(layer.bounds.height-expected.height)<=2.5 else {return nil}
+        return identity
+    }
+    func snowRetired(layer:AVPlayerLayer,player:AVQueuePlayer) {
+        guard snowLayers.contains(ObjectIdentifier(layer)),layer.player==nil,player.rate==0,
+              player.items().isEmpty else {return}
+        retiredSnowLayer=ObjectIdentifier(layer)
+    }
+    func resetSnowRetirement() {retiredSnowLayer=nil}
+    func snowReleased(_ old:Identity)->Bool {
+        snowLayers.isEmpty && retiredSnowLayer==old.layer && ready(filename:"snow-live-loop.mp4")==nil
+    }
+    func snowDiagnostic(aperture:TrainJourneyPolicy.Aperture?)->String {
+        "layers=\(snowLayers.count) framedReady=\(snowReady(aperture:aperture) != nil) "+diagnostic(filename:"snow-live-loop.mp4")
     }
     func ready(filename expected:String)->Identity? {
         guard filename==expected,let view,let layer,let player,view.window != nil,
@@ -1444,12 +1488,16 @@ struct RainVideoBackdrop: UIViewRepresentable {
         #endif
         #if DEBUG
         let coastalPlayer=ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ? coordinator.player:nil
+        let snowPlayer=ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") ? coordinator.player:nil
         #endif
         uiView.playerLayer.player = nil
         coordinator.reset()
         #if DEBUG
         if let coastalPlayer {
             StandardVideoCaptureSmoke.shared.coastalRetired(layer:uiView.playerLayer,player:coastalPlayer)
+        }
+        if let snowPlayer {
+            StandardVideoCaptureSmoke.shared.snowRetired(layer:uiView.playerLayer,player:snowPlayer)
         }
         #endif
         #if DEBUG && targetEnvironment(simulator)

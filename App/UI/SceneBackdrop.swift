@@ -75,6 +75,9 @@ struct SceneBackdrop: View {
     var animate = true
     var quiet = false
     var still = false
+    // Focus-only source-shaped snow pane. Never overrides the user's
+    // existing source choice, rendering budget or sleep bedroom policy.
+    var fitBundledSnowCabin=false
     // Explicit bedroom framing selects only the original offline snow film
     // or a matching still, not a new snow simulation or shared preference.
     var snowWindowExterior = false
@@ -165,7 +168,8 @@ struct SceneBackdrop: View {
                         }
                     }
                     #if targetEnvironment(simulator)
-                    if ProcessInfo.processInfo.arguments.contains("--preview-coastal-window"),scene == .ocean {
+                    if (ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") && scene == .ocean) ||
+                       (ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") && scene == .snow) {
                         LocalMovieRenderMount {id,mounted in CoastalWindowNativeSmoke.shared.black(id:id,mounted:mounted)}
                     }
                     if animate,ProcessInfo.processInfo.arguments.contains("--preview-night-window") {
@@ -219,7 +223,7 @@ struct SceneBackdrop: View {
             } else if photoScenes || (snowWindowExterior && scene == .snow) {
                 PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !snowWindowExterior,
                                           highDefinition:HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),forcedEfficient:thermalPressure,
-                                          staticOnly:snowWindowExterior && scene == .snow)
+                                          staticOnly:snowWindowExterior && scene == .snow,fitSource:fitBundledSnowCabin)
             } else if scene == .window || scene == .creek || scene == .fireplace {
                 ExtendedSceneRenderer(scene:scene,animate:nativeWeatherAnimated)
                 } else {
@@ -293,7 +297,7 @@ struct SceneBackdrop: View {
         // The bedroom already owns an exact native aperture. Expanding this
         // child into the enclosing window's safe area changes its AV bounds
         // at the landscape edge even though the outer clip stays fixed.
-        .ignoresSafeArea(.all,edges:snowWindowExterior ? []:.all)
+        .ignoresSafeArea(.all,edges:(snowWindowExterior || fitBundledSnowCabin) ? []:.all)
         .accessibilityHidden(true).allowsHitTesting(false)
         #if DEBUG && targetEnvironment(simulator)
         .modifier(WindDownVisualMount(part:.scene))
@@ -443,7 +447,8 @@ struct SceneBackdrop: View {
         let useVideo = BackgroundRenderBudget.videoAllowed(active:animate && scenePhase == .active,
             reduceMotion:reduceMotion,economy:economy,lowPower:lowPower,thermalPressure:thermalPressure)
         let poster=PhotographicSceneRenderer(scene:scene,animate:weatherAnimated && !useVideo && !staticPoster,
-            highDefinition:highDefinition,forcedEfficient:thermalPressure,directionAwareRain:directionAwareRain,staticOnly:staticPoster)
+            highDefinition:highDefinition,forcedEfficient:thermalPressure,directionAwareRain:directionAwareRain,
+            staticOnly:staticPoster,fitSource:fitBundledSnowCabin)
         return Group {
             if useVideo {
                 // The local PRIMARY owns one stable surface across its
@@ -451,7 +456,7 @@ struct SceneBackdrop: View {
                 // old decoder before creating the new URL. Bundled behavior
                 // retains its original per-URL identity.
                 CinematicVideoSurface(url:url,scene:scene,imported:imported,
-                    presentation:imported ? LocalMoviePresentation(stored:localMoviePresentationKey):.fill,
+                    presentation:imported ? LocalMoviePresentation(stored:localMoviePresentationKey):(fitBundledSnowCabin ? .complete:.fill),
                     rainLight:rainLight,poster:poster)
                     .id(imported ? "local:"+rainVideoFilename:url.absoluteString)
             } else {
@@ -658,7 +663,7 @@ private struct CinematicVideoSurface<Poster:View>:View {
                         #endif
                     }
             }
-            if completeLocalFrame && frameFullyPresented {
+            if presentation.fitsOriginal && frameFullyPresented {
                 Color(red:0.025,green:0.035,blue:0.045)
             }
             RainVideoBackdrop(url:url,playing:true,presentation:presentation,onFramePresentationChanged:{ presented in

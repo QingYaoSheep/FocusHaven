@@ -103,13 +103,15 @@ struct WindowGlanceTimelineMount:ViewModifier {
         content.onAppear {
             let args=ProcessInfo.processInfo.arguments
             if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
-                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") || args.contains("--preview-pause-cabin") {
+                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") ||
+                args.contains("--preview-snow-train-window") || args.contains("--preview-pause-cabin") {
                 WindowGlanceNativeSmoke.shared.appearTimeline(id:id,glance:glance)
             }
         }.onChange(of:glance) {_,value in
             let args=ProcessInfo.processInfo.arguments
             if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
-                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") || args.contains("--preview-pause-cabin") {
+                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") ||
+                args.contains("--preview-snow-train-window") || args.contains("--preview-pause-cabin") {
                 WindowGlanceNativeSmoke.shared.updateTimeline(id:id,glance:value)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.disappearTimeline(id:id)}
@@ -135,7 +137,8 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
         content.onAppear {
             let args=ProcessInfo.processInfo.arguments
             if args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
-                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") || args.contains("--preview-pause-cabin") {
+                args.contains("--completion-task-token") || args.contains("--preview-coastal-window") ||
+                args.contains("--preview-snow-train-window") || args.contains("--preview-pause-cabin") {
                 WindowGlanceNativeSmoke.shared.music(id:id,visible:true)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.music(id:id,visible:false)}
@@ -318,8 +321,31 @@ private struct PlanCaptureProbe:ViewModifier {
         return UIApplication.shared.applicationState == .active &&
             window.windowScene?.activationState == .foregroundActive
     }
-    func observe(_ view:UIView) {owner=view;window=view.window}
-    func remove(_ view:UIView) {if owner===view {owner=nil;window=nil}}
+    /// The exact current native cover, rather than another mounted view
+    /// in the same key window after the previous cover has left.
+    struct CoverOwner:Equatable {
+        let view:ObjectIdentifier
+        let cover:ObjectIdentifier
+        let lease:UUID
+    }
+    private var completionLease=UUID()
+    func revokeCompletionOwner() {completionLease=UUID()}
+    func currentCoverOwner(requiresStable:Bool=false)->CoverOwner? {
+        guard foreground,let owner,let window,window.isKeyWindow,!window.isHidden,
+              let cover=window.rootViewController?.presentedViewController,
+              let coverView=cover.viewIfLoaded,coverView.window===window,owner.isDescendant(of:coverView),
+              !cover.isBeingDismissed,
+              !requiresStable || (!cover.isBeingPresented && cover.presentedViewController==nil &&
+                                    cover.transitionCoordinator==nil) else {return nil}
+        return CoverOwner(view:ObjectIdentifier(owner),cover:ObjectIdentifier(cover),lease:completionLease)
+    }
+    func observe(_ view:UIView) {
+        if owner !== view || window !== view.window {revokeCompletionOwner()}
+        owner=view;window=view.window
+    }
+    func remove(_ view:UIView) {
+        if owner===view {revokeCompletionOwner();owner=nil;window=nil}
+    }
 }
 @MainActor private struct ImmersiveActionWindowProbe:UIViewRepresentable {
     let owner:ImmersiveActionWindow
@@ -358,6 +384,7 @@ struct ImmersiveView: View {
     // responsive row/panel and the current focus or audio session.
     @State private var quickTaskDraft:ImmersiveQuickTaskDraft?
     @State private var actionWindow=ImmersiveActionWindow()
+    @State private var arrivalTaskOwnerRefresh=UUID()
     @AppStorage("workspace.mode") private var quickTaskWorkspaceKey=FocusWorkspaceMode.focus.rawValue
     // This previously lived inside the responsive dock. A rotation, plan
     // reflow or keyboard resize must not replace an in-progress draft.
@@ -433,6 +460,14 @@ struct ImmersiveView: View {
                 sceneKey:sceneKey,localVideo:useRainVideo,onlineVideo:useBilibili)
     }
     private var coastalWindowActive:Bool {coastalWindowRequested && coastalWindowAvailable}
+    @State private var snowWindowRequested=false
+    private var snowWindowAvailable:Bool {
+        coverIsPresented && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+            scenePhase != .background && !seatAwayRequested && photoScenes &&
+            TrainJourneyPolicy.allowsSnowWindow(enabled:trainJourney,quiet:quiet,still:still,
+                sceneKey:sceneKey,localVideo:useRainVideo,onlineVideo:useBilibili)
+    }
+    private var snowWindowActive:Bool {snowWindowRequested && snowWindowAvailable}
     private var rainGlassAvailable:Bool {
         coverIsPresented && quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
             scenePhase != .background &&
@@ -541,7 +576,7 @@ struct ImmersiveView: View {
                 } else {
                     FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still,
                                          readingLamp:readingLampActive,rainGlass:rainGlassActive,coastalWindow:coastalWindowActive,
-                                         pauseReflection:pausedCabinReflection)
+                                         snowWindow:snowWindowActive,pauseReflection:pausedCabinReflection)
                         .transition(.identity)
                     if !quiet { WindowlineSceneScrim(sleeping:false) }
                 }
@@ -649,17 +684,28 @@ struct ImmersiveView: View {
         .onChange(of:coastalWindowAvailable) {_,available in
             if !available {coastalWindowRequested=false}
         }
-        .onDisappear {coastalWindowRequested=false}
+        .onChange(of:snowWindowAvailable) {_,available in
+            if !available {snowWindowRequested=false}
+        }
+        .onDisappear {coastalWindowRequested=false;snowWindowRequested=false}
         .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {note in
-            if let window=note.object as? UIWindow,window===actionWindow.window {coastalWindowRequested=false}
+            if let window=note.object as? UIWindow,window===actionWindow.window {
+                actionWindow.revokeCompletionOwner();arrivalTaskOwnerRefresh=UUID()
+                coastalWindowRequested=false;snowWindowRequested=false
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIWindow.didBecomeHiddenNotification)) {note in
-            if let window=note.object as? UIWindow,window===actionWindow.window {coastalWindowRequested=false}
+            if let window=note.object as? UIWindow,window===actionWindow.window {
+                actionWindow.revokeCompletionOwner();arrivalTaskOwnerRefresh=UUID()
+                coastalWindowRequested=false;snowWindowRequested=false
+            }
         }
         .animation(nil,value:coastalWindowRequested)
+        .animation(nil,value:snowWindowRequested)
         #if DEBUG && targetEnvironment(simulator)
         .task {await runPureFocusCapture()}
         .task {await runCoastalWindowCapture()}
+        .task {await runSnowWindowCapture()}
         .task {await runPauseCabinCapture()}
         #endif
         .sheet(isPresented:Binding(get:{quickTaskDraft != nil},set:{if !$0 {quickTaskDraft=nil}})) {
@@ -689,26 +735,44 @@ struct ImmersiveView: View {
         }
         .onChange(of:quickTaskWorkspaceKey) {_,value in
             if value != FocusWorkspaceMode.focus.rawValue {
+                actionWindow.revokeCompletionOwner();arrivalTaskOwnerRefresh=UUID()
                 quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil
             }
         }
         .onChange(of:scenePhase) {_,value in
             if value != .active,(destinationOnlyRequested || seatAwayRequested) {cabinReadout=nil}
-            if value == .background {quickTaskDraft=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil}
+            if value == .background {
+                actionWindow.revokeCompletionOwner();arrivalTaskOwnerRefresh=UUID()
+                quickTaskDraft=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil
+            }
         }
         .onChange(of:coverIsPresented) {_,value in
-            if !value {quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil}
+            if !value {
+                actionWindow.revokeCompletionOwner();arrivalTaskOwnerRefresh=UUID()
+                quickTaskDraft=nil;cabinReadout=nil;remainingRouteRequest=nil;arrivalTicketRequest=nil
+            }
         }
         .onChange(of:quiet) {_,enabled in
-            if enabled {remainingRouteRequest=nil;arrivalTicketRequest=nil}
+            if enabled {
+                actionWindow.revokeCompletionOwner();arrivalTaskOwnerRefresh=UUID()
+                remainingRouteRequest=nil;arrivalTicketRequest=nil
+            }
         }
         .onChange(of:arrivalTicketCurrent) {_,valid in
             if !valid {arrivalTicketRequest=nil}
         }
+        .onChange(of:arrivalTaskOwnerValid) {_,valid in
+            if !valid {
+                actionWindow.revokeCompletionOwner();arrivalTaskOwnerRefresh=UUID()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in
             arrivalTicketRequest=nil;pausedCabinSession=nil
         }
-        .onChange(of:sceneKey) {_,_ in arrivalTicketRequest=nil}
+        .onChange(of:sceneKey) {_,_ in
+            actionWindow.revokeCompletionOwner();arrivalTaskOwnerRefresh=UUID()
+            arrivalTicketRequest=nil;snowWindowRequested=false
+        }
         .sheet(item:$arrivalTicketRequest) {request in
             if request.matches(current:store.session,arrival:store.arrivalSnapshot) {
                 FocusArrivalTicketSheet(ticket:request.ticket,requestID:request.id)
@@ -1344,6 +1408,128 @@ struct ImmersiveView: View {
               }),common(),bridge.publish("pause-cabin-complete") else {
             bridge.fail("quiet return rearmed an old pause or failed to restore rain",category:category);return
         }
+    }
+
+    @MainActor private func runSnowWindowCapture() async {
+        guard ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window"),
+              let bridge=PureControlsCaptureBridge(argument:"--standard-video-token",directoryPrefix:"standard-video-") else {return}
+        let category="StandardVideoSmoke",controls=CoastalWindowNativeSmoke.shared
+        let media=StandardVideoCaptureSmoke.shared,cabin=CabinToneSmoke.shared,native=WindowGlanceNativeSmoke.shared
+        let primary=PauseCabinPrimarySmoke.shared
+        @MainActor func fail(_ reason:String) {
+            let detail=media.snowDiagnostic(aperture:cabin.mounted?.aperture)+"; "+controls.diagnostic
+            bridge.fail("actual snow side window: "+reason+"; "+detail,category:category)
+        }
+        // Original standard snow is accepted independently before any
+        // explicit side window, not replaced by the new scene receipts.
+        guard await bridge.wait(seconds:300,condition:{
+            bridge.received("standard-complete") && bridge.received("snow-train-start")
+        }),scene == .snow,snowWindowAvailable,!snowWindowRequested,!quiet,!still,
+              UserDefaults.standard.volatileDomain(forName:UserDefaults.argumentDomain)["focus.quietWindow"]==nil,
+              let window=actionWindow.window,let root=window.rootViewController,
+              let cover=root.presentedViewController,cover.viewIfLoaded?.window===window,
+              let originalPlayer=media.snowReady(aperture:nil),cabin.mounted==nil,
+              let music=native.musicOwner else {fail("original snow source or owner unavailable");return}
+        if !store.session.isRunning {
+            store.resetTimer();store.setMode(.countdown)
+            store.configure(focus:25,rest:5,countdown:25);store.toggleTimer()
+        }
+        guard store.session.isRunning,let deadline=store.session.deadline,sound.prepareMixerPreview(scene:.snow) else {
+            fail("original actual focus or dual sound preparation unavailable");return
+        }
+        sound.volume=0.36;sound.blendFraction=0.35
+        sound.startSleepTimer(minutes:30,scene:.snow)
+        guard await bridge.wait(seconds:20,condition:{sound.previewSleepControlAudio() != nil && sound.sleepTimer.isActive}),
+              let audio=sound.previewSleepControlAudio(),let clock=native.normalTimelineOwner,
+              media.snowReady(aperture:nil)==originalPlayer else {fail("actual original AV/dual audio/readout missing");return}
+        let focus=store.session,sleep=sound.sleepTimer,revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
+        let sceneBefore=sceneKey,task=store.selectedTask,tasks=store.tasks,goal=store.focusIntention,arrival=store.arrivalSnapshot
+        let originalQuiet=quiet,originalStill=still,originalTrain=trainJourney,originalPerspective=seatPerspectiveKey
+        let originalVolume=sound.volume,originalBlend=sound.blendFraction
+        let pause=FocusPrimaryControlIntent(session:focus)
+        @MainActor func unchanged()->Bool {
+            store.session==focus && store.session.deadline==deadline && store.tasks==tasks &&
+                store.selectedTask==task && store.focusIntention==goal && store.arrivalSnapshot==arrival &&
+                sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision && sound.playbackControlIntent==playback &&
+                sound.previewSleepControlAudio()==audio && sound.volume==originalVolume && sound.blendFraction==originalBlend &&
+                sceneKey==sceneBefore && still==originalStill && trainJourney==originalTrain && seatPerspectiveKey==originalPerspective &&
+                quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+                actionWindow.foreground && actionWindow.window===window && root.presentedViewController===cover &&
+                cover.viewIfLoaded?.window===window && coverIsPresented && visibleChrome &&
+                native.musicOwner==music && native.singleTimeline(glance:false)
+        }
+        @MainActor func cleared()->Bool {
+            cover.presentedViewController==nil && cover.transitionCoordinator==nil &&
+                !cover.isBeingPresented && !cover.isBeingDismissed && !showSceneGallery
+        }
+        @MainActor func framed(_ landscape:Bool)->Bool {
+            guard window.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape==landscape,
+                  snowWindowActive,snowWindowRequested,snowWindowAvailable,quiet==originalQuiet,
+                  unchanged(),cleared(),controls.absent,controls.noBlack,
+                  previewFocusDockMounted,primary.action(pause) != nil,
+                  let mounted=cabin.mounted,mounted.aperture.portrait != landscape,
+                  let expected=TrainJourneyPolicy.snowWindowAperture(width:Double(window.bounds.width),height:Double(window.bounds.height)),
+                  abs(mounted.aperture.x-expected.x)<=1,abs(mounted.aperture.y-expected.y)<=1,
+                  abs(mounted.aperture.width-expected.width)<=1,abs(mounted.aperture.height-expected.height)<=1,
+                  !mounted.readingLamp,!mounted.rainGlass,!mounted.pauseReflection,
+                  media.snowReady(aperture:mounted.aperture)==originalPlayer else {return false}
+            return true
+        }
+        @MainActor func setWindow(from old:Bool) async->Bool {
+            guard unchanged(),snowWindowAvailable,snowWindowRequested==old,snowWindowActive==old,
+                  cleared(),controls.absent else {return false}
+            showSceneGallery=true
+            guard await bridge.wait(seconds:25,condition:{showSceneGallery && controls.reveal(on:old)}),
+                  unchanged(),controls.choose(on:old),
+                  await bridge.wait(seconds:30,condition:{
+                      cleared() && controls.absent && snowWindowRequested != old &&
+                          snowWindowActive != old && unchanged()
+                  }) else {return false}
+            return true
+        }
+        guard unchanged(),native.normalTimelineOwner==clock,bridge.publish("snow-train-original"),
+              await setWindow(from:false),await bridge.wait(seconds:30,condition:{framed(false)}),
+              native.normalTimelineOwner==clock,bridge.publish("snow-train-portrait-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("snow-train-portrait-captured")}),
+              framed(false),native.normalTimelineOwner==clock,bridge.publish("snow-train-portrait-accepted"),
+              let windowScene=window.windowScene else {fail("explicit portrait side pane, real fit or capture missing");return}
+        root.setNeedsUpdateOfSupportedInterfaceOrientations();cover.setNeedsUpdateOfSupportedInterfaceOrientations()
+        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:.landscape)) {error in
+            Logger(subsystem:"com.focushaven.study",category:category).error("snow side-window landscape denied: \(error.localizedDescription,privacy:.public)")
+        }
+        guard await bridge.wait(seconds:35,condition:{framed(true)}),bridge.publish("snow-train-landscape-ready"),
+              await bridge.wait(seconds:100,condition:{bridge.received("snow-train-landscape-captured")}),
+              framed(true),bridge.publish("snow-train-landscape-accepted"),
+              await setWindow(from:true),
+              await bridge.wait(seconds:25,condition:{
+                  !snowWindowActive && cabin.mounted==nil && media.snowReady(aperture:nil)==originalPlayer &&
+                      unchanged() && cleared() && primary.action(pause) != nil
+              }),bridge.publish("snow-train-unframed") else {fail("landscape original 9:16 fit or explicit restore failed");return}
+        guard await setWindow(from:false),await bridge.wait(seconds:25,condition:{framed(true)}) else {
+            fail("second actual snow side pane missing");return
+        }
+        media.resetSnowRetirement()
+        quiet=true
+        guard await bridge.wait(seconds:30,condition:{
+            quiet && !snowWindowRequested && !snowWindowAvailable && !snowWindowActive &&
+                cabin.mounted==nil && controls.blackOnly && media.snowReleased(originalPlayer) &&
+                unchanged() && cleared()
+        }),bridge.publish("snow-train-quiet-released") else {fail("actual quiet retained original decoder or temporary cabin");return}
+        quiet=originalQuiet
+        guard await bridge.wait(seconds:30,condition:{
+            !snowWindowRequested && !snowWindowActive && controls.noBlack && cabin.mounted==nil &&
+                media.snowReady(aperture:nil).map{$0 != originalPlayer}==true &&
+                unchanged() && cleared()
+        }),let restored=media.snowReady(aperture:nil) else {fail("quiet restoration did not return one unframed original-source player");return}
+        root.setNeedsUpdateOfSupportedInterfaceOrientations();cover.setNeedsUpdateOfSupportedInterfaceOrientations()
+        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:.portrait)) {error in
+            Logger(subsystem:"com.focushaven.study",category:category).error("snow side-window portrait denied: \(error.localizedDescription,privacy:.public)")
+        }
+        guard await bridge.wait(seconds:35,condition:{
+            windowScene.effectiveGeometry.interfaceOrientation.isPortrait &&
+                !snowWindowRequested && !snowWindowActive && cabin.mounted==nil && media.snowReady(aperture:nil)==restored &&
+                unchanged() && cleared() && previewFocusDockMounted && primary.action(pause) != nil
+        }),bridge.publish("snow-train-complete") else {fail("original portrait controls/window did not restore");return}
     }
 
     @MainActor private func runCoastalWindowCapture() async {
@@ -2482,6 +2668,19 @@ struct ImmersiveView: View {
             !presetLibrary && !showSceneGallery && continuationRequest==nil && quickTaskDraft==nil &&
             remainingRouteRequest==nil
     }
+    private var arrivalTaskOwnerValid:Bool {
+        arrivalTicketOwnerValid && arrivalTicketRequest==nil && !seatAwayActive &&
+            !destinationOnlyActive && !windowGlanceActive && actionWindow.currentCoverOwner() != nil
+    }
+    @discardableResult private func completeArrivalTask(_ displayed:FocusArrivalTaskCompletionIntent,
+                                                         owner:ImmersiveActionWindow.CoverOwner?)->Bool {
+        guard let owner,arrivalTaskOwnerValid,actionWindow.currentCoverOwner(requiresStable:true)==owner,
+              store.arrivalTaskCompletion==displayed,
+              (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .focus,
+              !UserDefaults.standard.bool(forKey:"focus.quietWindow") else {return false}
+        return store.completeArrivalTask(displayed)
+    }
+
     private var arrivalTicketCurrent:Bool {
         arrivalTicketOwnerValid &&
             arrivalTicketRequest?.matches(current:store.session,arrival:store.arrivalSnapshot)==true
@@ -2593,7 +2792,7 @@ struct ImmersiveView: View {
         #endif
     }
     private var sceneTitle: some View {
-        Label(quiet ? "静听":(still ? "静景":(coastalWindowActive ? "沿海车窗":(online == nil ? scene.title : "B 站雨声"))),
+        Label(quiet ? "静听":(still ? "静景":(snowWindowActive ? "雪夜侧窗":(coastalWindowActive ? "沿海车窗":(online == nil ? scene.title : "B 站雨声")))),
               systemImage: quiet ? "headphones":(still ? "photo":(online == nil ? scene.symbol:"play.rectangle")))
             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
             .lineLimit(dynamicType.isAccessibilitySize ? 3:2)
@@ -2624,8 +2823,22 @@ struct ImmersiveView: View {
         showSceneGallery=false
         return true
     }
+    @discardableResult private func changeSnowWindow(displayed:Bool)->Bool {
+        guard snowWindowAvailable,snowWindowRequested==displayed,showSceneGallery,coverIsPresented,
+              actionWindow.foreground,visibleChrome,!presetLibrary,continuationRequest==nil,
+              quickTaskDraft==nil,remainingRouteRequest==nil,arrivalTicketRequest==nil else {return false}
+        snowWindowRequested.toggle()
+        showSceneGallery=false
+        return true
+    }
     private var scenePicker: some View {
         let displayed=store.session
+        let snowFraming=snowWindowAvailable
+        let framingOn:Bool?=snowFraming ? snowWindowActive:(coastalWindowAvailable ? coastalWindowActive:nil)
+        let changeFraming:(Bool)->Bool = {displayed in
+            if snowFraming {return changeSnowWindow(displayed:displayed)}
+            return changeCoastalWindow(displayed:displayed)
+        }
         let glanceAction:(()->Void)?=windowGlanceAvailable ? {
             _=requestWindowGlance(displayed:displayed,fromGallery:true)
         }:nil
@@ -2666,8 +2879,7 @@ struct ImmersiveView: View {
                     onReadingLamp:{displayed in _=changeReadingLamp(displayed:displayed)},
                     rainGlassOn:rainGlassAvailable ? rainGlassActive:nil,
                     onRainGlass:{displayed in changeRainGlass(displayed:displayed)},
-                    coastalWindowOn:coastalWindowAvailable ? coastalWindowActive:nil,
-                    onCoastalWindow:{displayed in changeCoastalWindow(displayed:displayed)})
+                    coastalWindowOn:framingOn,onCoastalWindow:changeFraming)
                     .presentationCompactAdaptation(.sheet)
                     .presentationDetents([.medium,.large])
             }
@@ -2676,6 +2888,9 @@ struct ImmersiveView: View {
         // Shared storage keeps the dashboard and cover in sync. Do not reset
         // either the focus timer or the sleep deadline when choosing a scene.
         guard item != scene else { return }
+        // The temporary snow side pane belongs to the selected scene, not
+        // to a later return after an explicit change of scenery.
+        snowWindowRequested=false
         withAnimation(elaborateMotion ? .spring(response:0.40,dampingFraction:1.0) : nil) {
             sceneKey = item.rawValue
         }
@@ -2807,7 +3022,10 @@ struct ImmersiveView: View {
     }
 
     private func readout(size:CGSize,tight:Bool,windowGlance:Bool=false)->some View {
-        WindowlineFocusReadout(session:store.session,intention:store.focusIntention,
+        let taskOwner=actionWindow.currentCoverOwner()
+        let taskOwnerRefresh=arrivalTaskOwnerRefresh
+        let completionTask=arrivalTaskOwnerValid ? store.arrivalTaskCompletion:nil
+        return WindowlineFocusReadout(session:store.session,intention:store.focusIntention,
             taskTitle:store.selectedTask?.title,accent:scene.accent,quiet:quiet,elaborate:elaborateMotion && !windowGlance,
             style:dialStyle,completion:store.completionMessage,arrival:store.arrivalSnapshot,
             sleepActive:sound.sleepTimer.isActive,onPrepareSleep:{receipt in
@@ -2836,7 +3054,11 @@ struct ImmersiveView: View {
                       visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
                       remainingRouteRequest==nil,arrivalTicketRequest==nil else {return}
                 onPrepareArrivalRest?(request)
-            },onOpenArrivalTicket:requestArrivalTicket)
+            },onOpenArrivalTicket:requestArrivalTicket,arrivalTask:completionTask,
+            onCompleteArrivalTask:{request in
+                guard taskOwnerRefresh==arrivalTaskOwnerRefresh else {return false}
+                return completeArrivalTask(request,owner:taskOwner)
+            })
         .modifier(PanelReveal(visible:revealed,order:1,elaborate:elaborateMotion && !windowGlance))
     }
 
@@ -2851,7 +3073,8 @@ struct ImmersiveView: View {
         }
         #if DEBUG && targetEnvironment(simulator)
         .modifier(PreviewVisibleDockMount { id, mounted in
-            guard PureControlsCaptureBridge.requested || ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") else {return}
+            guard PureControlsCaptureBridge.requested || ProcessInfo.processInfo.arguments.contains("--preview-coastal-window") ||
+                  ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") else {return}
             if mounted {previewFocusDockIDs.insert(id)}
             else {previewFocusDockIDs.remove(id)}
         })

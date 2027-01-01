@@ -45,7 +45,7 @@ class ScreenshotGateTests(unittest.TestCase):
                 draw.rectangle(target,fill=(42,34,29))
             image.save(self.directory/name)
             return
-        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-focus-window-glance-landscape-glass.png","-focus-destination-only-landscape.png","-sleep-bedroom-landscape.png","-sleep-bedroom-curtain-landscape.png","-sleep-bedroom-curtain-landscape-clear.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png","-coast-landscape.png")) else (600, 800), color)
+        image = Image.new("RGB", (800, 600) if name.endswith(("-rain-landscape.png","-train-landscape.png","-multi-route-editor-landscape.png","-train-landscape-night.png","-train-landscape-seat-left.png","-focus-window-glance-landscape.png","-focus-window-glance-landscape-lamp.png","-focus-window-glance-landscape-glass.png","-focus-destination-only-landscape.png","-sleep-bedroom-landscape.png","-sleep-bedroom-curtain-landscape.png","-sleep-bedroom-curtain-landscape-clear.png","-immersive-plan-landscape.png","-local-movie-pair-landscape.png","-coast-landscape.png","-snow-train-landscape.png")) else (600, 800), color)
         if patterned:
             if "focus-seat-away" in name:
                 draw=ImageDraw.Draw(image)
@@ -77,6 +77,14 @@ class ScreenshotGateTests(unittest.TestCase):
             draw=ImageDraw.Draw(image)
             draw.rectangle((130,165,160,188),fill=(190,185,180))
             draw.rectangle((435,165,465,188),fill=(25,45,60))
+        if patterned and name.endswith(("-snow-train-portrait.png","-snow-train-landscape.png")):
+            from verify_simulator_shots import snow_train_window_regions
+            scenic,outside=snow_train_window_regions(image)
+            draw=ImageDraw.Draw(image)
+            for x,y,r,b in scenic+outside:
+                for row in range(y,b):
+                    value=40+(row%17)*4
+                    draw.line((x,row,r-1,row),fill=(value,value+5,value+10))
         if patterned and name.endswith(("-coast-portrait.png","-coast-landscape.png","-coast-glance-portrait.png")):
             w,h=image.size
             portrait=w<=h
@@ -1427,6 +1435,47 @@ class ScreenshotGateTests(unittest.TestCase):
         image.save(path)
         with self.assertRaisesRegex(ValueError,"actual portrait"):
             verify_capture(path)
+
+    def test_arrival_task_is_required_and_portrait(self):
+        from verify_simulator_shots import verify_capture
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-arrival-task.png"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"arrival-task"):
+            self.validate(batch=True,family="iPhone")
+        image=Image.new("RGB",(800,600),(30,30,30))
+        ImageDraw.Draw(image).rectangle((50,50,400,440),fill=(160,160,160))
+        image.save(path)
+        with self.assertRaisesRegex(ValueError,"actual portrait"):
+            verify_capture(path)
+
+    def test_missing_snow_train_each_is_required(self):
+        for orientation in ("portrait","landscape"):
+            with self.subTest(orientation=orientation):
+                self.batch("iPhone")
+                (self.directory/f"FocusHaven-iPhone-snow-train-{orientation}.png").unlink()
+                with self.assertRaisesRegex(ValueError,f"snow-train-{orientation}"):
+                    self.validate(batch=True,family="iPhone")
+
+    def test_snow_train_rejects_blank_texture_or_material(self):
+        from verify_simulator_shots import verify_snow_train_window,snow_train_window_regions
+        for orientation in ("portrait","landscape"):
+            name=f"FocusHaven-iPhone-snow-train-{orientation}.png"
+            self.fixture(name,patterned=True)
+            with Image.open(self.directory/name) as source:
+                actual=source.convert("RGB")
+            verify_snow_train_window(actual)
+            scenic,outside=snow_train_window_regions(actual)
+            missing=actual.copy()
+            for box in scenic:
+                ImageDraw.Draw(missing).rectangle(box,fill=(24,24,24))
+            with self.assertRaisesRegex(ValueError,"textured snow"):
+                verify_snow_train_window(missing)
+            missing=actual.copy()
+            for box in outside:
+                ImageDraw.Draw(missing).rectangle(box,fill=(0,0,0))
+            with self.assertRaisesRegex(ValueError,"surrounding cabin"):
+                verify_snow_train_window(missing)
 
     def test_missing_coastal_window_is_required(self):
         self.batch("iPhone")

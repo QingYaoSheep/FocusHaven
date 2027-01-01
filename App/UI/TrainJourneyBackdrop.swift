@@ -154,6 +154,7 @@ struct FocusJourneyBackdrop:View {
     var readingLamp=false
     var rainGlass=false
     var coastalWindow=false
+    var snowWindow=false
     var pauseReflection=false
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("appearance.trainSeatPerspective") private var seatPerspectiveKey=TrainSeatPerspective.rightSeat.rawValue
@@ -195,6 +196,16 @@ struct FocusJourneyBackdrop:View {
                     tone:TrainCabinTone(rainLightKey:"night",sceneDim:sceneDim),perspective:perspective,panoramic:true) {
                     SceneBackdrop(scene:scene,quiet:quiet,still:still)
                 }
+            } else if scene == .snow && immersiveSurface {
+                // One stable existing snow exterior in the full view or its
+                // source-shaped side pane. No second AV layer or landscape
+                // crop of the portrait clip; quiet remains the real black tree.
+                let framed=snowWindow && TrainJourneyPolicy.allowsSnowWindow(enabled:trainJourney,quiet:quiet,still:still,
+                    sceneKey:scene.rawValue,localVideo:useLocal,onlineVideo:useOnline)
+                TrainCabinBackdrop(immersiveSurface:true,enabled:framed,
+                    tone:TrainCabinTone(rainLightKey:"night",sceneDim:sceneDim),perspective:perspective,snowPane:true) {
+                    SceneBackdrop(scene:scene,quiet:quiet,still:still,fitBundledSnowCabin:framed)
+                }
             } else if TrainJourneyPolicy.framesOfflineRain(enabled:trainJourney,quiet:quiet,sceneKey:scene.rawValue,
                                                     localVideo:useLocal,onlineVideo:useOnline) {
                 TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone,perspective:perspective,
@@ -216,6 +227,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     let readingLamp:Bool
     let rainGlass:Bool
     let panoramic:Bool
+    let snowPane:Bool
     let pauseReflection:Bool
     let exterior:Exterior
     #if DEBUG
@@ -224,7 +236,8 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         let args=ProcessInfo.processInfo.arguments
         return args.contains("--cabin-tone-token") ||
             (immersiveSurface && (args.contains("--preview-pause-cabin") || args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
-                                  args.contains("--preview-coastal-window") || args.contains("--completion-task-token"))) ||
+                                  args.contains("--preview-coastal-window") || args.contains("--preview-snow-train-window") ||
+                                  args.contains("--completion-task-token"))) ||
             (!immersiveSurface && (args.contains("--day-trace-token") || args.contains("--mixer-audition-token")))
     }
     #endif
@@ -237,20 +250,26 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         #endif
     }
     init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,
-         readingLamp:Bool=false,rainGlass:Bool=false,panoramic:Bool=false,pauseReflection:Bool=false,
+         readingLamp:Bool=false,rainGlass:Bool=false,panoramic:Bool=false,snowPane:Bool=false,pauseReflection:Bool=false,
          @ViewBuilder exterior:()->Exterior) {
         self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective
         self.readingLamp=readingLamp;self.rainGlass=rainGlass;self.panoramic=panoramic
-        self.pauseReflection=pauseReflection;self.exterior=exterior()
+        self.snowPane=snowPane;self.pauseReflection=pauseReflection;self.exterior=exterior()
+    }
+
+    private func aperture(_ size:CGSize)->TrainJourneyPolicy.Aperture? {
+        guard enabled else {return nil}
+        let width=Double(size.width),height=Double(size.height)
+        if snowPane {return TrainJourneyPolicy.snowWindowAperture(width:width,height:height)}
+        if panoramic {return TrainJourneyPolicy.coastalAperture(width:width,height:height)}
+        return TrainJourneyPolicy.aperture(width:width,height:height)
     }
 
     var body:some View {
         GeometryReader {geometry in
             let size=geometry.size
-            let layout:TrainJourneyPolicy.Aperture? = enabled
-                ? (panoramic ? TrainJourneyPolicy.coastalAperture(width:Double(size.width),height:Double(size.height))
-                   :TrainJourneyPolicy.aperture(width:Double(size.width),height:Double(size.height)))
-                :nil
+            let layout:TrainJourneyPolicy.Aperture? = aperture(size)
+
             let window=layout.map {CGRect(x:CGFloat($0.x),y:CGFloat($0.y),width:CGFloat($0.width),height:CGFloat($0.height))}
                 ?? CGRect(origin:.zero,size:size)
             let radius=CGFloat(layout?.cornerRadius ?? 0)

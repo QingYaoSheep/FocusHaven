@@ -1379,6 +1379,22 @@ enum TrainJourneyPolicy {
         return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.30:0.35),
                         width:w,height:h,cornerRadius:min(40,min(w,h)*0.10),portrait:portrait)
     }
+    /// The existing bundled snow loop is genuinely portrait 1080x1920.
+    /// This optional focus-only side pane never applies to imported/online
+    /// media and never stretches a portrait source into a wide panorama.
+    static func allowsSnowWindow(enabled:Bool,quiet:Bool,still:Bool,sceneKey:String,
+                                 localVideo:Bool,onlineVideo:Bool)->Bool {
+        enabled && !quiet && !still && sceneKey=="snow" && !localVideo && !onlineVideo
+    }
+    static func snowWindowAperture(width:Double,height:Double)->Aperture? {
+        guard width.isFinite,height.isFinite,width>0,height>0 else {return nil}
+        let portrait=width<=height,ratio=9.0/16.0
+        let w=min(width*(portrait ? 0.78:0.58),height*(portrait ? 0.67:0.79)*ratio)
+        let h=w/ratio
+        guard w>0,h>0 else {return nil}
+        return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.23:0.35),
+                        width:w,height:h,cornerRadius:min(36,w*0.11),portrait:portrait)
+    }
     /// Only an explicitly selected, actually available user-owned local clip
     /// can enter this focus cabin. The official online player stays separate.
     static func framesLocalRain(enabled:Bool,quiet:Bool,sceneKey:String,localVideo:Bool,localFileExists:Bool,

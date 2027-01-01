@@ -1827,6 +1827,34 @@ batch_capture() {
       if [[ -s "$target" ]]; then mv "$target" "${target%.png}-unverified.png"; fi
       capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-diagnostic.log"
     fi
+    if [[ "$name" == standard-snow && -s "$target" && -s "$OUT/$family-$name.receipts" ]]; then
+      local snow_portrait="$OUT/FocusHaven-$family-snow-train-portrait.png"
+      local snow_landscape="$OUT/FocusHaven-$family-snow-train-landscape.png"
+      if wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" snow-train-start &&
+         wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" snow-train-portrait-ready 115 "Actual full snow side-window portrait" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$snow_portrait" &&
+         python3 Scripts/verify_simulator_shots.py "$snow_portrait" --single &&
+         wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" snow-train-portrait-captured &&
+         wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" snow-train-landscape-ready 65 "Actual full snow side-window landscape" &&
+         bounded_host 45 xcrun simctl io "$device" screenshot "$snow_landscape" &&
+         python3 Scripts/verify_simulator_shots.py "$snow_landscape" --single &&
+         wind_send_phase "$standard_video_folder" "$pid" "$standard_video_token" snow-train-landscape-captured &&
+         wind_wait_phase "$standard_video_folder" "$pid" "$standard_video_token" snow-train-complete 240 "Actual snow restore and quiet decoder release" &&
+         capture_phase_receipts "$standard_video_folder" "$pid" "$standard_video_token" "$OUT/$family-snow-train.receipts" \
+           snow-train-start snow-train-original snow-train-portrait-ready snow-train-portrait-captured snow-train-portrait-accepted \
+           snow-train-landscape-ready snow-train-landscape-captured snow-train-landscape-accepted snow-train-unframed \
+           snow-train-quiet-released snow-train-complete; then
+        echo "Actual snow side window retained the full original portrait source in both device orientations"
+      else
+        failures=$((failures+1))
+        local rejected_snow
+        for rejected_snow in "$snow_portrait" "$snow_landscape"; do
+          if [[ -s "$rejected_snow" ]]; then mv "$rejected_snow" "${rejected_snow%.png}-unverified.png"; fi
+        done
+        bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/$family-snow-train-diagnostic-unverified.png" || true
+        capture_rejected_phase_log "$category" "$pid" "$OUT/$family-snow-train-diagnostic.log"
+      fi
+    fi
     if [[ "$name" == standard-ocean && -s "$target" && -s "$OUT/$family-$name.receipts" ]]; then
       local coast_portrait="$OUT/FocusHaven-$family-coast-portrait.png"
       local coast_landscape="$OUT/FocusHaven-$family-coast-landscape.png"
@@ -2836,6 +2864,26 @@ while IFS=$'\t' read -r family device state model; do
                   cat "$completion_task_folder/failure-detail" > "$OUT/batch-extension-native-failure.log" || true
                 fi
                 capture_rejected_phase_log TaskBoundarySmoke "$completion_pid" "$OUT/batch-extension-diagnostic.log"
+              else
+                # The real old arrival video, anonymous ticket, task boundary,
+                # onward departure and extension are all archived first.
+                arrival_task_shot="$OUT/FocusHaven-iPhone-arrival-task.png"
+                if wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-start &&
+                   wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-ready 190 "Actual naturally arrived linked task" &&
+                   bounded_host 45 xcrun simctl io "$device" screenshot "$arrival_task_shot" &&
+                   python3 Scripts/verify_simulator_shots.py "$arrival_task_shot" --single &&
+                   wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-captured &&
+                   wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-complete 120 "Actual explicit task checkoff and retained receipt" &&
+                   capture_phase_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-arrival-task.receipts" \
+                     arrival-task-start arrival-task-running arrival-task-renamed-rejected arrival-task-ready arrival-task-captured \
+                     arrival-task-accepted arrival-task-checked arrival-task-receipt-retained arrival-task-complete; then
+                  echo "Actual one natural arrival and explicit single linked task checkoff verified"
+                else
+                  failures=$((failures+1))
+                  if [[ -s "$arrival_task_shot" ]]; then mv "$arrival_task_shot" "${arrival_task_shot%.png}-unverified.png"; fi
+                  bounded_host 20 xcrun simctl io "$device" screenshot "$OUT/iPhone-arrival-task-diagnostic-unverified.png" || true
+                  capture_rejected_phase_log TaskBoundarySmoke "$completion_pid" "$OUT/batch-arrival-task-diagnostic.log"
+                fi
               fi
             fi
           else
@@ -2860,6 +2908,12 @@ while IFS=$'\t' read -r family device state model; do
           # argument-domain override during the later native quiet test.
           batch_capture standard-ocean 8 StandardVideoSmoke "Standard video ready: ocean-live-loop.mp4" --preview-immersive --preview-coastal-window \
             -scene.v1 ocean -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES \
+            -appearance.trainJourney YES -appearance.economyRendering NO -rain.useVideo NO -rain.useBilibili NO
+        elif [[ "$scene" == snow ]]; then
+          # Real standard source is archived first. Mutable quiet uses the
+          # same existing Debug preference seed, not a locked argument.
+          batch_capture standard-snow 8 StandardVideoSmoke "Standard video ready: snow-live-loop.mp4" --preview-immersive --preview-snow-train-window \
+            -workspace.mode focus -scene.v1 snow -appearance.hdScenes NO -appearance.liveSceneVideos YES -appearance.photoScenes YES \
             -appearance.trainJourney YES -appearance.economyRendering NO -rain.useVideo NO -rain.useBilibili NO
         else
           # Independent actual standard-video case, even if the earlier

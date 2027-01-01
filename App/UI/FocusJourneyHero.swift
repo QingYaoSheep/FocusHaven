@@ -609,6 +609,30 @@ struct RouteRemainingSheet:View {
 #if DEBUG && targetEnvironment(simulator)
 /// Actual receipt entry, anonymous visible ticket and Close. Never install a
 /// replacement timer or accept a screenshot of an unmounted design fixture.
+@MainActor final class FocusArrivalTaskNativeSmoke {
+    static let shared=FocusArrivalTaskNativeSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--completion-task-token")}
+    private struct Mount {
+        weak var view:UIView?
+        let request:FocusArrivalTaskCompletionIntent
+        let action:@MainActor ()->Bool
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,view:UIView?,request:FocusArrivalTaskCompletionIntent,action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[id]=Mount(view:view,request:request,action:action)} else {mounts[id]=nil}
+    }
+    func action(_ request:FocusArrivalTaskCompletionIntent,window:UIWindow)->(@MainActor ()->Bool)? {
+        guard mounts.count==1,let entry=mounts.values.first,entry.request==request,
+              let view=entry.view,view.window===window,window.isKeyWindow,
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return entry.action
+    }
+    var absent:Bool {mounts.isEmpty}
+    var diagnostic:String {
+        "mounts=\(mounts.count) ["+mounts.values.map{NativeSmokeScrollVisibility.describe($0.view)}.joined(separator:" | ")+"]"
+    }
+}
+
 @MainActor final class FocusArrivalTicketNativeSmoke {
     static let shared=FocusArrivalTicketNativeSmoke()
     private struct Entry {
@@ -916,6 +940,8 @@ struct WindowlineFocusReadout: View {
     var arrivalRestChoices:[ArrivalRestRequest]=[]
     var onPrepareArrivalRest:(@MainActor (ArrivalRestRequest)->Void)?=nil
     var onOpenArrivalTicket:(@MainActor (FocusArrivalSnapshot,FocusSession)->Bool)?=nil
+    var arrivalTask:FocusArrivalTaskCompletionIntent?=nil
+    var onCompleteArrivalTask:(@MainActor (FocusArrivalTaskCompletionIntent)->Bool)?=nil
     @Environment(\.scenePhase) private var phase
     @Environment(\.workspaceReadoutVisible) private var readoutVisible
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -1065,6 +1091,7 @@ struct WindowlineFocusReadout: View {
                         arrivalReceipt(arrival)
                         if arrival.permitsHomeward(for:session) {
                             terminalActions(arrival)
+                            linkedArrivalTaskAction(arrival)
                         }
                     } else if let completion {
                         Text(completion).font(.caption.weight(.medium)).foregroundStyle(accent)
@@ -1254,6 +1281,34 @@ struct WindowlineFocusReadout: View {
             }
         } else {
             homewardAction(result)
+        }
+    }
+
+    /// One calm explicit checkoff, separate from the elapsed-time receipt.
+    /// No task title or note is duplicated; the original goal remains in
+    /// its existing readout and the normal task panel remains the undo path.
+    @ViewBuilder private func linkedArrivalTaskAction(_ result:FocusArrivalSnapshot)->some View {
+        if immersiveSurface,readoutVisible,contextVisible,!quiet,!windowGlance,
+           let request=arrivalTask,request.receipt==result,request.session==session,let onCompleteArrivalTask {
+            Button {_=onCompleteArrivalTask(request)} label: {
+                Label("完成关联任务",systemImage:"circle")
+                    .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal,8).frame(minWidth:44,minHeight:44)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityHint("仅在这项学习任务确实完成时使用；到站不会自动完成任务。")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if FocusArrivalTaskNativeSmoke.requested {
+                        NativeScrollableControlProbe {id,view in
+                            FocusArrivalTaskNativeSmoke.shared.observe(id:id,view:view,request:request) {
+                                onCompleteArrivalTask(request)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                }
+                #endif
         }
     }
 
@@ -1481,7 +1536,10 @@ struct WindowlineFocusReadout: View {
     }
     func action(_ intent:FocusPrimaryControlIntent)->(@MainActor ()->Bool)? {
         guard mounts.count==1,let item=mounts.values.first,item.intent==intent,let view=item.view,
-              view.window?.isKeyWindow==true,NativeSmokeScrollVisibility.visible(view) else {return nil}
+              view.window?.isKeyWindow==true else {return nil}
+        if ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window"),
+           !NativeSmokeScrollVisibility.reveal(view) {return nil}
+        guard NativeSmokeScrollVisibility.visible(view) else {return nil}
         return item.invoke
     }
 }
@@ -1648,7 +1706,13 @@ struct WindowlineFocusActions:View {
             .landscapeEvidence(.primary)
             #if DEBUG && targetEnvironment(simulator)
             .background {
-                if previewPauseCabinMount,PauseCabinPrimarySmoke.requested {
+                if previewPauseCabinMount,ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window") {
+                    NativeScrollableControlProbe {id,view in
+                        PauseCabinPrimarySmoke.shared.observe(id:id,view:view,intent:displayed) {
+                            applyDisplayedPrimary(displayed)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                } else if previewPauseCabinMount,PauseCabinPrimarySmoke.requested {
                     NativeControlMountProbe {id,view in
                         PauseCabinPrimarySmoke.shared.observe(id:id,view:view,intent:displayed) {
                             applyDisplayedPrimary(displayed)
