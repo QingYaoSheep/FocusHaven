@@ -62,6 +62,22 @@ fi
 bounded_host() {
   python3 Scripts/run_bounded.py "$@"
 }
+# Initial simulator setup must not consume the entire native smoke action
+# without identifying the blocking host operation. Keep command stdout
+# intact (especially simctl's launch PID); stage evidence is diagnostic only.
+setup_stage() {
+  local stage="$1" budget="$2" status
+  shift 2
+  printf 'Simulator setup %s %s %s begin (%ss)\n' "$family" "$device" "$stage" "$budget" >&2
+  if bounded_host "$budget" "$@"; then
+    printf 'Simulator setup %s %s %s completed (status 0)\n' "$family" "$device" "$stage" >&2
+    return 0
+  else
+    status=$?
+    printf 'Simulator setup %s %s %s failed (status %s)\n' "$family" "$device" "$stage" "$status" >&2
+    return "$status"
+  fi
+}
 # A real screen recording must stop and finalize within a bounded lifetime.
 # Reject partial/unbounded output before uploading or using it as evidence.
 record_motion() {
@@ -3280,42 +3296,42 @@ while IFS=$'\t' read -r family device state model; do
   echo "Starting $family simulation ($model)"
   display=""
   if [[ "$state" != Booted ]]; then
-    if ! xcrun simctl boot "$device"; then failures=$((failures+1)); continue; fi
+    if ! setup_stage boot 240 xcrun simctl boot "$device"; then failures=$((failures+1)); continue; fi
   fi
-  if ! xcrun simctl bootstatus "$device" -b; then
+  if ! setup_stage bootstatus 240 xcrun simctl bootstatus "$device" -b; then
     failures=$((failures+1)); continue
   fi
-  xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
+  setup_stage status-bar 30 xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
   # A new installation/device invalidates any earlier resolved directory.
   verified_case_container_cache_device="" verified_case_container_cache_bundle="" verified_case_container_cache_path=""
-  if ! xcrun simctl install "$device" "$APP"; then
+  if ! setup_stage install 120 xcrun simctl install "$device" "$APP"; then
     failures=$((failures+1)); continue
   fi
   if [[ "${FOCUSHAVEN_RUNNING_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-running)" || { failures=$((failures+1)); continue; }
+    launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE" --preview-running)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_TIMER_SMOKE:-false}" == true ]]; then
     # First validate a normal fresh launch to distinguish preview setup issues.
-    baseline="$(xcrun simctl launch "$device" "$BUNDLE")" || { failures=$((failures+1)); continue; }
+    baseline="$(setup_stage baseline-launch 60 xcrun simctl launch "$device" "$BUNDLE")" || { failures=$((failures+1)); continue; }
     sleep 8
     baseline_file="$OUT/FocusHaven-$family-baseline.png"
     xcrun simctl io "$device" screenshot "$baseline_file" || { failures=$((failures+1)); }
     xcrun simctl terminate "$device" "$BUNDLE" || true
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-timer-duration)" || { failures=$((failures+1)); continue; }
+    launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE" --preview-timer-duration)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_FOCUS_ROUTINE_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-focus-routine)" || { failures=$((failures+1)); continue; }
+    launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE" --preview-focus-routine)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_SOUNDSCAPE_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-soundscapes)" || { failures=$((failures+1)); continue; }
+    launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE" --preview-soundscapes)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_SLEEP_WORKSPACE_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-workspace)" || { failures=$((failures+1)); continue; }
+    launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-workspace)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_MIXER_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-mixer -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35)" || { failures=$((failures+1)); continue; }
+    launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE" --preview-mixer -workspace.mode focus -focus.quietWindow NO -scene.v1 rain -ambient.volume 0.36 -ambient.blendFraction 0.35)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_SLEEP_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-settings)" || { failures=$((failures+1)); continue; }
+    launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE" --preview-sleep-settings)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_PLANNER_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch "$device" "$BUNDLE" --preview-planner)" || { failures=$((failures+1)); continue; }
+    launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE" --preview-planner)" || { failures=$((failures+1)); continue; }
   elif [[ "${FOCUSHAVEN_BATCH_SMOKE:-false}" == true ]]; then
-    launch="$(xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -workspace.mode focus -focus.quietWindow NO -sleep.quietWindow NO)" || { failures=$((failures+1));continue; }
-  elif ! launch="$(xcrun simctl launch "$device" "$BUNDLE")"; then
+    launch="$(setup_stage launch 60 xcrun simctl launch --terminate-running-process "$device" "$BUNDLE" -workspace.mode focus -focus.quietWindow NO -sleep.quietWindow NO)" || { failures=$((failures+1));continue; }
+  elif ! launch="$(setup_stage launch 60 xcrun simctl launch "$device" "$BUNDLE")"; then
     failures=$((failures+1)); continue
   fi
   printf '%s\n' "$launch"

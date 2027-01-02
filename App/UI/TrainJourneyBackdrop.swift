@@ -49,7 +49,20 @@ extension EnvironmentValues {
         let light:String
         let size:CGSize
         var staticOnly=false
+        var requiresOpticalPortrait=false
+        var image:ObjectIdentifier?
     }
+    enum OpticalPart:Hashable {case outer,image,weather}
+    private struct OpticalMount {
+        let part:OpticalPart
+        let cabin:UUID
+        let photo:UUID
+        let image:ObjectIdentifier
+        let sourceAspect:Double
+        weak var view:UIView?
+    }
+    private var opticalMounts:[UUID:OpticalMount]=[:]
+    private var emittedOpticalMarkers=Set<UUID>()
     // Dashboard and immersive may both be mounted during a full-screen
     // transition. Keep each actual decoded photo with its own live cabin;
     // removing the cover must not erase the still-mounted Dashboard photo.
@@ -72,11 +85,76 @@ extension EnvironmentValues {
     private weak var baselinePlayer:AVQueuePlayer?
     private var videoLight:String?
 
-    func observeCabin(id:UUID,value:Mounted?) {cabinID=id;mounted=value}
+    func observeCabin(id:UUID,value:Mounted?) {
+        cabinID=id;mounted=value
+        if let photoID {emitOpticalMarker(photo:photoID)}
+    }
     func updateCabin(id:UUID,value:Mounted) {if cabinID==id {mounted=value}}
     func removeCabin(id:UUID) {if cabinID==id {mounted=nil;cabinID=nil}}
     func observePhoto(id:UUID,value:PhotoMount?) {
         photos[id]=value
+        if value==nil {emittedOpticalMarkers.remove(id)}
+        else {emitOpticalMarker(photo:id)}
+    }
+    func optical(_ part:OpticalPart,id:UUID,cabin:UUID,photo:UUID,image:ObjectIdentifier,
+                 sourceAspect:Double,view:UIView?) {
+        if let view {
+            opticalMounts[id]=OpticalMount(part:part,cabin:cabin,photo:photo,image:image,sourceAspect:sourceAspect,view:view)
+            emitOpticalMarker(photo:photo)
+        } else {opticalMounts[id]=nil}
+    }
+    /// The actual inner image and its existing weather Canvas have the same
+    /// native centered rect, contained within the unchanged actual outer
+    /// viewport. The decoded image identity and aspect are not inferred
+    /// from the planned frame or an old Dashboard/photo registration.
+    private func opticalReady(photo:UUID,mount:PhotoMount)->Bool {
+        guard mount.requiresOpticalPortrait,let image=mount.image else {return !mount.requiresOpticalPortrait}
+        let actual=opticalMounts.values.filter{$0.cabin==mount.cabin && $0.photo==photo}
+        let images=actual.filter{$0.part == .image}
+        let outers=actual.filter{$0.part == .outer}
+        let weathers=actual.filter{$0.part == .weather}
+        guard images.count==1,outers.count==1,weathers.count==(mount.staticOnly ? 0:1),
+              let photoRecord=images.first,let outer=outers.first,
+              photoRecord.image==image,outer.image==image,outer.sourceAspect==photoRecord.sourceAspect,
+              let photoView=photoRecord.view,let outerView=outer.view,let window=outerView.window,
+              window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
+              photoView.window===window,
+              let expected=RainViewportMediaPolicy.completePortraitPhoto(width:Double(mount.size.width),
+                  height:Double(mount.size.height),sourceAspect:photoRecord.sourceAspect) else {return false}
+        func attachedVisible(_ view:UIView)->Bool {
+            guard view.window===window else {return false}
+            var ancestor:UIView?=view
+            while let current=ancestor {
+                guard !current.isHidden,current.alpha>0.01 else {return false}
+                ancestor=current.superview
+            }
+            return true
+        }
+        guard attachedVisible(outerView),attachedVisible(photoView) else {return false}
+        let actualOuter=outerView.convert(outerView.bounds,to:window)
+        let actualImage=photoView.convert(photoView.bounds,to:window)
+        guard abs(Double(actualOuter.width)-Double(mount.size.width))<1.5,
+              abs(Double(actualOuter.height)-Double(mount.size.height))<1.5,
+              abs(Double(actualImage.width)-expected.width)<1.5,
+              abs(Double(actualImage.height)-expected.height)<1.5,
+              abs(actualImage.midX-actualOuter.midX)<1.5,abs(actualImage.midY-actualOuter.midY)<1.5,
+              actualOuter.insetBy(dx:-1,dy:-1).contains(actualImage),
+              window.bounds.insetBy(dx:-1,dy:-1).contains(actualOuter) else {return false}
+        if mount.staticOnly {return true}
+        guard let weather=weathers.first,weather.image==image,weather.sourceAspect==photoRecord.sourceAspect,
+              let weatherView=weather.view,attachedVisible(weatherView) else {return false}
+        let actualWeather=weatherView.convert(weatherView.bounds,to:window)
+        return abs(actualWeather.minX-actualImage.minX)<1.5 && abs(actualWeather.minY-actualImage.minY)<1.5 &&
+            abs(actualWeather.width-actualImage.width)<1.5 && abs(actualWeather.height-actualImage.height)<1.5
+    }
+    private func emitOpticalMarker(photo:UUID) {
+        let args=ProcessInfo.processInfo.arguments
+        guard args.contains("--preview-train-window"),args.contains("--preview-rain-portrait"),
+              !emittedOpticalMarkers.contains(photo),let mount=photos[photo],!mount.staticOnly,
+              mount.cabin==cabinID,mount.requiresOpticalPortrait,opticalReady(photo:photo,mount:mount) else {return}
+        emittedOpticalMarkers.insert(photo)
+        Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
+            .notice("rain portrait native photo and weather branch mounted; complete decoded optical aperture verified")
     }
     func observeVideo(view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
         currentView=view;currentLayer=layer;currentPlayer=player
@@ -94,7 +172,8 @@ extension EnvironmentValues {
         return abs(Double(box.width)-aperture.width)<2.5 && abs(Double(box.height)-aperture.height)<2.5
     }
     private func photoReady(aperture:TrainJourneyPolicy.Aperture,light:String)->Bool {
-        guard let photoMount,!photoMount.staticOnly,photoMount.name=="photo-hd-rain-portrait",photoMount.light==light,photoID != nil else {return false}
+        guard let photoMount,!photoMount.staticOnly,photoMount.name=="photo-hd-rain-portrait",photoMount.light==light,
+              let photoID,opticalReady(photo:photoID,mount:photoMount) else {return false}
         return abs(Double(photoMount.size.width)-aperture.width)<1.5 && abs(Double(photoMount.size.height)-aperture.height)<1.5
     }
     /// After explicit quiet teardown a new original photo is expected.
@@ -108,7 +187,7 @@ extension EnvironmentValues {
     /// the original decoded source baseline or accepts a frame.
     var returnedPortraitDiagnostic:String {
         let ready=mounted.map {photoReady(aperture:$0.aperture,light:$0.tone.mood.rawValue)} ?? false
-        return "photoReady=\(ready) mountedPhoto=\(String(describing:photoMount)) livePhotos=\(photos.count) matchingCabinPhotos=\(photos.values.filter{$0.cabin==cabinID}.count) photoAttached=\(photoID != nil) samePhotoBaseline=\(baselinePhotoID != nil && baselinePhotoID==photoID) videoView=\(currentView != nil) videoLayer=\(currentLayer != nil) videoPlayer=\(currentPlayer != nil)"
+        return "photoReady=\(ready) mountedPhoto=\(String(describing:photoMount)) opticalMounts=\(opticalMounts.count) livePhotos=\(photos.count) matchingCabinPhotos=\(photos.values.filter{$0.cabin==cabinID}.count) photoAttached=\(photoID != nil) samePhotoBaseline=\(baselinePhotoID != nil && baselinePhotoID==photoID) videoView=\(currentView != nil) videoLayer=\(currentLayer != nil) videoPlayer=\(currentPlayer != nil)"
     }
     func captureBaseline(tone:TrainCabinTone,landscape:Bool,perspective:TrainSeatPerspective = .rightSeat)->Bool {
         guard let mounted,mounted.tone==tone,mounted.perspective==perspective,!mounted.readingLamp,!mounted.rainGlass,
@@ -145,7 +224,8 @@ extension EnvironmentValues {
     }
     private func staticPhotoReady(_ expected:Mounted)->Bool {
         guard let photoMount,photoMount.staticOnly,photoMount.name=="photo-hd-rain-portrait",
-              photoMount.light==expected.tone.mood.rawValue,photoID != nil,expected.aperture.portrait,
+              photoMount.light==expected.tone.mood.rawValue,let photoID,expected.aperture.portrait,
+              opticalReady(photo:photoID,mount:photoMount),
               currentView==nil,currentLayer==nil,currentPlayer==nil else {return false}
         return abs(Double(photoMount.size.width)-expected.aperture.width)<1.5 &&
             abs(Double(photoMount.size.height)-expected.aperture.height)<1.5
@@ -155,7 +235,7 @@ extension EnvironmentValues {
         baselinePhotoID=photoID;return true
     }
     var measuredExteriorReleased:Bool {
-        mounted==nil && cabinID==nil && photos.isEmpty && photoMount==nil && photoID==nil &&
+        mounted==nil && cabinID==nil && photos.isEmpty && opticalMounts.isEmpty && photoMount==nil && photoID==nil &&
             currentView==nil && currentLayer==nil && currentPlayer==nil &&
             baselineView==nil && baselineLayer==nil && baselinePlayer==nil
     }
@@ -262,7 +342,8 @@ struct FocusJourneyBackdrop:View {
                     pauseReflection:immersiveSurface && pauseReflection && !readingLamp,
                     studyDeskCabin:immersiveSurface && perspective == .studyDesk ? studyDeskCabin:nil,
                     refinedOfflineCabin:true) {
-                    SceneBackdrop(scene:scene,quiet:false,still:still)
+                    SceneBackdrop(scene:scene,quiet:false,still:still,
+                                  completeFramedRainPortrait:studyDeskCabin==nil)
                 }
             } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
@@ -289,7 +370,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     @State private var debugCabinID=UUID()
     private var tracksActualCabin:Bool {
         let args=ProcessInfo.processInfo.arguments
-        return args.contains("--cabin-tone-token") ||
+        return args.contains("--cabin-tone-token") || args.contains("--preview-train-window") ||
             (immersiveSurface && (args.contains("--preview-pause-cabin") || args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
                                   args.contains("--preview-coastal-window") || args.contains("--preview-snow-train-window") ||
                                   args.contains("--preview-rain-pane") ||

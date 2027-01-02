@@ -72,6 +72,42 @@ class BoundedHostTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("must not run", result.stdout)
 
+    def test_initial_setup_stage_preserves_stdout_and_real_failure_status(self):
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        start = script.index("setup_stage() {")
+        end = script.index("\n# A real screen recording", start)
+        stage = script[start:end]
+        def run(code, budget):
+            return subprocess.run(
+                ["bash", "-c", stage +
+                 '\nbounded_host() { "$runner" "$program" "$@"; }\n'
+                 'family=iPad; device=actual-device; runner="$1"; program="$2"; shift 2; '
+                 'setup_stage launch "$@"',
+                 "setup-test", sys.executable, str(RUNNER), str(budget),
+                 sys.executable, "-c", code],
+                text=True, capture_output=True, timeout=6, check=False)
+        success = run("print('com.focushaven.study: 1234')", 2)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertEqual(success.stdout.strip(), "com.focushaven.study: 1234")
+        self.assertIn("iPad actual-device launch begin (2s)", success.stderr)
+        self.assertIn("launch completed (status 0)", success.stderr)
+        rejected = run("import sys; print('partial'); sys.exit(9)", 2)
+        self.assertEqual(rejected.returncode, 9)
+        self.assertEqual(rejected.stdout.strip(), "partial")
+        self.assertIn("launch failed (status 9)", rejected.stderr)
+        expired = run("import time; print('pending', flush=True); time.sleep(20)", .2)
+        self.assertEqual(expired.returncode, 124)
+        self.assertEqual(expired.stdout.strip(), "pending")
+        self.assertIn("Host command exceeded", expired.stderr)
+        self.assertIn("launch failed (status 124)", expired.stderr)
+        # Existing mandatory setup goes through its real wrapper; no
+        # alternate launch or artificial PID may replace a failed stage.
+        self.assertIn('setup_stage boot 240 xcrun simctl boot "$device"', script)
+        self.assertIn('setup_stage bootstatus 240 xcrun simctl bootstatus "$device" -b', script)
+        self.assertIn('setup_stage status-bar 30 xcrun simctl status_bar', script)
+        self.assertIn('setup_stage install 120 xcrun simctl install', script)
+        self.assertIn('launch="$(setup_stage launch 60 xcrun simctl launch --terminate-running-process', script)
+
 
 class NativeReceiptHostTests(unittest.TestCase):
     """Exercise the actual shell aggregator, not simulated iOS state."""

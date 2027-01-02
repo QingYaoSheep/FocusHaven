@@ -1300,6 +1300,21 @@ enum RainViewportMediaPolicy {
     static func fillsWithoutHeavyCrop(width:Double,height:Double,sourceAspect:Double)->Bool {
         retainedFraction(width:width,height:height,sourceAspect:sourceAspect) >= 0.70
     }
+    /// A complete known 9:16 original photograph within the existing
+    /// physical cabin aperture. Keep its outer geometry, but never stretch
+    /// or aspect-fill this safe optical insert. Very different apertures
+    /// retain the existing presentation rather than force wide dead bands.
+    struct OpticalPortrait:Equatable {
+        let width:Double
+        let height:Double
+    }
+    static func completePortraitPhoto(width:Double,height:Double,sourceAspect:Double)->OpticalPortrait? {
+        guard width.isFinite,height.isFinite,sourceAspect.isFinite,width>0,height>width,
+              abs(sourceAspect-9.0/16.0)<0.003 else {return nil}
+        let h=min(height,width/sourceAspect),w=h*sourceAspect
+        guard w>=width*0.90,h>=height*0.90 else {return nil}
+        return OpticalPortrait(width:w,height:h)
+    }
     // The bundled horizontal photo animation is exactly 1920×1080.
     static let landscapeSourceAspect=16.0/9.0
     static func select(width:Double,height:Double,portraitVideoAvailable:Bool,landscapeVideoAvailable:Bool)->Selection {

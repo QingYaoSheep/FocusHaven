@@ -837,6 +837,7 @@ struct SleepClockFace:View {
     var allowsUntimedStatus=true
     var expandedBedroomDetails=false
     var nativeBedroomDetailsEvidence=false
+    var nativeFixedPreparationEvidence=false
     @AppStorage("appearance.sleepDim") private var baseDim=0.24
     @AppStorage("sleep.dimFinal") private var finalDim=0.78
     @AppStorage("sleep.autoDim") private var autoDim=true
@@ -980,6 +981,14 @@ struct SleepClockFace:View {
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                     .layoutPriority(expandedBedroomDetails ? 1:0)
                     #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if nativeFixedPreparationEvidence,SleepFinalDimPreviewSmoke.requested {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                SleepFinalDimPreviewSmoke.shared.layout(.clock,id:id,view:view,
+                                    seconds:SleepRoutine.displaySeconds(seconds),text:SleepRoutine.label(seconds:seconds))
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     .background {
                         if nativeBedroomDetailsEvidence,SnowBedroomDetailsNativeSmoke.requested {
                             NativeControlMountProbe(minimum:1) {id,view in
@@ -1688,6 +1697,8 @@ struct SleepSessionControls:View {
     var nativeBedroomDetailsEvidence=false
     var directClosedStart:SleepDirectClosedStartRequest?=nil
     var onDirectClosedStart:(@MainActor (SleepDirectClosedStartRequest)->Bool)?=nil
+    var lowLightPreparationPreview=false
+    var nativeFixedPreparationEvidence=false
     @AppStorage("sleep.durationMinutes") private var minutes=30
     @AppStorage("sleep.breathing") private var breathing=false
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -1752,6 +1763,11 @@ struct SleepSessionControls:View {
         let displayedStop=sound.playbackControlIntent
         let presentation=SleepControlPresentation(intent:displayedStop,completed:sound.sleepCompletedAt != nil)
         let wasActive=displayedStop.includesSchedule
+        // Only the real idle Start in an explicitly active darkness
+        // preview adopts a quiet low-light treatment. Stop and all normal
+        // preparation actions retain the original prominent convention.
+        let lowLightStart=lowLightPreparationPreview && !wasActive &&
+            displayedStop.action == .start && arrivalRest==nil && pausedStudyRest==nil
         let displayedPreparation=SleepDisplayedPreparation(revision:sound.sleepScheduleRevision,minutes:SleepRoutine.clampedMinutes(minutes))
         VStack(spacing:11) {
             if !wasActive && (showsOptions || showsDurationGlance) {
@@ -1817,9 +1833,19 @@ struct SleepSessionControls:View {
                         FocusMomentLabel(title:presentation.primaryTitle,
                             symbol:wasActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
                             .font(.headline).frame(maxWidth:.infinity,minHeight:44).padding(.vertical,8)
-                    }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
+                    }.buttonStyle(.glassProminent)
+                        .tint(lowLightStart ? Color(red:0.16,green:0.21,blue:0.25):scene.accent)
+                        .foregroundStyle(lowLightStart ? Color.white:Color.black)
                         .accessibilityHint(presentation.primaryHint)
                         #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if nativeFixedPreparationEvidence,SleepFinalDimPreviewSmoke.requested {
+                                NativeControlMountProbe {id,view in
+                                    SleepFinalDimPreviewSmoke.shared.layout(.start,id:id,view:view,
+                                        preparation:displayedPreparation,intent:displayedStop,lowLight:lowLightStart)
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .background {
                             if SleepNightSleeperSmoke.requested,nativeOrdinaryEvidence,arrivalRest==nil,pausedStudyRest==nil {
                                 NativeControlMountProbe {id,view in
@@ -3661,6 +3687,10 @@ struct SleepImmersiveView:View {
         let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
         let initialScene=scene,base=dim,final=previewFinalDim,auto=previewAutoDim,lead=previewDimLead
         let initialMinutes=SleepControlActions.actualPreparedMinutes,initialBedroom=snowBedroom
+        let actualPreparation=SleepDisplayedPreparation(revision:revision,minutes:initialMinutes)
+        @MainActor func fixedLayout(preview:Bool)->SleepFinalDimPreviewSmoke.LayoutProof? {
+            native.actualLayout(preparation:actualPreparation,intent:playback,preview:preview,window:window,cover:cover)
+        }
         let expectedOffer=SleepFinalDimPreviewOffer(owner:owner.0,cover:owner.1,scene:initialScene,audio:audio,
             base:base,final:final,lead:lead,visual:expected)
         @MainActor func authorized(preview:Bool,details:Bool)->SleepFinalDimAuthorizationSmoke.Snapshot? {
@@ -3696,7 +3726,9 @@ struct SleepImmersiveView:View {
         }
         guard await within({nightDetails && originalSource() && authorized(preview:false,details:true) != nil &&
                    native.actualShade(original,preview:false,window:window,cover:cover) != nil &&
-                   native.action(.preview,displayed:false,window:window,cover:cover) != nil}),
+                   native.action(.preview,displayed:false,window:window,cover:cover) != nil &&
+                   fixedLayout(preview:false) != nil}),
+              let initialLayout=fixedLayout(preview:false),
               let initialAuthorization=authorized(preview:false,details:true),
               let shade=native.actualShade(original,preview:false,window:window,cover:cover),
               let preview=native.action(.preview,displayed:false,window:window,cover:cover),
@@ -3704,23 +3736,27 @@ struct SleepImmersiveView:View {
         guard await within({nightDetails && originalSource() &&
                    authorized(preview:true,details:true).map{$0.generation != initialAuthorization.generation}==true &&
                    native.actualShade(expected,preview:true,window:window,cover:cover)==shade &&
-                   native.action(.preview,displayed:true,window:window,cover:cover) != nil}),
+                   native.action(.preview,displayed:true,window:window,cover:cover) != nil &&
+                   fixedLayout(preview:true).map{$0.sameFixed(as:initialLayout)}==true}),
               let activeAuthorization=authorized(preview:true,details:true),
               activeAuthorization.generation != initialAuthorization.generation,
               !preview(),bridge.publish("final-dim-preview-ready"),
               await within({bridge.received("final-dim-preview-captured")}),
               originalSource(),authorized(preview:true,details:true)==activeAuthorization,
+              fixedLayout(preview:true).map{$0.sameFixed(as:initialLayout)}==true,
               native.actualShade(expected,preview:true,window:window,cover:cover)==shade,
               let restore=native.action(.preview,displayed:true,window:window,cover:cover,reveal:false),
               bridge.publish("final-dim-preview-accepted"),restore() else {rejected("actual final opacity, stale action or capture");return}
         guard await within({originalSource() &&
                    authorized(preview:false,details:true).map{$0.generation != activeAuthorization.generation}==true &&
                    native.actualShade(original,preview:false,window:window,cover:cover)==shade &&
-                   native.action(.preview,displayed:false,window:window,cover:cover) != nil}),
+                   native.action(.preview,displayed:false,window:window,cover:cover) != nil &&
+                   fixedLayout(preview:false).map{$0.sameFixed(as:initialLayout)}==true}),
               !restore(),bridge.publish("final-dim-preview-restored"),
               await within({native.action(.details,displayed:true,window:window,cover:cover) != nil}),
               let close=native.action(.details,displayed:true,window:window,cover:cover),close(),
               await within({originalSource() && !nightDetails && authorized(preview:false,details:false) != nil &&
+                   native.fixedLayoutAbsent(window:window,cover:cover) &&
                    native.actualShade(original,preview:false,window:window,cover:cover)==shade}),
               !close(),bridge.publish("final-dim-preview-complete") else {rejected("actual original brightness, details or stale return");return}
     }
@@ -6148,7 +6184,10 @@ struct SleepImmersiveView:View {
     }
 
     @ViewBuilder private func sleepContent(size:CGSize,wideAndShort:Bool,room:SnowBedroomPolicy.Composition,roomBottom:CGFloat?,roomRight:CGFloat?)->some View {
-        if room != .original && (!chrome || !nightDetails || room == .windowAbove) {
+        if room == .original,!wideAndShort,!dynamicType.isAccessibilitySize,
+           finalDimPreviewCandidate != nil {
+            idleNightDetailsContent(size:size,wideAndShort:wideAndShort)
+        } else if room != .original && (!chrome || !nightDetails || room == .windowAbove) {
             // Preserve the genuine bedroom's aperture. Expanded portrait
             // details may keep the original primary/readout outside it,
             // but only if the available lower area and measured controls fit.
@@ -6196,6 +6235,43 @@ struct SleepImmersiveView:View {
             #endif
         } else {
             ordinarySleepContent(size:size,wideAndShort:wideAndShort)
+        }
+    }
+
+    /// The final-darkness review must remain a useful live preparation
+    /// screen, not a whole-page scroll that clips its original clock and
+    /// pushes a bright Start over the window. Measure one fixed compact
+    /// copy of the original controls and scroll only the lower settings.
+    /// The same eligible layout is used before/during/after preview so
+    /// the genuine disclosure instance need not be remounted by toggling.
+    private func idleNightDetailsContent(size:CGSize,wideAndShort:Bool)->some View {
+        GeometryReader {available in
+            let area=available.size
+            if area.width>=310,area.height>area.width {
+                ViewThatFits(in:.vertical) {
+                    VStack(spacing:8) {
+                        sleepReadout(diameter:160,compactPreparation:true)
+                        sleepDock(maxHeight:nil,includesDetails:false,fixedPreparation:true)
+                        ScrollView {
+                            sleepNightDetailsContent()
+                        }
+                        .scrollIndicators(.visible)
+                        .frame(minHeight:140,idealHeight:140,maxHeight:.infinity)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if SleepFinalDimPreviewSmoke.requested {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    SleepFinalDimPreviewSmoke.shared.layout(.viewport,id:id,view:view)
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
+                    }.frame(maxWidth:430,maxHeight:.infinity,alignment:.top)
+                    ordinarySleepContent(size:size,wideAndShort:wideAndShort)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                ordinarySleepContent(size:size,wideAndShort:wideAndShort)
+            }
         }
     }
 
@@ -6253,7 +6329,8 @@ struct SleepImmersiveView:View {
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
     }
 
-    private func sleepReadout(diameter:CGFloat,bedroom:Bool=false,nativeBedroomDetailsEvidence:Bool=false)->some View {
+    private func sleepReadout(diameter:CGFloat,bedroom:Bool=false,nativeBedroomDetailsEvidence:Bool=false,
+                              compactPreparation:Bool=false)->some View {
         VStack(spacing:0) {
             if !bedroom {WindowlineEyebrow(title:"静夜旅程",symbol:"moon.stars")}
             SleepClockFace(sound:sound,minutes:SleepRoutine.clampedMinutes(minutes),scene:scene,
@@ -6261,21 +6338,23 @@ struct SleepImmersiveView:View {
                 elaborate:elaborate,quiet:quiet,diameter:max(112,diameter),windowline:true,pure:!chrome,closedEyesEvidence:true,
                 breathingVisible:coverIsPresented && sleepCoverPresented && untimedRestWorkspace==FocusWorkspaceMode.sleep.rawValue &&
                     chrome && !nightDetails && !presetLibrary && !mixerLibrary && masterVolumeRequest==nil,
-                expandedBedroomDetails:nativeBedroomDetailsEvidence,
-                nativeBedroomDetailsEvidence:nativeBedroomDetailsEvidence)
+                expandedBedroomDetails:nativeBedroomDetailsEvidence || compactPreparation,
+                nativeBedroomDetailsEvidence:nativeBedroomDetailsEvidence,
+                nativeFixedPreparationEvidence:compactPreparation)
         }.frame(maxWidth:.infinity)
         #if DEBUG
         .modifier(SnowBedroomConditionalEvidence(enabled:bedroom,part:.readout))
         #endif
     }
 
-    private func sleepDock(maxHeight:CGFloat?,bedroom:Bool=false,includesDetails:Bool=true)->some View {
+    private func sleepDock(maxHeight:CGFloat?,bedroom:Bool=false,includesDetails:Bool=true,
+                           fixedPreparation:Bool=false)->some View {
         Group {
             if let maxHeight {
-                ScrollView {sleepDockContents(bedroom:bedroom,includesDetails:includesDetails)}
+                ScrollView {sleepDockContents(bedroom:bedroom,includesDetails:includesDetails,fixedPreparation:fixedPreparation)}
                     .scrollIndicators(.hidden).frame(maxHeight:maxHeight)
             } else {
-                sleepDockContents(bedroom:bedroom,includesDetails:includesDetails)
+                sleepDockContents(bedroom:bedroom,includesDetails:includesDetails,fixedPreparation:fixedPreparation)
             }
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -6324,12 +6403,14 @@ struct SleepImmersiveView:View {
             }
             #endif
     }
-    private func sleepDockContents(bedroom:Bool,includesDetails:Bool)->some View {
+    private func sleepDockContents(bedroom:Bool,includesDetails:Bool,fixedPreparation:Bool)->some View {
         VStack(spacing:8) {
             SleepSessionControls(sound:sound,scene:scene,compact:true,elaborate:elaborate,
                                  showsOptions:false,showsDurationGlance:true,nativeOrdinaryEvidence:true,
                                  nativeBedroomDetailsEvidence:bedroom && !includesDetails,
-                                 directClosedStart:directClosedStartRequest,onDirectClosedStart:startAndCloseEyes)
+                                 directClosedStart:directClosedStartRequest,onDirectClosedStart:startAndCloseEyes,
+                                 lowLightPreparationPreview:finalDimPreviewVisual != nil,
+                                 nativeFixedPreparationEvidence:fixedPreparation)
                 .frame(maxWidth:340)
                 #if DEBUG
                 .modifier(SnowBedroomConditionalEvidence(enabled:bedroom,part:.primary))

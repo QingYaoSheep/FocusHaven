@@ -81,6 +81,9 @@ struct SceneBackdrop: View {
     var fitBundledRainPane=false
     var sleepTrainWindowExterior=false
     private var fitBundledCabin:Bool {fitBundledSnowCabin || fitBundledRainPane || sleepTrainWindowExterior}
+    // The ordinary offline rain cabin may show its genuine bundled portrait
+    // without an aspect-fill crop. Do not change the outer frame or AV path.
+    var completeFramedRainPortrait=false
     // Explicit bedroom framing selects only the original offline snow film
     // or a matching still, not a new snow simulation or shared preference.
     var snowWindowExterior = false
@@ -116,7 +119,8 @@ struct SceneBackdrop: View {
     private var stillPhoto:some View {
         PhotographicSceneRenderer(scene:scene,animate:false,
             highDefinition:scene == .rain || HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:bundledVideo),
-            forcedEfficient:thermalPressure,directionAwareRain:scene == .rain,staticOnly:true)
+            forcedEfficient:thermalPressure,directionAwareRain:scene == .rain,staticOnly:true,
+            completeFramedRainPortrait:completeFramedRainPortrait)
     }
     private var weatherAnimated:Bool {
         BackgroundRenderBudget.weatherAnimated(active:animate && scenePhase == .active,
@@ -325,7 +329,8 @@ struct SceneBackdrop: View {
                 cinematicBackdrop(url:selectedURL,highDefinition:selection == .portraitVideo,directionAwareRain:true)
             } else {
                 PhotographicSceneRenderer(scene:.rain,animate:weatherAnimated,highDefinition:true,
-                                          forcedEfficient:thermalPressure,directionAwareRain:true,fitSource:sleepTrainWindowExterior)
+                                          forcedEfficient:thermalPressure,directionAwareRain:true,fitSource:sleepTrainWindowExterior,
+                                          completeFramedRainPortrait:completeFramedRainPortrait)
             }
         }
         #if DEBUG

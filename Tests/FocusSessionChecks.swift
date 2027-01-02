@@ -1105,6 +1105,17 @@ import Foundation
             let native=aperture.portrait ? 9.0/16.0:RainViewportMediaPolicy.landscapeSourceAspect
             assertEqual(RainViewportMediaPolicy.fillsWithoutHeavyCrop(width:aperture.width,height:aperture.height,sourceAspect:native),true,"window preserves known native source ratio")
         }
+        let opticalRainOuter=TrainJourneyPolicy.aperture(width:440,height:956)!
+        let opticalRainSource=1908.0/3392.0
+        let opticalRainInner=RainViewportMediaPolicy.completePortraitPhoto(width:opticalRainOuter.width,
+            height:opticalRainOuter.height,sourceAspect:opticalRainSource)!
+        assertEqual(abs(opticalRainInner.width/opticalRainInner.height-opticalRainSource)<0.0001,true,"complete original rain portrait without stretching")
+        assertEqual(opticalRainInner.height,opticalRainOuter.height,"old frame and clock vertical separation stays exact")
+        assertEqual(opticalRainInner.width<opticalRainOuter.width && opticalRainInner.width>=opticalRainOuter.width*0.90,true,"only narrow inner gasket")
+        assertEqual(RainViewportMediaPolicy.completePortraitPhoto(width:956,height:440,sourceAspect:opticalRainSource),nil,"no landscape change")
+        assertEqual(RainViewportMediaPolicy.completePortraitPhoto(width:378,height:620,sourceAspect:16.0/9.0),nil,"wrong source must not pretend full portrait")
+        assertEqual(RainViewportMediaPolicy.completePortraitPhoto(width:500,height:620,sourceAspect:opticalRainSource),nil,"unsafe wide bars fallback")
+        assertEqual(RainViewportMediaPolicy.completePortraitPhoto(width:.nan,height:620,sourceAspect:opticalRainSource),nil,"invalid viewport")
         var session=FocusSession()
         let route=FocusRoutePlan(goal:"目标",studyMinutes:[25,20,15],stopMinutes:5)!
         _=session.startRoute(route,at:base)

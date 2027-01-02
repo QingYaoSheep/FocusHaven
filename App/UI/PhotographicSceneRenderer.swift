@@ -344,6 +344,7 @@ struct PhotographicSceneRenderer: View {
     var directionAwareRain = false
     var staticOnly = false
     var fitSource = false
+    var completeFramedRainPortrait=false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @Environment(\.displayScale) private var displayScale
@@ -354,7 +355,7 @@ struct PhotographicSceneRenderer: View {
     @State private var debugCabinPhotoID=UUID()
     private var tracksCabinPhoto:Bool {
         let args=ProcessInfo.processInfo.arguments
-        return args.contains("--cabin-tone-token") ||
+        return args.contains("--cabin-tone-token") || args.contains("--preview-train-window") ||
             (trainGlanceExterior && (args.contains("--preview-pause-cabin") || args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") || args.contains("--day-trace-token") || args.contains("--mixer-audition-token") || args.contains("--completion-task-token")))
     }
     @Environment(\.snowBedroomAperture) private var snowBedroomAperture
@@ -367,10 +368,25 @@ struct PhotographicSceneRenderer: View {
               abs(size.width-expected.width)<1.5,abs(size.height-expected.height)<1.5 else {return nil}
         return SnowBedroomSmoke.Photo(name:name,size:size)
     }
-    private func cabinPhotoMount(ready:Bool,name:String,size:CGSize)->CabinToneSmoke.PhotoMount? {
+    private func requiresOpticalPortrait(size:CGSize)->Bool {
+        completeFramedRainPortrait &&
+            RainViewportMediaPolicy.completePortraitPhoto(width:Double(size.width),height:Double(size.height),
+                sourceAspect:9.0/16.0) != nil
+    }
+    private func cabinPhotoMount(ready:Bool,name:String,size:CGSize,image:UIImage?)->CabinToneSmoke.PhotoMount? {
         guard ready,let owner=trainCabinPhotoOwner,let expected=trainApertureEvidence,
               abs(size.width-expected.width)<1.5,abs(size.height-expected.height)<1.5 else {return nil}
-        return CabinToneSmoke.PhotoMount(cabin:owner,name:name,light:light.rawValue,size:size,staticOnly:staticOnly)
+        return CabinToneSmoke.PhotoMount(cabin:owner,name:name,light:light.rawValue,size:size,staticOnly:staticOnly,
+            requiresOpticalPortrait:requiresOpticalPortrait(size:size),image:image.map{ObjectIdentifier($0)})
+    }
+    @ViewBuilder private func opticalProbe(_ part:CabinToneSmoke.OpticalPart,active:Bool,image:UIImage?)->some View {
+        if active,tracksCabinPhoto,let cabin=trainCabinPhotoOwner,let image {
+            let aspect=Double(image.size.width/image.size.height)
+            NativeControlMountProbe(minimum:1) {id,view in
+                CabinToneSmoke.shared.optical(part,id:id,cabin:cabin,photo:debugCabinPhotoID,
+                    image:ObjectIdentifier(image),sourceAspect:aspect,view:view)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
     #endif
     @AppStorage("appearance.economyRendering") private var economy = false
@@ -378,6 +394,13 @@ struct PhotographicSceneRenderer: View {
     @AppStorage("appearance.rainLighting") private var lightKey=PhotographicRainLight.overcast.rawValue
     private var light:PhotographicRainLight {PhotographicRainLight(rawValue:lightKey) ?? .overcast}
     @State private var lowPower=ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    private func opticalPortrait(size:CGSize,name:String,preferred:UIImage?)->RainViewportMediaPolicy.OpticalPortrait? {
+        guard completeFramedRainPortrait,scene == .rain,highDefinition,
+              name=="photo-hd-rain-portrait",let picture=preferred,picture.size.height>0 else {return nil}
+        return RainViewportMediaPolicy.completePortraitPhoto(width:Double(size.width),height:Double(size.height),
+            sourceAspect:Double(picture.size.width/picture.size.height))
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -391,6 +414,10 @@ struct PhotographicSceneRenderer: View {
             let name=highDefinition ? "photo-hd-\(scene.rawValue)-\(kind)":ordinaryName
             let preferred=PhotoBackplateCache.image(named:name,maxPixel:maxPixel)
             let decoded=preferred ?? PhotoBackplateCache.image(named:ordinaryName,maxPixel:maxPixel)
+            // Actual decoded original proportions, not the device aspect or
+            // a guessed source. The old full outer cabin frame stays put.
+            let optical=opticalPortrait(size:size,name:name,preferred:preferred)
+            let pictureSize=optical.map{CGSize(width:CGFloat($0.width),height:CGFloat($0.height))} ?? size
             #if DEBUG
             // The same native branch powers the original log marker and the
             // independent real capture receipt. No fixture renderer or mock.
@@ -398,17 +425,29 @@ struct PhotographicSceneRenderer: View {
                 name=="photo-hd-rain-portrait" && preferred != nil && size.width>0 && size.height>size.width
             #endif
             ZStack {
+                if optical != nil {
+                    // The two narrow portions of the old physical frame
+                    // become a quiet recessed inner gasket, not duplicated,
+                    // stretched or invented rain pixels.
+                    LinearGradient(colors:[Color(red:0.12,green:0.14,blue:0.14),
+                                           Color(red:0.055,green:0.07,blue:0.075),
+                                           Color(red:0.095,green:0.11,blue:0.115)],
+                                   startPoint:.leading,endPoint:.trailing)
+                }
                 if let picture=decoded {
                     // Use proportional fit with a subdued forest-colored surround
                     // if filling an unusually narrow or square viewport would
                     // discard over 30% of the native photograph.
-                    let fill = !fitSource && (!directionAwareRain || RainViewportMediaPolicy.fillsWithoutHeavyCrop(
+                    let fill = optical == nil && !fitSource && (!directionAwareRain || RainViewportMediaPolicy.fillsWithoutHeavyCrop(
                         width:Double(size.width),height:Double(size.height),sourceAspect:Double(picture.size.width/picture.size.height)))
                     Image(uiImage:picture).resizable().aspectRatio(contentMode:fill ? .fill:.fit)
                         .colorMultiply(scene == .rain ? light.tint:.white)
                         .brightness(scene == .rain ? light.fallbackBrightness:0)
-                        .frame(width:size.width,height:size.height)
+                        .frame(width:pictureSize.width,height:pictureSize.height)
                         .background(Color(red:0.035,green:0.085,blue:0.065)).clipped()
+                        #if DEBUG
+                        .background {opticalProbe(.image,active:optical != nil,image:preferred)}
+                        #endif
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
                             if SleepNightSleeperSmoke.requested,nightSleeperAperture != nil,portraitWeatherReady {
@@ -457,7 +496,10 @@ struct PhotographicSceneRenderer: View {
                         case .creek: shimmer(ctx,canvas,t,creek:true,efficient)
                         case .fireplace: firelight(ctx,canvas,t,efficient)
                         }
-                    }
+                    }.frame(width:pictureSize.width,height:pictureSize.height).clipped()
+                    #if DEBUG
+                    .background {opticalProbe(.weather,active:optical != nil,image:preferred)}
+                    #endif
                 }
                 }
                 // Layered ambient lighting and readable text without flattening the whole image.
@@ -465,6 +507,7 @@ struct PhotographicSceneRenderer: View {
                 RadialGradient(colors:[.clear,.black.opacity(0.22)],center:.center,startRadius:min(size.width,size.height)*0.22,endRadius:max(size.width,size.height)*0.70)
             }.frame(width:size.width,height:size.height).clipped()
             #if DEBUG
+            .background {opticalProbe(.outer,active:optical != nil,image:preferred)}
             .onChange(of:bedroomPhotoMount(name:name,size:size,decoded:decoded != nil),initial:true) {_,value in
                 if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
                     SnowBedroomSmoke.shared.observePhoto(id:debugSnowPhotoID,value:value)
@@ -475,7 +518,7 @@ struct PhotographicSceneRenderer: View {
                     SnowBedroomSmoke.shared.observePhoto(id:debugSnowPhotoID,value:nil)
                 }
             }
-            .onChange(of:cabinPhotoMount(ready:portraitWeatherReady || (staticOnly && scene == .rain && portrait && name=="photo-hd-rain-portrait" && preferred != nil),name:name,size:size),initial:true) {_,value in
+            .onChange(of:cabinPhotoMount(ready:portraitWeatherReady || (staticOnly && scene == .rain && portrait && name=="photo-hd-rain-portrait" && preferred != nil),name:name,size:size,image:preferred),initial:true) {_,value in
                 if tracksCabinPhoto {
                     CabinToneSmoke.shared.observePhoto(id:debugCabinPhotoID,value:value)
                 }
@@ -493,7 +536,8 @@ struct PhotographicSceneRenderer: View {
                 StillScenePreviewEvidence.shared.observe(staticOnly:staticOnly,weatherPlaying:playing)
             }
             .onChange(of:portraitWeatherReady,initial:true) { _, ready in
-                if ready && ProcessInfo.processInfo.arguments.contains("--preview-rain-portrait") {
+                if ready && ProcessInfo.processInfo.arguments.contains("--preview-rain-portrait") &&
+                    !(ProcessInfo.processInfo.arguments.contains("--preview-train-window") && requiresOpticalPortrait(size:size)) {
                     Logger(subsystem:"com.focushaven.study",category:"RainOrientationSmoke")
                         .notice("rain portrait native photo and weather branch mounted")
                 }

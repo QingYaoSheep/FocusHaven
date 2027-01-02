@@ -35,6 +35,40 @@ import AVFoundation
         weak var layer:AVPlayerLayer?
         weak var player:AVQueuePlayer?
     }
+    enum LayoutPart:Hashable {case clock,start,viewport}
+    private struct LayoutMount {
+        let part:LayoutPart
+        weak var view:UIView?
+        let seconds:Int?
+        let text:String?
+        let preparation:SleepDisplayedPreparation?
+        let intent:AmbientPlaybackControlIntent?
+        let lowLight:Bool
+    }
+    struct LayoutProof {
+        let clockID:UUID
+        let startID:UUID
+        let viewportID:UUID
+        let scrollID:ObjectIdentifier
+        let detailsID:UUID
+        let frames:[CGRect]
+        func sameFixed(as other:LayoutProof)->Bool {
+            guard clockID==other.clockID,startID==other.startID,viewportID==other.viewportID,
+                  scrollID==other.scrollID,detailsID==other.detailsID,frames.count==other.frames.count else {return false}
+            return zip(frames,other.frames).allSatisfy {first,second in
+                abs(first.minX-second.minX)<=2 && abs(first.minY-second.minY)<=2 &&
+                    abs(first.width-second.width)<=2 && abs(first.height-second.height)<=2
+            }
+        }
+    }
+    private var layouts:[UUID:LayoutMount]=[:]
+    func layout(_ part:LayoutPart,id:UUID,view:UIView?,seconds:Int?=nil,text:String?=nil,
+                preparation:SleepDisplayedPreparation?=nil,intent:AmbientPlaybackControlIntent?=nil,lowLight:Bool=false) {
+        if let view {
+            layouts[id]=LayoutMount(part:part,view:view,seconds:seconds,text:text,
+                preparation:preparation,intent:intent,lowLight:lowLight)
+        } else {layouts[id]=nil}
+    }
     struct Source:Equatable {
         let name:String
         let nativeView:ObjectIdentifier
@@ -64,7 +98,8 @@ import AVFoundation
     var diagnostic:String {
         let controlsDetail=controls.values.map{"\($0.part) displayed=\($0.displayed):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
         let shadeDetail=shades.values.map{"preview=\($0.preview):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
-        return "controls=\(controls.count) "+controlsDetail+" shades=\(shades.count) "+shadeDetail+" photos=\(photos.count) films=\(films.count)"
+        let layoutDetail=layouts.values.map{"\($0.part) lowLight=\($0.lowLight):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
+        return "controls=\(controls.count) "+controlsDetail+" shades=\(shades.count) "+shadeDetail+" photos=\(photos.count) films=\(films.count) layout=\(layouts.count) "+layoutDetail
     }
     private func owned(_ view:UIView?,window:UIWindow,cover:UIViewController)->Bool {
         guard let view,let root=cover.viewIfLoaded else {return false}
@@ -79,6 +114,64 @@ import AVFoundation
         guard matches.count==1,let value=matches.first,value.displayed==displayed,let view=value.view,
               (!reveal || NativeSmokeScrollVisibility.reveal(view)),NativeSmokeScrollVisibility.visible(view) else {return nil}
         return value.action
+    }
+    func fixedLayoutAbsent(window:UIWindow,cover:UIViewController)->Bool {
+        !layouts.values.contains{owned($0.view,window:window,cover:cover)}
+    }
+    /// Measure actual native text (not a fabricated 44pt text frame), and
+    /// require all fixed controls to remain fully visible outside the one
+    /// settings scroll viewport. The preview button must actually be in it.
+    func actualLayout(preparation:SleepDisplayedPreparation,intent:AmbientPlaybackControlIntent,
+                      preview:Bool,window:UIWindow,cover:UIViewController)->LayoutProof? {
+        let ownedLayouts=layouts.filter{owned($0.value.view,window:window,cover:cover)}
+        func unique(_ part:LayoutPart)->(UUID,LayoutMount)? {
+            let values=ownedLayouts.filter{$0.value.part==part}
+            guard values.count==1,let value=values.first else {return nil}
+            return (value.key,value.value)
+        }
+        let details=controls.filter{$0.value.part == .details && owned($0.value.view,window:window,cover:cover)}
+        let previews=controls.filter{$0.value.part == .preview && owned($0.value.view,window:window,cover:cover)}
+        guard ownedLayouts.count==3,details.count==1,previews.count==1,
+              let detail=details.first,detail.value.displayed,let detailView=detail.value.view,
+              let previewControl=previews.first,previewControl.value.displayed==preview,let previewView=previewControl.value.view,
+              let clock=unique(.clock),let clockView=clock.1.view,
+              let start=unique(.start),let startView=start.1.view,
+              let viewport=unique(.viewport),let viewportView=viewport.1.view,
+              clock.1.seconds==preparation.minutes*60,
+              clock.1.text==SleepRoutine.label(seconds:Double(preparation.minutes*60)),
+              start.1.preparation==preparation,start.1.intent==intent,!intent.includesSchedule,intent.action == .start,
+              start.1.lowLight==preview,
+              NativeSmokeScrollVisibility.visible(startView),NativeSmokeScrollVisibility.visible(detailView),
+              NativeSmokeScrollVisibility.visible(viewportView),NativeSmokeScrollVisibility.visible(previewView) else {return nil}
+        let clockRect=clockView.convert(clockView.bounds,to:window)
+        guard clockView.bounds.width>=98,clockView.bounds.height>=38,
+              window.bounds.insetBy(dx:-1,dy:-1).contains(clockRect) else {return nil}
+        var ancestor:UIView?=clockView
+        while let view=ancestor {
+            guard !view.isHidden,view.alpha>0.01,
+                  !view.clipsToBounds || view.convert(view.bounds,to:window).insetBy(dx:-1,dy:-1).contains(clockRect) else {return nil}
+            ancestor=view.superview
+        }
+        var parent=previewView.superview
+        while let view=parent,!(view is UIScrollView) {parent=view.superview}
+        guard let scroll=parent as? UIScrollView,
+              !clockView.isDescendant(of:scroll),!startView.isDescendant(of:scroll),
+              !detailView.isDescendant(of:scroll) else {return nil}
+        let startRect=startView.convert(startView.bounds,to:window)
+        let detailRect=detailView.convert(detailView.bounds,to:window)
+        let viewportRect=viewportView.convert(viewportView.bounds,to:window)
+        let scrollRect=scroll.convert(scroll.bounds,to:window)
+        let previewRect=previewView.convert(previewView.bounds,to:window)
+        guard startRect.width>=44,startRect.height>=44,detailRect.width>=44,detailRect.height>=44,
+              viewportRect.height>=139,
+              clockRect.maxY<=startRect.minY+1,startRect.maxY<=detailRect.minY+1,
+              detailRect.maxY<=viewportRect.minY+1,
+              scrollRect.insetBy(dx:-2,dy:-2).contains(viewportRect),
+              viewportRect.insetBy(dx:-2,dy:-2).contains(scrollRect),
+              viewportRect.insetBy(dx:-1,dy:-1).contains(previewRect) else {return nil}
+        return LayoutProof(clockID:clock.0,startID:start.0,viewportID:viewport.0,
+            scrollID:ObjectIdentifier(scroll),detailsID:detail.key,
+            frames:[clockRect,startRect,detailRect,viewportRect])
     }
     func actualShade(_ visual:SleepWindDownVisual,preview:Bool,window:UIWindow,cover:UIViewController)->UUID? {
         let matches=shades.filter{owned($0.value.view,window:window,cover:cover)}
