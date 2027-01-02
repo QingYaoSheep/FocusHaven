@@ -1146,6 +1146,7 @@ batch_capture() {
   local rain_landscape_token="" landscape_folder="" landscape_retried=false landscape_phase_complete=false landscape_lighting_complete=false
   local homeward_token="" homeward_folder="" homeward_phase_complete=false
   local utility_plan_token=""
+  local ticket_final_end=0
   if [[ "$name" == utility-plan && "$category" == FocusStageSmoke ]]; then
     if ! utility_plan_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
     set -- "$@" --utility-plan-token "$utility_plan_token"
@@ -1546,6 +1547,7 @@ batch_capture() {
         capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-ticket-diagnostic.log"
         bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
       fi
+      ticket_final_end=$((SECONDS+100))
     else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
   elif [[ "$category" == FocusTicketSmoke || "$category" == ShortcutSmoke ]]; then
     logpath="$OUT/$family-$name.log"
@@ -1669,8 +1671,10 @@ batch_capture() {
       capture_rejected_phase_log "$category" "$pid" "$OUT/$family-$name-ticket-diagnostic.log"
     fi
   fi
+  local preparation_final_end=0
   if [[ -n "$preparation_token" ]]; then
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
+       preparation_final_end=$((SECONDS+100)) &&
        wind_send_phase "$preparation_folder" "$pid" "$preparation_token" preparation-captured &&
        wind_wait_phase "$preparation_folder" "$pid" "$preparation_token" preparation-complete 100 "Original sleep preparation"; then
       preparation_phase_complete=true
@@ -2166,6 +2170,34 @@ batch_capture() {
                capture_phase_receipts "$cabin_folder" "$pid" "$cabin_tone_token" "$OUT/$family-study-desk.receipts" \
                  study-desk-start study-desk-picker-mounted study-desk-ready study-desk-captured study-desk-accepted study-desk-complete; then
               echo "Actual original portrait source retained during study desk selection and restoration"
+              # The previous desk6 archive is already strict and complete.
+              # The full cabin has only the SAME original 85s remainder.
+              local cabin_target="$OUT/FocusHaven-iPhone-train-study-desk-cabin.png"
+              desk_left=$((cabin_final_end-SECONDS))
+              if (( desk_left>0 )) &&
+                 wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" desk-cabin-start &&
+                 desk_left=$((cabin_final_end-SECONDS)) && (( desk_left>0 )) &&
+                 wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" desk-cabin-ready "$desk_left" "Actual full study desk cabin and original controls" &&
+                 desk_left=$((cabin_final_end-SECONDS)) && (( desk_left>0 )) &&
+                 bounded_host "$((desk_left<45 ? desk_left : 45))" xcrun simctl io "$device" screenshot "$cabin_target" &&
+                 desk_left=$((cabin_final_end-SECONDS)) && (( desk_left>0 )) &&
+                 bounded_host "$desk_left" python3 Scripts/verify_simulator_shots.py "$cabin_target" --desk-cabin &&
+                 (( SECONDS<cabin_final_end )) &&
+                 wind_send_phase "$cabin_folder" "$pid" "$cabin_tone_token" desk-cabin-captured &&
+                 desk_left=$((cabin_final_end-SECONDS)) && (( desk_left>0 )) &&
+                 wind_wait_phase "$cabin_folder" "$pid" "$cabin_tone_token" desk-cabin-complete "$desk_left" "Actual full desk portrait returned" &&
+                 (( SECONDS<cabin_final_end )) &&
+                 capture_phase_receipts "$cabin_folder" "$pid" "$cabin_tone_token" "$OUT/$family-desk-cabin.receipts" \
+                   desk-cabin-start desk-cabin-entered desk-cabin-ready desk-cabin-captured desk-cabin-accepted desk-cabin-returned desk-cabin-complete; then
+                echo "Actual full study desk separated window, table and original controls"
+              else
+                failures=$((failures+1))
+                if [[ -s "$cabin_target" ]]; then mv "$cabin_target" "${cabin_target%.png}-unverified.png"; fi
+                if [[ -s "$cabin_folder/diagnostic-desk-cabin-rejected" ]] &&
+                   [[ "$(head -n 1 "$cabin_folder/diagnostic-desk-cabin-rejected")" == "$pid $cabin_tone_token desk-cabin-rejected" ]]; then
+                  cat "$cabin_folder/diagnostic-desk-cabin-rejected" > "$OUT/$family-desk-cabin-diagnostic.txt" || true
+                fi
+              fi
             else
               failures=$((failures+1))
               if [[ -s "$desk_target" ]]; then mv "$desk_target" "${desk_target%.png}-unverified.png"; fi
@@ -2436,6 +2468,36 @@ batch_capture() {
            ticket-task-attribution-verified ticket-started ticket-visible-clock ticket-ready ticket-captured ticket-complete; then
         failures=$((failures+1))
         if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-ticket-unverified.png"; fi
+      elif [[ "$family" == iPhone ]]; then
+        # The original real ticket11 is archived before another actual
+        # stopwatch is allowed to start. No extension of its 100s window.
+        local stopwatch_target="$OUT/FocusHaven-iPhone-stopwatch-next.png"
+        local stopwatch_left=$((ticket_final_end-SECONDS))
+        if (( stopwatch_left>0 )) &&
+           wind_send_phase "$ticket_folder" "$pid" "$ticket_token" stopwatch-next-start &&
+           stopwatch_left=$((ticket_final_end-SECONDS)) && (( stopwatch_left>0 )) &&
+           wind_wait_phase "$ticket_folder" "$pid" "$ticket_token" stopwatch-next-preview-ready "$stopwatch_left" "Actual paused stopwatch and explicit next journey review" &&
+           stopwatch_left=$((ticket_final_end-SECONDS)) && (( stopwatch_left>0 )) &&
+           bounded_host "$((stopwatch_left<45 ? stopwatch_left : 45))" xcrun simctl io "$device" screenshot "$stopwatch_target" &&
+           stopwatch_left=$((ticket_final_end-SECONDS)) && (( stopwatch_left>0 )) &&
+           bounded_host "$stopwatch_left" python3 Scripts/verify_simulator_shots.py "$stopwatch_target" --single &&
+           (( SECONDS<ticket_final_end )) &&
+           wind_send_phase "$ticket_folder" "$pid" "$ticket_token" stopwatch-next-preview-captured &&
+           stopwatch_left=$((ticket_final_end-SECONDS)) && (( stopwatch_left>0 )) &&
+           wind_wait_phase "$ticket_folder" "$pid" "$ticket_token" stopwatch-next-complete "$stopwatch_left" "Actual exact ready countdown and later explicit departure" &&
+           (( SECONDS<ticket_final_end )) &&
+           capture_phase_receipts "$ticket_folder" "$pid" "$ticket_token" "$OUT/$family-stopwatch-next.receipts" \
+             stopwatch-next-start stopwatch-next-paused stopwatch-next-cancelled stopwatch-next-preview-ready \
+             stopwatch-next-preview-captured stopwatch-next-accepted stopwatch-next-prepared stopwatch-next-departed stopwatch-next-complete; then
+          echo "Actual paused free-study records retained and next real countdown explicitly prepared and started"
+        else
+          failures=$((failures+1))
+          if [[ -s "$stopwatch_target" ]]; then mv "$stopwatch_target" "${stopwatch_target%.png}-unverified.png"; fi
+          if [[ -s "$ticket_folder/diagnostic-stopwatch-next-rejected" ]] &&
+             [[ "$(head -n 1 "$ticket_folder/diagnostic-stopwatch-next-rejected")" == "$pid $ticket_token stopwatch-next-rejected" ]]; then
+            cat "$ticket_folder/diagnostic-stopwatch-next-rejected" > "$OUT/$family-stopwatch-next-diagnostic.txt" || true
+          fi
+        fi
       fi
       if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
         echo "Ticket unified-log diagnostic unavailable; exact actual native receipts remain required."
@@ -2449,6 +2511,36 @@ batch_capture() {
            preparation-baseline preparation-ready preparation-captured preparation-stale-values-rejected preparation-restored preparation-complete; then
         failures=$((failures+1))
         if [[ -s "$target" ]]; then mv "$target" "$OUT/$family-$name-preparation-unverified.png"; fi
+      elif [[ "$family" == iPhone ]]; then
+        # Old actual six prep phases were independently archived. The
+        # sleeper cannot consume more than the original 100s remainder.
+        local sleeper_target="$OUT/FocusHaven-iPhone-sleep-night-sleeper.png"
+        local sleeper_left=$((preparation_final_end-SECONDS))
+        if (( sleeper_left>0 )) &&
+           wind_send_phase "$preparation_folder" "$pid" "$preparation_token" sleeper-start &&
+           sleeper_left=$((preparation_final_end-SECONDS)) && (( sleeper_left>0 )) &&
+           wind_wait_phase "$preparation_folder" "$pid" "$preparation_token" sleeper-portrait-ready "$sleeper_left" "Actual active portrait sleeper pane and original sleep controls" &&
+           sleeper_left=$((preparation_final_end-SECONDS)) && (( sleeper_left>0 )) &&
+           bounded_host "$((sleeper_left<45 ? sleeper_left : 45))" xcrun simctl io "$device" screenshot "$sleeper_target" &&
+           sleeper_left=$((preparation_final_end-SECONDS)) && (( sleeper_left>0 )) &&
+           bounded_host "$sleeper_left" python3 Scripts/verify_simulator_shots.py "$sleeper_target" --night-sleeper &&
+           (( SECONDS<preparation_final_end )) &&
+           wind_send_phase "$preparation_folder" "$pid" "$preparation_token" sleeper-portrait-captured &&
+           sleeper_left=$((preparation_final_end-SECONDS)) && (( sleeper_left>0 )) &&
+           wind_wait_phase "$preparation_folder" "$pid" "$preparation_token" sleeper-complete "$sleeper_left" "Actual landscape decoder, portrait return, explicit Stop and exit" &&
+           (( SECONDS<preparation_final_end )) &&
+           capture_phase_receipts "$preparation_folder" "$pid" "$preparation_token" "$OUT/$family-night-sleeper.receipts" \
+             sleeper-start sleeper-idle-selected sleeper-portrait-ready sleeper-portrait-captured sleeper-portrait-accepted \
+             sleeper-landscape-verified sleeper-portrait-returned sleeper-restored sleeper-complete; then
+          echo "Actual night sleeper retained the same independent focus and true active sleep and sound through both original orientations"
+        else
+          failures=$((failures+1))
+          if [[ -s "$sleeper_target" ]]; then mv "$sleeper_target" "${sleeper_target%.png}-unverified.png"; fi
+          if [[ -s "$preparation_folder/diagnostic-sleeper-rejected" ]] &&
+             [[ "$(head -n 1 "$preparation_folder/diagnostic-sleeper-rejected")" == "$pid $preparation_token sleeper-rejected" ]]; then
+            cat "$preparation_folder/diagnostic-sleeper-rejected" > "$OUT/$family-night-sleeper-diagnostic.txt" || true
+          fi
+        fi
       fi
       if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
         echo "Sleep preparation unified-log diagnostic unavailable; exact native receipts remain required."

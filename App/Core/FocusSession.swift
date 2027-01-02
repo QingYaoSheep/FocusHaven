@@ -20,6 +20,54 @@ struct PomodoroRules: Codable, Equatable {
     var autoAdvance = false
 }
 
+/// Turn only a real paused free-study interval into an explicitly approved
+/// ready countdown. The displayed whole seconds determine the next whole
+/// minutes. The original stored history is evidence, never rewritten.
+struct FocusStopwatchNextJourneyIntent:Equatable {
+    private let original:FocusSession
+    let seconds:Int
+    let minutes:Int
+    init?(session:FocusSession,at now:Date = .now) {
+        guard now.timeIntervalSinceReferenceDate.isFinite,session.mode == .stopwatch,
+              !session.isRunning,session.startedAt==nil,!session.finishedCountdown,
+              session.activeRoute==nil,session.isStudyPhase,session.elapsed.isFinite,
+              session.elapsed>=1,session.elapsed<=14400 else {return nil}
+        let records=session.history ?? []
+        guard let last=records.last,last.taskID==session.selectedTaskID else {return nil}
+        var total:TimeInterval=0
+        var later=now
+        // Pausing and changing selected tasks already commit their actual
+        // records. The latest record must still belong to the currently
+        // selected task. Older coverage may be unrelated, but it must end
+        // before this exact tail; an imported duplicate cannot pass merely
+        // because its duration matches the paused counter.
+        for (index,record) in records.reversed().enumerated() {
+            guard record.mode == .stopwatch,record.start.timeIntervalSinceReferenceDate.isFinite,
+                  record.end.timeIntervalSinceReferenceDate.isFinite,record.end<=later,
+                  record.start<record.end else {return nil}
+            total += record.end.timeIntervalSince(record.start)
+            guard total.isFinite,total<=session.elapsed+0.025 else {return nil}
+            later=record.start
+            if abs(total-session.elapsed)<0.025 {
+                guard records.dropLast(index+1).allSatisfy({
+                    $0.end.timeIntervalSinceReferenceDate.isFinite && $0.end<=later
+                }) else {return nil}
+                break
+            }
+        }
+        guard abs(total-session.elapsed)<0.025 else {return nil}
+        original=session;seconds=Int(session.elapsed.rounded(.down));minutes=(seconds+59)/60
+        guard (1...240).contains(minutes) else {return nil}
+    }
+    var confirmationText:String {
+        let elapsed=JourneyClockLabel.format(seconds:seconds)
+        return "本段已暂停，实际计时\(elapsed)。按显示的整秒向上取整，下一程\(minutes)分钟。确认结束本段正计时，已保存专注记录和关联任务不变；临时目标与续程便笺清除。只准备，不开始新的计时或声音。"
+    }
+    func permits(current:FocusSession,at now:Date)->Bool {
+        current==original && Self(session:current,at:now)==self
+    }
+}
+
 /// A deliberate reset request is tied to the exact real session. It does not
 /// pause the clock, make a second deadline or change tracked history.
 struct FocusResetIntent:Equatable {
@@ -926,6 +974,21 @@ struct FocusSession: Codable, Equatable {
         finishedCountdown = false
         activeRoute = nil
     }
+    @discardableResult mutating func prepareNextJourneyFromStopwatch(_ request:FocusStopwatchNextJourneyIntent,
+                                                    confirmed:Bool,at now:Date)->Bool {
+        guard confirmed,request.permits(current:self,at:now) else {return false}
+        var next=self
+        next.changeMode(.countdown,at:now)
+        next.configure(focus:focusMinutes,rest:breakMinutes,countdown:request.minutes,at:now)
+        guard next.mode == .countdown,next.phase == .focus,!next.isRunning,
+              next.elapsed==0,next.deadline==nil,!next.finishedCountdown,next.activeRoute==nil,
+              next.history==history,next.completedDates==completedDates,
+              next.completedFocusSessions==completedFocusSessions,next.selectedTaskID==selectedTaskID,
+              next.cycleCompletions==cycleCompletions,next.pomodoroRules==pomodoroRules,
+              next.focusMinutes==focusMinutes,next.breakMinutes==breakMinutes,
+              next.countdownMinutes==request.minutes,next.continuationCue==nil else {return false}
+        self=next;return true
+    }
     mutating func changeMode(_ newMode: TimerMode, at now: Date = .now) {
         guard newMode != mode else { return }
         reset(at: now)
@@ -1333,6 +1396,35 @@ enum TrainStudyDeskPolicy {
         guard w>=126,h>=50,x+w<width,y+h<=height else {return nil}
         return Region(x:x,y:y,width:w,height:h)
     }
+    /// The same selected desk inside a full-height ordinary immersion.
+    /// The bundled 1908×3392 portrait photograph is exactly 9:16. Reserve
+    /// the entire table, reading controls, MusicKit and system insets before
+    /// creating the source-shaped pane; never force it onto smaller screens.
+    struct CabinLayout:Equatable {
+        let aperture:TrainJourneyPolicy.Aperture
+        let desk:Region
+        let controlsTop:Double
+    }
+    static func cabin(width:Double,height:Double,top:Double,bottom:Double,
+                      leading:Double,trailing:Double,route:Bool=false)->CabinLayout? {
+        guard [width,height,top,bottom,leading,trailing].allSatisfy({$0.isFinite}),
+              width>=414,width<=500,height>=940,width/height<=0.54,
+              top>=0,bottom>=0,leading>=0,trailing>=0,
+              leading+trailing<=20,top<=75,bottom<=40 else {return nil}
+        let y=top+86
+        let additional=route ? 34.0:0
+        let h=min(height*0.40,height-y-bottom-410-additional)
+        let w=h*9/16
+        guard h>=330,w>=185,w<=width-leading-trailing-64 else {return nil}
+        let aperture=TrainJourneyPolicy.Aperture(x:(width-w)/2,y:y,width:w,height:h,
+                                                  cornerRadius:16,portrait:true)
+        let desk=Region(x:leading+24,y:y+h+18,width:width-leading-trailing-48,height:83)
+        let controlsTop=desk.y+desk.height+10
+        // 198pt for the compact real clock & two existing control rows,
+        // 94pt for MusicKit and the ordinary bottom margins.
+        guard controlsTop+292+additional<=height-bottom,desk.width>=350 else {return nil}
+        return CabinLayout(aperture:aperture,desk:desk,controlsTop:controlsTop)
+    }
     static func effective(_ selection:TrainSeatPerspective,width:Double,height:Double)->TrainSeatPerspective {
         selection == .studyDesk && region(width:width,height:height)==nil ? .windowFirst:selection
     }
@@ -1647,6 +1739,37 @@ enum SnowBedroomPolicy {
         guard w>0,h>0 else {return nil}
         return Aperture(x:(width-w)/2,y:(height-h)*(portrait ? 0.29:0.39),
                         width:w,height:h,cornerRadius:min(9,h*0.025))
+    }
+}
+
+/// Source-shaped night sleeper, using the two already licensed independent
+/// portrait/landscape rain sources. No extra time, audio or scene state.
+enum SleepNightSleeperPolicy {
+    struct Layout:Equatable {
+        let composition:SnowBedroomPolicy.Composition
+        let opening:SnowBedroomPolicy.Aperture
+    }
+    static func layout(width:Double,height:Double,top:Double,bottom:Double,
+                       leading:Double,trailing:Double)->Layout? {
+        guard [width,height,top,bottom,leading,trailing].allSatisfy({$0.isFinite}),
+              width>0,height>0,top>=0,bottom>=0,leading>=0,trailing>=0,
+              top+bottom<height,leading+trailing<width else {return nil}
+        if width/height<=0.60,width>=390,width<=500,height>=820 {
+            let y=max(height*0.14,top+72)
+            let h=min(height*0.32,height-y-bottom-370)
+            let w=h*9/16
+            guard h>=290,w>=160,w<=width-leading-trailing-40 else {return nil}
+            return Layout(composition:.windowAbove,opening:.init(x:(width-w)/2,y:y,width:w,height:h,cornerRadius:12))
+        }
+        if width>height*1.15,width>=800,height>=390,height<510 {
+            let x=max(width*0.045,leading+12)
+            let w=min(width*0.43,height*0.64*16/9,width-x-trailing-365)
+            let h=w*9/16
+            let y=(height-h)/2
+            guard w>=320,h>=180,y>=top+6,y+h<=height-bottom-6 else {return nil}
+            return Layout(composition:.windowBeside,opening:.init(x:x,y:y,width:w,height:h,cornerRadius:12))
+        }
+        return nil
     }
 }
 

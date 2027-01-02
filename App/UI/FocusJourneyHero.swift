@@ -1345,6 +1345,8 @@ struct WindowlineFocusHero: View {
     var onAdjustUpcomingStop:(@MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)?=nil
     var upcomingSwapRevision:UUID?=nil
     var onSwapUpcomingStations:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)?=nil
+    var stopwatchNextRevision:UUID?=nil
+    var onPrepareStopwatchNext:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)?=nil
 
     var body: some View {
         VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
@@ -1373,7 +1375,9 @@ struct WindowlineFocusHero: View {
                                       resetPreviewDeadline:resetPreviewDeadline,onExtendCountdown:extensionAction,
                                       onAdjustUpcomingStop:quiet ? nil:onAdjustUpcomingStop,
                                       upcomingSwapRevision:quiet ? nil:upcomingSwapRevision,
-                                      onSwapUpcomingStations:quiet ? nil:onSwapUpcomingStations)
+                                      onSwapUpcomingStations:quiet ? nil:onSwapUpcomingStations,
+                                      stopwatchNextRevision:quiet ? nil:stopwatchNextRevision,
+                                      onPrepareStopwatchNext:quiet ? nil:onPrepareStopwatchNext)
     }
 }
 
@@ -1401,6 +1405,7 @@ struct WindowlineFocusReadout: View {
     var onwardChoices:[FocusOnwardDepartureIntent]=[]
     var onShortDeparture:((FocusOnwardDepartureIntent)->Void)?=nil
     var windowGlance=false
+    var deskCabin=false
     var departurePulse:FocusDeparturePulse?=nil
     var departureOwnerVisible=true
     var onOpenRemaining:(@MainActor (FocusSession)->Void)?=nil
@@ -1429,7 +1434,7 @@ struct WindowlineFocusReadout: View {
     }
 
     private func remainingAction(at now:Date)->(@MainActor ()->Void)? {
-        guard contextVisible,!quiet,!windowGlance,readoutVisible,
+        guard (contextVisible || deskCabin),!quiet,(!windowGlance || deskCabin),readoutVisible,
               let action=onOpenRemaining,FocusRouteRemainingSnapshot.canOpen(session:session,at:now) else {return nil}
         return {action(session)}
     }
@@ -1462,7 +1467,7 @@ struct WindowlineFocusReadout: View {
                     phase == .active && !quiet && !windowGlance && sideRail)
             let approaching=approach == .approaching
             if windowGlance {
-                glanceTicket(journey:journey,seconds:session.displaySeconds(at:now))
+                glanceTicket(journey:journey,seconds:session.displaySeconds(at:now),at:now)
             } else {
             HStack(alignment:.center,spacing:tight ? 8:14) {
             if sideRail {
@@ -1674,7 +1679,7 @@ struct WindowlineFocusReadout: View {
 
     /// This compact cabin ticket is a second *layout* of the same existing
     /// TimelineView value, never an additional clock, progress or decoder.
-    private func glanceTicket(journey:FocusJourney,seconds:Int)->some View {
+    private func glanceTicket(journey:FocusJourney,seconds:Int,at now:Date)->some View {
         VStack(alignment:.leading,spacing:4) {
             HStack(alignment:.firstTextBaseline,spacing:6) {
                 Text(Self.label(seconds))
@@ -1684,23 +1689,75 @@ struct WindowlineFocusReadout: View {
                     .accessibilityValue(TimerAccessibilityText.duration(seconds:seconds))
                     #if DEBUG && targetEnvironment(simulator)
                     .modifier(WindowGlanceFrameProbe(area:.clock,seconds:seconds))
+                    .background {
+                        if deskCabin,StudyDeskPerspectiveNativeSmoke.requested {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                StudyDeskPerspectiveNativeSmoke.shared.observe(.clock,id:id,view:view,
+                                    text:Self.label(seconds),seconds:seconds,action:{false})
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     #endif
                 Spacer(minLength:4)
                 Text(journey.momentTitle)
                     .font(.caption.weight(.medium)).foregroundStyle(FocusJourneyMomentStyle.tint(journey.signal,accent:accent))
                     .lineLimit(1)
+                if deskCabin,let open=remainingAction(at:now) {
+                    Button(action:open) {
+                        Label("余程",systemImage:"chevron.down")
+                            .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                    }.buttonStyle(.plain).accessibilityLabel("看看余程")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if StudyDeskPerspectiveNativeSmoke.requested {
+                            NativeControlMountProbe {id,view in
+                                StudyDeskPerspectiveNativeSmoke.shared.observe(.remaining,id:id,view:view,action:{open();return true})
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+                }
             }
             Text(journey.destination).font(.system(.subheadline,design:.rounded).weight(.medium))
                 .lineLimit(1).accessibilityLabel("目的地："+journey.destination)
                 #if DEBUG && targetEnvironment(simulator)
                 .modifier(WindowGlanceFrameProbe(area:.goal,value:journey.destination))
+                .background {
+                    if deskCabin,StudyDeskPerspectiveNativeSmoke.requested {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            StudyDeskPerspectiveNativeSmoke.shared.observe(.goal,id:id,view:view,text:journey.destination,action:{false})
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 #endif
-            if let station=journey.routePresentation.glance?.compactCurrentTitle {
+            if let route=journey.routePresentation.glance {
+                let station=route.compactCurrentTitle
                 Text(station).font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.78))
                     .lineLimit(1).accessibilityLabel(station)
                     #if DEBUG && targetEnvironment(simulator)
                     .modifier(WindowGlanceFrameProbe(area:.station,value:station))
+                    .background {
+                        if deskCabin,StudyDeskPerspectiveNativeSmoke.requested {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                StudyDeskPerspectiveNativeSmoke.shared.observe(.current,id:id,view:view,text:station,action:{false})
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
                     #endif
+                if deskCabin,let next=route.compactNextTitle {
+                    let detail=[next,route.compactNextDetail].compactMap{$0}.joined(separator:" · ")
+                    Text(detail).font(.caption2).foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1).accessibilityLabel(detail)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if StudyDeskPerspectiveNativeSmoke.requested {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    StudyDeskPerspectiveNativeSmoke.shared.observe(.next,id:id,view:view,text:detail,action:{false})
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
+                }
             }
         }.foregroundStyle(.white).padding(11)
             .frame(maxWidth:.infinity,alignment:.leading)
@@ -2037,6 +2094,76 @@ struct WindowlineFocusReadout: View {
 }
 
 #if DEBUG && targetEnvironment(simulator)
+/// Real paused-stopwatch preparation controls. The old ticket case is
+/// already archived; no hidden dashboard or synthetic screen is accepted.
+@MainActor final class StopwatchNextNativeSmoke {
+    static let shared=StopwatchNextNativeSmoke()
+    static var requested:Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && ProcessInfo.processInfo.arguments.contains("--ticket-token")
+    }
+    enum Part:Hashable {case ask,cancel,confirm,warning,primary}
+    private struct Entry {
+        weak var view:UIView?
+        let intent:FocusStopwatchNextJourneyIntent?
+        let revision:UUID?
+        let preview:UUID?
+        let text:String?
+        let primary:FocusPrimaryControlIntent?
+        let action:@MainActor ()->Bool
+    }
+    private var entries:[Part:[UUID:Entry]]=[:]
+    func observe(_ part:Part,id:UUID,view:UIView?,intent:FocusStopwatchNextJourneyIntent?=nil,
+                 revision:UUID?=nil,preview:UUID?=nil,text:String?=nil,primary:FocusPrimaryControlIntent?=nil,
+                 action:@escaping @MainActor ()->Bool) {
+        if let view {entries[part,default:[:]][id]=Entry(view:view,intent:intent,revision:revision,preview:preview,
+            text:text,primary:primary,action:action)}
+        else {entries[part]?[id]=nil}
+    }
+    struct Mount {
+        let id:UUID
+        let preview:UUID?
+        let text:String?
+        let frame:CGRect
+        let action:@MainActor ()->Bool
+    }
+    func mount(_ part:Part,window:UIWindow,cover:UIViewController,intent:FocusStopwatchNextJourneyIntent?=nil,
+               revision:UUID?=nil,primary:FocusPrimaryControlIntent?=nil,reveal:Bool=false)->Mount? {
+        guard window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController===cover,cover.presentedViewController==nil,
+              !cover.isBeingPresented,!cover.isBeingDismissed,let root=cover.viewIfLoaded else {return nil}
+        let owned=(entries[part] ?? [:]).filter{_,entry in
+            guard let view=entry.view else {return false}
+            return view.window===window && view.isDescendant(of:root)
+        }
+        guard owned.count==1,let item=owned.first,item.value.intent==intent,item.value.revision==revision,
+              item.value.primary==primary,let view=item.value.view else {return nil}
+        if part != .warning {
+            if reveal,!NativeSmokeScrollVisibility.reveal(view) {return nil}
+            guard NativeSmokeScrollVisibility.visible(view) else {return nil}
+        } else {
+            let actual=view.convert(view.bounds,to:window)
+            guard actual.width>=150,actual.height>=30,!view.isHidden,view.alpha>0.01,
+                  window.bounds.contains(actual) else {return nil}
+            var parent=view.superview
+            while let item=parent {
+                guard !item.isHidden,item.alpha>0.01 else {return nil}
+                if item.clipsToBounds,!item.convert(item.bounds,to:window).contains(actual) {return nil}
+                parent=item.superview
+            }
+        }
+        return Mount(id:item.key,preview:item.value.preview,text:item.value.text,
+                     frame:view.convert(view.bounds,to:window),action:item.value.action)
+    }
+    var previewAbsent:Bool {
+        [.cancel,.confirm,.warning].allSatisfy {entries[$0]?.isEmpty != false}
+    }
+    var diagnostic:String {
+        [Part.ask,.cancel,.confirm,.warning,.primary].map{part in
+            "\(part):\(entries[part]?.count ?? 0) "+NativeSmokeScrollVisibility.describe(entries[part]?.values.first?.view)
+        }.joined(separator:"; ")
+    }
+}
+
 /// Only the actual existing visible immersive primary button supplies
 /// this intent, never the dashboard underneath the full-screen cover.
 @MainActor final class PauseCabinPrimarySmoke {
@@ -2067,6 +2194,14 @@ struct WindowlineFocusReadout: View {
 }
 #endif
 
+private struct StopwatchNextOffer:Equatable {
+    let intent:FocusStopwatchNextJourneyIntent
+    let revision:UUID
+}
+private struct StopwatchNextPreview:Equatable {
+    let offer:StopwatchNextOffer
+    let id=UUID()
+}
 private struct FocusStationSwapOffer:Equatable {
     let intent:FocusUpcomingStationSwapIntent
     let revision:UUID
@@ -2095,6 +2230,8 @@ struct WindowlineFocusActions:View {
     var onAdjustUpcomingStop:(@MainActor (FocusNextStopAdjustmentIntent,Int)->Bool)?=nil
     var upcomingSwapRevision:UUID?=nil
     var onSwapUpcomingStations:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)?=nil
+    var stopwatchNextRevision:UUID?=nil
+    var onPrepareStopwatchNext:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
@@ -2102,6 +2239,7 @@ struct WindowlineFocusActions:View {
     @State private var earlyStopRejected=false
     @State private var upcomingStudyRejected=false
     @State private var pendingStationSwap:FocusStationSwapPreview?
+    @State private var pendingStopwatchNext:StopwatchNextPreview?
     #if DEBUG
     @State private var didPreviewResetProtection=false
     #endif
@@ -2131,6 +2269,7 @@ struct WindowlineFocusActions:View {
                 upcomingStopMenu(request,apply:onAdjustUpcomingStop)
             }
             upcomingStationSwapControls
+            stopwatchNextControl
             if upcomingStudyRejected {
                 Text("当前旅途已变化，未调整下一站。").font(.caption2)
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -2158,7 +2297,10 @@ struct WindowlineFocusActions:View {
         .onChange(of:stationSwapOffer) {_,current in
             if let pendingStationSwap,pendingStationSwap.offer != current {self.pendingStationSwap=nil}
         }
-        .onDisappear {pendingEarlyStop=nil;pendingStationSwap=nil}
+        .onChange(of:stopwatchNextOffer) {_,offer in
+            if pendingStopwatchNext?.offer != offer {pendingStopwatchNext=nil}
+        }
+        .onDisappear {pendingEarlyStop=nil;pendingStationSwap=nil;pendingStopwatchNext=nil}
         #if DEBUG
         .onChange(of:resetPreviewDeadline,initial:true) { _, deadline in
             if let deadline,deadline == session.deadline,session.isRunning,!didPreviewResetProtection,
@@ -2200,6 +2342,82 @@ struct WindowlineFocusActions:View {
             }
             #endif
     }
+
+    private var stopwatchNextOffer:StopwatchNextOffer? {
+        guard onPrepareStopwatchNext != nil,let revision=stopwatchNextRevision,
+              let intent=FocusStopwatchNextJourneyIntent(session:session) else {return nil}
+        return StopwatchNextOffer(intent:intent,revision:revision)
+    }
+    @discardableResult private func showStopwatchNext(_ offer:StopwatchNextOffer)->Bool {
+        guard stopwatchNextOffer==offer,pendingStopwatchNext==nil else {return false}
+        pendingStopwatchNext=StopwatchNextPreview(offer:offer);return true
+    }
+    @discardableResult private func cancelStopwatchNext(_ preview:StopwatchNextPreview)->Bool {
+        guard pendingStopwatchNext==preview else {return false}
+        pendingStopwatchNext=nil;return true
+    }
+    @discardableResult private func confirmStopwatchNext(_ preview:StopwatchNextPreview)->Bool {
+        guard pendingStopwatchNext==preview,stopwatchNextOffer==preview.offer,
+              let apply=onPrepareStopwatchNext else {return false}
+        let accepted=apply(preview.offer.intent,preview.offer.revision)
+        pendingStopwatchNext=nil
+        return accepted
+    }
+    @ViewBuilder private var stopwatchNextControl:some View {
+        if let offer=stopwatchNextOffer {
+            if let preview=pendingStopwatchNext,preview.offer==offer {
+                VStack(alignment:.leading,spacing:6) {
+                    Text("下一程准备 · \(offer.intent.minutes) 分钟").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
+                    Text(offer.intent.confirmationText).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            if StopwatchNextNativeSmoke.requested,previewPauseCabinMount {
+                                NativeControlMountProbe(minimum:15) {id,view in
+                                    StopwatchNextNativeSmoke.shared.observe(.warning,id:id,view:view,intent:offer.intent,
+                                        revision:offer.revision,preview:preview.id,text:offer.intent.confirmationText,action:{false})
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        #endif
+                    let layout=dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:4)):AnyLayout(HStackLayout(spacing:8))
+                    layout {
+                        Button("保留正计时") {_=cancelStopwatchNext(preview)}
+                            .frame(minWidth:44,minHeight:44)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {stopwatchNextProbe(.cancel,offer:offer,preview:preview.id) {cancelStopwatchNext(preview)}}
+                            #endif
+                        Button("结束并准备") {_=confirmStopwatchNext(preview)}
+                            .frame(minWidth:44,minHeight:44).buttonStyle(.glass)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {stopwatchNextProbe(.confirm,offer:offer,preview:preview.id) {confirmStopwatchNext(preview)}}
+                            #endif
+                    }
+                }.padding(8).frame(maxWidth:380,alignment:.leading)
+            } else {
+                Button {_=showStopwatchNext(offer)} label: {
+                    Label("按本段时长准备下一程",systemImage:"ticket")
+                        .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
+                }.tint(accent).accessibilityHint("结束已暂停的正计时前，先确认下一程时长；不自动出发")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {stopwatchNextProbe(.ask,offer:offer) {showStopwatchNext(offer)}}
+                #endif
+            }
+        }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @ViewBuilder private func stopwatchNextProbe(_ part:StopwatchNextNativeSmoke.Part,offer:StopwatchNextOffer,
+              preview:UUID?=nil,action:@escaping @MainActor ()->Bool)->some View {
+        if StopwatchNextNativeSmoke.requested,previewPauseCabinMount {
+            NativeScrollableControlProbe {id,view in
+                StopwatchNextNativeSmoke.shared.observe(part,id:id,view:view,intent:offer.intent,
+                    revision:offer.revision,preview:preview,action:action)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+    #endif
 
     private var stationSwapOffer:FocusStationSwapOffer? {
         guard onSwapUpcomingStations != nil,let revision=upcomingSwapRevision,
@@ -2350,6 +2568,20 @@ struct WindowlineFocusActions:View {
             .foregroundStyle(.black)
             .landscapeEvidence(.primary)
             #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if StopwatchNextNativeSmoke.requested,previewPauseCabinMount {
+                    NativeScrollableControlProbe {id,view in
+                        StopwatchNextNativeSmoke.shared.observe(.primary,id:id,view:view,primary:displayed,
+                            action:{applyDisplayedPrimary(displayed)})
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+                if StudyDeskPerspectiveNativeSmoke.requested,previewPauseCabinMount,displayed.action == .pause {
+                    NativeControlMountProbe {id,view in
+                        StudyDeskPerspectiveNativeSmoke.shared.observe(.pause,id:id,view:view,intent:displayed,
+                            action:{applyDisplayedPrimary(displayed)})
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .background {
                 if previewPauseCabinMount,PausedStudyRestNativeSmoke.requested,displayed.action == .pause,
                    session.mode == .countdown,session.activeRoute==nil {

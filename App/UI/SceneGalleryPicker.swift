@@ -78,10 +78,13 @@ import ImageIO
 @MainActor final class StudyDeskPerspectiveNativeSmoke {
     static let shared=StudyDeskPerspectiveNativeSmoke()
     static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--cabin-tone-token")}
-    enum Part:Hashable {case open,close,music}
+    enum Part:Hashable {case open,close,music,enter,leave,clock,goal,current,next,remaining,pause,coverMusic}
     private struct ActionMount {
         weak var view:UIView?
         let action:@MainActor ()->Bool
+        var text:String?=nil
+        var seconds:Int?=nil
+        var intent:FocusPrimaryControlIntent?=nil
     }
     private struct ChoiceMount {
         weak var view:UIView?
@@ -91,8 +94,9 @@ import ImageIO
     }
     private var mounts:[Part:[UUID:ActionMount]]=[:]
     private var choices:[UUID:ChoiceMount]=[:]
-    func observe(_ part:Part,id:UUID,view:UIView?,action:@escaping @MainActor ()->Bool) {
-        if let view {mounts[part,default:[:]][id]=ActionMount(view:view,action:action)}
+    func observe(_ part:Part,id:UUID,view:UIView?,text:String?=nil,seconds:Int?=nil,
+                 intent:FocusPrimaryControlIntent?=nil,action:@escaping @MainActor ()->Bool) {
+        if let view {mounts[part,default:[:]][id]=ActionMount(view:view,action:action,text:text,seconds:seconds,intent:intent)}
         else {mounts[part]?[id]=nil}
     }
     func choice(id:UUID,view:UIView?,displayed:TrainSeatPerspective,canDesk:Bool,
@@ -120,6 +124,38 @@ import ImageIO
               let view=item.view,owns(view,window:window,root:root),
               NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
         return item.action
+    }
+    struct CoverMount {
+        let id:UUID
+        let rect:CGRect
+        let text:String?
+        let seconds:Int?
+        let intent:FocusPrimaryControlIntent?
+        let action:Action
+    }
+    func cover(_ part:Part,window:UIWindow,owner:UIViewController)->CoverMount? {
+        guard window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController===owner,
+              !owner.isBeingPresented,!owner.isBeingDismissed,owner.presentedViewController==nil,
+              let root=owner.viewIfLoaded,root.window===window else {return nil}
+        let entries=(mounts[part] ?? [:]).filter{_,entry in
+            guard let view=entry.view else {return false}
+            return view.window===window && view.isDescendant(of:root)
+        }
+        guard entries.count==1,let entry=entries.first,let view=entry.value.view else {return nil}
+        let actual=view.convert(view.bounds,to:window)
+        if [.clock,.goal,.current,.next].contains(part) {
+            guard actual.width>=1,actual.height>=1,window.bounds.contains(actual),
+                  !view.isHidden,view.alpha>0.01 else {return nil}
+            var parent=view.superview
+            while let item=parent {
+                guard !item.isHidden,item.alpha>0.01 else {return nil}
+                if item.clipsToBounds,!item.convert(item.bounds,to:window).contains(actual) {return nil}
+                parent=item.superview
+            }
+        } else if !NativeSmokeScrollVisibility.visible(view) {return nil}
+        return CoverMount(id:entry.key,rect:actual,text:entry.value.text,seconds:entry.value.seconds,
+                          intent:entry.value.intent,action:entry.value.action)
     }
     var choiceAbsent:Bool {choices.isEmpty}
     var diagnostic:String {

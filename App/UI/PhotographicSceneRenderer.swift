@@ -357,6 +357,9 @@ struct PhotographicSceneRenderer: View {
             (trainGlanceExterior && (args.contains("--preview-pause-cabin") || args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") || args.contains("--day-trace-token") || args.contains("--mixer-audition-token") || args.contains("--completion-task-token")))
     }
     @Environment(\.snowBedroomAperture) private var snowBedroomAperture
+    #if targetEnvironment(simulator)
+    @Environment(\.nightSleeperAperture) private var nightSleeperAperture
+    #endif
     @State private var debugSnowPhotoID=UUID()
     private func bedroomPhotoMount(name:String,size:CGSize,decoded:Bool)->SnowBedroomSmoke.Photo? {
         guard scene == .snow,staticOnly,decoded,name=="photo-snow-landscape",let expected=snowBedroomAperture,
@@ -407,6 +410,12 @@ struct PhotographicSceneRenderer: View {
                         .background(Color(red:0.035,green:0.085,blue:0.065)).clipped()
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
+                            if SleepNightSleeperSmoke.requested,nightSleeperAperture != nil,portraitWeatherReady {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    SleepNightSleeperSmoke.shared.photo(id:id,view:view,name:preferred != nil ? name:ordinaryName,
+                                        image:ObjectIdentifier(picture),aspect:Double(picture.size.width/picture.size.height))
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
                             if SleepDirectClosedStartSmoke.requested,staticOnly {
                                 NativeControlMountProbe(minimum:1) {id,view in
                                     SleepDirectClosedStartSmoke.shared.photo(id:id,view:view,

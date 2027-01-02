@@ -590,12 +590,27 @@ struct Dashboard: View {
     }
 
     private var windowlineToolbarActions:some View {
-        GlassEffectContainer(spacing:6) {
+        let open:@MainActor ()->Bool = {guard !immersive else {return false};immersive=true;return true}
+        return GlassEffectContainer(spacing:6) {
             HStack(spacing:4) {
-                Button {immersive=true} label: {
+                Button {_=open()} label: {
                     Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:44,height:44)
                 }.buttonStyle(.glass)
                     .accessibilityLabel(workspace == .sleep ? "进入助眠沉浸模式":"进入专注沉浸模式")
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if SleepNightSleeperSmoke.requested,workspace == .sleep,!immersive {
+                            NativeControlMountProbe {id,view in
+                                SleepNightSleeperSmoke.shared.control(.enter,id:id,view:view,action:open)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                        if StudyDeskPerspectiveNativeSmoke.requested,workspace == .focus,!immersive {
+                            NativeControlMountProbe {id,view in
+                                StudyDeskPerspectiveNativeSmoke.shared.observe(.enter,id:id,view:view,action:open)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
                 Button {settings=true} label: {
                     Image(systemName:"slider.horizontal.3").frame(width:44,height:44)
                 }.buttonStyle(.glass).accessibilityLabel("计时与通知设置")
@@ -2270,7 +2285,24 @@ struct Dashboard: View {
                             onPrepareArrivalRest:requestArrivalRest,
                             onExtendCountdown:extensionAction,onAdjustUpcomingStop:dashboardUpcomingStopAction,
                             upcomingSwapRevision:store.upcomingStationSwapAvailable ? store.nextStopRevision:nil,
-                            onSwapUpcomingStations:dashboardUpcomingSwapAction)
+                            onSwapUpcomingStations:dashboardUpcomingSwapAction,
+                            stopwatchNextRevision:store.nextStopRevision,onPrepareStopwatchNext:dashboardStopwatchNextAction)
+    }
+
+    private var dashboardStopwatchNextAction:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)? {
+        guard workspace == .focus,!quietWindow,!immersive,utility==nil,!destinationEditorOpen,
+              FocusStopwatchNextJourneyIntent(session:store.session) != nil,let root=arrivalRestPresenter,
+              root.presentedViewController==nil else {return nil}
+        let owner=ObjectIdentifier(root),revision=store.nextStopRevision,task=store.selectedTask,intention=store.focusIntention
+        return {request,displayedRevision in
+            guard displayedRevision==revision,workspace == .focus,actualArrivalRestWorkspace(.focus),
+                  !quietWindow,!immersive,utility==nil,!destinationEditorOpen,continuationRequest==nil,
+                  !hasPendingCoverNavigation,!UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+                  let actual=arrivalRestPresenter,ObjectIdentifier(actual)==owner,
+                  actual.presentedViewController==nil else {return false}
+            return store.prepareNextJourneyFromStopwatch(request,expectedRevision:revision,
+                expectedTask:task,expectedIntention:intention)
+        }
     }
 
     private var dashboardUpcomingSwapAction:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)? {

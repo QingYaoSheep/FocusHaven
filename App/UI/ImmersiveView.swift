@@ -181,14 +181,16 @@ struct WindowGlanceTimelineMount:ViewModifier {
             let args=ProcessInfo.processInfo.arguments
             if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
                 args.contains("--completion-task-token") || args.contains("--preview-coastal-window") ||
-                args.contains("--preview-snow-train-window") || args.contains("--preview-rain-pane") || args.contains("--preview-pause-cabin") {
+                args.contains("--preview-snow-train-window") || args.contains("--preview-rain-pane") || args.contains("--preview-pause-cabin") ||
+                args.contains("--cabin-tone-token") {
                 WindowGlanceNativeSmoke.shared.appearTimeline(id:id,glance:glance)
             }
         }.onChange(of:glance) {_,value in
             let args=ProcessInfo.processInfo.arguments
             if enabled,args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
                 args.contains("--completion-task-token") || args.contains("--preview-coastal-window") ||
-                args.contains("--preview-snow-train-window") || args.contains("--preview-rain-pane") || args.contains("--preview-pause-cabin") {
+                args.contains("--preview-snow-train-window") || args.contains("--preview-rain-pane") || args.contains("--preview-pause-cabin") ||
+                args.contains("--cabin-tone-token") {
                 WindowGlanceNativeSmoke.shared.updateTimeline(id:id,glance:value)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.disappearTimeline(id:id)}
@@ -216,7 +218,8 @@ struct WindowGlanceMusicOwnerMount:ViewModifier {
             if args.contains("--preview-window-glance") || args.contains("--preview-route-ticket") ||
                 args.contains("--completion-task-token") || args.contains("--preview-coastal-window") ||
                 args.contains("--preview-snow-train-window") || args.contains("--preview-rain-pane") || args.contains("--preview-pause-cabin") ||
-                args.contains("--immersive-pad-plan-proof-token") {
+                args.contains("--immersive-pad-plan-proof-token") || args.contains("--cabin-tone-token") ||
+                args.contains("--ticket-token") {
                 WindowGlanceNativeSmoke.shared.music(id:id,visible:true)
             }
         }.onDisappear {WindowGlanceNativeSmoke.shared.music(id:id,visible:false)}
@@ -803,6 +806,24 @@ struct ImmersiveView: View {
             top:Double(insets.top),bottom:Double(insets.bottom),horizontalPadding:short ? 12:18)
     }
 
+    private func studyDeskCabinLayout(_ geometry:GeometryProxy,planVisible:Bool)->TrainStudyDeskPolicy.CabinLayout? {
+        guard TrainSeatPerspective(stored:seatPerspectiveKey) == .studyDesk,
+              scene == .rain,trainJourney,photoScenes,hdScenes,!useRainVideo,!useBilibili,
+              !quiet,!still,!planVisible,!soundDetails,!sound.isAwaitingResume,!cabinTicketActive,
+              visibleChrome,coverIsPresented,actionWindow.foreground,scenePhase != .background,
+              actionWindow.window?.windowScene?.effectiveGeometry.interfaceOrientation.isPortrait==true,
+              [DynamicTypeSize.xSmall,.small,.medium,.large].contains(dynamicType),
+              store.session.mode == .countdown,store.session.isRunning,store.session.isStudyPhase,
+              let deadline=store.session.deadline,deadline>Date.now else {return nil}
+        let route=store.session.activeRoute
+        if let route,(!route.isValid || route.current?.isStop != false ||
+            !FocusRouteRemainingSnapshot.canOpen(session:store.session,at:.now)) {return nil}
+        let i=geometry.safeAreaInsets
+        return TrainStudyDeskPolicy.cabin(width:Double(geometry.size.width+i.leading+i.trailing),
+            height:Double(geometry.size.height+i.top+i.bottom),top:Double(i.top),bottom:Double(i.bottom),
+            leading:Double(i.leading),trailing:Double(i.trailing),route:route != nil)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let size=geometry.size
@@ -811,6 +832,7 @@ struct ImmersiveView: View {
             let short=size.height<510
             let planVisible=planPresentation.visible(chrome:visibleChrome,wide:wide,widePreference:widePlanVisible)
             let snowBands=snowCabinSideBands(geometry,planVisible:planVisible,short:short)
+            let deskCabin=studyDeskCabinLayout(geometry,planVisible:planVisible)
             ZStack {
                 if seatAwayActive {
                     // Actual pause presentation removes the entire window
@@ -819,7 +841,8 @@ struct ImmersiveView: View {
                 } else {
                     FocusJourneyBackdrop(scene:scene,quiet:quiet,immersiveSurface:true,still:still,
                                          readingLamp:readingLampActive,rainGlass:rainGlassActive,coastalWindow:coastalWindowActive,
-                                         rainPane:rainPaneActive,snowWindow:snowWindowActive,pauseReflection:pausedCabinReflection)
+                                         rainPane:rainPaneActive,snowWindow:snowWindowActive,pauseReflection:pausedCabinReflection,
+                                         studyDeskCabin:deskCabin)
                         .transition(.identity)
                     if !quiet { WindowlineSceneScrim(sleeping:false) }
                 }
@@ -833,6 +856,8 @@ struct ImmersiveView: View {
                         .frame(maxWidth:.infinity,alignment:snowBands == nil ? .center:.leading)
                     if let snowBands {
                         snowCabinContent(snowBands)
+                    } else if let deskCabin {
+                        studyDeskCabinContent(deskCabin)
                     } else if planVisible && (wide || landscape) {
                         HStack(spacing:12) {
                             immersiveContent
@@ -854,6 +879,13 @@ struct ImmersiveView: View {
                         #if DEBUG && targetEnvironment(simulator)
                         .modifier(PlanCaptureProbe(area:.music))
                         .modifier(WindowGlanceMusicOwnerMount())
+                        .background {
+                            if deskCabin != nil,StudyDeskPerspectiveNativeSmoke.requested {
+                                NativeControlMountProbe {id,view in
+                                    StudyDeskPerspectiveNativeSmoke.shared.observe(.coverMusic,id:id,view:view,action:{false})
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         #endif
                         .frame(width:snowBands.map {CGFloat($0.right)})
                         #if DEBUG && targetEnvironment(simulator)
@@ -1180,13 +1212,21 @@ struct ImmersiveView: View {
         #endif
     }
     private func header(wide:Bool) -> some View {
-        WindowlineImmersiveToolbar(stressCategory:toolbarStressCategory) {
-            Button {quickTaskDraft=nil;dismiss()} label: {
+        let leave:@MainActor ()->Bool = {quickTaskDraft=nil;dismiss();return true}
+        return WindowlineImmersiveToolbar(stressCategory:toolbarStressCategory) {
+            Button {_=leave()} label: {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出沉浸模式")
             #if DEBUG && targetEnvironment(simulator)
             .modifier(WindowGlanceFrameProbe(area:.exit,enabled:cabinTicketActive ||
                 ProcessInfo.processInfo.arguments.contains("--preview-snow-train-window")))
+            .background {
+                if StudyDeskPerspectiveNativeSmoke.requested {
+                    NativeControlMountProbe {id,view in
+                        StudyDeskPerspectiveNativeSmoke.shared.observe(.leave,id:id,view:view,action:leave)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             #endif
         } center: {
             if arrivalWindowActive,let lease=arrivalWindowLease {
@@ -3600,6 +3640,23 @@ struct ImmersiveView: View {
         }
     }
 
+    private func studyDeskCabinContent(_ layout:TrainStudyDeskPolicy.CabinLayout)->some View {
+        GeometryReader {geometry in
+            // Keep the original header and MusicKit in their normal slots.
+            // The same existing compact ticket and the entire original dock
+            // live on the wall under the genuine table, not over the window.
+            let top=max(0,CGFloat(layout.controlsTop)-geometry.frame(in:.global).minY)
+            VStack(spacing:8) {
+                Spacer(minLength:0)
+                readout(size:geometry.size,tight:true,windowGlance:true,deskCabin:true)
+                    .frame(maxWidth:380)
+                focusDock(maxHeight:nil).frame(maxWidth:380)
+            }
+            .padding(.top,top)
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottom)
+        }
+    }
+
     private var immersiveContent:some View {
         GeometryReader { geometry in
             let size=geometry.size
@@ -3914,7 +3971,7 @@ struct ImmersiveView: View {
             #endif
     }
 
-    private func readout(size:CGSize,tight:Bool,windowGlance:Bool=false)->some View {
+    private func readout(size:CGSize,tight:Bool,windowGlance:Bool=false,deskCabin:Bool=false)->some View {
         let taskOwner=actionWindow.currentCoverOwner()
         let taskOwnerRefresh=arrivalTaskOwnerRefresh
         let completionTask=arrivalTaskOwnerValid ? store.arrivalTaskCompletion:nil
@@ -3936,7 +3993,7 @@ struct ImmersiveView: View {
                       visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
                       arrivalTicketRequest==nil else {return}
                 _=store.departAfterArrival(request)
-            },windowGlance:windowGlance,departurePulse:store.departurePulse,
+            },windowGlance:windowGlance,deskCabin:deskCabin,departurePulse:store.departurePulse,
             departureOwnerVisible:coverIsPresented && actionWindow.foreground && !presetLibrary &&
                 continuationRequest==nil && !showSceneGallery && quickTaskDraft==nil && remainingRouteRequest==nil &&
                 arrivalTicketRequest==nil,
@@ -4008,6 +4065,21 @@ struct ImmersiveView: View {
         }
     }
 
+    @MainActor private var stopwatchNextAction:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)? {
+        guard !quiet,FocusStopwatchNextJourneyIntent(session:store.session) != nil,
+              let owner=actionWindow.currentCoverOwner(requiresStable:true) else {return nil}
+        let revision=store.nextStopRevision,task=store.selectedTask,intention=store.focusIntention
+        return {request,displayedRevision in
+            guard displayedRevision==revision,coverIsPresented,actionWindow.currentCoverOwner(requiresStable:true)==owner,
+                  quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,!quiet,
+                  !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
+                  remainingRouteRequest==nil,arrivalTicketRequest==nil,
+                  !UserDefaults.standard.bool(forKey:"focus.quietWindow") else {return false}
+            return store.prepareNextJourneyFromStopwatch(request,expectedRevision:revision,
+                expectedTask:task,expectedIntention:intention)
+        }
+    }
+
     @MainActor private var upcomingStationSwapAction:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)? {
         guard !quiet,store.upcomingStationSwapAvailable,
               let owner=actionWindow.currentCoverOwner(requiresStable:true) else {return nil}
@@ -4056,7 +4128,8 @@ struct ImmersiveView: View {
             onExtendCountdown:extensionAction,previewPauseCabinMount:true,
             onAdjustUpcomingStop:upcomingStopAction,
             upcomingSwapRevision:store.upcomingStationSwapAvailable ? store.nextStopRevision:nil,
-            onSwapUpcomingStations:upcomingStationSwapAction)
+            onSwapUpcomingStations:upcomingStationSwapAction,
+            stopwatchNextRevision:store.nextStopRevision,onPrepareStopwatchNext:stopwatchNextAction)
     }
 
     private var pausedStudyRestEntry:(@MainActor ()->Bool)? {

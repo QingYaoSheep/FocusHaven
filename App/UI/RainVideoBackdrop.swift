@@ -1328,6 +1328,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
     @Environment(\.trainGlanceExterior) private var trainGlanceExterior
     @Environment(\.snowBedroomAperture) private var snowBedroomAperture
+    #if targetEnvironment(simulator)
+    @Environment(\.nightSleeperAperture) private var nightSleeperAperture
+    #endif
     #endif
 
     final class PlayerContainer: UIView {
@@ -1500,6 +1503,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
                 view:view,layer:view.playerLayer,player:player,aperture:trainApertureEvidence)
         }
         #if targetEnvironment(simulator)
+        if SleepNightSleeperSmoke.requested,nightSleeperAperture != nil,let player=context.coordinator.player {
+            SleepNightSleeperSmoke.shared.video(name:url.lastPathComponent,view:view,layer:view.playerLayer,player:player)
+        }
         if ProcessInfo.processInfo.arguments.contains("--movie-pair-token"),let player=context.coordinator.player {
             LocalMoviePairSmoke.shared.observe(filename:url.lastPathComponent,view:view,layer:view.playerLayer,
                 player:player,aperture:trainApertureEvidence,framePresented:context.coordinator.geometryFramePresented,
@@ -1545,6 +1551,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
         }
         #endif
         #if DEBUG && targetEnvironment(simulator)
+        if SleepNightSleeperSmoke.requested,let old=coordinator.player {
+            SleepNightSleeperSmoke.shared.beforeRetirement(layer:uiView.playerLayer,player:old)
+        }
         if ProcessInfo.processInfo.arguments.contains("--movie-pair-token"),let old=coordinator.player {
             LocalMoviePairSmoke.shared.beforeRetirement(layer:uiView.playerLayer,player:old)
         }

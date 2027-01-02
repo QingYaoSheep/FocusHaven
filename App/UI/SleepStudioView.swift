@@ -35,6 +35,16 @@ private struct SleepTimedSittingOffer:Equatable {
     let audio:AmbientSound.TimedSittingRequest
 }
 
+private struct SleepNightSleeperOffer:Equatable {
+    let generation:UUID
+    let owner:UUID
+    let cover:ObjectIdentifier
+    let timer:SleepTimerState
+    let revision:UInt64
+    let playback:AmbientPlaybackControlIntent
+    let displayed:Bool
+}
+
 @MainActor private final class SleepDirectStartOwner:ObservableObject {
     @Published private(set) var token:UUID?
     private weak var view:UIView?
@@ -53,6 +63,13 @@ private struct SleepTimedSittingOffer:Equatable {
               let coverView=cover.viewIfLoaded,coverView.window===window,view.isDescendant(of:coverView),
               !cover.isBeingDismissed,!requiresStablePresentation || !cover.isBeingPresented else {return nil}
         return (token,ObjectIdentifier(cover))
+    }
+    func liveWindow()->UIWindow? {current() != nil ? view?.window:nil}
+    func stableWindow()->UIWindow? {
+        guard current(requiresStablePresentation:true) != nil,let window=view?.window,
+              let cover=window.rootViewController?.presentedViewController,
+              cover.presentedViewController==nil,cover.transitionCoordinator==nil else {return nil}
+        return window
     }
     func currentOrdinaryPortrait()->(UUID,ObjectIdentifier)? {
         guard let owner=current(requiresStablePresentation:true),let window=view?.window,
@@ -819,6 +836,14 @@ struct SleepClockFace:View {
                     }
                     .onDisappear {
                         SleepPreparationSmoke.shared.clock(id:preparationClockID,seconds:nil)
+                    }
+                    .background {
+                        if SleepNightSleeperSmoke.requested,closedEyesEvidence,readoutVisible {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                SleepNightSleeperSmoke.shared.control(.clock,id:id,view:view,
+                                    seconds:SleepRoutine.displaySeconds(seconds),action:{false})
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
                     }
                     .background {
                         if ArrivalRestNativeSmoke.requested,readoutVisible,
@@ -1662,6 +1687,16 @@ struct SleepSessionControls:View {
                         .accessibilityHint(presentation.primaryHint)
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
+                            if SleepNightSleeperSmoke.requested,nativeOrdinaryEvidence,arrivalRest==nil,pausedStudyRest==nil {
+                                NativeControlMountProbe {id,view in
+                                    SleepNightSleeperSmoke.shared.control(wasActive ? .stop:.start,id:id,view:view) {
+                                        if wasActive {return SleepControlActions.stopNow(sound,intent:displayedStop)}
+                                        return SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)
+                                    }
+                                }.id(wasActive).allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
+                        .background {
                             if wasActive,nativeOrdinaryEvidence,SnowBedroomDetailsNativeSmoke.requested {
                                 NativeScrollableControlProbe {id,view in
                                     SnowBedroomDetailsNativeSmoke.shared.stop(id:id,view:view,intent:displayedStop,
@@ -1783,7 +1818,8 @@ private struct SnowBedroomConditionalEvidence:ViewModifier {
     let enabled:Bool
     let part:SnowBedroomSmoke.Part
     @ViewBuilder func body(content:Content)->some View {
-        if enabled,ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+        if enabled,(ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") ||
+                    ProcessInfo.processInfo.arguments.contains("--sleep-preparation-token")) {
             content.modifier(SnowBedroomPartEvidence(part:part))
         } else {content}
     }
@@ -1915,7 +1951,8 @@ private struct ClosedEyesVisualMount:ViewModifier {
     func body(content:Content)->some View {
         content.onAppear {
             let args=ProcessInfo.processInfo.arguments
-            if enabled && (args.contains("--preview-wind-down") || args.contains("--preview-sleep-running") || args.contains("--preview-snow-sill")) {
+            if enabled && (args.contains("--preview-wind-down") || args.contains("--preview-sleep-running") || args.contains("--preview-snow-sill") ||
+                           SleepNightSleeperSmoke.requested) {
                 ClosedEyesVisualSmoke.shared.observe(part,id:id,visible:true)
             }
         }.onDisappear {ClosedEyesVisualSmoke.shared.observe(part,id:id,visible:false)}
@@ -2311,6 +2348,48 @@ struct SleepImmersiveView:View {
     @State private var closedEyes=false
     @State private var lightsOut=false
     @State private var halfCurtainRequested=false
+    // A temporary visual choice of this native cover only, never a stored
+    // sound, timer, or a new scene selection.
+    @State private var nightSleeperRequested=false
+    @State private var nightSleeperGeneration=UUID()
+    @AppStorage("appearance.photoScenes") private var sleeperPhotos=true
+    @AppStorage("rain.bundledVideo") private var sleeperBundled=true
+    @AppStorage("rain.useVideo") private var sleeperLocal=false
+    @AppStorage("rain.useBilibili") private var sleeperOnline=false
+    private var nightSleeperAvailable:Bool {
+        guard scene == .rain,sleeperPhotos,sleeperBundled,!sleeperLocal,!sleeperOnline,
+              chrome,!quiet,!still,!closedEyes,!lightsOut,!untimedRestRequested,!untimedRestActive,
+              !nightDetails,!curtainVisible,sound.sleepCompletedAt==nil,!sound.isAwaitingResume,
+              !presetLibrary,!mixerLibrary,masterVolumeRequest==nil,idleGalleryRequest==nil,
+              coverIsPresented,sleepCoverPresented,untimedRestWorkspace==FocusWorkspaceMode.sleep.rawValue,
+              untimedRestPhase != .background,lightsOutOwnerActive,
+              [DynamicTypeSize.xSmall,.small,.medium,.large].contains(dynamicType),
+              let window=directStartOwner.liveWindow() else {return false}
+        let i=window.safeAreaInsets
+        return SleepNightSleeperPolicy.layout(width:Double(window.bounds.width),height:Double(window.bounds.height),
+            top:Double(i.top),bottom:Double(i.bottom),leading:Double(i.left),trailing:Double(i.right)) != nil
+    }
+    private var nightSleeperOffer:SleepNightSleeperOffer? {
+        guard nightSleeperAvailable,directStartOwner.stableWindow() != nil,
+              let owner=directStartOwner.current(requiresStablePresentation:true) else {return nil}
+        return SleepNightSleeperOffer(generation:nightSleeperGeneration,owner:owner.0,cover:owner.1,
+            timer:sound.sleepTimer,revision:sound.sleepScheduleRevision,playback:sound.playbackControlIntent,
+            displayed:nightSleeperRequested)
+    }
+    @discardableResult private func toggleNightSleeper(_ displayed:SleepNightSleeperOffer)->Bool {
+        let defaults=UserDefaults.standard
+        guard nightSleeperOffer==displayed,directStartOwner.stableWindow() != nil,
+              AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? "rain") == .rain,
+              (defaults.object(forKey:"appearance.photoScenes") as? Bool ?? true),
+              (defaults.object(forKey:"rain.bundledVideo") as? Bool ?? true),
+              !defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              !defaults.bool(forKey:"sleep.quietWindow"),!defaults.bool(forKey:"sleep.stillScene") else {return false}
+        nightSleeperRequested.toggle();nightSleeperGeneration=UUID()
+        return true
+    }
+    private func revokeNightSleeper() {
+        nightSleeperRequested=false;nightSleeperGeneration=UUID()
+    }
     private var halfCurtainAvailable:Bool {
         SnowHalfCurtainPolicy.eligible(sceneKey:sceneKey,bedroom:snowBedroom,quiet:quiet,
             normal:chrome && !dynamicType.isAccessibilitySize && !nightDetails && !closedEyes && !lightsOut && !untimedRestRequested &&
@@ -2477,7 +2556,7 @@ struct SleepImmersiveView:View {
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
                                 if TimedSittingNativeSmoke.requested {
-                                    NativeControlMountProbe {id,view in
+                                    NativeControlMountProbe(minimum:15) {id,view in
                                         TimedSittingNativeSmoke.shared.observe(.warning,id:id,view:view,offer:offered,action:{false})
                                     }.allowsHitTesting(false).accessibilityHidden(true)
                                 }
@@ -2667,12 +2746,16 @@ struct SleepImmersiveView:View {
             let size=geometry.size
             let short=size.height<510
             let horizontal=size.width>size.height*1.15
-            let room=SnowBedroomPolicy.composition(width:Double(size.width),height:Double(size.height),
+            let snowRoom=SnowBedroomPolicy.composition(width:Double(size.width),height:Double(size.height),
                 accessibility:dynamicType.isAccessibilitySize,
                 enabled:SnowBedroomPolicy.enabled(sceneKey:scene.rawValue,sleep:true,selected:snowBedroom,quiet:quiet))
-            let full=CGSize(width:size.width+geometry.safeAreaInsets.leading+geometry.safeAreaInsets.trailing,
-                            height:size.height+geometry.safeAreaInsets.top+geometry.safeAreaInsets.bottom)
-            let roomOpening=SnowBedroomPolicy.aperture(width:Double(full.width),height:Double(full.height),composition:room)
+            let i=geometry.safeAreaInsets
+            let full=CGSize(width:size.width+i.leading+i.trailing,height:size.height+i.top+i.bottom)
+            let sleeper=nightSleeperRequested && nightSleeperAvailable ?
+                SleepNightSleeperPolicy.layout(width:Double(full.width),height:Double(full.height),
+                    top:Double(i.top),bottom:Double(i.bottom),leading:Double(i.leading),trailing:Double(i.trailing)):nil
+            let room=sleeper?.composition ?? snowRoom
+            let roomOpening=sleeper?.opening ?? SnowBedroomPolicy.aperture(width:Double(full.width),height:Double(full.height),composition:room)
             let roomBottom=roomOpening.map {
                 geometry.frame(in:.global).minY-geometry.safeAreaInsets.top+CGFloat($0.y+$0.height)+min(18,CGFloat($0.width)*0.05)
             }
@@ -2686,7 +2769,7 @@ struct SleepImmersiveView:View {
             ZStack {
                 if !untimedBlackActive && SleepLightsOutPolicy.showsScene(lightsOut:lightsOut,curtainVisible:curtainVisible) {
                     SleepBedroomBackdrop(scene:scene,animate:sound.sleepCompletedAt == nil,quiet:quiet,still:still,
-                                         composition:room,halfCurtain:halfCurtainActive)
+                                         composition:room,halfCurtain:halfCurtainActive,nightSleeper:sleeper)
                         .transition(.identity)
                         #if DEBUG && targetEnvironment(simulator)
                         .modifier(ClosedEyesVisualMount(part:.scene))
@@ -2796,6 +2879,19 @@ struct SleepImmersiveView:View {
             .animation(nil,value:untimedRestActive)
             .animation(nil,value:untimedBlackActive)
             .animation(nil,value:halfCurtainRequested)
+            .animation(nil,value:nightSleeperRequested)
+            .onChange(of:nightSleeperAvailable) {_,available in
+                // Temporary rotations/expanded controls may fall back to
+                // ordinary layout. No stale menu survives the change.
+                if !available {nightSleeperGeneration=UUID()}
+            }
+            .onChange(of:sceneKey) {_,_ in revokeNightSleeper()}
+            .onChange(of:quiet || still || closedEyes || lightsOut || curtainVisible || untimedRestRequested) {_,blocked in
+                if blocked {revokeNightSleeper()}
+            }
+            .onChange(of:directStartOwner.token) {_,_ in revokeNightSleeper()}
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in revokeNightSleeper()}
+            .onDisappear {revokeNightSleeper()}
             .onChange(of:halfCurtainAvailable) {_,available in
                 if !available {halfCurtainRequested=false}
             }
@@ -2832,6 +2928,7 @@ struct SleepImmersiveView:View {
             .task {await runWindDownCapture()}
             .task {await runPureSleepCapture()}
             .task {await runSnowSillCapture()}
+            .task {await runNightSleeperCapture()}
             #endif
             .sheet(item:$idleGalleryRequest) {request in
                 SceneGalleryPicker(selected:request.scene,online:false,hasLocal:false,hasBilibili:false,
@@ -2869,6 +2966,113 @@ struct SleepImmersiveView:View {
             } message: {Text(sound.errorMessage ?? "")}
     }
     #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func runNightSleeperCapture() async {
+        let native=SleepNightSleeperSmoke.shared,visual=ClosedEyesVisualSmoke.shared,room=SnowBedroomSmoke.shared
+        guard SleepNightSleeperSmoke.requested,let limit=native.limit,
+              let bridge=PureControlsCaptureBridge(argument:"--sleep-preparation-token",directoryPrefix:"sleep-preparation-") else {return}
+        let clock=ContinuousClock()
+        @MainActor func within(_ predicate:()->Bool) async->Bool {
+            let d=clock.now.duration(to:limit).components
+            let seconds=Double(d.seconds)+Double(d.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func reject(_ stage:String) {
+            bridge.diagnostic("sleeper-rejected","cover "+stage+" requested=\(nightSleeperRequested) available=\(nightSleeperAvailable) "+native.diagnostic+" "+room.captureDiagnostic(landscape:false))
+        }
+        let focus=focusSnapshot(),prepared=SleepControlActions.actualPreparedMinutes
+        let before=sound.sleepTimer,beforeRevision=sound.sleepScheduleRevision,beforePlayback=sound.playbackControlIntent
+        guard scene == .rain,!before.isActive,sound.previewSleepControlStopped(),focus.isRunning,
+              let windowScene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                    .first(where:{$0.activationState == .foregroundActive}),
+              let window=windowScene.windows.first(where:{$0.isKeyWindow}),
+              let cover=window.rootViewController?.presentedViewController,
+              await within({nightSleeperAvailable && visual.single(.scene) != nil && visual.single(.musicOwner) != nil}),
+              let sceneOwner=visual.single(.scene),let music=visual.single(.musicOwner) else {reject("original idle cover unavailable");return}
+        @MainActor func unchangedVisual()->Bool {
+            coverIsPresented && lightsOutOwnerActive && window.isKeyWindow &&
+                window.rootViewController?.presentedViewController===cover &&
+                focusSnapshot()==focus && SleepControlActions.actualPreparedMinutes==prepared &&
+                scene == .rain && !quiet && !still && !closedEyes && !lightsOut && !nightDetails &&
+                visual.single(.scene)==sceneOwner && visual.single(.musicOwner)==music
+        }
+        @MainActor func idle()->Bool {
+            unchangedVisual() && sound.sleepTimer==before && sound.sleepScheduleRevision==beforeRevision &&
+                sound.playbackControlIntent==beforePlayback && sound.previewSleepControlStopped() && visual.absent(.periodic)
+        }
+        @MainActor func mount(_ part:SleepNightSleeperSmoke.Part,displayed:Bool?=nil)->SleepNightSleeperSmoke.Mount? {
+            native.mount(part,window:window,owner:cover,displayed:displayed)
+        }
+        @MainActor func aperture(landscape:Bool)->CGRect? {
+            let i=window.safeAreaInsets
+            guard let actual=SleepNightSleeperPolicy.layout(width:Double(window.bounds.width),height:Double(window.bounds.height),
+                    top:Double(i.top),bottom:Double(i.bottom),leading:Double(i.left),trailing:Double(i.right)),
+                  room.mountedOpening==actual.opening,room.mountedComposition==actual.composition,
+                  room.layoutReady(landscape:landscape),nightSleeperRequested else {return nil}
+            let a=actual.opening
+            return CGRect(x:CGFloat(a.x),y:CGFloat(a.y),width:CGFloat(a.width),height:CGFloat(a.height))
+        }
+        @MainActor func portrait()->ObjectIdentifier? {
+            guard windowScene.effectiveGeometry.interfaceOrientation.isPortrait,let a=aperture(landscape:false),
+                  let clockUI=mount(.clock),clockUI.frame.minY>=a.maxY,
+                  clockUI.frame.width>=80,clockUI.frame.height>=30 else {return nil}
+            return native.portrait(window:window,owner:cover,opening:a)
+        }
+        guard await within({idle() && mount(.menu,displayed:false) != nil}),
+              let menu=mount(.menu,displayed:false),menu.action(),
+              await within({idle() && portrait() != nil && mount(.start) != nil}),
+              !menu.action(),bridge.publish("sleeper-idle-selected"),
+              let start=mount(.start),start.action(),
+              await within({unchangedVisual() && sound.sleepTimer.isActive &&
+                  sound.previewSleepControlAudio() != nil && visual.single(.periodic) != nil}),
+              let cutoff=sound.sleepTimer.deadline,
+              let audio=sound.previewSleepControlAudio(),
+              sound.sleepTimer.duration==Double(prepared*60),!start.action() else {reject("actual idle selection or explicit original Start");return}
+        let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
+        @MainActor func active()->Bool {
+            unchangedVisual() && sound.sleepTimer==timer && sound.sleepScheduleRevision==revision &&
+                sound.playbackControlIntent==playback && sound.previewSleepControlAudio()==audio &&
+                cutoff>Date.now && visual.single(.periodic) != nil
+        }
+        @MainActor func controlsOutside(_ a:CGRect,landscape:Bool)->Bool {
+            guard let stop=mount(.stop),let clockUI=mount(.clock),let seconds=clockUI.seconds,
+                  abs(SleepRoutine.displaySeconds(timer.remaining(at:.now))-seconds)<=1 else {return false}
+            return landscape ? (stop.frame.minX>=a.maxX && clockUI.frame.minX>=a.maxX):
+                (stop.frame.minY>=a.maxY && clockUI.frame.minY>=a.maxY)
+        }
+        guard await within({active() && portrait() != nil && aperture(landscape:false).map{controlsOutside($0,landscape:false)}==true}),
+              let photo=portrait(),bridge.publish("sleeper-portrait-ready"),
+              await within({bridge.received("sleeper-portrait-captured")}),
+              active(),portrait()==photo,aperture(landscape:false).map({controlsOutside($0,landscape:false)})==true,
+              bridge.publish("sleeper-portrait-accepted") else {reject("actual active portrait capture");return}
+        @MainActor func rotate(_ landscape:Bool) {
+            for w in windowScene.windows {
+                w.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                w.rootViewController?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations:landscape ? .landscape:.portrait)) {_ in}
+        }
+        @MainActor func landscape()->ObjectIdentifier? {
+            guard active(),windowScene.effectiveGeometry.interfaceOrientation.isLandscape,
+                  let a=aperture(landscape:true),controlsOutside(a,landscape:true) else {return nil}
+            return native.landscape(window:window,owner:cover,opening:a)
+        }
+        rotate(true)
+        guard await within({landscape() != nil}),let player=landscape(),let position=native.videoPosition,
+              await within({landscape()==player && native.videoPosition.map{abs($0-position)>0.06}==true}),
+              bridge.publish("sleeper-landscape-verified") else {reject("actual source-shaped landscape decoder");return}
+        rotate(false)
+        guard await within({active() && portrait() != nil && native.videoReleased}),
+              bridge.publish("sleeper-portrait-returned"),
+              await within({active() && mount(.menu,displayed:true) != nil}),
+              let restore=mount(.menu,displayed:true),restore.action(),
+              await within({active() && !nightSleeperRequested && room.mountedOpening==nil && native.videoReleased}),
+              !restore.action(),let stop=mount(.stop),stop.action(),
+              await within({unchangedVisual() && sound.previewSleepControlStopped() &&
+                  !sound.sleepTimer.isActive && visual.absent(.periodic)}),!stop.action(),
+              bridge.publish("sleeper-restored") else {reject("actual visual restoration and explicit original Stop");return}
+    }
+
     /// The fixture changes only when the host confirms a verified capture.
     /// Time and audio still finish naturally on the existing SleepTimer.
     @MainActor private func runSnowSillCapture() async {
@@ -3398,6 +3602,13 @@ struct SleepImmersiveView:View {
                 Image(systemName:"arrow.down.right.and.arrow.up.left").font(.system(size:18,weight:.medium)).frame(width:44,height:44)
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Circle()).accessibilityLabel("退出助眠全屏")
                 #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if SleepNightSleeperSmoke.requested {
+                        NativeControlMountProbe {id,view in
+                            SleepNightSleeperSmoke.shared.control(.exit,id:id,view:view) {dismiss();return true}
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .background {
                     if lightsOut {
                         Color.clear.modifier(ClosedEyesVisualMount(part:.exit)).allowsHitTesting(false).accessibilityHidden(true)
@@ -5479,7 +5690,8 @@ struct SleepImmersiveView:View {
     }
 
     private var sleepSceneTitle:some View {
-        Label(quiet ? "静听模式":(still ? "静景":(scene == .snow && snowBedroom ? "卧室雪夜":scene.title)),
+        Label(quiet ? "静听模式":(still ? "静景":(nightSleeperRequested && nightSleeperAvailable ? "雨夜卧铺":
+            (scene == .snow && snowBedroom ? "卧室雪夜":scene.title))),
               systemImage:quiet ? "headphones":(still ? "photo":scene.symbol))
             .font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
             .lineLimit(dynamicType.isAccessibilitySize ? 3:2)
@@ -5508,6 +5720,11 @@ struct SleepImmersiveView:View {
                 WindowSceneMenuChoices(selection:WindowSceneSelection.binding(quiet:$manualQuiet,still:$still))
             }
             SleepNightWindowPicker(sound:sound)
+            if let offer=nightSleeperOffer {
+                Button(offer.displayed ? "恢复雨林全景":"雨夜卧铺",systemImage:offer.displayed ? "photo":"bed.double.fill") {
+                    _=toggleNightSleeper(offer)
+                }.accessibilityHint("只改变本次全屏雨林窗的构图，不开始或结束声音，也不改变停声时刻")
+            }
             if scene == .snow && !quiet {
                 Button(snowBedroom ? "恢复雪夜全景":"卧室窗景",systemImage:snowBedroom ? "photo":"window.vertical.closed") {
                     toggleSnowBedroom()
@@ -5540,6 +5757,17 @@ struct SleepImmersiveView:View {
                 Image(systemName:"chevron.down").font(.caption2).foregroundStyle(scene.accent)
             }.frame(minHeight:44)
         }.accessibilityLabel("助眠场景与画面模式")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {
+                if SleepNightSleeperSmoke.requested,let offer=nightSleeperOffer {
+                    NativeControlMountProbe {id,view in
+                        SleepNightSleeperSmoke.shared.control(.menu,id:id,view:view,displayed:offer.displayed) {
+                            toggleNightSleeper(offer)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            #endif
             .accessibilityHint(untimedRestEntry != nil ? "可选择窗边散坐，不定时":"")
             #if DEBUG && targetEnvironment(simulator)
             .background {

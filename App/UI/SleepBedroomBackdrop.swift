@@ -13,6 +13,135 @@ extension EnvironmentValues {
     }
 }
 
+private enum NightSleeperRequestEvidence {
+    static var requested:Bool {
+        #if targetEnvironment(simulator)
+        return ProcessInfo.processInfo.arguments.contains("--sleep-preparation-token")
+        #else
+        return false
+        #endif
+    }
+}
+#if targetEnvironment(simulator)
+private struct NightSleeperApertureKey:EnvironmentKey {static let defaultValue:CGSize?=nil}
+extension EnvironmentValues {
+    var nightSleeperAperture:CGSize? {
+        get {self[NightSleeperApertureKey.self]}
+        set {self[NightSleeperApertureKey.self]=newValue}
+    }
+}
+/// Native evidence belongs to the separately authorized real preparation
+/// fixture, not a screenshot renderer. No second player or retained view.
+@MainActor final class SleepNightSleeperSmoke {
+    static let shared=SleepNightSleeperSmoke()
+    static var requested:Bool {
+        UIDevice.current.userInterfaceIdiom == .phone &&
+        ProcessInfo.processInfo.arguments.contains("--sleep-preparation-token")
+    }
+    var limit:ContinuousClock.Instant?
+    enum Part:Hashable {case enter,exit,menu,start,stop,clock}
+    private struct Control {
+        weak var view:UIView?
+        let displayed:Bool?
+        let seconds:Int?
+        let action:@MainActor ()->Bool
+    }
+    private var controls:[Part:[UUID:Control]]=[:]
+    func control(_ part:Part,id:UUID,view:UIView?,displayed:Bool?=nil,seconds:Int?=nil,
+                 action:@escaping @MainActor ()->Bool) {
+        if let view {controls[part,default:[:]][id]=Control(view:view,displayed:displayed,seconds:seconds,action:action)}
+        else {controls[part]?[id]=nil}
+    }
+    struct Mount {
+        let id:UUID
+        let frame:CGRect
+        let seconds:Int?
+        let action:@MainActor ()->Bool
+    }
+    private func actual(_ view:UIView,window:UIWindow,owner:UIViewController,text:Bool)->CGRect? {
+        guard view.window===window,window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              let root=owner.viewIfLoaded,view.isDescendant(of:root),!owner.isBeingPresented,!owner.isBeingDismissed,
+              !view.isHidden,view.alpha>0.01 else {return nil}
+        if !text {return NativeSmokeScrollVisibility.visible(view) ? view.convert(view.bounds,to:window):nil}
+        let frame=view.convert(view.bounds,to:window)
+        guard frame.width>0,frame.height>0,window.bounds.contains(frame) else {return nil}
+        var parent=view.superview
+        while let item=parent {
+            guard !item.isHidden,item.alpha>0.01 else {return nil}
+            if item.clipsToBounds,!item.convert(item.bounds,to:window).contains(frame) {return nil}
+            parent=item.superview
+        }
+        return frame
+    }
+    func mount(_ part:Part,window:UIWindow,owner:UIViewController,displayed:Bool?=nil)->Mount? {
+        let entries=(controls[part] ?? [:]).filter{_,entry in
+            guard let view=entry.view,let root=owner.viewIfLoaded else {return false}
+            return view.window===window && view.isDescendant(of:root)
+        }
+        guard entries.count==1,let entry=entries.first,entry.value.displayed==displayed,
+              let view=entry.value.view,let rect=actual(view,window:window,owner:owner,text:part == .clock) else {return nil}
+        return Mount(id:entry.key,frame:rect,seconds:entry.value.seconds,action:entry.value.action)
+    }
+    private struct Photo {weak var view:UIView?;let image:ObjectIdentifier;let aspect:Double;let name:String}
+    private var photos:[UUID:Photo]=[:]
+    func photo(id:UUID,view:UIView?,name:String,image:ObjectIdentifier,aspect:Double) {
+        if let view {photos[id]=Photo(view:view,image:image,aspect:aspect,name:name)}
+        else {photos[id]=nil}
+    }
+    private weak var videoView:UIView?
+    private weak var videoLayer:AVPlayerLayer?
+    private weak var videoPlayer:AVQueuePlayer?
+    private weak var retiredLayer:AVPlayerLayer?
+    private weak var retiredPlayer:AVQueuePlayer?
+    private var videoSource:String?
+    private var retired=false
+    func video(name:String,view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
+        videoView=view;videoLayer=layer;videoPlayer=player;videoSource=name
+    }
+    func beforeRetirement(layer:AVPlayerLayer,player:AVQueuePlayer) {
+        guard videoLayer===layer,videoPlayer===player else {return}
+        retiredLayer=layer;retiredPlayer=player;retired=true
+        videoView=nil;videoLayer=nil;videoPlayer=nil;videoSource=nil
+    }
+    var videoReleased:Bool {
+        videoView==nil && videoLayer==nil && videoPlayer==nil &&
+        (!retired || (retiredLayer?.player==nil && (retiredPlayer?.rate ?? 0)==0 &&
+                      (retiredPlayer?.items().isEmpty ?? true)))
+    }
+    func portrait(window:UIWindow,owner:UIViewController,opening:CGRect)->ObjectIdentifier? {
+        let entries=photos.values.filter{entry in
+            guard let view=entry.view,let root=owner.viewIfLoaded else {return false}
+            return view.window===window && view.isDescendant(of:root)
+        }
+        guard entries.count==1,let photo=entries.first,let view=photo.view,
+              photo.name=="photo-hd-rain-portrait",abs(photo.aspect-9.0/16)<0.01,
+              let frame=actual(view,window:window,owner:owner,text:true),
+              abs(frame.width-opening.width)<2,abs(frame.height-opening.height)<2,
+              abs(frame.minX-opening.minX)<2,abs(frame.minY-opening.minY)<2,videoReleased else {return nil}
+        return photo.image
+    }
+    var videoPosition:Double? {
+        guard let player=videoPlayer else {return nil}
+        let seconds=player.currentTime().seconds
+        return seconds.isFinite ? seconds:nil
+    }
+    func landscape(window:UIWindow,owner:UIViewController,opening:CGRect)->ObjectIdentifier? {
+        guard photos.values.allSatisfy({$0.view?.window==nil}),
+              let view=videoView,let layer=videoLayer,let player=videoPlayer,
+              ["rain-live-loop.mp4","rain-landscape-live-loop.mp4"].contains(videoSource ?? ""),
+              let frame=actual(view,window:window,owner:owner,text:true),
+              abs(frame.width-opening.width)<2.5,abs(frame.height-opening.height)<2.5,
+              abs(frame.minX-opening.minX)<2.5,abs(frame.minY-opening.minY)<2.5,
+              layer.player===player,layer.videoGravity == .resizeAspect,
+              layer.isReadyForDisplay,layer.opacity==1,player.isMuted,player.volume==0,player.rate>0,
+              abs(layer.videoRect.width-opening.width)<2.5,abs(layer.videoRect.height-opening.height)<2.5 else {return nil}
+        return ObjectIdentifier(player)
+    }
+    var diagnostic:String {"photos=\(photos.count) video=\(videoSource ?? "none") released=\(videoReleased) controls=\(controls.mapValues{ $0.count })"}
+}
+#endif
+
 /// DEBUG evidence comes only from the native mounted room, actual decoded
 /// photograph and actual AV layer. Weak references do not retain a decoder.
 @MainActor final class SnowBedroomSmoke {
@@ -237,6 +366,7 @@ struct SleepBedroomBackdrop:View {
     var still=false
     var composition:SnowBedroomPolicy.Composition = .original
     var halfCurtain=false
+    var nightSleeper:SleepNightSleeperPolicy.Layout?=nil
     @AppStorage("appearance.sleepSnowBedroom") private var selected=false
 
     var body:some View {
@@ -247,7 +377,7 @@ struct SleepBedroomBackdrop:View {
         // branch; no room foreground, photo, video or weather survives.
         BedroomWindowSurface(scene:scene,animate:animate,quiet:quiet,still:still,composition:composition,
             enabled:SnowBedroomPolicy.enabled(sceneKey:scene.rawValue,sleep:true,selected:selected,quiet:quiet),
-            halfCurtain:halfCurtain)
+            halfCurtain:halfCurtain,nightSleeper:nightSleeper)
     }
 }
 
@@ -259,6 +389,7 @@ private struct BedroomWindowSurface:View {
     let composition:SnowBedroomPolicy.Composition
     let enabled:Bool
     let halfCurtain:Bool
+    let nightSleeper:SleepNightSleeperPolicy.Layout?
     #if DEBUG
     @State private var debugID=UUID()
     #endif
@@ -266,12 +397,18 @@ private struct BedroomWindowSurface:View {
     var body:some View {
         GeometryReader {geometry in
             let size=geometry.size
-            let opening=enabled ? SnowBedroomPolicy.aperture(width:Double(size.width),height:Double(size.height),composition:composition):nil
+            let opening=enabled ? SnowBedroomPolicy.aperture(width:Double(size.width),height:Double(size.height),composition:composition):
+                (quiet ? nil:nightSleeper?.opening)
             let window=opening.map {CGRect(x:CGFloat($0.x),y:CGFloat($0.y),width:CGFloat($0.width),height:CGFloat($0.height))}
                 ?? CGRect(origin:.zero,size:size)
             let radius=CGFloat(opening?.cornerRadius ?? 0)
             ZStack {
-                if opening != nil {
+                if opening != nil,nightSleeper != nil {
+                    LinearGradient(colors:[Color(red:0.18,green:0.20,blue:0.21),
+                                           Color(red:0.13,green:0.15,blue:0.17),
+                                           Color(red:0.075,green:0.085,blue:0.10)],
+                                   startPoint:.topLeading,endPoint:.bottomTrailing)
+                } else if opening != nil {
                     // Quiet, indirect interior light rather than a bright
                     // lamp or a constant animated effect.
                     LinearGradient(colors:[Color(red:0.30,green:0.24,blue:0.21),
@@ -295,26 +432,36 @@ private struct BedroomWindowSurface:View {
                 // existing snow video is already in use, the same URL/layer
                 // simply gets resized. There is never a second exterior.
                 SceneBackdrop(scene:scene,animate:animate,quiet:quiet,still:still,
-                              snowWindowExterior:opening != nil,sleepingTransition:true)
+                              sleepTrainWindowExterior:opening != nil && nightSleeper != nil,
+                              snowWindowExterior:opening != nil && enabled,sleepingTransition:true)
                     #if DEBUG
                     .environment(\.snowBedroomAperture,opening == nil ? nil:window.size)
+                    #if targetEnvironment(simulator)
+                    .environment(\.nightSleeperAperture,nightSleeper == nil || opening == nil ? nil:window.size)
+                    #endif
                     #endif
                     .frame(width:window.width,height:window.height)
                     .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
                     .position(x:window.midX,y:window.midY)
                 if opening != nil {
                     Canvas {context,canvas in
-                        interior(context,size:canvas,window:window,radius:radius)
-                        if halfCurtain {drawHalfCurtain(context,window:window,radius:radius)}
+                        if nightSleeper != nil {
+                            sleeperInterior(context,size:canvas,window:window,radius:radius)
+                        } else {
+                            interior(context,size:canvas,window:window,radius:radius)
+                            if halfCurtain {drawHalfCurtain(context,window:window,radius:radius)}
+                        }
                     }
                     #if DEBUG
                     .onAppear {
-                        if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                        if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") ||
+                           NightSleeperRequestEvidence.requested {
                             SnowBedroomSmoke.shared.observeForeground(id:debugID)
                         }
                     }
                     .onDisappear {
-                        if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                        if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") ||
+                           NightSleeperRequestEvidence.requested {
                             SnowBedroomSmoke.shared.removeForeground(id:debugID)
                         }
                     }
@@ -325,12 +472,14 @@ private struct BedroomWindowSurface:View {
             .onChange(of:SnowBedroomSmoke.Mount(viewport:size,viewportFrame:geometry.frame(in:.global),
                                                 composition:composition,opening:opening,quiet:quiet,
                                                 halfCurtain:opening != nil && halfCurtain),initial:true) {_,value in
-                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") ||
+                           NightSleeperRequestEvidence.requested {
                     SnowBedroomSmoke.shared.observeSurface(id:debugID,value:value)
                 }
             }
             .onDisappear {
-                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") ||
+                           NightSleeperRequestEvidence.requested {
                     SnowBedroomSmoke.shared.removeSurface(id:debugID)
                 }
             }
@@ -338,6 +487,43 @@ private struct BedroomWindowSurface:View {
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
     private func tone(_ r:Double,_ g:Double,_ b:Double)->Color {Color(red:r,green:g,blue:b)}
+
+    /// Original compact rail sleeper wall, soft berth and metal glazing.
+    /// A single static Canvas shares the existing scene's dimming layer.
+    private func sleeperInterior(_ ctx:GraphicsContext,size:CGSize,window:CGRect,radius:CGFloat) {
+        let w=size.width,h=size.height,depth:CGFloat=8
+        let outer=window.insetBy(dx:-depth*1.65,dy:-depth*1.65)
+        let inner=window.insetBy(dx:-depth*0.40,dy:-depth*0.40)
+        var frame=Path(roundedRect:outer,cornerRadius:radius+depth)
+        frame.addPath(Path(roundedRect:window,cornerRadius:radius))
+        ctx.fill(frame,with:.linearGradient(Gradient(colors:[tone(0.39,0.42,0.43),tone(0.20,0.23,0.25),tone(0.11,0.13,0.15)]),
+            startPoint:outer.origin,endPoint:CGPoint(x:outer.minX,y:outer.maxY)),style:FillStyle(eoFill:true))
+        ctx.stroke(Path(roundedRect:inner,cornerRadius:radius+2),with:.color(.black.opacity(0.55)),lineWidth:2)
+        let lip=CGRect(x:outer.minX-5,y:outer.maxY-2,width:outer.width+10,height:8)
+        ctx.fill(Path(roundedRect:lip,cornerRadius:3),with:.color(tone(0.25,0.26,0.27)))
+        // Reflect a faint warm cabin edge, not a separate luminous source.
+        let strip=CGRect(x:outer.minX+4,y:outer.minY+1,width:outer.width-8,height:2)
+        ctx.fill(Path(roundedRect:strip,cornerRadius:1),with:.color(tone(0.40,0.32,0.23).opacity(0.55)))
+        // Berth only outside the pane. In landscape the sleeping bunk is
+        // on the left, leaving the actual timer and Stop area to its right.
+        let berthX=max(12,outer.minX-18)
+        let berthWidth=min(w-berthX-12,composition == .windowBeside ? outer.width+32:w*0.78)
+        let berthY=outer.maxY+14
+        let berthHeight=min(88,h-berthY-8)
+        guard berthWidth>80,berthHeight>28 else {return}
+        let berth=CGRect(x:berthX,y:berthY,width:berthWidth,height:berthHeight)
+        var outside=Path(CGRect(origin:.zero,size:size));outside.addRect(window)
+        var room=ctx;room.clip(to:outside,style:FillStyle(eoFill:true))
+        room.fill(Path(roundedRect:berth,cornerRadius:14),with:.linearGradient(
+            Gradient(colors:[tone(0.24,0.27,0.30),tone(0.15,0.18,0.22)]),
+            startPoint:berth.origin,endPoint:CGPoint(x:berth.minX,y:berth.maxY)))
+        let pillow=CGRect(x:berth.minX+9,y:berth.minY+8,width:berth.width*0.23,height:berth.height*0.59)
+        room.fill(Path(roundedRect:pillow,cornerRadius:9),with:.color(tone(0.35,0.36,0.35)))
+        let fold=CGRect(x:pillow.maxX+8,y:berth.minY+7,width:berth.maxX-pillow.maxX-15,height:berth.height-14)
+        room.fill(Path(roundedRect:fold,cornerRadius:10),with:.linearGradient(
+            Gradient(colors:[tone(0.28,0.25,0.24),tone(0.16,0.17,0.19)]),
+            startPoint:fold.origin,endPoint:CGPoint(x:fold.minX,y:fold.maxY)))
+    }
 
     /// No animation, filter or additional decoded texture. Two static cloth
     /// folds mask only the side portions of the original rounded aperture.

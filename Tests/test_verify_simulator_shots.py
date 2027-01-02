@@ -18,6 +18,35 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
+        if patterned and name.endswith("-sleep-night-sleeper.png"):
+            from verify_simulator_shots import night_sleeper_regions
+            image=Image.new("RGB",(600,1300),(28,31,34))
+            scene,left,right,pillow,blanket,controls=night_sleeper_regions(image)
+            draw=ImageDraw.Draw(image)
+            x,y,r,b=scene
+            for row in range(y,b):
+                shade=14+(row%16)*3
+                draw.line((x,row,r-1,row),fill=(shade,shade+14,shade+4))
+            draw.rectangle(pillow,fill=(47,49,45))
+            draw.rectangle(blanket,fill=(38,32,28))
+            x,y,r,b=controls
+            draw.rectangle((x+50,y+35,r-50,y+80),fill=(155,155,155))
+            image.save(self.directory/name)
+            return
+        if patterned and name.endswith("-train-study-desk-cabin.png"):
+            from verify_simulator_shots import desk_cabin_regions
+            image=Image.new("RGB",(600,1300),(41,44,47))
+            scene,left,right,desk,controls=desk_cabin_regions(image)
+            draw=ImageDraw.Draw(image)
+            x,y,r,b=scene
+            for row in range(y,b):
+                value=25+(row%16)*4
+                draw.line((x,row,r-1,row),fill=(value,value+24,value+6))
+            draw.rectangle(desk,fill=(93,78,60))
+            x,y,r,b=controls
+            draw.rectangle((x+50,y+20,r-50,y+65),fill=(190,190,190))
+            image.save(self.directory/name)
+            return
         if patterned and name.endswith(("-focus-pause-cabin-running.png","-focus-pause-cabin-paused.png","-focus-pause-cabin-resumed.png")):
             image=Image.new("RGB",(600,1300),(45,52,58))
             draw=ImageDraw.Draw(image)
@@ -217,6 +246,68 @@ class ScreenshotGateTests(unittest.TestCase):
         ImageDraw.Draw(desk).rectangle(opposite,fill=(94,80,62))
         with self.assertRaisesRegex(ValueError,"opposite cabin wall"):
             verify_study_desk_capture(original,desk)
+
+    def test_stopwatch_next_requires_real_portrait_original(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-stopwatch-next.png"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"stopwatch-next"):
+            self.validate(batch=True,family="iPhone")
+        landscape=Image.new("RGB",(800,600),(0,0,0))
+        ImageDraw.Draw(landscape).rectangle((50,50,750,550),fill=(150,150,150))
+        landscape.save(path)
+        with self.assertRaisesRegex(ValueError,"portrait"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_missing_night_sleeper_is_required(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-sleep-night-sleeper.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-night-sleeper"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_night_sleeper_requires_real_window_berth_and_controls(self):
+        from verify_simulator_shots import night_sleeper_regions,verify_night_sleeper_capture
+        name="FocusHaven-iPhone-sleep-night-sleeper.png"
+        self.fixture(name,patterned=True)
+        with Image.open(self.directory/name) as f: image=f.convert("RGB")
+        verify_night_sleeper_capture(image)
+        scene,left,right,pillow,blanket,controls=night_sleeper_regions(image)
+        for region,color,message in ((scene,(28,31,34),"original rainforest"),
+                                      (right,(20,55,25),"interior walls"),
+                                      (pillow,(28,31,34),"berth material"),
+                                      (blanket,(28,31,34),"berth material"),
+                                      (controls,(28,31,34),"lower controls")):
+            rejected=image.copy()
+            ImageDraw.Draw(rejected).rectangle(region,fill=color)
+            with self.assertRaisesRegex(ValueError,message):
+                verify_night_sleeper_capture(rejected)
+        with self.assertRaisesRegex(ValueError,"tall portrait"):
+            verify_night_sleeper_capture(Image.new("RGB",(800,600)))
+
+    def test_missing_full_desk_cabin_is_required(self):
+        self.batch("iPhone")
+        path=self.directory/"FocusHaven-iPhone-train-study-desk-cabin.png"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"train-study-desk-cabin"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_full_desk_cabin_image_requires_separated_scene_table_and_controls(self):
+        from verify_simulator_shots import desk_cabin_regions,verify_desk_cabin_capture
+        name="FocusHaven-iPhone-train-study-desk-cabin.png"
+        self.fixture(name,patterned=True)
+        with Image.open(self.directory/name) as f: image=f.convert("RGB")
+        verify_desk_cabin_capture(image)
+        scene,left,right,desk,controls=desk_cabin_regions(image)
+        for region,color,message in ((scene,(41,44,47),"green rain window"),
+                                      (left,(45,90,55),"exterior extends"),
+                                      (desk,(40,45,48),"warm tabletop"),
+                                      (controls,(40,45,48),"lower controls")):
+            invalid=image.copy()
+            ImageDraw.Draw(invalid).rectangle(region,fill=color)
+            with self.assertRaisesRegex(ValueError,message):
+                verify_desk_cabin_capture(invalid)
+        with self.assertRaisesRegex(ValueError,"tall portrait"):
+            verify_desk_cabin_capture(Image.new("RGB",(800,600)))
 
     def test_missing_pause_cabin_restore_is_required(self):
         self.batch("iPhone")

@@ -691,6 +691,17 @@ import OSLog
         session=next
         return true
     }
+    @discardableResult func prepareNextJourneyFromStopwatch(_ request:FocusStopwatchNextJourneyIntent,
+            expectedRevision:UUID,expectedTask:StudyTask?,expectedIntention:String?,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,expectedRevision==nextStopRevision else {return false}
+        tick(now:now)
+        guard expectedRevision==nextStopRevision,arrivalSnapshot==nil,selectedTask==expectedTask,
+              session.selectedTaskID==expectedTask?.id,focusIntention==expectedIntention else {return false}
+        var next=session
+        guard next.prepareNextJourneyFromStopwatch(request,confirmed:true,at:now) else {return false}
+        publishTimerConfiguration(next,reset:true)
+        return true
+    }
     var upcomingStationSwapAvailable:Bool {
         arrivalSnapshot==nil && FocusUpcomingStationSwapIntent(session:session) != nil &&
             routeTraversal?.compatible(session)==true

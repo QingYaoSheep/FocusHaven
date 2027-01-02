@@ -166,6 +166,7 @@ struct FocusJourneyBackdrop:View {
     var rainPane=false
     var snowWindow=false
     var pauseReflection=false
+    var studyDeskCabin:TrainStudyDeskPolicy.CabinLayout?=nil
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @AppStorage("appearance.photoScenes") private var photoScenes=true
     @AppStorage("appearance.liveSceneVideos") private var liveSceneVideos=true
@@ -233,7 +234,10 @@ struct FocusJourneyBackdrop:View {
                                                     localVideo:useLocal,onlineVideo:useOnline) {
                 TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone,perspective:perspective,
                     readingLamp:immersiveSurface && readingLamp,rainGlass:immersiveSurface && rainGlass,
-                    pauseReflection:immersiveSurface && pauseReflection && !readingLamp) {SceneBackdrop(scene:scene,quiet:false,still:still)}
+                    pauseReflection:immersiveSurface && pauseReflection && !readingLamp,
+                    studyDeskCabin:immersiveSurface && perspective == .studyDesk ? studyDeskCabin:nil) {
+                    SceneBackdrop(scene:scene,quiet:false,still:still)
+                }
             } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
         }.ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
     }
@@ -252,6 +256,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     let panoramic:Bool
     let snowPane:Bool
     let pauseReflection:Bool
+    let studyDeskCabin:TrainStudyDeskPolicy.CabinLayout?
     let exterior:Exterior
     #if DEBUG
     @State private var debugCabinID=UUID()
@@ -275,10 +280,11 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     }
     init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,
          readingLamp:Bool=false,rainGlass:Bool=false,panoramic:Bool=false,snowPane:Bool=false,pauseReflection:Bool=false,
-         @ViewBuilder exterior:()->Exterior) {
+         studyDeskCabin:TrainStudyDeskPolicy.CabinLayout?=nil,@ViewBuilder exterior:()->Exterior) {
         self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective
         self.readingLamp=readingLamp;self.rainGlass=rainGlass;self.panoramic=panoramic
-        self.snowPane=snowPane;self.pauseReflection=pauseReflection;self.exterior=exterior()
+        self.snowPane=snowPane;self.pauseReflection=pauseReflection
+        self.studyDeskCabin=studyDeskCabin;self.exterior=exterior()
     }
 
     private func aperture(_ size:CGSize)->TrainJourneyPolicy.Aperture? {
@@ -286,6 +292,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         let width=Double(size.width),height=Double(size.height)
         if snowPane {return TrainJourneyPolicy.snowWindowAperture(width:width,height:height)}
         if panoramic {return TrainJourneyPolicy.coastalAperture(width:width,height:height)}
+        if let studyDeskCabin {return studyDeskCabin.aperture}
         return TrainJourneyPolicy.aperture(width:width,height:height)
     }
 
@@ -298,7 +305,8 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 ?? CGRect(origin:.zero,size:size)
             let radius=CGFloat(layout?.cornerRadius ?? 0)
             let actualPerspective=TrainStudyDeskPolicy.effective(perspective,width:Double(size.width),height:Double(size.height))
-            let desk=actualPerspective == .studyDesk ? TrainStudyDeskPolicy.region(width:Double(size.width),height:Double(size.height)):nil
+            let desk=actualPerspective == .studyDesk ?
+                (studyDeskCabin?.desk ?? TrainStudyDeskPolicy.region(width:Double(size.width),height:Double(size.height))):nil
             ZStack {
                 if layout != nil {
                     LinearGradient(colors:[pigment(0.38,0.37,0.35),

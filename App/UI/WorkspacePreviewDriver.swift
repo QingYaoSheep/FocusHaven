@@ -1726,6 +1726,259 @@ struct WorkspacePreviewFlags {
               !choose(.studyDesk),!restore(.studyDesk),
               defaults.string(forKey:"appearance.trainSeatPerspective")==TrainSeatPerspective.rightSeat.rawValue,
               bridge.publish("study-desk-complete") else {fail("actual original selection and stale rejection");return}
+        await verifyStudyDeskCabin(bridge:bridge,tone:tone,originalAperture:aperture,
+                                  limit:limit,unchanged:unchanged)
+    }
+
+    @MainActor private func verifyStudyDeskCabin(bridge:PureControlsCaptureBridge,tone:TrainCabinTone,
+            originalAperture:TrainJourneyPolicy.Aperture,limit:ContinuousClock.Instant,unchanged:()->Bool) async {
+        let clock=ContinuousClock(),native=StudyDeskPerspectiveNativeSmoke.shared,cabin=CabinToneSmoke.shared
+        let ownerProof=WindowGlanceNativeSmoke.shared,defaults=UserDefaults.standard
+        @MainActor func within(_ predicate:()->Bool) async->Bool {
+            let delta=clock.now.duration(to:limit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func reject(_ stage:String) {
+            let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .flatMap({$0.windows}).first(where:{$0.isKeyWindow})
+            let parts:[StudyDeskPerspectiveNativeSmoke.Part]=[.clock,.goal,.current,.next,.remaining,.pause,.coverMusic,.leave]
+            let mounted=parts.map {part in
+                guard let window,let cover=window.rootViewController?.presentedViewController else {return "\(part)=no-cover"}
+                return "\(part)=\(String(describing:native.cover(part,window:window,owner:cover)?.rect))"
+            }.joined(separator:" ")
+            bridge.diagnostic("desk-cabin-rejected","stage="+stage+" immersive=\(immersive) unchanged=\(unchanged()) cabin=\(String(describing:cabin.mounted)) "+mounted+" "+native.diagnostic)
+        }
+        // Old cabin/desk archives remain independent even when the next
+        // capture cannot finish in the original 85s absolute remainder.
+        guard await within({bridge.received("desk-cabin-start")}) else {reject("independent start unavailable");return}
+        let focus=store.session,tasks=store.tasks,intention=store.focusIntention,revision=sound.sleepScheduleRevision
+        guard unchanged(),!immersive,focus.isRunning,focus.isStudyPhase,focus.mode == .countdown,
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}),
+              scene.effectiveGeometry.interfaceOrientation.isPortrait,
+              let window=scene.windows.first(where:{$0.isKeyWindow}),let root=window.rootViewController,
+              let originalRoute=focus.activeRoute,originalRoute.isValid else {reject("actual original active route unavailable");return}
+        let safe=window.safeAreaInsets
+        guard let layout=TrainStudyDeskPolicy.cabin(width:Double(window.bounds.width),height:Double(window.bounds.height),
+                 top:Double(safe.top),bottom:Double(safe.bottom),leading:Double(safe.left),trailing:Double(safe.right),route:true),
+              let originalDesk=TrainStudyDeskPolicy.region(width:Double(window.bounds.width),height:Double(window.bounds.height)) else {
+            reject("actual source-shaped geometry unavailable");return
+        }
+        @MainActor func same()->Bool {
+            unchanged() && store.session==focus && store.tasks==tasks && store.focusIntention==intention &&
+                sound.sleepScheduleRevision==revision && workspaceKey==FocusWorkspaceMode.focus.rawValue &&
+                window.isKeyWindow && window.rootViewController===root &&
+                scene.effectiveGeometry.interfaceOrientation.isPortrait
+        }
+        @MainActor func dashboard()->Bool {
+            same() && !immersive && root.presentedViewController==nil &&
+                native.action(.music,window:window,root:root) != nil
+        }
+        guard await within({dashboard() && native.action(.open,window:window,root:root) != nil}),
+              let open=native.action(.open,window:window,root:root),open.1(),
+              await within({dashboard() && native.choice(displayed:.rightSeat,window:window,root:root) != nil}),
+              let choose=native.choice(displayed:.rightSeat,window:window,root:root),choose(.studyDesk),
+              await within({dashboard() && cabin.matchesStudyDesk(tone:tone,aperture:originalAperture,region:originalDesk) &&
+                  native.action(.close,window:window,root:root) != nil}),
+              let close=native.action(.close,window:window,root:root),close.1(),
+              await within({dashboard() && native.choiceAbsent && native.action(.enter,window:window,root:root) != nil}),
+              let enter=native.action(.enter,window:window,root:root),enter.1(),
+              await within({same() && immersive && root.presentedViewController != nil &&
+                  cabin.mounted?.aperture==layout.aperture && cabin.mounted?.studyDesk==layout.desk &&
+                  cabin.captureBaseline(tone:tone,landscape:false,perspective:.studyDesk)}),
+              let cover=root.presentedViewController,bridge.publish("desk-cabin-entered") else {
+            reject("real selection, native entry or complete source");return
+        }
+        let aperture=CGRect(x:CGFloat(layout.aperture.x),y:CGFloat(layout.aperture.y),
+                            width:CGFloat(layout.aperture.width),height:CGFloat(layout.aperture.height))
+        let table=CGRect(x:CGFloat(layout.desk.x),y:CGFloat(layout.desk.y),
+                         width:CGFloat(layout.desk.width),height:CGFloat(layout.desk.height))
+        @MainActor func mount(_ part:StudyDeskPerspectiveNativeSmoke.Part)->StudyDeskPerspectiveNativeSmoke.CoverMount? {
+            native.cover(part,window:window,owner:cover)
+        }
+        @MainActor func ready()->Bool {
+            let journey=FocusJourney(session:focus,intention:intention,taskTitle:store.selectedTask?.title,at:.now)
+            guard same(),immersive,root.presentedViewController===cover,
+                  ownerProof.singleTimeline(glance:true),ownerProof.musicOwner != nil,
+                  cabin.matchesStudyDesk(tone:tone,aperture:layout.aperture,region:layout.desk),
+                  defaults.string(forKey:"appearance.trainSeatPerspective")==TrainSeatPerspective.studyDesk.rawValue,
+                  let route=journey.routePresentation.glance,let next=route.compactNextTitle,
+                  let clockMount=mount(.clock),let seconds=clockMount.seconds,
+                  abs(focus.displaySeconds(at:.now)-seconds)<=1,clockMount.text==JourneyClockLabel.format(seconds:seconds),
+                  clockMount.rect.width>=84,clockMount.rect.height>=30,
+                  let goal=mount(.goal),goal.text==journey.destination,
+                  let current=mount(.current),current.text==route.compactCurrentTitle,
+                  let following=mount(.next),following.text==[next,route.compactNextDetail].compactMap({$0}).joined(separator:" · "),
+                  let remaining=mount(.remaining),let pause=mount(.pause),
+                  pause.intent==FocusPrimaryControlIntent(session:focus),pause.intent?.action == .pause,
+                  let music=mount(.coverMusic),let exit=mount(.leave),
+                  aperture.maxY<table.minY,window.bounds.contains(aperture),window.bounds.contains(table),
+                  !exit.rect.intersects(aperture),exit.rect.width>=44,exit.rect.height>=44 else {return false}
+            let below=[clockMount,goal,current,following,remaining,pause,music]
+            return below.allSatisfy{$0.rect.minY>=table.maxY && !$0.rect.intersects(aperture)} &&
+                pause.rect.width>=44 && pause.rect.height>=44 &&
+                remaining.rect.width>=44 && remaining.rect.height>=44 && music.rect.height>=44
+        }
+        guard await within({ready()}),let music=ownerProof.musicOwner,let clockUI=mount(.clock)?.id,
+              let pauseUI=mount(.pause)?.id,let musicUI=mount(.coverMusic)?.id,
+              bridge.publish("desk-cabin-ready"),await within({bridge.received("desk-cabin-captured")}),
+              ready(),ownerProof.musicOwner==music,mount(.clock)?.id==clockUI,mount(.pause)?.id==pauseUI,
+              mount(.coverMusic)?.id==musicUI,bridge.publish("desk-cabin-accepted"),
+              let leave=mount(.leave),leave.action(),
+              await within({dashboard() && cabin.mounted?.aperture==originalAperture &&
+                  cabin.mounted?.studyDesk==originalDesk && ownerProof.noTimeline &&
+                  cabin.captureBaseline(tone:tone,landscape:false,perspective:.studyDesk)}),
+              bridge.publish("desk-cabin-returned"),
+              let reopen=native.action(.open,window:window,root:root),reopen.1(),
+              await within({dashboard() && native.choice(displayed:.studyDesk,window:window,root:root) != nil}),
+              let restore=native.choice(displayed:.studyDesk,window:window,root:root),restore(.rightSeat),
+              await within({dashboard() && cabin.matches(tone:tone,aperture:originalAperture,landscape:false) &&
+                  native.action(.close,window:window,root:root) != nil}),
+              let returned=native.action(.close,window:window,root:root),returned.1(),
+              await within({dashboard() && native.choiceAbsent &&
+                  cabin.matches(tone:tone,aperture:originalAperture,landscape:false)}),
+              !restore(.studyDesk),defaults.string(forKey:"appearance.trainSeatPerspective")==TrainSeatPerspective.rightSeat.rawValue,
+              bridge.publish("desk-cabin-complete") else {reject("actual geometry, screenshot, return or old picker");return}
+    }
+    #endif
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyNightSleeperEntry(bridge:PureControlsCaptureBridge,focus:FocusSession,
+                                                   limit:ContinuousClock.Instant) async {
+        let clock=ContinuousClock(),native=SleepNightSleeperSmoke.shared
+        @MainActor func within(_ predicate:()->Bool) async->Bool {
+            let delta=clock.now.duration(to:limit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func reject(_ stage:String) {
+            bridge.diagnostic("sleeper-rejected","entry "+stage+" "+native.diagnostic)
+        }
+        guard await within({bridge.received("sleeper-start")}) else {reject("new start unavailable");return}
+        guard store.session==focus,workspaceKey==FocusWorkspaceMode.sleep.rawValue,
+              sceneKey==AmbientScene.rain.rawValue,!immersive,!sound.sleepTimer.isActive,
+              sound.previewSleepControlStopped(),
+              let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive}),
+              let window=scene.windows.first(where:{$0.isKeyWindow}),let root=window.rootViewController,
+              root.presentedViewController==nil else {reject("actual original idle sleep");return}
+        // The original preparation case is already archived. Configure a
+        // distinct real pair while idle, only for this new explicit Start.
+        guard sound.prepareMixerPreview(scene:.rain) else {reject("distinct idle sources");return}
+        sound.volume=0.36;sound.blendFraction=0.35
+        native.limit=limit
+        guard await within({store.session==focus && !immersive &&
+                  native.mount(.enter,window:window,owner:root) != nil}),
+              let enter=native.mount(.enter,window:window,owner:root),enter.action(),
+              await within({bridge.received("sleeper-restored") && immersive &&
+                  store.session==focus && sound.previewSleepControlStopped()}),
+              let cover=root.presentedViewController,
+              let leave=native.mount(.exit,window:window,owner:cover),leave.action(),
+              await within({!immersive && root.presentedViewController==nil && store.session==focus &&
+                  sound.previewSleepControlStopped() && !sound.sleepTimer.isActive}),
+              workspaceKey==FocusWorkspaceMode.sleep.rawValue,sceneKey==AmbientScene.rain.rawValue,
+              bridge.publish("sleeper-complete") else {reject("actual full cover, explicit Stop or exit");return}
+    }
+    #endif
+
+    #if DEBUG && targetEnvironment(simulator)
+    @MainActor private func verifyActualStopwatchNextJourney(bridge:PureControlsCaptureBridge,
+                                                           limit:ContinuousClock.Instant) async {
+        let clock=ContinuousClock(),native=StopwatchNextNativeSmoke.shared
+        let visual=WindowGlanceNativeSmoke.shared
+        @MainActor func within(_ predicate:()->Bool) async->Bool {
+            let delta=clock.now.duration(to:limit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func reject(_ stage:String) {
+            bridge.diagnostic("stopwatch-next-rejected","stage="+stage+" immersive=\(immersive) mode=\(store.session.mode.rawValue) running=\(store.session.isRunning) "+native.diagnostic)
+        }
+        // The actual ticket11 archive must already be complete on the host.
+        // No new activity is allowed outside the original 100s remainder.
+        guard await within({bridge.received("stopwatch-next-start")}) else {reject("new start unavailable");return}
+        guard immersive,workspaceKey==FocusWorkspaceMode.focus.rawValue,sound.previewSleepControlStopped(),
+              let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                .first(where:{$0.activationState == .foregroundActive})?.windows.first(where:{$0.isKeyWindow}),
+              let cover=window.rootViewController?.presentedViewController,let music=visual.musicOwner else {
+            reject("original actual cover and silent sound");return
+        }
+        let originalSleep=sound.sleepTimer,originalRevision=sound.sleepScheduleRevision,originalPlayback=sound.playbackControlIntent
+        let originalScene=sceneKey,volume=sound.volume,blend=sound.blendFraction,layer=sound.layerScene,source=sound.overrideScene
+        @MainActor func same()->Bool {
+            immersive && workspaceKey==FocusWorkspaceMode.focus.rawValue && window.isKeyWindow &&
+                window.rootViewController?.presentedViewController===cover && visual.musicOwner==music &&
+                sound.sleepTimer==originalSleep && sound.sleepScheduleRevision==originalRevision &&
+                sound.playbackControlIntent==originalPlayback && sound.previewSleepControlStopped() &&
+                sceneKey==originalScene && sound.volume==volume && sound.blendFraction==blend &&
+                sound.layerScene==layer && sound.overrideScene==source
+        }
+        @MainActor func primary(_ session:FocusSession,reveal:Bool=false)->StopwatchNextNativeSmoke.Mount? {
+            native.mount(.primary,window:window,cover:cover,primary:FocusPrimaryControlIntent(session:session),reveal:reveal)
+        }
+        // Only now retire the separate original ticket run using its actual
+        // record semantics. Start the independent stopwatch through the
+        // existing real mounted primary; no time injection/backdating.
+        store.setMode(.stopwatch)
+        let task=StudyTask(title:"自由复习")
+        store.addTask(task);store.selectTask(task.id)
+        let ready=store.session,tasks=store.tasks
+        guard ready.mode == .stopwatch,!ready.isRunning,ready.elapsed==0,
+              await within({same() && primary(ready,reveal:true) != nil}),
+              let start=primary(ready),start.action(),let startedAt=store.session.startedAt,
+              store.session.mode == .stopwatch,store.session.isRunning else {reject("real free-study departure");return}
+        let running=store.session
+        guard await within({same() && store.session==running && running.elapsedAt(.now)>=1.2 &&
+                  primary(running,reveal:true) != nil}),
+              let pause=primary(running),pause.action() else {reject("real elapsed and native Pause");return}
+        let paused=store.session,revision=store.nextStopRevision,goal=store.focusIntention
+        guard let request=FocusStopwatchNextJourneyIntent(session:paused),request.minutes==1,
+              let last=paused.history?.last,last.mode == .stopwatch,last.taskID==task.id,last.start==startedAt,
+              abs(last.end.timeIntervalSince(last.start)-paused.elapsed)<0.025,
+              paused.selectedTaskID==task.id,same(),bridge.publish("stopwatch-next-paused") else {
+            reject("actual attributed paused history");return
+        }
+        @MainActor func pausedSame()->Bool {
+            same() && store.session==paused && store.nextStopRevision==revision &&
+                store.tasks==tasks && store.focusIntention==goal && store.arrivalSnapshot==nil
+        }
+        @MainActor func mount(_ part:StopwatchNextNativeSmoke.Part,reveal:Bool=false)->StopwatchNextNativeSmoke.Mount? {
+            native.mount(part,window:window,cover:cover,intent:request,revision:revision,reveal:reveal)
+        }
+        @MainActor func previewReady()->Bool {
+            guard pausedSame(),let confirm=mount(.confirm,reveal:true),let cancel=mount(.cancel),
+                  let warning=mount(.warning),let shown=confirm.preview,cancel.preview==shown,warning.preview==shown,
+                  warning.text==request.confirmationText else {return false}
+            return !warning.frame.intersects(confirm.frame) && !warning.frame.intersects(cancel.frame)
+        }
+        guard await within({pausedSame() && mount(.ask,reveal:true) != nil}),let ask=mount(.ask),ask.action(),
+              await within({previewReady()}),let stale=mount(.confirm),let cancel=mount(.cancel),cancel.action(),
+              await within({pausedSame() && native.previewAbsent}),!stale.action(),
+              bridge.publish("stopwatch-next-cancelled"),
+              await within({pausedSame() && mount(.ask,reveal:true) != nil}),let again=mount(.ask),again.action(),
+              await within({previewReady()}),let confirm=mount(.confirm),confirm.preview != stale.preview,!stale.action(),
+              bridge.publish("stopwatch-next-preview-ready"),
+              await within({bridge.received("stopwatch-next-preview-captured")}),
+              previewReady(),mount(.confirm)?.preview==confirm.preview,
+              bridge.publish("stopwatch-next-accepted") else {reject("actual review, keep, reopen, stale action or capture");return}
+        var expected=paused
+        guard expected.prepareNextJourneyFromStopwatch(request,confirmed:true,at:.now),confirm.action(),
+              store.session==expected,store.nextStopRevision != revision,same(),store.tasks==tasks,
+              store.session.history==paused.history,store.session.selectedTaskID==task.id,
+              !store.session.isRunning,store.session.deadline==nil,store.arrivalSnapshot==nil,store.focusIntention==nil,
+              !confirm.action(),!store.prepareNextJourneyFromStopwatch(request,expectedRevision:revision,expectedTask:task,expectedIntention:goal),
+              await within({same() && store.session==expected && native.previewAbsent && primary(expected,reveal:true) != nil}),
+              bridge.publish("stopwatch-next-prepared"),let depart=primary(expected),depart.action(),
+              let departure=store.session.startedAt,store.session.deadline==departure.addingTimeInterval(60),
+              store.session.mode == .countdown,store.session.isRunning,store.session.history==paused.history,
+              store.session.selectedTaskID==task.id,store.tasks==tasks,same(),!depart.action(),
+              bridge.publish("stopwatch-next-departed"),bridge.publish("stopwatch-next-complete") else {
+            reject("exact ready countdown, stale refusal or explicit original departure");return
+        }
     }
     #endif
 
@@ -2015,7 +2268,11 @@ struct WorkspacePreviewFlags {
                 _=await remaining({probe.previewAbsent})
             }
             let restored=same() && store.session==original && probe.previewAbsent
-            bridge.diagnostic("route-station-swap-rejected","stage=\(stage) sameOriginal=\(restored) "+probe.diagnostic)
+            let remainingSeconds=max(0,clock.now.duration(to:limit).components.seconds)
+            let coverStable=window.rootViewController?.presentedViewController===cover &&
+                cover.viewIfLoaded?.window===window && !cover.isBeingPresented &&
+                !cover.isBeingDismissed && cover.presentedViewController==nil && cover.transitionCoordinator==nil
+            bridge.diagnostic("route-station-swap-rejected","stage=\(stage) sameOriginal=\(restored) available=\(store.upcomingStationSwapAvailable) arrivalAbsent=\(store.arrivalSnapshot==nil) exactIntent=\(FocusUpcomingStationSwapIntent(session:store.session)==originalIntent) revisionSame=\(store.nextStopRevision==initialRevision) coverStable=\(coverStable) remainingSeconds=\(remainingSeconds) "+probe.diagnostic)
             if !restored {bridge.fail("actual station swap did not return the original real stop",category:"MultiRouteSmoke")}
             return restored
         }
@@ -2804,7 +3061,14 @@ struct WorkspacePreviewFlags {
                     let playback=sound.playbackControlIntent,source=sceneKey
                     if focusBefore.isRunning,!sleepBefore.isActive,bridge.publish("preparation-baseline") {
                         Task { @MainActor in
-                            guard await bridge.wait(seconds:240,condition:{bridge.received("preparation-restored")}),
+                            let clock=ContinuousClock(),oldEnd=clock.now.advanced(by:.seconds(240))
+                            var captureEnd:ContinuousClock.Instant?
+                            guard await bridge.wait(seconds:240,condition:{
+                                  if captureEnd==nil,bridge.received("preparation-captured") {
+                                      captureEnd=clock.now.advanced(by:.seconds(100))
+                                  }
+                                  return bridge.received("preparation-restored")
+                                  }),
                                   store.session==focusBefore,sound.sleepTimer==sleepBefore,
                                   sound.playbackControlIntent==playback,sceneKey==source else {
                                 bridge.fail("actual preparation changed independent focus sleep audio or scene",category:"SleepPreparationSmoke");return
@@ -2813,6 +3077,10 @@ struct WorkspacePreviewFlags {
                                 .notice("actual sleep preparation preserved independent running focus real idle sleep audio and scene")
                             guard bridge.publish("preparation-complete") else {
                                 bridge.fail("could not preserve actual independent preparation evidence",category:"SleepPreparationSmoke");return
+                            }
+                            if SleepNightSleeperSmoke.requested,let captureEnd {
+                                await verifyNightSleeperEntry(bridge:bridge,focus:focusBefore,
+                                    limit:min(captureEnd,oldEnd))
                             }
                         }
                     } else {bridge.fail("real independent focus preparation baseline missing",category:"SleepPreparationSmoke")}
@@ -3245,11 +3513,17 @@ struct WorkspacePreviewFlags {
                                     sound.previewSleepControlStopped()
                             }
                             guard bridge.publish("ticket-started"),
-                                  await bridge.wait(seconds:40,condition:{bridge.received("ticket-visible-clock") && unchanged()}),
-                                  bridge.publish("ticket-ready"),
+                                  await bridge.wait(seconds:40,condition:{bridge.received("ticket-visible-clock") && unchanged()}) else {
+                                bridge.fail("actual ticket mounted countdown capture changed original state",category:"FocusTicketSmoke");return
+                            }
+                            let stopwatchEnd=ContinuousClock().now.advanced(by:.seconds(100))
+                            guard bridge.publish("ticket-ready"),
                                   await bridge.wait(seconds:100,condition:{bridge.received("ticket-captured")}),
                                   unchanged(),bridge.publish("ticket-complete") else {
                                 bridge.fail("actual ticket mounted countdown capture changed original state",category:"FocusTicketSmoke");return
+                            }
+                            if StopwatchNextNativeSmoke.requested {
+                                await verifyActualStopwatchNextJourney(bridge:bridge,limit:stopwatchEnd)
                             }
                         }
                         #endif

@@ -800,6 +800,77 @@ import Foundation
         assertEqual(TrainStudyDeskPolicy.effective(.studyDesk,width:390,height:844),.windowFirst,"small viewport cannot force table")
         assertEqual(TrainStudyDeskPolicy.region(width:.nan,height:956),nil,"no invalid geometry")
         assertEqual(TrainStudyDeskPolicy.effective(.leftSeat,width:956,height:440),.leftSeat,"old seat choices unchanged")
+        let fullStudyDesk=TrainStudyDeskPolicy.cabin(width:440,height:956,top:62,bottom:34,leading:0,trailing:0)!
+        assertEqual(fullStudyDesk.aperture.width*16,fullStudyDesk.aperture.height*9,"complete native 9:16 portrait")
+        assertEqual(fullStudyDesk.desk.y>fullStudyDesk.aperture.y+fullStudyDesk.aperture.height,true,"actual table outside aperture")
+        assertEqual(fullStudyDesk.controlsTop>=fullStudyDesk.desk.y+fullStudyDesk.desk.height+10,true,"separate lower instrument region")
+        assertEqual(fullStudyDesk.controlsTop+292<=956-34,true,"reserved original controls and music")
+        assertEqual(TrainStudyDeskPolicy.cabin(width:390,height:844,top:62,bottom:34,leading:0,trailing:0),nil,"small viewport retains original")
+        assertEqual(TrainStudyDeskPolicy.cabin(width:956,height:440,top:21,bottom:21,leading:62,trailing:62),nil,"landscape retains original")
+        assertEqual(TrainStudyDeskPolicy.cabin(width:440,height:956,top:100,bottom:34,leading:0,trailing:0),nil,"insufficient safe region")
+        assertEqual(TrainStudyDeskPolicy.cabin(width:.infinity,height:956,top:62,bottom:34,leading:0,trailing:0),nil,"invalid viewport")
+        let routeStudyDesk=TrainStudyDeskPolicy.cabin(width:440,height:956,top:62,bottom:34,leading:0,trailing:0,route:true)!
+        assertEqual(routeStudyDesk.aperture.width*16,routeStudyDesk.aperture.height*9,"route also keeps full native portrait")
+        assertEqual(routeStudyDesk.controlsTop+328<=956-34,true,"route next station and remaining action reserve actual additional region")
+        assertEqual(routeStudyDesk.aperture.height<fullStudyDesk.aperture.height,true,"never gain route context by covering window")
+        let portraitSleeper=SleepNightSleeperPolicy.layout(width:440,height:956,top:62,bottom:34,leading:0,trailing:0)!
+        assertEqual(portraitSleeper.composition,.windowAbove,"true tall independent portrait sleeper")
+        assertEqual(portraitSleeper.opening.width*16,portraitSleeper.opening.height*9,"complete 9:16 photograph")
+        assertEqual(portraitSleeper.opening.y+portraitSleeper.opening.height+370<=956-34,true,"reserve original controls")
+        let landscapeSleeper=SleepNightSleeperPolicy.layout(width:956,height:440,top:0,bottom:21,leading:62,trailing:62)!
+        assertEqual(landscapeSleeper.composition,.windowBeside,"true landscape film to side")
+        assertEqual(abs(landscapeSleeper.opening.width*9-landscapeSleeper.opening.height*16)<0.001,true,"complete 16:9 film")
+        assertEqual(landscapeSleeper.opening.x>=74,true,"physical left safe margin")
+        assertEqual(landscapeSleeper.opening.x+landscapeSleeper.opening.width+365<=956-62,true,"original right controls area")
+        assertEqual(SleepNightSleeperPolicy.layout(width:320,height:680,top:20,bottom:0,leading:0,trailing:0),nil,"small sleeper fallback")
+        assertEqual(SleepNightSleeperPolicy.layout(width:956,height:440,top:100,bottom:21,leading:62,trailing:62),nil,"unusable landscape region")
+        assertEqual(SleepNightSleeperPolicy.layout(width:440,height:.nan,top:62,bottom:34,leading:0,trailing:0),nil,"invalid night pane")
+        do {
+            let origin=Date(timeIntervalSinceReferenceDate:900000)
+            var stopwatch=FocusSession()
+            stopwatch.changeMode(.stopwatch,at:origin)
+            let subject=UUID();stopwatch.selectTask(subject,at:origin)
+            stopwatch.start(at:origin)
+            assertEqual(FocusStopwatchNextJourneyIntent(session:stopwatch,at:origin.addingTimeInterval(61)),nil,"live stopwatch cannot prepare")
+            stopwatch.pause(at:origin.addingTimeInterval(61))
+            let paused=stopwatch
+            let request=FocusStopwatchNextJourneyIntent(session:paused,at:origin.addingTimeInterval(62))!
+            var otherTask=paused;otherTask.selectTask(UUID(),at:origin.addingTimeInterval(62))
+            assertEqual(FocusStopwatchNextJourneyIntent(session:otherTask,at:origin.addingTimeInterval(62)),nil,"unrecorded newly selected task is not the paused record owner")
+            if let raw=try? JSONEncoder().encode(paused),
+               var object=(try? JSONSerialization.jsonObject(with:raw)) as? [String:Any],
+               let saved=object["history"] as? [[String:Any]],let last=saved.last {
+                object["history"]=saved+[last]
+                if let bytes=try? JSONSerialization.data(withJSONObject:object),
+                   let duplicate=try? JSONDecoder().decode(FocusSession.self,from:bytes) {
+                    assertEqual(FocusStopwatchNextJourneyIntent(session:duplicate,at:origin.addingTimeInterval(62)),nil,"duplicate older coverage cannot match exact tail")
+                } else {fatalError("duplicate actual history fixture decode")}
+                object.removeValue(forKey:"history")
+                if let bytes=try? JSONSerialization.data(withJSONObject:object),
+                   let missing=try? JSONDecoder().decode(FocusSession.self,from:bytes) {
+                    assertEqual(FocusStopwatchNextJourneyIntent(session:missing,at:origin.addingTimeInterval(62)),nil,"elapsed without real history cannot prepare")
+                } else {fatalError("missing history fixture decode")}
+            } else {fatalError("original actual stopwatch record fixture encode")}
+            var earlier=FocusSession();earlier.changeMode(.stopwatch,at:origin);earlier.start(at:origin)
+            earlier.pause(at:origin.addingTimeInterval(30));earlier.reset(at:origin.addingTimeInterval(40))
+            earlier.start(at:origin.addingTimeInterval(50));earlier.pause(at:origin.addingTimeInterval(111))
+            assertEqual(FocusStopwatchNextJourneyIntent(session:earlier,at:origin.addingTimeInterval(112))?.seconds,61,"unrelated disjoint earlier history is not reused")
+            assertEqual(request.seconds,61,"real stored pause")
+            assertEqual(request.minutes,2,"round displayed whole seconds upward")
+            assertEqual(stopwatch.prepareNextJourneyFromStopwatch(request,confirmed:false,at:origin.addingTimeInterval(62)),false,"explicit confirmation required")
+            assertEqual(stopwatch,paused,"no mutation before confirmation")
+            assertEqual(stopwatch.prepareNextJourneyFromStopwatch(request,confirmed:true,at:origin.addingTimeInterval(62)),true,"prepare exact next countdown")
+            assertEqual(stopwatch.history,paused.history,"no duplicate actual record")
+            assertEqual(stopwatch.selectedTaskID,subject,"same actual linked task")
+            assertEqual(stopwatch.deadline,nil,"no automatic second clock")
+            assertEqual(stopwatch.countdownMinutes,2,"prepared actual minutes")
+            assertEqual(stopwatch.prepareNextJourneyFromStopwatch(request,confirmed:true,at:origin.addingTimeInterval(62)),false,"old action rejected")
+            stopwatch.start(at:origin.addingTimeInterval(70))
+            assertEqual(stopwatch.deadline,origin.addingTimeInterval(190),"only explicit departure creates deadline")
+            var oversized=FocusSession();oversized.changeMode(.stopwatch,at:origin);oversized.start(at:origin)
+            oversized.pause(at:origin.addingTimeInterval(14401))
+            assertEqual(FocusStopwatchNextJourneyIntent(session:oversized,at:origin.addingTimeInterval(14402)),nil,"never clamp long actual interval")
+        }
         assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),true,"temporary light only on real built-in cabin")
         assertEqual(TrainReadingLampPolicy.eligible(train:true,quiet:true,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"quiet takes priority over lamp")
         assertEqual(TrainReadingLampPolicy.eligible(train:false,quiet:false,sceneKey:"rain",localVideo:false,onlineVideo:false),false,"unframed scene never shows lamp")

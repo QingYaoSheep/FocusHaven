@@ -25,13 +25,13 @@ def required_batch_shots(family=None):
             "soundscapes", "mixer", "mixer-audition", "mixer-stereo-balance", "mixer-quick-mute", "focus-routine", "focus-routine-running", "focus-route-ticket",
             "batch-completion-final", "arrival-ticket", "arrival-task", "focus-extension", "focus-extension-active", "homeward", "arrival-rest", "paused-study-rest", "sleep-lights-out", "sleep-lights-out-appointment", "sleep-untimed", "sleep-untimed-black", "sleep-ordinary-untimed", "day-trace", "completed-route", "completed-route-plan", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
             "multi-route-editor-landscape", "immersive-plan-landscape",
-            "focus-ticket", "quick-shortcut", "protected-shortcut",
+            "focus-ticket", "stopwatch-next", "quick-shortcut", "protected-shortcut",
             "night-window-home", "night-window-restored", "night-timeline", "night-timeline-steady", "reset-protection",
             "standard-window", "standard-snow", "standard-ocean", "standard-fireplace", "rain-pane-portrait", "coast-portrait", "coast-landscape", "coast-glance-portrait",
             "snow-train-portrait", "snow-train-landscape",
             "rain-landscape", "rain-portrait", "rain-portrait-second", "focus-elapsed",
             "train-landscape", "train-portrait", "train-portrait-second", "train-still", "train-still-second",
-            "train-landscape-night", "train-portrait-night", "train-landscape-seat-left", "train-portrait-seat-left", "train-study-desk",
+            "train-landscape-night", "train-portrait-night", "train-landscape-seat-left", "train-portrait-seat-left", "train-study-desk", "train-study-desk-cabin", "sleep-night-sleeper",
             "local-movie-fit", "local-movie-train", "local-movie-still", "local-movie-still-second", "local-movie-inspection",
             "local-movie-pair-portrait", "local-movie-pair-landscape",
         )
@@ -113,7 +113,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape","-coast-landscape","-snow-train-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-paused-study-rest","-arrival-ticket","-arrival-task","-focus-route-ticket","-day-trace","-completed-route","-completed-route-plan","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-window-glance-stopover-wait","-focus-window-glance-study-wait","-focus-arrival-window","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-focus-gallery-artwork-upright","-focus-gallery-artwork-wide","-sleep-gallery-first-look","-sleep-gallery-artwork","-sleep-active-gallery-artwork","-sleep-timed-sitting-confirmation","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-lights-out-appointment","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-train-study-desk","-sleep-bedroom","-sleep-bedroom-details","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-snow-train-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-direct-closed-start","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-paused-study-rest","-arrival-ticket","-arrival-task","-focus-route-ticket","-stopwatch-next","-day-trace","-completed-route","-completed-route-plan","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-window-glance-stopover-wait","-focus-window-glance-study-wait","-focus-arrival-window","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-focus-gallery-artwork-upright","-focus-gallery-artwork-wide","-sleep-gallery-first-look","-sleep-gallery-artwork","-sleep-active-gallery-artwork","-sleep-timed-sitting-confirmation","-sleep-night-sleeper","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-lights-out-appointment","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-train-study-desk","-train-study-desk-cabin","-sleep-bedroom","-sleep-bedroom-details","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-snow-train-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-direct-closed-start","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -416,6 +416,70 @@ def verify_study_desk_capture(original,desk):
     if fraction(other_old,other_new)>.02 or max(ImageStat.Stat(ImageChops.difference(other_old,other_new)).mean)>1.5:
         raise ValueError("study-desk: opposite cabin wall changed")
     print(f"study-desk: local warmth +{warmth:.2f}, materially changed {changed:.1%}")
+
+
+def desk_cabin_regions(image):
+    """Portrait capture ROIs within the real 440x956 route desk layout.
+    Native receipts separately prove the exact safe-area geometry, owner,
+    decoded portrait and visible controls; the image proves real separation.
+    """
+    w,h=image.size
+    if h<=w or not .42<=w/h<=.52:
+        raise ValueError("desk-cabin: expected tall portrait")
+    def box(x,y,r,b):
+        return (int(x*w),int(y*h),int(r*w),int(b*h))
+    return (box(.40,.20,.60,.42),box(.07,.25,.15,.40),box(.85,.25,.93,.40),
+            box(.35,.532,.54,.542),box(.12,.64,.88,.87))
+
+
+def verify_desk_cabin_capture(image):
+    scene,left,right,desk,controls=(image.crop(box) for box in desk_cabin_regions(image))
+    stat=ImageStat.Stat(scene)
+    red,green,blue=stat.mean
+    if green-max(red,blue)<5 or ImageStat.Stat(scene.convert("L")).stddev[0]<10:
+        raise ValueError("desk-cabin: expected textured actual green rain window")
+    for wall in (left,right):
+        r,g,b=ImageStat.Stat(wall).mean
+        if g-max(r,b)>5:
+            raise ValueError("desk-cabin: exterior extends across interior wall")
+    r,g,b=ImageStat.Stat(desk).mean
+    if r-b<8 or r<12:
+        raise ValueError("desk-cabin: expected exposed warm tabletop below aperture")
+    bright=sum(controls.convert("L").histogram()[100:])/(controls.width*controls.height)
+    if bright<.01:
+        raise ValueError("desk-cabin: no visible lower controls")
+    print("desk-cabin: textured upper portrait, two interior walls, warm table and visible lower content")
+
+
+def night_sleeper_regions(image):
+    # Real tall portrait sleeper: green original pane is above its
+    # distinct, quiet fabric berth; both side walls are interior.
+    w,h=image.size
+    if h<=w or not .42<=w/h<=.52:
+        raise ValueError("night-sleeper: expected tall portrait")
+    def box(x,y,r,b):
+        return (int(x*w),int(y*h),int(r*w),int(b*h))
+    return (box(.42,.20,.58,.38),box(.07,.24,.15,.38),box(.85,.24,.93,.38),
+            box(.27,.505,.37,.535),box(.47,.505,.67,.535),box(.15,.60,.85,.89))
+
+
+def verify_night_sleeper_capture(image):
+    scene,left,right,pillow,blanket,controls=(image.crop(box) for box in night_sleeper_regions(image))
+    r,g,b=ImageStat.Stat(scene).mean
+    if g-max(r,b)<3 or ImageStat.Stat(scene.convert("L")).stddev[0]<6:
+        raise ValueError("night-sleeper: missing textured original rainforest window")
+    walls=[ImageStat.Stat(wall).mean for wall in (left,right)]
+    if any(g-max(r,b)>4 for r,g,b in walls):
+        raise ValueError("night-sleeper: rainforest extends across the interior walls")
+    p=ImageStat.Stat(pillow.convert("L")).mean[0]
+    side=sum(ImageStat.Stat(wall.convert("L")).mean[0] for wall in (left,right))/2
+    br,bg,bb=ImageStat.Stat(blanket).mean
+    if p-side<3 or br-bb<2:
+        raise ValueError("night-sleeper: missing low illuminated berth material")
+    bright=sum(controls.convert("L").histogram()[100:])/(controls.width*controls.height)
+    if bright<.01:
+        raise ValueError("night-sleeper: missing visible original lower controls")
+    print("night-sleeper: real textured upper rain pane, interior walls, soft berth and lower controls")
 
 
 def rain_glass_regions(image):
@@ -762,6 +826,10 @@ def verify(directory: Path, *, batch=False, family=None):
         with Image.open(captures["FocusHaven-iPhone-train-portrait.png"]) as original, \
              Image.open(captures["FocusHaven-iPhone-train-study-desk.png"]) as desk:
             verify_study_desk_capture(original.convert("RGB"),desk.convert("RGB"))
+        with Image.open(captures["FocusHaven-iPhone-train-study-desk-cabin.png"]) as desk_cabin:
+            verify_desk_cabin_capture(desk_cabin.convert("RGB"))
+        with Image.open(captures["FocusHaven-iPhone-sleep-night-sleeper.png"]) as night_sleeper:
+            verify_night_sleeper_capture(night_sleeper.convert("RGB"))
         for orientation,stem in (("portrait","FocusHaven-iPhone-focus-window-glance"),
                                  ("landscape","FocusHaven-iPhone-focus-window-glance-landscape")):
             with Image.open(captures[f"{stem}.png"]) as original, Image.open(captures[f"{stem}-lamp.png"]) as lit:
@@ -807,6 +875,8 @@ if __name__ == "__main__":
     parser.add_argument("--local-movie-still-pair",type=Path,help="Verify the real local filled static native viewport pair before acknowledgment")
     parser.add_argument("--reading-lamp-capture",type=Path,help="Verify actual local cabin light against the same native unlit glance before acknowledgment")
     parser.add_argument("--study-desk-capture",type=Path,help="Verify actual local study desk material against original portrait before acknowledgment")
+    parser.add_argument("--desk-cabin",action="store_true",help="Verify actual full-height portrait desk cabin pixel separation before acknowledgment")
+    parser.add_argument("--night-sleeper",action="store_true",help="Verify actual portrait night sleeper pane and quiet berth before acknowledgment")
     parser.add_argument("--rain-glass-capture",type=Path,help="Verify sparse actual near-glass marks against the same original static portrait before acknowledgment")
     parser.add_argument("--half-curtain-capture",type=Path,help="Verify actual same-native static half curtain pair")
     parser.add_argument("--snow-sill-pair",type=Path,help="Verify actual local sill attenuation against surrounding global dim")
@@ -860,6 +930,14 @@ if __name__ == "__main__":
             verify_capture(args.rain_glass_capture)
             with Image.open(args.directory) as clear, Image.open(args.rain_glass_capture) as marked:
                 verify_rain_glass_capture(clear.convert("RGB"),marked.convert("RGB"))
+        elif args.night_sleeper:
+            verify_capture(args.directory)
+            with Image.open(args.directory) as sleeper:
+                verify_night_sleeper_capture(sleeper.convert("RGB"))
+        elif args.desk_cabin:
+            verify_capture(args.directory)
+            with Image.open(args.directory) as cabin:
+                verify_desk_cabin_capture(cabin.convert("RGB"))
         elif args.study_desk_capture is not None:
             verify_capture(args.directory)
             verify_capture(args.study_desk_capture)

@@ -204,6 +204,57 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.receipt("study-desk-complete",token="wrong-token")
         self.assert_rejected()
 
+    def test_stopwatch_next_requires_real_paused_review_and_separate_departure(self):
+        self.phases=("stopwatch-next-start","stopwatch-next-paused","stopwatch-next-cancelled",
+                     "stopwatch-next-preview-ready","stopwatch-next-preview-captured","stopwatch-next-accepted",
+                     "stopwatch-next-prepared","stopwatch-next-departed","stopwatch-next-complete")
+        script=(ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call=script.index('$OUT/$family-stopwatch-next.receipts')
+        for phase in self.phases:
+            self.assertIn(phase,script[call:script.index("; then",call)])
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("stopwatch-next-prepared",token="wrong-token")
+        self.assert_rejected()
+
+    def test_night_sleeper_requires_idle_actual_capture_orientation_and_restore(self):
+        self.phases=("sleeper-start","sleeper-idle-selected","sleeper-portrait-ready","sleeper-portrait-captured",
+                     "sleeper-portrait-accepted","sleeper-landscape-verified","sleeper-portrait-returned",
+                     "sleeper-restored","sleeper-complete")
+        script=(ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call=script.index('$OUT/$family-night-sleeper.receipts')
+        for phase in self.phases:
+            self.assertIn(phase,script[call:script.index("; then",call)])
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("sleeper-landscape-verified",pid="31416")
+        self.assert_rejected()
+
+    def test_full_desk_cabin_requires_real_independent_capture_return(self):
+        self.phases = ("desk-cabin-start","desk-cabin-entered","desk-cabin-ready",
+                       "desk-cabin-captured","desk-cabin-accepted","desk-cabin-returned","desk-cabin-complete")
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call = script.index('$OUT/$family-desk-cabin.receipts')
+        gate = script[call:script.index("; then",call)]
+        for phase in self.phases:
+            self.assertIn(phase,gate)
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("desk-cabin-returned",token="wrong-token")
+        self.assert_rejected()
+
     def test_clock_capture_staging_preserves_original_bytes(self):
         script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
         start = script.index("stage_clock_captures() {")
