@@ -350,6 +350,7 @@ struct PhotographicSceneRenderer: View {
     #if DEBUG
     @Environment(\.trainApertureEvidence) private var trainApertureEvidence
     @Environment(\.trainGlanceExterior) private var trainGlanceExterior
+    @Environment(\.trainCabinPhotoOwner) private var trainCabinPhotoOwner
     @State private var debugCabinPhotoID=UUID()
     private var tracksCabinPhoto:Bool {
         let args=ProcessInfo.processInfo.arguments
@@ -367,9 +368,9 @@ struct PhotographicSceneRenderer: View {
         return SnowBedroomSmoke.Photo(name:name,size:size)
     }
     private func cabinPhotoMount(ready:Bool,name:String,size:CGSize)->CabinToneSmoke.PhotoMount? {
-        guard ready,let expected=trainApertureEvidence,
+        guard ready,let owner=trainCabinPhotoOwner,let expected=trainApertureEvidence,
               abs(size.width-expected.width)<1.5,abs(size.height-expected.height)<1.5 else {return nil}
-        return CabinToneSmoke.PhotoMount(name:name,light:light.rawValue,size:size,staticOnly:staticOnly)
+        return CabinToneSmoke.PhotoMount(cabin:owner,name:name,light:light.rawValue,size:size,staticOnly:staticOnly)
     }
     #endif
     @AppStorage("appearance.economyRendering") private var economy = false

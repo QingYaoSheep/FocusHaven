@@ -479,6 +479,7 @@ private struct PlanCaptureProbe:ViewModifier {
         let lease:UUID
     }
     private var completionLease=UUID()
+    func owns(_ candidate:UIView)->Bool {owner===candidate && candidate.window===window}
     func revokeCompletionOwner() {completionLease=UUID()}
     func currentCoverOwner(requiresStable:Bool=false)->CoverOwner? {
         guard foreground,let owner,let window,window.isKeyWindow,!window.isHidden,
@@ -499,10 +500,10 @@ private struct PlanCaptureProbe:ViewModifier {
 }
 @MainActor private struct ImmersiveActionWindowProbe:UIViewRepresentable {
     let owner:ImmersiveActionWindow
-    let onStableOwner:(ImmersiveActionWindow.CoverOwner)->Void
+    let onStableOwner:(ImmersiveActionWindow.CoverOwner?)->Void
     final class Probe:UIView {
         weak var owner:ImmersiveActionWindow?
-        var onStableOwner:((ImmersiveActionWindow.CoverOwner)->Void)?
+        var onStableOwner:((ImmersiveActionWindow.CoverOwner?)->Void)?
         private var awaitingTransition=false
         // Native mounting can precede the end of a UIKit cover transition.
         // Report readiness once the real owner is stable, on the next main
@@ -513,12 +514,17 @@ private struct PlanCaptureProbe:ViewModifier {
             DispatchQueue.main.async { [weak self] in
                 guard let self else {return}
                 self.awaitingTransition=false
-                guard let window=self.window,let owner=self.owner,owner.window===window else {return}
+                guard let window=self.window,let owner=self.owner,owner.window===window,owner.owns(self) else {return}
                 if let stable=owner.currentCoverOwner(requiresStable:true),stable.view==ObjectIdentifier(self) {
                     self.onStableOwner?(stable)
                 } else if let cover=window.rootViewController?.presentedViewController,
                           let coverView=cover.viewIfLoaded,self.isDescendant(of:coverView),
                           let coordinator=cover.transitionCoordinator {
+                    // A previously stable cover can become temporarily
+                    // unavailable without acquiring a different lease.
+                    // Publish actual instability so the same stable owner
+                    // can restore a previously absent user action.
+                    self.onStableOwner?(nil)
                     self.awaitingTransition=true
                     if !coordinator.animate(alongsideTransition:nil,completion:{ [weak self] _ in
                         DispatchQueue.main.async {
@@ -529,6 +535,8 @@ private struct PlanCaptureProbe:ViewModifier {
                             self.onStableOwner?(stable)
                         }
                     }) {self.awaitingTransition=false}
+                } else {
+                    self.onStableOwner?(nil)
                 }
             }
         }
@@ -4210,7 +4218,7 @@ struct ImmersiveView: View {
 
     @MainActor private var stopwatchNextAction:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)? {
         guard !quiet,FocusStopwatchNextJourneyIntent(session:store.session) != nil,
-              let owner=actionWindow.currentCoverOwner(requiresStable:true) else {return nil}
+              let owner=actionWindow.currentCoverOwner(requiresStable:true),pausedRestStableOwner==owner else {return nil}
         let revision=store.nextStopRevision,task=store.selectedTask,intention=store.focusIntention
         return {request,displayedRevision in
             guard displayedRevision==revision,coverIsPresented,actionWindow.currentCoverOwner(requiresStable:true)==owner,

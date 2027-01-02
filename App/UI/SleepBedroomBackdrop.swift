@@ -494,13 +494,47 @@ private struct BedroomWindowSurface:View {
         let w=size.width,h=size.height,depth:CGFloat=8
         let outer=window.insetBy(dx:-depth*1.65,dy:-depth*1.65)
         let inner=window.insetBy(dx:-depth*0.40,dy:-depth*0.40)
+        // Quiet upholstered wall, with a shallow recess and rounded
+        // transitions into the real window casing. Keep the complete
+        // existing pane absolutely clear and the global dimmer unchanged.
+        var wallPath=Path(CGRect(origin:.zero,size:size));wallPath.addRect(window)
+        var wall=ctx;wall.clip(to:wallPath,style:FillStyle(eoFill:true))
+        let sidePanels=[CGRect(x:0,y:0,width:max(0,outer.minX),height:h),
+                        CGRect(x:outer.maxX,y:0,width:max(0,w-outer.maxX),height:h)]
+        for side in sidePanels where side.width>0 {
+            wall.fill(Path(side),with:.linearGradient(Gradient(colors:[
+                tone(0.18,0.20,0.21),tone(0.14,0.15,0.16),tone(0.09,0.10,0.12)]),
+                startPoint:CGPoint(x:side.midX,y:side.minY),
+                endPoint:CGPoint(x:side.midX,y:side.maxY)))
+            let edgeX=side.midX<window.midX ? side.maxX:side.minX
+            wall.fill(Path(side),with:.linearGradient(Gradient(colors:[
+                .clear,tone(0.09,0.105,0.12).opacity(0.55)]),
+                startPoint:CGPoint(x:side.midX,y:side.midY),endPoint:CGPoint(x:edgeX,y:side.midY)))
+        }
+        let top=CGRect(x:0,y:0,width:w,height:max(0,outer.minY-depth))
+        if top.height>depth {
+            wall.fill(Path(top),with:.linearGradient(Gradient(colors:[
+                tone(0.105,0.12,0.14),tone(0.19,0.20,0.20),tone(0.14,0.15,0.16)]),
+                startPoint:CGPoint(x:top.midX,y:top.minY),endPoint:CGPoint(x:top.midX,y:top.maxY)))
+            let ceilingSeam=Path {p in
+                p.move(to:CGPoint(x:0,y:top.maxY-depth*0.45))
+                p.addQuadCurve(to:CGPoint(x:w,y:top.maxY-depth*0.45),
+                    control:CGPoint(x:w*0.5,y:top.maxY+depth*0.3))
+            }
+            wall.stroke(ceilingSeam,with:.color(.black.opacity(0.25)),lineWidth:1)
+        }
         var frame=Path(roundedRect:outer,cornerRadius:radius+depth)
         frame.addPath(Path(roundedRect:window,cornerRadius:radius))
         ctx.fill(frame,with:.linearGradient(Gradient(colors:[tone(0.39,0.42,0.43),tone(0.20,0.23,0.25),tone(0.11,0.13,0.15)]),
             startPoint:outer.origin,endPoint:CGPoint(x:outer.minX,y:outer.maxY)),style:FillStyle(eoFill:true))
+        ctx.stroke(Path(roundedRect:outer,cornerRadius:radius+depth),with:.linearGradient(
+            Gradient(colors:[tone(0.48,0.45,0.39).opacity(0.35),.clear,.black.opacity(0.35)]),
+            startPoint:outer.origin,endPoint:CGPoint(x:outer.maxX,y:outer.maxY)),lineWidth:1)
         ctx.stroke(Path(roundedRect:inner,cornerRadius:radius+2),with:.color(.black.opacity(0.55)),lineWidth:2)
         let lip=CGRect(x:outer.minX-5,y:outer.maxY-2,width:outer.width+10,height:8)
-        ctx.fill(Path(roundedRect:lip,cornerRadius:3),with:.color(tone(0.25,0.26,0.27)))
+        ctx.fill(Path(roundedRect:lip,cornerRadius:3),with:.linearGradient(
+            Gradient(colors:[tone(0.34,0.34,0.32),tone(0.21,0.23,0.24)]),
+            startPoint:lip.origin,endPoint:CGPoint(x:lip.minX,y:lip.maxY)))
         // Reflect a faint warm cabin edge, not a separate luminous source.
         let strip=CGRect(x:outer.minX+4,y:outer.minY+1,width:outer.width-8,height:2)
         ctx.fill(Path(roundedRect:strip,cornerRadius:1),with:.color(tone(0.40,0.32,0.23).opacity(0.55)))
@@ -514,15 +548,64 @@ private struct BedroomWindowSurface:View {
         let berth=CGRect(x:berthX,y:berthY,width:berthWidth,height:berthHeight)
         var outside=Path(CGRect(origin:.zero,size:size));outside.addRect(window)
         var room=ctx;room.clip(to:outside,style:FillStyle(eoFill:true))
-        room.fill(Path(roundedRect:berth,cornerRadius:14),with:.linearGradient(
-            Gradient(colors:[tone(0.24,0.27,0.30),tone(0.15,0.18,0.22)]),
+        let base=Path(roundedRect:berth,cornerRadius:14)
+        room.fill(base.applying(CGAffineTransform(translationX:0,y:3)),with:.color(.black.opacity(0.28)))
+        room.fill(base,with:.linearGradient(Gradient(colors:[
+            tone(0.25,0.27,0.29),tone(0.16,0.19,0.22),tone(0.105,0.125,0.15)]),
             startPoint:berth.origin,endPoint:CGPoint(x:berth.minX,y:berth.maxY)))
+        let mattress=berth.insetBy(dx:4,dy:5)
+        room.fill(Path(roundedRect:mattress,cornerRadius:11),with:.linearGradient(
+            Gradient(colors:[tone(0.31,0.32,0.31),tone(0.23,0.25,0.26),tone(0.17,0.19,0.21)]),
+            startPoint:mattress.origin,endPoint:CGPoint(x:mattress.minX,y:mattress.maxY)))
+        room.stroke(Path(roundedRect:mattress,cornerRadius:11),
+            with:.color(tone(0.48,0.45,0.40).opacity(0.22)),lineWidth:0.7)
         let pillow=CGRect(x:berth.minX+9,y:berth.minY+8,width:berth.width*0.23,height:berth.height*0.59)
-        room.fill(Path(roundedRect:pillow,cornerRadius:9),with:.color(tone(0.35,0.36,0.35)))
+        let cushion=Path(roundedRect:pillow,cornerRadius:9)
+        room.fill(cushion.applying(CGAffineTransform(translationX:1,y:2)),with:.color(.black.opacity(0.25)))
+        room.fill(cushion,with:.linearGradient(Gradient(colors:[
+            tone(0.43,0.42,0.39),tone(0.35,0.36,0.35),tone(0.27,0.29,0.29)]),
+            startPoint:pillow.origin,endPoint:CGPoint(x:pillow.maxX,y:pillow.maxY)))
+        room.stroke(Path(roundedRect:pillow.insetBy(dx:2,dy:2),cornerRadius:7),
+            with:.color(tone(0.51,0.49,0.44).opacity(0.22)),lineWidth:0.7)
         let fold=CGRect(x:pillow.maxX+8,y:berth.minY+7,width:berth.maxX-pillow.maxX-15,height:berth.height-14)
-        room.fill(Path(roundedRect:fold,cornerRadius:10),with:.linearGradient(
-            Gradient(colors:[tone(0.28,0.25,0.24),tone(0.16,0.17,0.19)]),
-            startPoint:fold.origin,endPoint:CGPoint(x:fold.minX,y:fold.maxY)))
+        guard fold.width>14,fold.height>14 else {return}
+        let blanket=Path {p in
+            p.move(to:CGPoint(x:fold.minX+8,y:fold.minY))
+            p.addQuadCurve(to:CGPoint(x:fold.maxX-8,y:fold.minY+2),
+                control:CGPoint(x:fold.midX,y:fold.minY-3))
+            p.addQuadCurve(to:CGPoint(x:fold.maxX,y:fold.minY+11),
+                control:CGPoint(x:fold.maxX,y:fold.minY+1))
+            p.addLine(to:CGPoint(x:fold.maxX,y:fold.maxY-7))
+            p.addQuadCurve(to:CGPoint(x:fold.maxX-9,y:fold.maxY),
+                control:CGPoint(x:fold.maxX,y:fold.maxY))
+            p.addQuadCurve(to:CGPoint(x:fold.minX+6,y:fold.maxY-1),
+                control:CGPoint(x:fold.midX,y:fold.maxY-4))
+            p.addQuadCurve(to:CGPoint(x:fold.minX,y:fold.maxY-10),
+                control:CGPoint(x:fold.minX,y:fold.maxY-1))
+            p.addQuadCurve(to:CGPoint(x:fold.minX+8,y:fold.minY),
+                control:CGPoint(x:fold.minX-1,y:fold.minY+4))
+            p.closeSubpath()
+        }
+        room.fill(blanket,with:.linearGradient(Gradient(colors:[
+            tone(0.34,0.29,0.25),tone(0.28,0.25,0.23),tone(0.20,0.19,0.19)]),
+            startPoint:fold.origin,endPoint:CGPoint(x:fold.maxX,y:fold.maxY)))
+        var fabric=room;fabric.clip(to:blanket)
+        let turnedEdge=Path {p in
+            p.move(to:CGPoint(x:fold.minX,y:fold.minY+5))
+            p.addQuadCurve(to:CGPoint(x:fold.minX+12,y:fold.maxY),
+                control:CGPoint(x:fold.minX+15,y:fold.midY))
+            p.addLine(to:CGPoint(x:fold.minX,y:fold.maxY))
+            p.closeSubpath()
+        }
+        fabric.fill(turnedEdge,with:.linearGradient(Gradient(colors:[
+            tone(0.39,0.35,0.30).opacity(0.70),tone(0.27,0.25,0.23).opacity(0.28)]),
+            startPoint:CGPoint(x:fold.minX,y:fold.minY),endPoint:CGPoint(x:fold.minX+15,y:fold.midY)))
+        let hem=Path {p in
+            p.move(to:CGPoint(x:fold.minX+15,y:fold.maxY-5))
+            p.addQuadCurve(to:CGPoint(x:fold.maxX,y:fold.maxY-6),
+                control:CGPoint(x:fold.midX,y:fold.maxY-10))
+        }
+        fabric.stroke(hem,with:.color(tone(0.48,0.42,0.34).opacity(0.30)),lineWidth:0.8)
     }
 
     /// No animation, filter or additional decoded texture. Two static cloth

@@ -46,6 +46,45 @@ private struct SleepFinalDimPreviewOffer:Equatable {
     let visual:SleepWindDownVisual
 }
 
+#if DEBUG && targetEnvironment(simulator)
+/// Current production-rendered authorization, observed independently from
+/// the shade and control mounts. The async fixture must not reuse an older
+/// SwiftUI View value's environment to decide current eligibility.
+@MainActor private final class SleepFinalDimAuthorizationSmoke {
+    static let shared=SleepFinalDimAuthorizationSmoke()
+    struct Snapshot:Equatable {
+        let candidate:SleepFinalDimPreviewOffer?
+        let request:SleepFinalDimPreviewOffer?
+        let disclosure:UUID?
+        let generation:UUID
+    }
+    private struct Mount {
+        weak var view:UIView?
+        let snapshot:Snapshot
+    }
+    private var mounts:[UUID:Mount]=[:]
+    func observe(id:UUID,view:UIView?,snapshot:Snapshot) {
+        if let view {mounts[id]=Mount(view:view,snapshot:snapshot)}
+        else {mounts[id]=nil}
+    }
+    func actual(window:UIWindow,cover:UIViewController)->Snapshot? {
+        guard window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,
+              UIApplication.shared.applicationState == .active,
+              let root=cover.viewIfLoaded,root.window===window,
+              window.rootViewController?.presentedViewController===cover,
+              cover.presentedViewController==nil,!cover.isBeingPresented,!cover.isBeingDismissed else {return nil}
+        let actual=mounts.values.filter {mount in
+            guard let view=mount.view else {return false}
+            return view.window===window && view.isDescendant(of:root) &&
+                view.bounds.width>0 && view.bounds.height>0
+        }
+        guard actual.count==1 else {return nil}
+        return actual.first?.snapshot
+    }
+}
+#endif
+
 private struct SleepNightSleeperOffer:Equatable {
     let generation:UUID
     let owner:UUID
@@ -2551,6 +2590,20 @@ struct SleepImmersiveView:View {
         return SleepFinalDimPreviewOffer(owner:owner.0,cover:owner.1,scene:scene,audio:audio,
             base:dim,final:previewFinalDim,lead:previewDimLead,visual:visual)
     }
+    #if DEBUG && targetEnvironment(simulator)
+    private var finalDimAuthorizationEvidence:SleepFinalDimAuthorizationSmoke.Snapshot {
+        SleepFinalDimAuthorizationSmoke.Snapshot(candidate:finalDimPreviewCandidate,
+            request:finalDimPreviewRequest,disclosure:finalDimPreviewDisclosure,generation:finalDimPreviewGeneration)
+    }
+    @ViewBuilder private var finalDimAuthorizationProbe:some View {
+        if SleepFinalDimPreviewSmoke.requested {
+            let snapshot=finalDimAuthorizationEvidence
+            NativeControlMountProbe(minimum:1) {id,view in
+                SleepFinalDimAuthorizationSmoke.shared.observe(id:id,view:view,snapshot:snapshot)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+    #endif
     private var finalDimPreviewVisual:SleepWindDownVisual? {
         guard finalDimPreviewDisclosure != nil,let request=finalDimPreviewRequest,
               request==finalDimPreviewCandidate else {return nil}
@@ -3011,6 +3064,7 @@ struct SleepImmersiveView:View {
                 SleepDirectStartOwnerProbe(owner:directStartOwner).allowsHitTesting(false).accessibilityHidden(true)
             }
             #if DEBUG && targetEnvironment(simulator)
+            .background {finalDimAuthorizationProbe}
             .background {
                 if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
                     NativeControlMountProbe(minimum:1) {id,view in
@@ -3566,6 +3620,7 @@ struct SleepImmersiveView:View {
     @MainActor private func verifyFinalDimPreview(bridge:WindDownCaptureBridge,focus:FocusSession,music:UUID,
                                                   limit:ContinuousClock.Instant) async {
         let clock=ContinuousClock(),native=SleepFinalDimPreviewSmoke.shared,visual=ClosedEyesVisualSmoke.shared
+        let authorization=SleepFinalDimAuthorizationSmoke.shared
         let evidence=PureControlsCaptureBridge(argument:"--wind-down-token",directoryPrefix:"wind-down-")
         @MainActor func within(_ predicate:()->Bool,line: Int = #line) async->Bool {
             let delta=clock.now.duration(to:limit).components
@@ -3577,7 +3632,13 @@ struct SleepImmersiveView:View {
                 guard clock.now<limit else {return false}
                 if predicate() {return true}
                 if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
-                    evidence?.diagnostic("final-dim-pending","pending at source line \(line) preview=\(finalDimPreviewVisual != nil) request=\(finalDimPreviewRequest != nil) disclosure=\(finalDimPreviewDisclosure != nil) candidate=\(finalDimPreviewCandidate != nil) details=\(nightDetails) stopped=\(sound.previewSleepControlStopped()) scene=\(scene.rawValue) clock=\(visual.single(.clock) != nil) periodic=\(!visual.absent(.periodic)) "+native.diagnostic)
+                    let mountedAuthorization=directStartOwner.liveWindow().flatMap {window in
+                        window.rootViewController?.presentedViewController.flatMap {cover in
+                            authorization.actual(window:window,cover:cover)
+                        }
+                    }
+                    let authorizationDetail=" actualAuthorization=\(mountedAuthorization != nil) actualCandidate=\(mountedAuthorization?.candidate != nil) actualRequest=\(mountedAuthorization?.request != nil) actualDisclosure=\(mountedAuthorization?.disclosure != nil) actualCandidateMatchesRequest=\(mountedAuthorization?.candidate != nil && mountedAuthorization?.candidate==mountedAuthorization?.request)"
+                    evidence?.diagnostic("final-dim-pending","pending at source line \(line) preview=\(finalDimPreviewVisual != nil) request=\(finalDimPreviewRequest != nil) disclosure=\(finalDimPreviewDisclosure != nil) candidate=\(finalDimPreviewCandidate != nil) details=\(nightDetails) stopped=\(sound.previewSleepControlStopped()) scene=\(scene.rawValue) clock=\(visual.single(.clock) != nil) periodic=\(!visual.absent(.periodic)) "+native.diagnostic+authorizationDetail)
                     if firstPending==nil {firstPending=clock.now} else {refreshed=true}
                 }
                 return false
@@ -3592,6 +3653,7 @@ struct SleepImmersiveView:View {
               sound.previewSleepControlStopped(),focusSnapshot()==focus,
               WindDownVisualSmoke.shared.musicOwner==music,
               let window=directStartOwner.stableWindow(),let cover=window.rootViewController?.presentedViewController,
+              let owner=directStartOwner.currentOrdinaryPortrait(),
               let expected=SleepWindDownPolicy.finalPreview(base:dim,final:previewFinalDim,enabled:previewAutoDim,
                   fadeMinutes:previewDimLead,idle:true,owner:true) else {rejected("actual idle owner or enabled final darkness");return}
         let original=SleepWindDownPolicy.visual(base:dim,final:previewFinalDim,enabled:previewAutoDim,
@@ -3599,6 +3661,17 @@ struct SleepImmersiveView:View {
         let timer=sound.sleepTimer,revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
         let initialScene=scene,base=dim,final=previewFinalDim,auto=previewAutoDim,lead=previewDimLead
         let initialMinutes=SleepControlActions.actualPreparedMinutes,initialBedroom=snowBedroom
+        let expectedOffer=SleepFinalDimPreviewOffer(owner:owner.0,cover:owner.1,scene:initialScene,audio:audio,
+            base:base,final:final,lead:lead,visual:expected)
+        @MainActor func authorized(preview:Bool,details:Bool)->SleepFinalDimAuthorizationSmoke.Snapshot? {
+            guard let current=authorization.actual(window:window,cover:cover),
+                  current.candidate==(details ? expectedOffer:nil),
+                  current.request==(preview ? expectedOffer:nil),
+                  (current.disclosure != nil)==preview,
+                  directStartOwner.currentOrdinaryPortrait()?.0==owner.0,
+                  directStartOwner.currentOrdinaryPortrait()?.1==owner.1 else {return nil}
+            return current
+        }
         native.fixtureOpening=true
         defer {native.fixtureOpening=false}
         @MainActor func same()->Bool {
@@ -3621,28 +3694,33 @@ struct SleepImmersiveView:View {
             same() && native.source(scene:scene,window:window,cover:cover)==source &&
                 visual.single(.scene)==sceneOwner && visual.single(.musicOwner)==musicOwner
         }
-        guard await within({nightDetails && originalSource() &&
+        guard await within({nightDetails && originalSource() && authorized(preview:false,details:true) != nil &&
                    native.actualShade(original,preview:false,window:window,cover:cover) != nil &&
                    native.action(.preview,displayed:false,window:window,cover:cover) != nil}),
+              let initialAuthorization=authorized(preview:false,details:true),
               let shade=native.actualShade(original,preview:false,window:window,cover:cover),
               let preview=native.action(.preview,displayed:false,window:window,cover:cover),
               bridge.publish("final-dim-preview-original"),preview() else {rejected("actual mounted original shade or explicit preview");return}
-        guard await within({nightDetails && originalSource() && finalDimPreviewVisual==expected &&
+        guard await within({nightDetails && originalSource() &&
+                   authorized(preview:true,details:true).map{$0.generation != initialAuthorization.generation}==true &&
                    native.actualShade(expected,preview:true,window:window,cover:cover)==shade &&
                    native.action(.preview,displayed:true,window:window,cover:cover) != nil}),
+              let activeAuthorization=authorized(preview:true,details:true),
+              activeAuthorization.generation != initialAuthorization.generation,
               !preview(),bridge.publish("final-dim-preview-ready"),
               await within({bridge.received("final-dim-preview-captured")}),
-              originalSource(),finalDimPreviewVisual==expected,
+              originalSource(),authorized(preview:true,details:true)==activeAuthorization,
               native.actualShade(expected,preview:true,window:window,cover:cover)==shade,
               let restore=native.action(.preview,displayed:true,window:window,cover:cover,reveal:false),
               bridge.publish("final-dim-preview-accepted"),restore() else {rejected("actual final opacity, stale action or capture");return}
-        guard await within({originalSource() && finalDimPreviewVisual==nil &&
+        guard await within({originalSource() &&
+                   authorized(preview:false,details:true).map{$0.generation != activeAuthorization.generation}==true &&
                    native.actualShade(original,preview:false,window:window,cover:cover)==shade &&
                    native.action(.preview,displayed:false,window:window,cover:cover) != nil}),
               !restore(),bridge.publish("final-dim-preview-restored"),
               await within({native.action(.details,displayed:true,window:window,cover:cover) != nil}),
               let close=native.action(.details,displayed:true,window:window,cover:cover),close(),
-              await within({originalSource() && !nightDetails && finalDimPreviewVisual==nil &&
+              await within({originalSource() && !nightDetails && authorized(preview:false,details:false) != nil &&
                    native.actualShade(original,preview:false,window:window,cover:cover)==shade}),
               !close(),bridge.publish("final-dim-preview-complete") else {rejected("actual original brightness, details or stale return");return}
     }

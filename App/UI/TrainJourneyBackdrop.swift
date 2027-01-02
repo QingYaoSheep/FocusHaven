@@ -9,10 +9,17 @@ private struct TrainApertureEvidenceKey:EnvironmentKey {
 private struct TrainGlanceExteriorKey:EnvironmentKey {
     static let defaultValue=false
 }
+private struct TrainCabinPhotoOwnerKey:EnvironmentKey {
+    static let defaultValue:UUID?=nil
+}
 extension EnvironmentValues {
     var trainApertureEvidence:CGSize? {
         get {self[TrainApertureEvidenceKey.self]}
         set {self[TrainApertureEvidenceKey.self]=newValue}
+    }
+    var trainCabinPhotoOwner:UUID? {
+        get {self[TrainCabinPhotoOwnerKey.self]}
+        set {self[TrainCabinPhotoOwnerKey.self]=newValue}
     }
     var trainGlanceExterior:Bool {
         get {self[TrainGlanceExteriorKey.self]}
@@ -37,14 +44,26 @@ extension EnvironmentValues {
     private var cabinID:UUID?
     private(set) var mounted:Mounted?
     struct PhotoMount:Equatable {
+        let cabin:UUID
         let name:String
         let light:String
         let size:CGSize
         var staticOnly=false
     }
-    private var photoID:UUID?
+    // Dashboard and immersive may both be mounted during a full-screen
+    // transition. Keep each actual decoded photo with its own live cabin;
+    // removing the cover must not erase the still-mounted Dashboard photo.
+    private var photos:[UUID:PhotoMount]=[:]
+    private var photoID:UUID? {
+        guard let cabinID else {return nil}
+        let matches=photos.filter {$0.value.cabin==cabinID}
+        return matches.count==1 ? matches.first?.key:nil
+    }
     private var baselinePhotoID:UUID?
-    private var photoMount:PhotoMount?
+    private var photoMount:PhotoMount? {
+        guard let photoID else {return nil}
+        return photos[photoID]
+    }
     private weak var currentView:UIView?
     private weak var currentLayer:AVPlayerLayer?
     private weak var currentPlayer:AVQueuePlayer?
@@ -57,8 +76,7 @@ extension EnvironmentValues {
     func updateCabin(id:UUID,value:Mounted) {if cabinID==id {mounted=value}}
     func removeCabin(id:UUID) {if cabinID==id {mounted=nil;cabinID=nil}}
     func observePhoto(id:UUID,value:PhotoMount?) {
-        if let value {photoID=id;photoMount=value}
-        else if photoID==id {photoID=nil;photoMount=nil}
+        photos[id]=value
     }
     func observeVideo(view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
         currentView=view;currentLayer=layer;currentPlayer=player
@@ -90,7 +108,7 @@ extension EnvironmentValues {
     /// the original decoded source baseline or accepts a frame.
     var returnedPortraitDiagnostic:String {
         let ready=mounted.map {photoReady(aperture:$0.aperture,light:$0.tone.mood.rawValue)} ?? false
-        return "photoReady=\(ready) mountedPhoto=\(String(describing:photoMount)) photoAttached=\(photoID != nil) samePhotoBaseline=\(baselinePhotoID != nil && baselinePhotoID==photoID) videoView=\(currentView != nil) videoLayer=\(currentLayer != nil) videoPlayer=\(currentPlayer != nil)"
+        return "photoReady=\(ready) mountedPhoto=\(String(describing:photoMount)) livePhotos=\(photos.count) matchingCabinPhotos=\(photos.values.filter{$0.cabin==cabinID}.count) photoAttached=\(photoID != nil) samePhotoBaseline=\(baselinePhotoID != nil && baselinePhotoID==photoID) videoView=\(currentView != nil) videoLayer=\(currentLayer != nil) videoPlayer=\(currentPlayer != nil)"
     }
     func captureBaseline(tone:TrainCabinTone,landscape:Bool,perspective:TrainSeatPerspective = .rightSeat)->Bool {
         guard let mounted,mounted.tone==tone,mounted.perspective==perspective,!mounted.readingLamp,!mounted.rainGlass,
@@ -137,7 +155,7 @@ extension EnvironmentValues {
         baselinePhotoID=photoID;return true
     }
     var measuredExteriorReleased:Bool {
-        mounted==nil && cabinID==nil && photoMount==nil && photoID==nil &&
+        mounted==nil && cabinID==nil && photos.isEmpty && photoMount==nil && photoID==nil &&
             currentView==nil && currentLayer==nil && currentPlayer==nil &&
             baselineView==nil && baselineLayer==nil && baselinePlayer==nil
     }
@@ -148,10 +166,11 @@ extension EnvironmentValues {
 }
 #endif
 private extension View {
-    @ViewBuilder func expectedTrainAperture(_ size:CGSize?,glanceScope:Bool)->some View {
+    @ViewBuilder func expectedTrainAperture(_ size:CGSize?,glanceScope:Bool,cabinPhotoOwner:UUID?)->some View {
         #if DEBUG
         self.environment(\.trainApertureEvidence,size)
             .environment(\.trainGlanceExterior,glanceScope && size != nil)
+            .environment(\.trainCabinPhotoOwner,size == nil ? nil:cabinPhotoOwner)
         #else
         self
         #endif
@@ -241,7 +260,8 @@ struct FocusJourneyBackdrop:View {
                 TrainCabinBackdrop(immersiveSurface:immersiveSurface,tone:tone,perspective:perspective,
                     readingLamp:immersiveSurface && readingLamp,rainGlass:immersiveSurface && rainGlass,
                     pauseReflection:immersiveSurface && pauseReflection && !readingLamp,
-                    studyDeskCabin:immersiveSurface && perspective == .studyDesk ? studyDeskCabin:nil) {
+                    studyDeskCabin:immersiveSurface && perspective == .studyDesk ? studyDeskCabin:nil,
+                    refinedOfflineCabin:true) {
                     SceneBackdrop(scene:scene,quiet:false,still:still)
                 }
             } else {SceneBackdrop(scene:scene,quiet:quiet,still:still)}
@@ -263,6 +283,7 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     let snowPane:Bool
     let pauseReflection:Bool
     let studyDeskCabin:TrainStudyDeskPolicy.CabinLayout?
+    let refinedOfflineCabin:Bool
     let exterior:Exterior
     #if DEBUG
     @State private var debugCabinID=UUID()
@@ -276,6 +297,13 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             (!immersiveSurface && (args.contains("--day-trace-token") || args.contains("--mixer-audition-token")))
     }
     #endif
+    private var cabinPhotoOwner:UUID? {
+        #if DEBUG
+        return debugCabinID
+        #else
+        return nil
+        #endif
+    }
     private var traceExteriorEvidence:Bool {
         #if DEBUG && targetEnvironment(simulator)
         !immersiveSurface && (ProcessInfo.processInfo.arguments.contains("--day-trace-token") ||
@@ -286,11 +314,12 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
     }
     init(immersiveSurface:Bool,enabled:Bool=true,tone:TrainCabinTone,perspective:TrainSeatPerspective,
          readingLamp:Bool=false,rainGlass:Bool=false,panoramic:Bool=false,snowPane:Bool=false,pauseReflection:Bool=false,
-         studyDeskCabin:TrainStudyDeskPolicy.CabinLayout?=nil,@ViewBuilder exterior:()->Exterior) {
+         studyDeskCabin:TrainStudyDeskPolicy.CabinLayout?=nil,refinedOfflineCabin:Bool=false,
+         @ViewBuilder exterior:()->Exterior) {
         self.immersiveSurface=immersiveSurface;self.enabled=enabled;self.tone=tone;self.perspective=perspective
         self.readingLamp=readingLamp;self.rainGlass=rainGlass;self.panoramic=panoramic
         self.snowPane=snowPane;self.pauseReflection=pauseReflection
-        self.studyDeskCabin=studyDeskCabin;self.exterior=exterior()
+        self.studyDeskCabin=studyDeskCabin;self.refinedOfflineCabin=refinedOfflineCabin;self.exterior=exterior()
     }
 
     private func aperture(_ size:CGSize)->TrainJourneyPolicy.Aperture? {
@@ -324,7 +353,8 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                 // Structural identity stays stable in both placements. The
                 // media gets the real window size rather than a raster crop
                 // of a second full-screen rendering.
-                exterior.expectedTrainAperture(layout == nil ? nil:window.size,glanceScope:immersiveSurface || traceExteriorEvidence)
+                exterior.expectedTrainAperture(layout == nil ? nil:window.size,
+                    glanceScope:immersiveSurface || traceExteriorEvidence,cabinPhotoOwner:cabinPhotoOwner)
                     .frame(width:window.width,height:window.height)
                     .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
                     .position(x:window.midX,y:window.midY)
@@ -411,15 +441,22 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         guard w>0,h>0 else {return}
         let rim=max(5,min(22,min(w,h)*0.033))
         let wallBottom=min(h,window.maxY+rim*1.45)
-        if studyDeskCabin != nil {
-            // A deep, molded passenger wall around the entire source-shaped
-            // pane. Only this full desk composition gains the new material.
+        if studyDeskCabin != nil || refinedOfflineCabin {
+            // One believable molded shell around the entire original pane.
+            // The ordinary offline rain cabin shares the full desk's recessed
+            // wall, not a second scene or a new visual preference.
             deskCabinWall(ctx,size:size,window:window,rim:rim,wallBottom:wallBottom)
+        }
+        if refinedOfflineCabin && studyDeskCabin==nil {
+            cabinHeadlining(ctx,size:size,window:window,rim:rim)
         }
         let lower=CGRect(x:0,y:wallBottom,width:w,height:max(0,h-wallBottom))
         ctx.fill(Path(lower),with:.linearGradient(Gradient(colors:[
             pigment(0.32,0.31,0.29),pigment(0.21,0.24,0.26),pigment(0.075,0.095,0.13)]),
             startPoint:CGPoint(x:0,y:wallBottom),endPoint:CGPoint(x:w*0.22,y:h)))
+        if refinedOfflineCabin && studyDeskCabin==nil {
+            cabinLowerPanel(ctx,size:size,rim:rim,wallBottom:wallBottom)
+        }
 
         // Stepped molding with a shallow, perspective-angled window shelf.
         // The upper lip and lower face are separate surfaces, with a warm
@@ -530,6 +567,47 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
                         startPoint:CGPoint(x:rect.midX,y:rect.minY),endPoint:CGPoint(x:rect.midX,y:rect.maxY)))
             }
         }
+    }
+
+    /// A shallow ceiling cove and a softer lower return are deliberately
+    /// outside the authentic pane. No bright bulbs, labels or invented
+    /// outside motion; both surfaces use the existing selected cabin light.
+    private func cabinHeadlining(_ ctx:GraphicsContext,size:CGSize,window:CGRect,rim:CGFloat) {
+        let bottom=max(0,window.minY-rim*1.57)
+        guard bottom>rim else {return}
+        let ceiling=Path {p in
+            p.move(to:.zero)
+            p.addLine(to:CGPoint(x:size.width,y:0))
+            p.addLine(to:CGPoint(x:size.width,y:bottom-rim*0.33))
+            p.addQuadCurve(to:CGPoint(x:0,y:bottom-rim*0.33),
+                control:CGPoint(x:size.width*0.5,y:bottom+rim*0.16))
+            p.closeSubpath()
+        }
+        ctx.fill(ceiling,with:.linearGradient(Gradient(colors:[
+            pigment(0.27,0.30,0.31),pigment(0.39,0.41,0.40),pigment(0.30,0.32,0.32)]),
+            startPoint:.zero,endPoint:CGPoint(x:size.width*0.13,y:bottom)))
+        let edge=Path {p in
+            p.move(to:CGPoint(x:0,y:bottom-rim*0.33))
+            p.addQuadCurve(to:CGPoint(x:size.width,y:bottom-rim*0.33),
+                control:CGPoint(x:size.width*0.5,y:bottom+rim*0.16))
+        }
+        ctx.stroke(edge,with:.color(pigment(0.15,0.18,0.19).opacity(0.42)),lineWidth:1.2)
+    }
+
+    private func cabinLowerPanel(_ ctx:GraphicsContext,size:CGSize,rim:CGFloat,wallBottom:CGFloat) {
+        let y=wallBottom+rim*1.70
+        let inset=rim*1.55
+        let box=CGRect(x:inset,y:y,width:size.width-inset*2,height:size.height-y+rim)
+        guard box.width>rim*4,box.height>rim*3 else {return}
+        let panel=rounded(box,rim*0.95)
+        // Dark inset, a broad restrained reflected surface, and softly
+        // rounded material returns; the original controls remain above.
+        ctx.fill(panel,with:.linearGradient(Gradient(colors:[
+            pigment(0.26,0.29,0.29),pigment(0.20,0.24,0.26),pigment(0.085,0.105,0.135)]),
+            startPoint:CGPoint(x:box.midX,y:box.minY),endPoint:CGPoint(x:box.midX,y:box.maxY)))
+        ctx.stroke(panel,with:.linearGradient(Gradient(colors:[
+            pigment(0.52,0.49,0.42).opacity(0.30),pigment(0.12,0.15,0.17).opacity(0.25),.clear]),
+            startPoint:CGPoint(x:box.midX,y:box.minY),endPoint:CGPoint(x:box.midX,y:box.maxY)),lineWidth:0.8)
     }
 
     /// Indirect ceiling illumination on molded wall panels, with quiet
