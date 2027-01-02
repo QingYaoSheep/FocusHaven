@@ -762,6 +762,18 @@ extension AmbientSourcePresentation {
         fileprivate let control:AmbientPlaybackControlIntent
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    /// A new built-in visual is the sole expected snapshot difference in
+    /// the actual silent departure inspection fixture.
+    func previewDepartureWindowAudioUnchanged(_ original:ArrivalRestAudioSnapshot,visual:AmbientScene)->Bool {
+        guard let current=arrivalRestAudioSnapshot(visual:visual) else {return false}
+        return current==ArrivalRestAudioSnapshot(visual:visual,selection:original.selection,requested:original.requested,
+            configuredLayer:original.configuredLayer,actualLayer:original.actualLayer,primary:original.primary,
+            secondary:original.secondary,output:original.output,interruption:original.interruption,
+            volume:original.volume,blend:original.blend,fade:original.fade,nightLead:original.nightLead,
+            gentle:original.gentle,control:original.control)
+    }
+    #endif
     func arrivalRestAudioSnapshot(visual:AmbientScene)->ArrivalRestAudioSnapshot? {
         let defaults=UserDefaults.standard
         let actualVisual=AmbientScene(rawValue:defaults.string(forKey:"scene.v1") ?? "") ?? .rain

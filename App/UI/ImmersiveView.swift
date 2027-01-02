@@ -151,6 +151,68 @@ struct PreviewVisibleDockMount: ViewModifier {
     }
 }
 
+@MainActor final class StopoverLoungeNativeSmoke {
+    static let shared=StopoverLoungeNativeSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--stopover-token")}
+    enum Part:Hashable {case clear,ticket,dock,clock,primary,reset,advance,adjust,music}
+    private struct Mount {
+        let part:Part
+        let session:FocusSession
+        let seconds:Int?
+        weak var view:UIView?
+    }
+    private var mounts:[UUID:Mount]=[:]
+    struct Ready:Equatable {
+        let ids:[UUID]
+        let clear:CGRect
+        let ticket:CGRect
+        let dock:CGRect
+        let clock:CGRect
+        let music:CGRect
+    }
+    func observe(_ part:Part,id:UUID,view:UIView?,session:FocusSession,seconds:Int?=nil) {
+        if let view {mounts[id]=Mount(part:part,session:session,seconds:seconds,view:view)}
+        else {mounts[id]=nil}
+    }
+    var loungeAbsent:Bool {mounts.values.allSatisfy{![Part.clear,.ticket,.dock,.clock].contains($0.part)}}
+    func ready(session:FocusSession,aperture:TrainJourneyPolicy.Aperture,window:UIWindow,cover:UIViewController)->Ready? {
+        guard window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController===cover,cover.presentedViewController==nil,
+              !cover.isBeingDismissed,!cover.isBeingPresented,let root=cover.viewIfLoaded else {return nil}
+        func frame(_ part:Part,minWidth:CGFloat,minHeight:CGFloat)->(UUID,CGRect,Int?)? {
+            let matches=mounts.filter{$0.value.part==part}
+            guard matches.count==1,let (id,mount)=matches.first,mount.session==session,
+                  let view=mount.view,view.window===window,view.isDescendant(of:root),
+                  !view.isHidden,view.alpha>0.01,view.bounds.width>=minWidth,view.bounds.height>=minHeight else {return nil}
+            let rect=view.convert(view.bounds,to:window)
+            guard window.bounds.contains(rect) else {return nil}
+            var parent=view.superview
+            while let ancestor=parent {
+                guard !ancestor.isHidden,ancestor.alpha>0.01 else {return nil}
+                if ancestor.clipsToBounds && !ancestor.convert(ancestor.bounds,to:window).contains(rect) {return nil}
+                parent=ancestor.superview
+            }
+            return (id,rect,mount.seconds)
+        }
+        guard let clear=frame(.clear,minWidth:340,minHeight:170),let ticket=frame(.ticket,minWidth:250,minHeight:100),
+              let dock=frame(.dock,minWidth:250,minHeight:100),let clock=frame(.clock,minWidth:80,minHeight:38),
+              let primary=frame(.primary,minWidth:44,minHeight:44),let reset=frame(.reset,minWidth:44,minHeight:44),
+              let advance=frame(.advance,minWidth:44,minHeight:44),let adjust=frame(.adjust,minWidth:44,minHeight:44),
+              let music=frame(.music,minWidth:44,minHeight:44),let seconds=clock.2,
+              abs(seconds-session.displaySeconds(at:.now))<=1,
+              clear.1.maxY<=ticket.1.minY,ticket.1.maxY<=dock.1.minY,dock.1.maxY<=music.1.minY,
+              ticket.1.contains(clock.1),[primary,reset,advance,adjust].allSatisfy({dock.1.contains($0.1)}) else {return nil}
+        let opening=CGRect(x:CGFloat(aperture.x),y:CGFloat(aperture.y),
+            width:CGFloat(aperture.width),height:CGFloat(aperture.height))
+        let exposed=opening.intersection(clear.1)
+        guard !exposed.isNull,exposed.width>=opening.width*0.75,exposed.height>=opening.height*0.22 else {return nil}
+        return Ready(ids:[clear.0,ticket.0,dock.0,clock.0,primary.0,reset.0,advance.0,adjust.0,music.0],
+            clear:clear.1,ticket:ticket.1,dock:dock.1,clock:clock.1,music:music.1)
+    }
+    var diagnostic:String {
+        mounts.values.map{"\($0.part):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
+    }
+}
 @MainActor final class WindowGlanceNativeSmoke {
     static let shared=WindowGlanceNativeSmoke()
     private var timelines:[UUID:Bool]=[:]
@@ -879,6 +941,11 @@ struct ImmersiveView: View {
                         #if DEBUG && targetEnvironment(simulator)
                         .modifier(PlanCaptureProbe(area:.music))
                         .modifier(WindowGlanceMusicOwnerMount())
+                        .background {
+                            if StopoverLoungeNativeSmoke.requested,store.session.activeRoute?.current?.isStop==true {
+                                stopoverLoungeProbe(.music)
+                            }
+                        }
                         .background {
                             if deskCabin != nil,StudyDeskPerspectiveNativeSmoke.requested {
                                 NativeControlMountProbe {id,view in
@@ -3851,6 +3918,9 @@ struct ImmersiveView: View {
             }
         } else if showChrome {
             ViewThatFits(in:.vertical) {
+                if let reserve=stopoverLoungeReserve(size:size,landscape:landscape) {
+                    stopoverLounge(size:size,reserve:reserve)
+                }
                 VStack(spacing:tight ? 8:16) {
                     readout(size:size,tight:tight)
                     focusDock(maxHeight:nil).frame(maxWidth:440)
@@ -3899,6 +3969,51 @@ struct ImmersiveView: View {
             }.scrollIndicators(.hidden)
         }
     }
+
+    private func stopoverLoungeReserve(size:CGSize,landscape:Bool)->CGFloat? {
+        let owner=coverIsPresented && visibleChrome && actionWindow.foreground && scenePhase == .active &&
+            quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
+            actionWindow.window?.isKeyWindow==true && actionWindow.window?.isHidden==false &&
+            !widePlanVisible && !soundDetails && !presetLibrary && !showSceneGallery &&
+            continuationRequest==nil && quickTaskDraft==nil && remainingRouteRequest==nil &&
+            arrivalTicketRequest==nil && cabinReadout==nil
+        guard !landscape,!dynamicType.isAccessibilitySize,!quiet,!still,
+              scene == .rain,photoScenes,hdScenes,bundledVideo,!useRainVideo,!useBilibili,
+              TrainSeatPerspective(stored:seatPerspectiveKey) != .studyDesk else {return nil}
+        return FocusStopoverLoungePolicy.reservesWindow(session:store.session,at:.now,
+            train:trainJourney,owner:owner,width:Double(size.width),height:Double(size.height)).map{CGFloat($0)}
+    }
+    private func stopoverLounge(size:CGSize,reserve:CGFloat)->some View {
+        VStack(spacing:8) {
+            Spacer(minLength:reserve).frame(maxWidth:.infinity)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {stopoverLoungeProbe(.clear)}
+                #endif
+            readout(size:size,tight:true,stopoverLounge:true)
+                .padding(10).frame(maxWidth:440)
+                .background(.black.opacity(0.34),in:RoundedRectangle(cornerRadius:20))
+                .glassEffect(.regular,in:RoundedRectangle(cornerRadius:20))
+                #if DEBUG && targetEnvironment(simulator)
+                .background {stopoverLoungeProbe(.ticket)}
+                #endif
+            // These are precisely the old actual dock and all its actions,
+            // not a second timer or a reduced list of stopover controls.
+            focusDock(maxHeight:nil).frame(maxWidth:440)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {stopoverLoungeProbe(.dock)}
+                #endif
+        }.frame(maxWidth:.infinity)
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @ViewBuilder private func stopoverLoungeProbe(_ part:StopoverLoungeNativeSmoke.Part)->some View {
+        if StopoverLoungeNativeSmoke.requested {
+            NativeControlMountProbe(minimum:1) {id,view in
+                StopoverLoungeNativeSmoke.shared.observe(part,id:id,view:view,session:store.session)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+    #endif
 
     private func routeWaitingTicket(_ waiting:FocusGlanceRouteWaiting)->some View {
         VStack(alignment:.leading,spacing:5) {
@@ -3971,7 +4086,7 @@ struct ImmersiveView: View {
             #endif
     }
 
-    private func readout(size:CGSize,tight:Bool,windowGlance:Bool=false,deskCabin:Bool=false)->some View {
+    private func readout(size:CGSize,tight:Bool,windowGlance:Bool=false,deskCabin:Bool=false,stopoverLounge:Bool=false)->some View {
         let taskOwner=actionWindow.currentCoverOwner()
         let taskOwnerRefresh=arrivalTaskOwnerRefresh
         let completionTask=arrivalTaskOwnerValid ? store.arrivalTaskCompletion:nil
@@ -3983,7 +4098,7 @@ struct ImmersiveView: View {
                 onPrepareSleep(receipt)
             },pulseID:store.completionPulseID,
             pulseAt:store.completionPulseAt,
-            clockSize:windowGlance ? 38:max(39,min(146,size.width*(showChrome ? 0.23:0.28),size.height*0.35)),
+            clockSize:windowGlance ? 38:(stopoverLounge ? 45:max(39,min(146,size.width*(showChrome ? 0.23:0.28),size.height*0.35))),
             tight:tight,contextVisible:showChrome && !windowGlance,immersiveSurface:true,onPrepareDestination:{intent in
                 guard visibleChrome,!presetLibrary,continuationRequest==nil,arrivalTicketRequest==nil else {return}
                 onPrepareDestination(intent)
@@ -3993,7 +4108,7 @@ struct ImmersiveView: View {
                       visibleChrome,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
                       arrivalTicketRequest==nil else {return}
                 _=store.departAfterArrival(request)
-            },windowGlance:windowGlance,deskCabin:deskCabin,departurePulse:store.departurePulse,
+            },windowGlance:windowGlance,deskCabin:deskCabin,stopoverLounge:stopoverLounge,departurePulse:store.departurePulse,
             departureOwnerVisible:coverIsPresented && actionWindow.foreground && !presetLibrary &&
                 continuationRequest==nil && !showSceneGallery && quickTaskDraft==nil && remainingRouteRequest==nil &&
                 arrivalTicketRequest==nil,

@@ -324,6 +324,7 @@ struct SceneThumbnailTile: View {
     var motion = true
     var selectionNamespace: Namespace.ID?
     var sleepGalleryEvidence=false
+    var departureEntryEvidence=false
     @AppStorage("appearance.hdScenes") private var hdScenes=true
     @AppStorage("rain.bundledVideo") private var rainVideo=true
     private var hd:Bool {HDScenePolicy.photo(sceneKey:scene.rawValue,enabled:hdScenes,rainVideo:rainVideo)}
@@ -336,6 +337,11 @@ struct SceneThumbnailTile: View {
                         .frame(width:size.width,height:size.height).clipped()
                         #if DEBUG && targetEnvironment(simulator)
                         .background {
+                            if compact,departureEntryEvidence,ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    RoutineDepartureWindowNativeSmoke.shared.photo(id:id,view:view,scene:scene,size:photo.size)
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
                             if !compact,(SceneGalleryFirstLookSmoke.requested || (sleepGalleryEvidence &&
                                 ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom"))) {
                                 NativeControlMountProbe {id,view in
@@ -643,6 +649,10 @@ struct SceneGalleryPicker: View {
     // retain their existing complete gallery and direct-select behavior.
     var sleepIdleUse:((AmbientScene)->Bool)?=nil
     var sleepPreservedSource:String?=nil
+    // Inspection remains in the existing departure board. The explicit
+    // close must not dismiss the board with the prepared journey.
+    var departureInspection=false
+    var onInspectionClose:(()->Void)?=nil
     @AppStorage("appearance.trainJourney") private var trainJourney=true
     @Environment(\.dismiss) private var dismiss
     @Namespace private var selectionGlass
@@ -682,6 +692,14 @@ struct SceneGalleryPicker: View {
                     reduceMotion:sourceReduceMotion,economy:sourceEconomy,lowPower:sourceLowPower,
                     thermalPressure:sourceThermal == .serious || sourceThermal == .critical))
     }
+    #if DEBUG && targetEnvironment(simulator)
+    private var departureGalleryEvidence:Bool {
+        departureInspection && ProcessInfo.processInfo.arguments.contains("--departure-board-token")
+    }
+    #endif
+    private func closeGallery() {
+        if let onInspectionClose {onInspectionClose()} else {dismiss()}
+    }
     private func chooseGalleryScene(_ scene:AmbientScene) {
         if sleepIdleUse != nil {inspectArtwork(scene);return}
         withAnimation(motion ? .spring(response:0.40,dampingFraction:1) : nil) {select(scene)}
@@ -717,7 +735,7 @@ struct SceneGalleryPicker: View {
             .accessibilityAddTraits(displayed.aspect == aspect ? .isSelected:[])
             #if DEBUG && targetEnvironment(simulator)
             .background {
-                if SceneGalleryFirstLookSmoke.requested || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
+                if SceneGalleryFirstLookSmoke.requested || departureGalleryEvidence || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
                     NativeControlMountProbe {id,view in
                         GalleryArtworkSmoke.shared.control(id:id,view:view,
                             part:aspect == .portrait ? .portrait:.landscape,scene:displayed.scene,snapshot:displayed.id) {
@@ -741,7 +759,7 @@ struct SceneGalleryPicker: View {
             }.buttonStyle(.glass)
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
-                    if SceneGalleryFirstLookSmoke.requested || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
+                    if SceneGalleryFirstLookSmoke.requested || departureGalleryEvidence || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
                         NativeControlMountProbe {id,view in
                             GalleryArtworkSmoke.shared.control(id:id,view:view,part:.back,scene:displayed.scene,snapshot:displayed.id) {
                                 closeArtwork(displayed)
@@ -762,7 +780,7 @@ struct SceneGalleryPicker: View {
                     .accessibilityLabel(displayed.scene.title+"，"+displayed.aspect.title+"静态摄影")
                     #if DEBUG && targetEnvironment(simulator)
                     .background {
-                        if SceneGalleryFirstLookSmoke.requested || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
+                        if SceneGalleryFirstLookSmoke.requested || departureGalleryEvidence || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
                             NativeControlMountProbe(minimum:1) {id,view in
                                 GalleryArtworkSmoke.shared.picture(id:id,view:view,snapshot:displayed.id,
                                     scene:displayed.scene,aspect:displayed.aspect,resource:displayed.resource,
@@ -774,7 +792,7 @@ struct SceneGalleryPicker: View {
             }.frame(width:geometry.size.width,height:geometry.size.height)
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
-                    if SceneGalleryFirstLookSmoke.requested || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
+                    if SceneGalleryFirstLookSmoke.requested || departureGalleryEvidence || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
                         NativeControlMountProbe(minimum:1) {id,view in
                             GalleryArtworkSmoke.shared.viewport(id:id,view:view,snapshot:displayed.id)
                         }.allowsHitTesting(false).accessibilityHidden(true)
@@ -793,7 +811,7 @@ struct SceneGalleryPicker: View {
                 .accessibilityHint(sleepPreservedSource.map{"保留"+$0+"及当前停声时刻，原声音将保持独立直到恢复跟随背景"} ?? "只选择窗景，不开始播放或计时")
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
-                    if ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                    if departureGalleryEvidence || ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
                         NativeControlMountProbe {id,view in
                             GalleryArtworkSmoke.shared.control(id:id,view:view,part:.select,
                                 scene:displayed.scene,snapshot:displayed.id) {useSleepArtwork(displayed)}
@@ -857,7 +875,7 @@ struct SceneGalleryPicker: View {
                             .accessibilityAddTraits(selected==scene ? .isSelected:[])
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
-                                if SceneGalleryFirstLookSmoke.requested || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
+                                if SceneGalleryFirstLookSmoke.requested || departureGalleryEvidence || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
                                     NativeControlMountProbe {id,view in
                                         GalleryArtworkSmoke.shared.control(id:id,view:view,
                                             part:sleepIdleUse == nil ? .select:.inspect,scene:scene) {
@@ -878,7 +896,7 @@ struct SceneGalleryPicker: View {
                                         .accessibilityHint("只预览，不切换窗景或声音")
                                         #if DEBUG && targetEnvironment(simulator)
                                         .background {
-                                            if SceneGalleryFirstLookSmoke.requested || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
+                                            if SceneGalleryFirstLookSmoke.requested || departureGalleryEvidence || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
                                                 NativeControlMountProbe {id,view in
                                                     GalleryArtworkSmoke.shared.control(id:id,view:view,part:.inspect,scene:scene) {
                                                         inspectArtwork(scene)
@@ -897,18 +915,18 @@ struct SceneGalleryPicker: View {
     }
     private var galleryHeader:some View {
         HStack(spacing:12) {
-            Text(sleepIdleUse == nil ? "沉浸场景":"助眠窗景").font(.headline)
+            Text(departureInspection ? "出发窗景":(sleepIdleUse == nil ? "沉浸场景":"助眠窗景")).font(.headline)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength:8)
-            Button {dismiss()} label: {
+            Button {closeGallery()} label: {
                 Text("完成").font(.subheadline.weight(.semibold))
                     .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             }.buttonStyle(.plain).glassEffect(.regular.interactive(),in:Capsule())
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
-                    if SceneGalleryFirstLookSmoke.requested || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
+                    if SceneGalleryFirstLookSmoke.requested || departureGalleryEvidence || (sleepIdleUse != nil && ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom")) {
                         NativeControlMountProbe {id,view in
-                            SceneGalleryFirstLookSmoke.shared.close(id:id,view:view,action:{dismiss()})
+                            SceneGalleryFirstLookSmoke.shared.close(id:id,view:view,action:{closeGallery()})
                         }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }

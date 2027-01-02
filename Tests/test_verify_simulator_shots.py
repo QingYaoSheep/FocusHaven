@@ -18,6 +18,14 @@ class ScreenshotGateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fixture(self, name, *, color=(0, 0, 0), patterned=False):
+        if patterned and name.endswith("-sleep-final-dim-preview.png"):
+            image=Image.new("RGB",(600,1300),(36,32,29))
+            draw=ImageDraw.Draw(image)
+            draw.rectangle((100,650,500,1100),fill=(65,70,73))
+            draw.rectangle((150,700,450,735),fill=(205,205,205))
+            draw.rectangle((150,810,450,860),fill=(180,185,195))
+            image.save(self.directory/name)
+            return
         if patterned and name.endswith("-sleep-night-sleeper.png"):
             from verify_simulator_shots import night_sleeper_regions
             image=Image.new("RGB",(600,1300),(28,31,34))
@@ -1466,6 +1474,42 @@ class ScreenshotGateTests(unittest.TestCase):
     def test_blank_quick_mute_rejected(self):
         self.fixture("FocusHaven-iPhone-mixer-quick-mute.png")
         with self.assertRaisesRegex(ValueError,"blank"):
+            self.validate()
+
+    def test_missing_final_dim_preview_rejected(self):
+        self.batch("iPhone")
+        (self.directory/"FocusHaven-iPhone-sleep-final-dim-preview.png").unlink()
+        with self.assertRaisesRegex(ValueError,"sleep-final-dim-preview"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_final_dim_preview_rejects_bright_field_and_blank_controls(self):
+        path=self.directory/"FocusHaven-iPhone-sleep-final-dim-preview.png"
+        self.fixture(path.name,patterned=True)
+        self.validate()
+        with Image.open(path) as source:
+            bright=source.copy()
+        ImageDraw.Draw(bright).rectangle((48,182,552,442),fill=(235,235,235))
+        bright.save(path)
+        with self.assertRaisesRegex(ValueError,"low-light field"):
+            self.validate()
+        self.fixture(path.name,patterned=True)
+        with Image.open(path) as source:
+            blank=source.copy()
+        ImageDraw.Draw(blank).rectangle((48,624,552,1222),fill=(30,30,30))
+        blank.save(path)
+        with self.assertRaisesRegex(ValueError,"visible controls"):
+            self.validate()
+
+    def test_missing_departure_window_rejected(self):
+        self.batch("iPhone")
+        (self.directory / "FocusHaven-iPhone-departure-window.png").unlink()
+        with self.assertRaisesRegex(ValueError,"departure-window"):
+            self.validate(batch=True,family="iPhone")
+
+    def test_departure_window_requires_actual_portrait_content(self):
+        path=self.directory/"FocusHaven-iPhone-departure-window.png"
+        Image.new("RGB",(1300,600),(0,0,0)).save(path)
+        with self.assertRaisesRegex(ValueError,"departure-window"):
             self.validate()
 
     def test_missing_saved_route_ticket_preview_rejected(self):

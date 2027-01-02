@@ -53,6 +53,42 @@ private struct RoutineBudgetRouteRequest:Identifiable {
 }
 
 #if DEBUG && targetEnvironment(simulator)
+@MainActor final class RoutineDepartureWindowNativeSmoke {
+    static let shared=RoutineDepartureWindowNativeSmoke()
+    private struct Entry {
+        let scene:AmbientScene
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private struct Photo {
+        let scene:AmbientScene
+        let size:CGSize
+        weak var view:UIView?
+    }
+    private var entries:[UUID:Entry]=[:]
+    private var photos:[UUID:Photo]=[:]
+    func photo(id:UUID,view:UIView?,scene:AmbientScene,size:CGSize) {
+        if let view {photos[id]=Photo(scene:scene,size:size,view:view)}
+        else {photos[id]=nil}
+    }
+    func observe(id:UUID,view:UIView?,scene:AmbientScene,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Entry(scene:scene,view:view,action:action)}
+        else {entries[id]=nil}
+    }
+    func entry(scene:AmbientScene,board:UIViewController)->(@MainActor ()->Bool)? {
+        guard entries.count==1,let entry=entries.values.first,entry.scene==scene,
+              let view=entry.view,let root=board.viewIfLoaded,let window=root.window,
+              view.window===window,view.isDescendant(of:root),window.isKeyWindow,!window.isHidden,
+              window.windowScene?.activationState == .foregroundActive,board.presentedViewController==nil,
+              !board.isBeingDismissed,!board.isBeingPresented,board.transitionCoordinator==nil,
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view),
+              photos.count==1,let photo=photos.values.first,photo.scene==scene,
+              photo.size.width>0,photo.size.height>0,let image=photo.view,image.window===window,
+              image.isDescendant(of:root),NativeSmokeScrollVisibility.visible(image),
+              view.convert(view.bounds,to:window).insetBy(dx:-1,dy:-1).contains(image.convert(image.bounds,to:window)) else {return nil}
+        return entry.action
+    }
+}
 @MainActor private final class RoutineBudgetRouteNativeSmoke {
     static let shared=RoutineBudgetRouteNativeSmoke()
     enum Part:Equatable {case entry,preview,cancel,adopt,restore}
@@ -91,6 +127,16 @@ private struct RoutineBudgetRouteRequest:Identifiable {
 }
 #endif
 
+private struct RoutineDepartureWindowRequest:Identifiable {
+    let id=UUID()
+    let board:UUID
+    let draft:FocusDepartureDraft
+    let session:FocusSession
+    let arrival:FocusArrivalSnapshot?
+    let scene:AmbientScene
+    let audio:AmbientSound.ArrivalRestAudioSnapshot
+}
+
 private struct RoutineRouteTicketRequest:Identifiable {
     let id=UUID()
     let intent:FocusRouteTicketIntent
@@ -108,6 +154,14 @@ private struct RoutineRouteTicketRequest:Identifiable {
     }
     func clear() {id=nil;view=nil;window=nil}
     var lease:UUID? {active ? id:nil}
+    var topLease:UUID? {
+        guard let lease,let view,let window,let root=window.rootViewController else {return nil}
+        var top=root
+        while let next=top.presentedViewController {top=next}
+        guard !top.isBeingPresented,!top.isBeingDismissed,top.transitionCoordinator==nil,
+              let presented=top.viewIfLoaded,view.isDescendant(of:presented) else {return nil}
+        return lease
+    }
     var active:Bool {
         guard let view,let window,view.window===window,window.isKeyWindow,!window.isHidden else {return false}
         return UIApplication.shared.applicationState == .active &&
@@ -145,6 +199,9 @@ struct FocusRoutineSheet:View {
     @State private var budgetAdoption:RoutineBudgetRouteRequest?
     @State private var budgetGeneration=UUID()
     @State private var routeTicketOwner=RoutineRouteTicketOwner()
+    @State private var departureWindowOwner=RoutineRouteTicketOwner()
+    @State private var departureWindowRequest:RoutineDepartureWindowRequest?
+    @AppStorage("scene.v1") private var departureVisualKey=AmbientScene.rain.rawValue
     @AppStorage("workspace.mode") private var routeTicketWorkspace=FocusWorkspaceMode.focus.rawValue
     private var selectedTicket: FocusTicket? { store.focusTickets.first { $0.id == ticketID } }
     private var departureMinutes:Int {routeDraft?.totalMinutes ?? selectedTicket?.minutes ?? singlePlan?.minutes ?? selected.minutes}
@@ -170,6 +227,7 @@ struct FocusRoutineSheet:View {
     @State private var routeNameSmokeDismissed=false
     @State private var routeTicketScrollTarget:String?
     @State private var routeTicketHorizontalTarget:UUID?
+    @State private var departureWindowSmokeLimit:ContinuousClock.Instant?
     #endif
     private var taskSelection:FocusDepartureTaskSelection {
         if let chosenTask {return chosenTask}
@@ -227,6 +285,7 @@ struct FocusRoutineSheet:View {
                             VStack(spacing:10) {
                                 Toggle("开始后进入沉浸全屏",isOn:$enterImmersive).tint(scene.accent)
                                 Toggle("同时播放当前环境音",isOn:$withSound).tint(scene.accent)
+                                departureWindowChoice
                             }.padding(.top,8)
                         } label: {
                             VStack(alignment:.leading,spacing:4) {
@@ -265,12 +324,22 @@ struct FocusRoutineSheet:View {
             }
             .navigationTitle("规划旅途").navigationBarTitleDisplayMode(.inline)
             .toolbar {ToolbarItem(placement:.cancellationAction) {Button("取消") {dismiss()}}}
-        }.presentationDetents([.large])
+        }.allowsHitTesting(departureWindowRequest==nil)
+            .accessibilityHidden(departureWindowRequest != nil)
+            .overlay {
+                if let request=departureWindowRequest {
+                    departureWindowGallery(request)
+                }
+            }
+            .presentationDetents([.large])
             .background(alignment:.topLeading) {
                 NativeControlMountProbe(minimum:1) {id,view in routeTicketOwner.report(id:id,view:view)}
                     .frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
             }
-            .onDisappear {routeTicketOwner.clear();routeTicketRequest=nil;clearBudgetRoute()}
+            .onDisappear {
+                routeTicketOwner.clear();routeTicketRequest=nil;clearBudgetRoute()
+                departureWindowOwner.clear();departureWindowRequest=nil
+            }
             #if DEBUG && targetEnvironment(simulator)
             .task {await verifyDepartureBoard()}
             .task {await verifyDestinationCancellation()}
@@ -282,10 +351,15 @@ struct FocusRoutineSheet:View {
                     Button("保持当前计时",role:.cancel) {pendingDeparture=nil}
                 } message: { _ in Text("已记录的专注时长会保留，但当前暂停的计时或尚未走完的路线将重置。") }
             .onChange(of:scenePhase) {_,value in
-                if value == .background {pendingDeparture=nil;singleDurationRequest=nil;timeOrigin=nil;routeTicketRequest=nil;clearBudgetRoute()}
+                if value == .background {
+                    pendingDeparture=nil;singleDurationRequest=nil;timeOrigin=nil;routeTicketRequest=nil;clearBudgetRoute()
+                    departureWindowOwner.clear();departureWindowRequest=nil
+                }
             }
             .onChange(of:routeTicketWorkspace) {_,value in
-                if value != FocusWorkspaceMode.focus.rawValue {routeTicketRequest=nil;clearBudgetRoute()}
+                if value != FocusWorkspaceMode.focus.rawValue {
+                    routeTicketRequest=nil;clearBudgetRoute();departureWindowOwner.clear();departureWindowRequest=nil
+                }
             }
             .onChange(of:routeTicketCurrent) {_,valid in
                 if !valid {routeTicketRequest=nil}
@@ -293,14 +367,25 @@ struct FocusRoutineSheet:View {
             .onChange(of:journeyOptions) {_,visible in
                 if !visible,budgetRequest != nil {clearBudgetRoute()}
             }
-            .onChange(of:store.session) {_,_ in clearBudgetRoute()}
-            .onChange(of:store.arrivalSnapshot) {_,_ in clearBudgetRoute()}
+            .onChange(of:store.session) {_,_ in
+                clearBudgetRoute()
+                if let request=departureWindowRequest {closeDepartureWindow(request)}
+            }
+            .onChange(of:store.arrivalSnapshot) {_,_ in
+                clearBudgetRoute()
+                if let request=departureWindowRequest {closeDepartureWindow(request)}
+            }
             .onChange(of:departureDraft) {_,current in
                 if let budgetRequest,current != budgetRequest.intent.draft {clearBudgetRoute()}
                 if let budgetAdoption,current != budgetAdoption.intent.preparedDraft {clearBudgetRoute()}
+                if let request=departureWindowRequest,current != request.draft {closeDepartureWindow(request)}
+            }
+            .onChange(of:departureWindowAudio) {_,audio in
+                if let request=departureWindowRequest,audio != request.audio {closeDepartureWindow(request)}
             }
             .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) {_ in
                 routeTicketRequest=nil;clearBudgetRoute()
+                departureWindowOwner.clear();departureWindowRequest=nil
             }
             .sheet(item:$routeTicketRequest) {request in
                 if request.intent.matches(current:store.session,arrival:store.arrivalSnapshot,
@@ -493,6 +578,92 @@ struct FocusRoutineSheet:View {
                 ProcessInfo.processInfo.arguments.contains("--completion-task-token")) {boardRenderedTask=actual}
         }
         #endif
+    }
+
+    // Existing built-in visual and truly silent preparation only. A held
+    // request, quiet window, local/online source, active timer or actual
+    // playback (including retiring players) stays on its original path.
+    private var departureWindowAudio:AmbientSound.ArrivalRestAudioSnapshot? {
+        let defaults=UserDefaults.standard
+        guard scenePhase == .active,routeTicketWorkspace==FocusWorkspaceMode.focus.rawValue,
+              departureVisualKey==scene.rawValue,!store.session.isRunning,!sound.hasPlaybackRequest,
+              sound.playbackControlIntent.action == .start,sound.sleepTimer.deadline==nil,
+              !defaults.bool(forKey:"focus.quietWindow"),!defaults.bool(forKey:"focus.stillScene"),
+              (defaults.object(forKey:"appearance.photoScenes") as? Bool ?? true),
+              !defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              routeTicketRequest==nil,routeEditorRequest==nil,singleDurationRequest==nil,
+              editor==nil,pendingDeparture==nil,budgetRequest==nil else {return nil}
+        return sound.arrivalRestAudioSnapshot(visual:scene)
+    }
+    @discardableResult private func requestDepartureWindow()->Bool {
+        guard departureWindowRequest==nil,departureOptions,
+              let board=routeTicketOwner.topLease,let draft=departureDraft,let audio=departureWindowAudio else {return false}
+        departureWindowRequest=RoutineDepartureWindowRequest(board:board,draft:draft,session:store.session,
+            arrival:store.arrivalSnapshot,scene:scene,audio:audio)
+        return true
+    }
+    private func closeDepartureWindow(_ request:RoutineDepartureWindowRequest) {
+        guard departureWindowRequest?.id==request.id else {return}
+        departureWindowOwner.clear();departureWindowRequest=nil
+    }
+    @discardableResult private func useDepartureWindow(_ request:RoutineDepartureWindowRequest,scene wanted:AmbientScene)->Bool {
+        guard departureWindowRequest?.id==request.id,routeTicketOwner.topLease==request.board,
+              departureWindowOwner.topLease != nil,departureDraft==request.draft,store.session==request.session,
+              store.arrivalSnapshot==request.arrival,scene==request.scene,departureWindowAudio==request.audio else {return false}
+        closeDepartureWindow(request)
+        // Existing shared visual selection and idle changeScene behavior.
+        // No departure/start command is part of the gallery.
+        if wanted != request.scene {
+            departureVisualKey=wanted.rawValue
+            sound.changeScene(wanted)
+        }
+        return true
+    }
+    @ViewBuilder private var departureWindowChoice:some View {
+        if departureWindowAudio != nil,departureDraft != nil {
+            Button {_=requestDepartureWindow()} label: {
+                let layout=dynamicType.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment:.leading,spacing:6))
+                    : AnyLayout(HStackLayout(spacing:10))
+                layout {
+                    SceneThumbnailTile(scene:scene,selected:true,compact:true,motion:false,departureEntryEvidence:true)
+                        .frame(width:126)
+                    VStack(alignment:.leading,spacing:3) {
+                        Text("出发窗景").font(.subheadline.weight(.medium))
+                        Text("先看原画幅 · 保留旅途准备").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if !dynamicType.isAccessibilitySize {Spacer(minLength:0)}
+                    Image(systemName:"chevron.right").font(.caption)
+                }.frame(maxWidth:.infinity,minHeight:52,alignment:.leading)
+            }.buttonStyle(.plain)
+                .accessibilityLabel("出发窗景，当前"+scene.title)
+                .accessibilityHint("先查看内置摄影原画幅，明确选择才更换窗景，保留已准备的旅途")
+                .id("departure-window-entry")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
+                        NativeScrollableControlProbe {id,view in
+                            RoutineDepartureWindowNativeSmoke.shared.observe(id:id,view:view,scene:scene) {
+                                requestDepartureWindow()
+                            }
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
+        }
+    }
+    private func departureWindowGallery(_ request:RoutineDepartureWindowRequest)->some View {
+        SceneGalleryPicker(selected:request.scene,online:false,hasLocal:false,hasBilibili:false,
+            motion:false,quiet:.constant(false),still:.constant(false),select:{_ in},
+            offlineRain:{},highQualityRain:{},localRain:{},bilibiliRain:{},
+            sleepIdleUse:{wanted in useDepartureWindow(request,scene:wanted)},
+            departureInspection:true,onInspectionClose:{closeDepartureWindow(request)})
+            .id(request.id)
+            .background {
+                NativeControlMountProbe(minimum:1) {id,view in departureWindowOwner.report(id:id,view:view)}
+                    .frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .background(Color(uiColor:.systemBackground))
     }
 
     private var departureSummary:some View {
@@ -867,7 +1038,109 @@ struct FocusRoutineSheet:View {
         guard await bridge.wait(seconds:20,condition:{ready()}) else {
             bridge.fail("original departure board did not restore after named route and saved route ticket",category:category);return
         }
-        _=bridge.publish("departure-complete")
+        guard bridge.publish("departure-complete") else {return}
+        if let limit=departureWindowSmokeLimit {
+            await verifyDepartureWindow(bridge:bridge,board:boardOwner,limit:limit)
+        }
+    }
+
+    /// Only the old post-capture absolute remainder, after original proof.
+    @MainActor private func verifyDepartureWindow(bridge:PureControlsCaptureBridge,board:UIViewController,
+                                                  limit:ContinuousClock.Instant) async {
+        let clock=ContinuousClock(),native=RoutineDepartureWindowNativeSmoke.shared
+        let artwork=GalleryArtworkSmoke.shared,gallery=SceneGalleryFirstLookSmoke.shared
+        @MainActor func within(_ predicate:()->Bool) async->Bool {
+            let d=clock.now.duration(to:limit).components
+            let seconds=Double(d.seconds)+Double(d.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func reject(_ stage:String) {
+            bridge.diagnostic("departure-window-rejected","stage=\(stage) board=\(routeTicketOwner.topLease != nil) request=\(departureWindowRequest != nil) audioSilent=\(sound.previewSleepControlStopped()) \(gallery.diagnostic)")
+        }
+        guard await within({bridge.received("departure-window-start")}),
+              let draft=departureDraft,let original=AmbientScene(rawValue:departureVisualKey),
+              let audio=departureWindowAudio,let boardLease=routeTicketOwner.topLease,
+              let window=board.viewIfLoaded?.window,board.presentedViewController==nil,
+              sound.previewSleepControlStopped() else {reject("original actual preparation unavailable");return}
+        let focus=store.session,arrival=store.arrivalSnapshot,sleep=sound.sleepTimer
+        let revision=sound.sleepScheduleRevision,playback=sound.playbackControlIntent
+        let tasks=store.tasks,tickets=store.focusTickets,routes=store.focusRouteTickets,last=store.lastRoutePlan
+        let intention=store.focusIntention
+        let wanted:AmbientScene=original == .window ? .rain:.window
+        @MainActor func same(_ visual:AmbientScene)->Bool {
+            routeTicketOwner.topLease==boardLease && board.viewIfLoaded?.window===window &&
+                board.presentedViewController==nil && window.isKeyWindow && !window.isHidden &&
+                departureDraft==draft && store.session==focus && store.arrivalSnapshot==arrival &&
+                store.tasks==tasks && store.focusTickets==tickets && store.focusRouteTickets==routes &&
+                store.lastRoutePlan==last && store.focusIntention==intention &&
+                departureVisualKey==visual.rawValue &&
+                (UserDefaults.standard.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue)==visual.rawValue &&
+                sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision &&
+                sound.playbackControlIntent==playback && sound.previewSleepControlStopped() &&
+                sound.previewDepartureWindowAudioUnchanged(audio,visual:visual)
+        }
+        @MainActor func boardReady(_ visual:AmbientScene)->Bool {
+            same(visual) && departureWindowRequest==nil && artwork.previewAbsent && gallery.dismissed &&
+                departureWindowOwner.topLease==nil && native.entry(scene:visual,board:board) != nil
+        }
+        @MainActor func open(_ visual:AmbientScene)->Bool {
+            guard boardReady(visual),let entry=native.entry(scene:visual,board:board) else {return false}
+            return entry()
+        }
+        @MainActor func inspecting(_ visual:AmbientScene)->Bool {
+            same(visual) && departureWindowRequest?.scene==visual && departureWindowOwner.topLease != nil
+        }
+        departureOptions=true
+        routeTicketScrollTarget=nil
+        await Task.yield()
+        routeTicketScrollTarget="departure-window-entry"
+        guard await within({boardReady(original)}),open(original),
+              await within({inspecting(original) && artwork.action(.inspect,scene:wanted,window:window) != nil}),
+              let inspect=artwork.action(.inspect,scene:wanted,window:window) else {reject("actual entry or original card");return}
+        inspect()
+        guard await within({inspecting(original) && artwork.ready(scene:wanted,aspect:.portrait,window:window) != nil}),
+              let first=artwork.ready(scene:wanted,aspect:.portrait,window:window),
+              let oldUse=artwork.action(.select,scene:wanted,window:window,snapshot:first),
+              let wide=artwork.action(.landscape,scene:wanted,window:window,snapshot:first) else {reject("actual portrait source fit");return}
+        wide()
+        guard await within({inspecting(original) && artwork.ready(scene:wanted,aspect:.landscape,window:window) != nil}),
+              let second=artwork.ready(scene:wanted,aspect:.landscape,window:window),second != first,
+              let back=artwork.action(.back,scene:wanted,window:window,snapshot:second),
+              bridge.publish("departure-window-previewed") else {reject("actual wide source fit");return}
+        back()
+        guard await within({inspecting(original) && artwork.previewAbsent && gallery.closeAction != nil}),
+              let dismissGallery=gallery.closeAction else {reject("actual harmless artwork return");return}
+        dismissGallery()
+        guard await within({boardReady(original)}) else {reject("actual cancelled board");return}
+        oldUse()
+        guard boardReady(original),bridge.publish("departure-window-cancelled"),open(original),
+              await within({inspecting(original) && artwork.action(.inspect,scene:wanted,window:window) != nil}),
+              let freshInspect=artwork.action(.inspect,scene:wanted,window:window) else {reject("actual old action or renewed entry");return}
+        freshInspect()
+        guard await within({inspecting(original) && artwork.ready(scene:wanted,aspect:.portrait,window:window) != nil}),
+              let fresh=artwork.ready(scene:wanted,aspect:.portrait,window:window),fresh != first,
+              let use=artwork.action(.select,scene:wanted,window:window,snapshot:fresh) else {reject("actual renewed artwork");return}
+        use()
+        guard await within({boardReady(wanted)}),bridge.publish("departure-window-ready"),
+              await within({bridge.received("departure-window-captured")}),
+              boardReady(wanted) else {reject("actual selected thumbnail and preserved board");return}
+        use()
+        guard boardReady(wanted),bridge.publish("departure-window-accepted"),open(wanted),
+              await within({inspecting(wanted) && artwork.action(.inspect,scene:original,window:window) != nil}),
+              let inspectOriginal=artwork.action(.inspect,scene:original,window:window) else {reject("actual current new board or stale use");return}
+        inspectOriginal()
+        guard await within({inspecting(wanted) && artwork.ready(scene:original,aspect:.portrait,window:window) != nil}),
+              let restoreID=artwork.ready(scene:original,aspect:.portrait,window:window),
+              let restore=artwork.action(.select,scene:original,window:window,snapshot:restoreID) else {reject("actual original artwork restore");return}
+        restore()
+        guard await within({boardReady(original)}) else {reject("actual original scene and draft restoration");return}
+        restore()
+        guard boardReady(original) else {reject("actual stale restore");return}
+        departureOptions=false
+        routeTicketScrollTarget="route-ticket-board-top"
+        guard await within({same(original) && departureWindowRequest==nil && !departureOptions}),
+              bridge.publish("departure-window-complete") else {reject("actual collapse and completion");return}
     }
 
     /// Independent real actions on the existing fixed 35-minute local
@@ -1053,7 +1326,11 @@ struct FocusRoutineSheet:View {
               await bridge.wait(seconds:25,condition:{probe.mounted(preview,board:board) && unchanged()}),
               let use=probe.action(.primary,requestID:preview.id,plan:plan),
               bridge.publish("route-ticket-preview-ready"),
-              await bridge.wait(seconds:100,condition:{bridge.received("route-ticket-preview-captured")}),
+              await bridge.wait(seconds:100,condition:{
+                   guard bridge.received("route-ticket-preview-captured") else {return false}
+                   if departureWindowSmokeLimit==nil {departureWindowSmokeLimit=ContinuousClock().now.advanced(by:.seconds(100))}
+                   return true
+               }),
               probe.mounted(preview,board:board),unchanged(),store.focusRouteTickets==originalTickets+[saved],
               use(),await bridge.wait(seconds:25,condition:{
                   boardReady() && unchanged() && routeDraft==plan && intention==plan.goal &&
@@ -1556,7 +1833,8 @@ struct FocusRoutineSheet:View {
     private func requestDeparture(_ intent:FocusDepartureIntent) {
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,routeTicketRequest==nil,budgetRequest==nil,timePreparationCurrent(intent,at:now),
+        guard scenePhase == .active,departureWindowRequest==nil,(AmbientScene(rawValue:departureVisualKey) ?? .rain)==scene,
+              routeTicketRequest==nil,budgetRequest==nil,timePreparationCurrent(intent,at:now),
               intent.permits(current:store.session,tickets:store.focusTickets,currentDraft:departureDraft,
                              confirmed:true,at:now,tasks:store.tasks) else {
             departureRejected=true;return
@@ -1569,7 +1847,8 @@ struct FocusRoutineSheet:View {
         pendingDeparture=nil
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,routeTicketRequest==nil,budgetRequest==nil,timePreparationCurrent(intent,at:now),
+        guard scenePhase == .active,departureWindowRequest==nil,(AmbientScene(rawValue:departureVisualKey) ?? .rain)==scene,
+              routeTicketRequest==nil,budgetRequest==nil,timePreparationCurrent(intent,at:now),
               store.depart(intent,currentDraft:departureDraft,confirmed:confirmed,at:now) else {
             departureRejected=true;return
         }

@@ -14,7 +14,7 @@ def required_batch_shots(family=None):
     required |= {
         f"FocusHaven-iPhone-{suffix}.png"
         for suffix in (
-            "wind-down-active", "wind-down-curtain", "wind-down-dismissed", "sleep-stop-receipt", "sleep-direct-closed-start",
+            "wind-down-active", "wind-down-curtain", "wind-down-dismissed", "sleep-stop-receipt", "sleep-direct-closed-start", "sleep-final-dim-preview",
             "sleep-bedroom-sill-clear", "sleep-bedroom-sill-dim",
             "focus-pause-cabin-running", "focus-pause-cabin-paused", "focus-pause-cabin-resumed",
             "focus-pure-large", "focus-window-glance-landscape", "focus-window-glance-lamp", "focus-window-glance-landscape-lamp",
@@ -22,7 +22,7 @@ def required_batch_shots(family=None):
             "focus-gallery-artwork-upright", "focus-gallery-artwork-wide", "sleep-gallery-first-look", "sleep-gallery-artwork", "sleep-active-gallery-artwork", "sleep-timed-sitting-confirmation",
             "focus-window-glance-glass-clear", "focus-window-glance-glass", "focus-window-glance-landscape-glass", "focus-window-glance-stopover-wait", "focus-window-glance-study-wait", "focus-arrival-window", "sleep-pure-large", "sleep-breathing", "sleep-bedroom", "sleep-bedroom-details", "sleep-bedroom-landscape", "sleep-bedroom-still", "sleep-bedroom-still-second",
             "sleep-bedroom-curtain", "sleep-bedroom-curtain-landscape-clear", "sleep-bedroom-curtain-landscape",
-            "soundscapes", "mixer", "mixer-audition", "mixer-stereo-balance", "mixer-quick-mute", "focus-routine", "focus-routine-running", "focus-route-ticket",
+            "soundscapes", "mixer", "mixer-audition", "mixer-stereo-balance", "mixer-quick-mute", "focus-routine", "focus-routine-running", "focus-route-ticket", "departure-window",
             "batch-completion-final", "arrival-ticket", "arrival-task", "focus-extension", "focus-extension-active", "homeward", "arrival-rest", "paused-study-rest", "sleep-lights-out", "sleep-lights-out-appointment", "sleep-untimed", "sleep-untimed-black", "sleep-ordinary-untimed", "day-trace", "completed-route", "completed-route-plan", "quiet-focus", "quiet-sleep", "multi-route-shortened", "multi-route-remaining",
             "multi-route-editor-landscape", "immersive-plan-landscape",
             "focus-ticket", "stopwatch-next", "quick-shortcut", "protected-shortcut",
@@ -113,7 +113,7 @@ def verify_capture(path: Path):
     w, h = im.size
     if path.stem.endswith(("-rain-landscape","-train-landscape","-multi-route-editor-landscape","-train-landscape-night","-train-landscape-seat-left","-focus-window-glance-landscape","-focus-window-glance-landscape-lamp","-focus-window-glance-landscape-glass","-focus-destination-only-landscape","-sleep-bedroom-landscape","-sleep-bedroom-curtain-landscape-clear","-sleep-bedroom-curtain-landscape","-immersive-plan-landscape","-local-movie-pair-landscape","-coast-landscape","-snow-train-landscape")) and w <= h:
         raise ValueError(f"{path.name}: expected actual landscape screenshot")
-    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-paused-study-rest","-arrival-ticket","-arrival-task","-focus-route-ticket","-stopwatch-next","-day-trace","-completed-route","-completed-route-plan","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-window-glance-stopover-wait","-focus-window-glance-study-wait","-focus-arrival-window","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-focus-gallery-artwork-upright","-focus-gallery-artwork-wide","-sleep-gallery-first-look","-sleep-gallery-artwork","-sleep-active-gallery-artwork","-sleep-timed-sitting-confirmation","-sleep-night-sleeper","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-lights-out-appointment","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-train-study-desk","-train-study-desk-cabin","-sleep-bedroom","-sleep-bedroom-details","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-snow-train-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-direct-closed-start","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
+    if path.stem.endswith(("-rain-portrait", "-rain-portrait-second","-train-portrait","-train-portrait-second","-train-still","-train-still-second","-local-movie-fit","-local-movie-train","-local-movie-still","-local-movie-still-second","-local-movie-inspection","-local-movie-pair-portrait","-multi-route-shortened","-multi-route-remaining","-arrival-rest","-paused-study-rest","-arrival-ticket","-arrival-task","-focus-route-ticket","-departure-window","-stopwatch-next","-day-trace","-completed-route","-completed-route-plan","-mixer-audition","-mixer-stereo-balance","-mixer-quick-mute","-focus-pure","-focus-window-glance","-focus-window-glance-lamp","-focus-window-glance-glass-clear","-focus-window-glance-glass","-focus-window-glance-stopover-wait","-focus-window-glance-study-wait","-focus-arrival-window","-focus-destination-only","-focus-seat-away","-focus-gallery-first-look","-focus-gallery-artwork-upright","-focus-gallery-artwork-wide","-sleep-gallery-first-look","-sleep-gallery-artwork","-sleep-active-gallery-artwork","-sleep-timed-sitting-confirmation","-sleep-night-sleeper","-sleep-pure","-sleep-closed-eyes","-sleep-breathing","-sleep-lights-out","-sleep-lights-out-appointment","-sleep-untimed","-sleep-untimed-black","-sleep-ordinary-untimed","-focus-pure-large","-sleep-pure-large","-train-portrait-night","-train-portrait-seat-left","-train-study-desk","-train-study-desk-cabin","-sleep-bedroom","-sleep-bedroom-details","-sleep-bedroom-still","-sleep-bedroom-still-second","-sleep-bedroom-curtain","-night-timeline-steady","-coast-portrait","-snow-train-portrait","-coast-glance-portrait","-focus-extension","-focus-extension-active","-focus-elapsed","-sleep-stop-receipt","-sleep-direct-closed-start","-sleep-final-dim-preview","-sleep-bedroom-sill-clear","-sleep-bedroom-sill-dim","-focus-pause-cabin-running","-focus-pause-cabin-paused","-focus-pause-cabin-resumed")) and h <= w:
         raise ValueError(f"{path.name}: expected actual portrait screenshot")
     if path.stem.endswith("focus-seat-away"):
         # The center contains actual static goal/status only; the real
@@ -138,6 +138,18 @@ def verify_capture(path: Path):
             controls=ImageStat.Stat(im.crop((int(w*.06),int(h*top),int(w*.94),int(h*bottom))))
             if max(controls.stddev)<=6:
                 raise ValueError(f"{path.name}: missing lights-out visible controls or music summary")
+    elif path.stem.endswith("sleep-final-dim-preview"):
+        # Actual native shade and source identity are established by the
+        # same-process receipts. This single original frame must show a
+        # substantially low-light upper field and visible lower controls,
+        # not an inferred before/after luminance calibration or black screen.
+        background=im.crop((int(w*.08),int(h*.14),int(w*.92),int(h*.34))).convert("L")
+        hist=background.histogram()
+        if sum(hist[:129])/(background.width*background.height)<0.75:
+            raise ValueError(f"{path.name}: final dim preview lacks low-light field")
+        controls=ImageStat.Stat(im.crop((int(w*.08),int(h*.48),int(w*.92),int(h*.94))))
+        if max(controls.stddev)<=6:
+            raise ValueError(f"{path.name}: final dim preview lacks visible controls")
     elif path.stem.endswith("sleep-stop-receipt"):
         # Separate native exact-snapshot receipts prove the actual controls,
         # scheduled cutoff, released players and original owner. Require a

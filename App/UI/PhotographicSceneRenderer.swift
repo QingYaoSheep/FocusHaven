@@ -416,6 +416,12 @@ struct PhotographicSceneRenderer: View {
                                         image:ObjectIdentifier(picture),aspect:Double(picture.size.width/picture.size.height))
                                 }.allowsHitTesting(false).accessibilityHidden(true)
                             }
+                            if SleepFinalDimPreviewSmoke.requested {
+                                NativeControlMountProbe(minimum:1) {id,view in
+                                    SleepFinalDimPreviewSmoke.shared.photo(id:id,view:view,scene:scene,
+                                        source:preferred != nil ? name:ordinaryName,image:ObjectIdentifier(picture))
+                                }.allowsHitTesting(false).accessibilityHidden(true)
+                            }
                             if SleepDirectClosedStartSmoke.requested,staticOnly {
                                 NativeControlMountProbe(minimum:1) {id,view in
                                     SleepDirectClosedStartSmoke.shared.photo(id:id,view:view,

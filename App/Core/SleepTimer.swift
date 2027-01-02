@@ -1293,6 +1293,15 @@ enum SleepWindDownPolicy {
         let eased=x*x*(3-2*x)
         return SleepWindDownVisual(stage:.dimming,dim:initial+(end-initial)*eased)
     }
+    /// An explicit local, static brightness preview, never a timer state
+    /// or a claim of completion. Reuse the real final opacity calculation.
+    static func finalPreview(base:Double,final:Double,enabled:Bool,fadeMinutes:Int,
+                             idle:Bool,owner:Bool)->SleepWindDownVisual? {
+        guard idle,owner,base.isFinite,final.isFinite,
+              hasEffectiveDimming(base:base,final:final,enabled:enabled) else {return nil}
+        let end=visual(base:base,final:final,enabled:enabled,fadeMinutes:fadeMinutes,remaining:0,completed:false)
+        return SleepWindDownVisual(stage:.ready,dim:end.dim)
+    }
     static func curtainVisible(enabled:Bool,completedAt:Date?,dismissedAt:Date?)->Bool {
         enabled && completedAt != nil && completedAt != dismissedAt
     }

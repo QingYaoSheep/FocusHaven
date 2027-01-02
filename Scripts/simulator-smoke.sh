@@ -559,12 +559,13 @@ run_wind_down_case() {
       mv "$receipt_target" "${receipt_target%.png}-unverified.png"
     fi
   fi
-  local direct_passed=false direct_target="$OUT/FocusHaven-iPhone-sleep-direct-closed-start.png"
+  local direct_passed=false direct_target="$OUT/FocusHaven-iPhone-sleep-direct-closed-start.png" direct_final_end=0
   if [[ "$receipt_passed" == true ]]; then
     if wind_send_phase "$dir" "$wind_pid" "$wind_token" direct-closed-start &&
        wind_wait_phase "$dir" "$wind_pid" "$wind_token" direct-closed-ready 110 "Actual direct timed closed-eye command" &&
        bounded_host 45 xcrun simctl io "$device" screenshot "$direct_target" &&
        python3 Scripts/verify_simulator_shots.py "$direct_target" --single &&
+       direct_final_end=$((SECONDS+70)) &&
        wind_send_phase "$dir" "$wind_pid" "$wind_token" direct-closed-captured &&
        wind_wait_phase "$dir" "$wind_pid" "$wind_token" direct-closed-complete 70 "Actual restored and stopped direct night" &&
        capture_phase_receipts "$dir" "$wind_pid" "$wind_token" "$OUT/sleep-direct-closed-start.receipts" \
@@ -577,8 +578,35 @@ run_wind_down_case() {
       capture_rejected_phase_log WindDownSmoke "$wind_pid" "$OUT/direct-closed-diagnostic.log"
     fi
   fi
+  local dim_preview_passed=false dim_preview_target="$OUT/FocusHaven-iPhone-sleep-final-dim-preview.png"
+  if [[ "$direct_passed" == true ]]; then
+    local dim_preview_left=$((direct_final_end-SECONDS))
+    if (( dim_preview_left>0 )) &&
+       wind_send_phase "$dir" "$wind_pid" "$wind_token" final-dim-preview-start &&
+       dim_preview_left=$((direct_final_end-SECONDS)) && (( dim_preview_left>0 )) &&
+       wind_wait_phase "$dir" "$wind_pid" "$wind_token" final-dim-preview-ready "$dim_preview_left" "Actual final darkness preview without sleep" &&
+       dim_preview_left=$((direct_final_end-SECONDS)) && (( dim_preview_left>0 )) &&
+       bounded_host "$((dim_preview_left<45 ? dim_preview_left:45))" xcrun simctl io "$device" screenshot "$dim_preview_target" &&
+       python3 Scripts/verify_simulator_shots.py "$dim_preview_target" --single &&
+       (( SECONDS<direct_final_end )) &&
+       wind_send_phase "$dir" "$wind_pid" "$wind_token" final-dim-preview-captured &&
+       dim_preview_left=$((direct_final_end-SECONDS)) && (( dim_preview_left>0 )) &&
+       wind_wait_phase "$dir" "$wind_pid" "$wind_token" final-dim-preview-complete "$dim_preview_left" "Actual original brightness restored" &&
+       (( SECONDS<direct_final_end )) &&
+       capture_phase_receipts "$dir" "$wind_pid" "$wind_token" "$OUT/sleep-final-dim-preview.receipts" \
+         final-dim-preview-start final-dim-preview-original final-dim-preview-ready final-dim-preview-captured \
+         final-dim-preview-accepted final-dim-preview-restored final-dim-preview-complete; then
+      dim_preview_passed=true
+    else
+      if [[ -s "$dim_preview_target" ]]; then mv "$dim_preview_target" "${dim_preview_target%.png}-unverified.png"; fi
+      if [[ -s "$dir/diagnostic-final-dim-rejected" ]] &&
+         [[ "$(head -n 1 "$dir/diagnostic-final-dim-rejected")" == "$wind_pid $wind_token final-dim-rejected" ]]; then
+        cat "$dir/diagnostic-final-dim-rejected" > "$OUT/final-dim-preview-diagnostic.txt" || true
+      fi
+    fi
+  fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
-  [[ "$passed" == true && "$receipt_passed" == true && "$direct_passed" == true ]]
+  [[ "$passed" == true && "$receipt_passed" == true && "$direct_passed" == true && "$dim_preview_passed" == true ]]
 }
 capture_pure_toolbar_stress() {
   local folder="$1" pid="$2" token="$3" target="$4"
@@ -1146,6 +1174,7 @@ batch_capture() {
   local rain_landscape_token="" landscape_folder="" landscape_retried=false landscape_phase_complete=false landscape_lighting_complete=false
   local homeward_token="" homeward_folder="" homeward_phase_complete=false
   local utility_plan_token=""
+  local stopover_lounge_before=false
   local ticket_final_end=0
   if [[ "$name" == utility-plan && "$category" == FocusStageSmoke ]]; then
     if ! utility_plan_token="$(python3 -c 'import uuid; print(uuid.uuid4())')"; then failures=$((failures+1)); return; fi
@@ -1603,8 +1632,13 @@ batch_capture() {
       failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
     fi
   fi
+  if [[ -n "$stopover_token" && -f "$editor_folder/stopover-lounge-ready" ]] &&
+     cmp -s "$editor_folder/stopover-lounge-ready" <(printf '%s %s %s\n' "$pid" "$stopover_token" stopover-lounge-ready); then
+    stopover_lounge_before=true
+  fi
   if ! { bounded_host 45 xcrun simctl io "$device" screenshot "$target" &&
          { [[ -z "$night_window_token" ]] || [[ -s "$target" ]]; }; }; then
+    stopover_lounge_before=false
     # A failed command cannot leave a partial file eligible for a gate.
     rm -f "$target"
     if [[ "$category" == SleepWorkspaceSmoke && -n "$pure_controls_token" ]]; then
@@ -1685,12 +1719,13 @@ batch_capture() {
     fi
   fi
   if [[ -n "$departure_token" ]]; then
-    local route_ticket_target="$OUT/FocusHaven-$family-focus-route-ticket.png"
+    local route_ticket_target="$OUT/FocusHaven-$family-focus-route-ticket.png" departure_final_end=0
     if python3 Scripts/verify_simulator_shots.py "$target" --single &&
        wind_send_phase "$departure_folder" "$pid" "$departure_token" departure-captured &&
        wind_wait_phase "$departure_folder" "$pid" "$departure_token" route-ticket-preview-ready 320 "Actual local multistation ticket preview" &&
        bounded_host 45 xcrun simctl io "$device" screenshot "$route_ticket_target" &&
        python3 Scripts/verify_simulator_shots.py "$route_ticket_target" --single &&
+       departure_final_end=$((SECONDS+100)) &&
        wind_send_phase "$departure_folder" "$pid" "$departure_token" route-ticket-preview-captured &&
        wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-complete 100 "Original board and route ticket restoration" &&
        capture_phase_receipts "$departure_folder" "$pid" "$departure_token" "$OUT/$family-$name.receipts" \
@@ -1707,6 +1742,34 @@ batch_capture() {
         local budget_detail="$departure_folder/diagnostic-budget-rejected"
         if [[ -s "$budget_detail" ]] && [[ "$(head -n 1 "$budget_detail")" == "$pid $departure_token budget-rejected" ]]; then
           cat "$budget_detail" > "$OUT/$family-budget-route-diagnostic.txt" || true
+        fi
+      fi
+      # Old actual board and ticket evidence is already independently
+      # accepted. This new inspection consumes only its original remainder.
+      local departure_window_target="$OUT/FocusHaven-$family-departure-window.png"
+      local departure_left=$((departure_final_end-SECONDS))
+      if (( departure_left>0 )) &&
+         wind_send_phase "$departure_folder" "$pid" "$departure_token" departure-window-start &&
+         departure_left=$((departure_final_end-SECONDS)) && (( departure_left>0 )) &&
+         wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-window-ready "$departure_left" "Actual selected departure window and preserved board" &&
+         departure_left=$((departure_final_end-SECONDS)) && (( departure_left>0 )) &&
+         bounded_host "$((departure_left<45 ? departure_left:45))" xcrun simctl io "$device" screenshot "$departure_window_target" &&
+         python3 Scripts/verify_simulator_shots.py "$departure_window_target" --single &&
+         (( SECONDS<departure_final_end )) &&
+         wind_send_phase "$departure_folder" "$pid" "$departure_token" departure-window-captured &&
+         departure_left=$((departure_final_end-SECONDS)) && (( departure_left>0 )) &&
+         wind_wait_phase "$departure_folder" "$pid" "$departure_token" departure-window-complete "$departure_left" "Actual original window and draft restored" &&
+         (( SECONDS<departure_final_end )) &&
+         capture_phase_receipts "$departure_folder" "$pid" "$departure_token" "$OUT/$family-departure-window.receipts" \
+          departure-window-start departure-window-previewed departure-window-cancelled departure-window-ready \
+          departure-window-captured departure-window-accepted departure-window-complete; then
+        echo "Actual preparation window selection and original draft restoration verified"
+      else
+        failures=$((failures+1))
+        if [[ -s "$departure_window_target" ]]; then mv "$departure_window_target" "${departure_window_target%.png}-unverified.png"; fi
+        local departure_window_detail="$departure_folder/diagnostic-departure-window-rejected"
+        if [[ -s "$departure_window_detail" ]] && [[ "$(head -n 1 "$departure_window_detail")" == "$pid $departure_token departure-window-rejected" ]]; then
+          cat "$departure_window_detail" > "$OUT/$family-departure-window-diagnostic.txt" || true
         fi
       fi
     else
@@ -1891,6 +1954,18 @@ batch_capture() {
          route-early-action route-early-confirmation route-early-modal-restored route-early-started route-shortened-rail route-named-next route-early-captured \
          route-adjust-next-mounted route-adjust-next-verified route-adjust-next-departed \
          route-ticket-entry route-ticket-model-native route-ticket-ready route-ticket-captured route-ticket-accepted route-ticket-restored route-complete; then
+      if [[ "$stopover_lounge_before" == true ]] &&
+         capture_phase_receipts "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-stopover-lounge.receipts" \
+           stopover-lounge-ready captured stopover-lounge-accepted stopover-lounge-complete; then
+        echo "Actual quiet stopover layout and original following study verified on the same original capture"
+      else
+        failures=$((failures+1))
+        echo "Independent quiet stopover layout did not complete; original route proof retained."
+        if [[ -s "$editor_folder/diagnostic-stopover-lounge-rejected" ]] &&
+           [[ "$(head -n 1 "$editor_folder/diagnostic-stopover-lounge-rejected")" == "$pid $stopover_token stopover-lounge-rejected" ]]; then
+          cat "$editor_folder/diagnostic-stopover-lounge-rejected" > "$OUT/$family-stopover-lounge-diagnostic.txt" || true
+        fi
+      fi
       if ! capture_phase_receipts "$editor_folder" "$pid" "$stopover_token" "$OUT/$family-next-stop-adjustment.receipts" \
          route-next-stop-mounted route-next-stop-adjusted route-next-stop-restored route-next-stop-complete; then
         failures=$((failures+1))

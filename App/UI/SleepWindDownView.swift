@@ -2,6 +2,104 @@ import SwiftUI
 import UIKit
 #if DEBUG
 import OSLog
+#if targetEnvironment(simulator)
+import AVFoundation
+
+/// Actual mounted controls, opacity render and original decoded exterior.
+/// No observer creates a clock, photo, video or audio request.
+@MainActor final class SleepFinalDimPreviewSmoke {
+    static let shared=SleepFinalDimPreviewSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--wind-down-token")}
+    var fixtureOpening=false
+    enum Part:Hashable {case details,preview}
+    private struct Control {
+        let part:Part
+        let displayed:Bool
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private struct Shade {
+        let visual:SleepWindDownVisual
+        let preview:Bool
+        weak var view:UIView?
+    }
+    private struct Photo {
+        let scene:AmbientScene
+        let source:String
+        let image:ObjectIdentifier
+        weak var view:UIView?
+    }
+    private struct Film {
+        let name:String
+        weak var view:UIView?
+        weak var layer:AVPlayerLayer?
+        weak var player:AVQueuePlayer?
+    }
+    struct Source:Equatable {
+        let name:String
+        let nativeView:ObjectIdentifier
+        let content:ObjectIdentifier
+        let player:ObjectIdentifier?
+    }
+    private var controls:[UUID:Control]=[:]
+    private var shades:[UUID:Shade]=[:]
+    private var photos:[UUID:Photo]=[:]
+    private var films:[ObjectIdentifier:Film]=[:]
+    func control(_ part:Part,id:UUID,view:UIView?,displayed:Bool,action:@escaping @MainActor ()->Bool) {
+        if let view {controls[id]=Control(part:part,displayed:displayed,view:view,action:action)}
+        else {controls[id]=nil}
+    }
+    func shade(id:UUID,view:UIView?,visual:SleepWindDownVisual,preview:Bool) {
+        if let view {shades[id]=Shade(visual:visual,preview:preview,view:view)}
+        else {shades[id]=nil}
+    }
+    func photo(id:UUID,view:UIView?,scene:AmbientScene,source:String,image:ObjectIdentifier) {
+        if let view {photos[id]=Photo(scene:scene,source:source,image:image,view:view)}
+        else {photos[id]=nil}
+    }
+    func video(name:String,view:UIView,layer:AVPlayerLayer,player:AVQueuePlayer) {
+        films[ObjectIdentifier(layer)]=Film(name:name,view:view,layer:layer,player:player)
+    }
+    func removeVideo(layer:AVPlayerLayer) {films[ObjectIdentifier(layer)]=nil}
+    private func owned(_ view:UIView?,window:UIWindow,cover:UIViewController)->Bool {
+        guard let view,let root=cover.viewIfLoaded else {return false}
+        return view.window===window && view.isDescendant(of:root) && window.isKeyWindow &&
+            !window.isHidden && window.windowScene?.activationState == .foregroundActive &&
+            window.rootViewController?.presentedViewController===cover && cover.presentedViewController==nil &&
+            !cover.isBeingPresented && !cover.isBeingDismissed
+    }
+    func action(_ part:Part,displayed:Bool,window:UIWindow,cover:UIViewController,
+                reveal:Bool=true)->(@MainActor ()->Bool)? {
+        let matches=controls.values.filter{$0.part==part && owned($0.view,window:window,cover:cover)}
+        guard matches.count==1,let value=matches.first,value.displayed==displayed,let view=value.view,
+              (!reveal || NativeSmokeScrollVisibility.reveal(view)),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return value.action
+    }
+    func actualShade(_ visual:SleepWindDownVisual,preview:Bool,window:UIWindow,cover:UIViewController)->UUID? {
+        let matches=shades.filter{owned($0.value.view,window:window,cover:cover)}
+        guard matches.count==1,let (id,value)=matches.first,value.visual==visual,value.preview==preview,
+              let view=value.view,NativeSmokeScrollVisibility.visible(view) else {return nil}
+        let rect=view.convert(view.bounds,to:window)
+        guard rect.width>=window.bounds.width*0.9,rect.height>=window.bounds.height*0.9 else {return nil}
+        return id
+    }
+    func source(scene:AmbientScene,window:UIWindow,cover:UIViewController)->Source? {
+        let visiblePhotos=photos.values.filter{owned($0.view,window:window,cover:cover)}
+        let visibleFilms=films.values.filter{owned($0.view,window:window,cover:cover)}
+        if visiblePhotos.count==1,visibleFilms.isEmpty,let photo=visiblePhotos.first,
+           photo.scene==scene,let view=photo.view,NativeSmokeScrollVisibility.visible(view) {
+            return Source(name:photo.source,nativeView:ObjectIdentifier(view),content:photo.image,player:nil)
+        }
+        guard visiblePhotos.isEmpty,visibleFilms.count==1,let video=visibleFilms.first,
+              let view=video.view,let layer=video.layer,let player=video.player,
+              layer.player===player,layer.isReadyForDisplay,layer.opacity>=0.99,player.rate>0,
+              player.isMuted,player.volume==0,NativeSmokeScrollVisibility.visible(view),
+              video.name=="\(scene.rawValue)-live-loop.mp4" ||
+                (scene == .rain && ["rain-live-loop.mp4","rain-portrait-live-loop.mp4"].contains(video.name)) else {return nil}
+        return Source(name:video.name,nativeView:ObjectIdentifier(view),content:ObjectIdentifier(layer),player:ObjectIdentifier(player))
+    }
+}
+#endif
 
 /// Mounted actual dimmer branches, actual readout and actual status Text.
 /// No observer creates a timer, changes a model, or pretends a policy
@@ -185,6 +283,7 @@ import OSLog
 struct SleepDimmingLayer:View {
     @Bindable var sound:AmbientSound
     var bedroomSillComposition:SnowBedroomPolicy.Composition?=nil
+    var finalDimPreview:SleepWindDownVisual?=nil
     @AppStorage("appearance.sleepDim") private var base=0.24
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimFinal") private var final=0.78
@@ -241,8 +340,11 @@ struct SleepDimmingLayer:View {
         }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
     private func shade(remaining:Double?,completed:Bool)->some View {
-        let visual=SleepWindDownPolicy.visual(base:base,final:final,enabled:autoDim,fadeMinutes:lead,
+        let original=SleepWindDownPolicy.visual(base:base,final:final,enabled:autoDim,fadeMinutes:lead,
                                                remaining:remaining,completed:completed)
+        let preview=phase == .active && sound.sleepTimer.deadline==nil && !sound.hasPlaybackRequest &&
+            sound.sleepCompletedAt==nil ? finalDimPreview:nil
+        let visual=preview ?? original
         let local=SleepWindDownPolicy.sillAttenuation(visual:visual,base:base,final:final,enabled:autoDim,
             eligible:bedroomSillComposition != nil && phase == .active && !reduceMotion && !economy &&
                 cinematic && !ProcessInfo.processInfo.isLowPowerModeEnabled)
@@ -252,6 +354,16 @@ struct SleepDimmingLayer:View {
                 .animation(MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,
                                                         lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
                            ? .easeInOut(duration:0.8):nil,value:visual.dim)
+                .animation(nil,value:preview != nil)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {
+                    if SleepFinalDimPreviewSmoke.requested {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            SleepFinalDimPreviewSmoke.shared.shade(id:id,view:view,visual:visual,preview:preview != nil)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                #endif
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
                     if SnowSillDimSmoke.requested {
@@ -302,6 +414,9 @@ private struct SnowBedroomSillShade:View {
 struct SleepWindDownSettings:View {
     let sound:AmbientSound
     let accent:Color
+    var finalDimPreviewActive=false
+    var finalDimPreviewAction:(@MainActor ()->Bool)?=nil
+    var onFinalDimPreviewDismiss:(()->Void)?=nil
     @AppStorage("appearance.sleepDim") private var base=0.24
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimFinal") private var final=0.78
@@ -343,6 +458,26 @@ struct SleepWindDownSettings:View {
                         Slider(value:$final,in:0.5...0.85).tint(accent).accessibilityLabel("助眠最终背景暗度")
                         Text("\(Int(final*100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
+                    if let action=finalDimPreviewAction {
+                        Button {_=action()} label: {
+                            Label(finalDimPreviewActive ? "恢复原背景亮度":"预览最终暗度",
+                                  systemImage:finalDimPreviewActive ? "arrow.uturn.backward":"moon.haze.fill")
+                                .font(.caption.weight(.medium)).frame(maxWidth:.infinity,minHeight:44)
+                        }.buttonStyle(.glass).tint(accent)
+                            #if DEBUG && targetEnvironment(simulator)
+                            .background {
+                                if SleepFinalDimPreviewSmoke.requested {
+                                    NativeScrollableControlProbe {id,view in
+                                        SleepFinalDimPreviewSmoke.shared.control(.preview,id:id,view:view,
+                                            displayed:finalDimPreviewActive,action:action)
+                                    }.allowsHitTesting(false).accessibilityHidden(true)
+                                }
+                            }
+                            #endif
+                        if finalDimPreviewActive {
+                            Text("亮度预览 · 尚未开始助眠").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
                     if !SleepWindDownPolicy.hasEffectiveDimming(base:base,final:final,enabled:autoDim) {
                         Text("当前暗度不低于最终暗度，背景保持当前亮度。")
                             .font(.caption2).foregroundStyle(.secondary)
@@ -357,9 +492,14 @@ struct SleepWindDownSettings:View {
             Label("渐暗与结束方式",systemImage:"moon.haze.fill")
                 .font(.subheadline.weight(.medium))
         }.tint(accent)
+        .onChange(of:expanded) {_,visible in if !visible {onFinalDimPreviewDismiss?()}}
+        .onDisappear {onFinalDimPreviewDismiss?()}
         #if DEBUG
         .onAppear {
             if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {expanded=true}
+            #if targetEnvironment(simulator)
+            if SleepFinalDimPreviewSmoke.requested,SleepFinalDimPreviewSmoke.shared.fixtureOpening {expanded=true}
+            #endif
         }
         #endif
     }

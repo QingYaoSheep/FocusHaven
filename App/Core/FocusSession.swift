@@ -1434,6 +1434,22 @@ enum TrainStudyDeskPolicy {
 /// train rain window. The user's real protected interval is still the only
 /// clock; an actual waiting/terminal/idle or due interval must reveal its
 /// original controls instead. No external media is opened by this policy.
+/// The real running intermediate stop can make space for the window.
+    /// Eligibility never mutates a route, introduces a clock, or promises
+    /// that a compact layout fits; actual ViewThatFits owns that decision.
+enum FocusStopoverLoungePolicy {
+    static func reservesWindow(session:FocusSession,at now:Date,train:Bool,owner:Bool,
+                               width:Double,height:Double)->Double? {
+        guard train,owner,now.timeIntervalSinceReferenceDate.isFinite,
+              width.isFinite,height.isFinite,width>=360,height>=590,width<height,
+              session.mode == .countdown,session.isRunning,!session.isStudyPhase,!session.finishedCountdown,
+              let deadline=session.deadline,deadline>now,
+              let route=session.activeRoute,route.isValid,route.plan.studyMinutes.count==2,
+              route.current?.isStop==true,route.next?.isStop==false else {return nil}
+        return max(170,height*0.28)
+    }
+}
+
 enum FocusWindowGlancePolicy {
     static func eligible(session:FocusSession,at now:Date,train:Bool,quiet:Bool,sceneKey:String,
                          localVideo:Bool,onlineVideo:Bool,accessibility:Bool)->Bool {

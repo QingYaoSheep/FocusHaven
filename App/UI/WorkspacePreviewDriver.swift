@@ -1992,8 +1992,46 @@ struct WorkspacePreviewFlags {
             .appendingPathComponent("captured")
         let expected="\(getpid()) \(token) captured\n"
         var captured=false
+        #if targetEnvironment(simulator)
+        let lounge=StopoverLoungeNativeSmoke.shared,cabin=CabinToneSmoke.shared
+        let visual=WindowGlanceNativeSmoke.shared
+        let loungeBridge=PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")
+        let loungeSession=store.session,loungeSleep=sound.sleepTimer,loungeRevision=sound.sleepScheduleRevision
+        let loungePlayback=sound.playbackControlIntent,loungeAudio=sound.previewSleepControlAudio()
+        let loungeScene=sceneKey,loungeVolume=sound.volume,loungeBlend=sound.blendFraction
+        let loungeTasks=store.tasks,loungeGoal=store.focusIntention,loungeArrival=store.arrivalSnapshot
+        var loungeBaseline:StopoverLoungeNativeSmoke.Ready?
+        var loungeCabin:CabinToneSmoke.Mounted?
+        var loungeMusic:UUID?,loungeTimeline:UUID?
+        weak var loungeWindow:UIWindow?
+        weak var loungeCover:UIViewController?
+        @MainActor func loungeSame()->Bool {
+            immersive && store.session==loungeSession && sound.sleepTimer==loungeSleep &&
+                sound.sleepScheduleRevision==loungeRevision && sound.playbackControlIntent==loungePlayback &&
+                sound.previewSleepControlAudio()==loungeAudio && sceneKey==loungeScene &&
+                sound.volume==loungeVolume && sound.blendFraction==loungeBlend &&
+                store.tasks==loungeTasks && store.focusIntention==loungeGoal && store.arrivalSnapshot==loungeArrival &&
+                loungeSession.deadline.map{$0>Date.now}==true
+        }
+        @MainActor func observeLounge() {
+            guard loungeBaseline==nil,loungeSame(),let mounted=cabin.mounted,
+                  let scene=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                    .first(where:{$0.activationState == .foregroundActive}),
+                  let window=scene.windows.first(where:{$0.isKeyWindow}),
+                  let cover=window.rootViewController?.presentedViewController,
+                  let measured=lounge.ready(session:loungeSession,aperture:mounted.aperture,window:window,cover:cover),
+                  let music=visual.musicOwner,let timeline=visual.normalTimelineOwner,
+                  cabin.captureBaseline(tone:mounted.tone,landscape:false,perspective:mounted.perspective),
+                  loungeBridge?.publish("stopover-lounge-ready")==true else {return}
+            loungeBaseline=measured;loungeCabin=mounted;loungeMusic=music;loungeTimeline=timeline
+            loungeWindow=window;loungeCover=cover
+        }
+        #endif
         for _ in 0..<900 {
             if (try? String(contentsOf:ack,encoding:.utf8)) == expected {captured=true;break}
+            #if targetEnvironment(simulator)
+            observeLounge()
+            #endif
             do {try await Task.sleep(for:.milliseconds(200))} catch {return}
         }
         guard captured,immersive,store.session.isRunning,!store.session.isStudyPhase,
@@ -2003,6 +2041,18 @@ struct WorkspacePreviewFlags {
         }
         #if targetEnvironment(simulator)
         guard PureControlsCaptureBridge(argument:"--stopover-token",directoryPrefix:"early-stop-")?.publish("route-stop-captured") == true else {return}
+        let loungeAccepted:Bool
+        if let baseline=loungeBaseline,let mounted=loungeCabin,
+           let window=loungeWindow,let cover=loungeCover,loungeSame(),
+           visual.musicOwner==loungeMusic,visual.normalTimelineOwner==loungeTimeline,
+           cabin.matches(tone:mounted.tone,aperture:mounted.aperture,landscape:false,perspective:mounted.perspective),
+           lounge.ready(session:loungeSession,aperture:mounted.aperture,window:window,cover:cover)==baseline,
+           loungeBridge?.publish("stopover-lounge-accepted")==true {
+            loungeAccepted=true
+        } else {
+            loungeAccepted=false
+            loungeBridge?.diagnostic("stopover-lounge-rejected","actual first stop layout or original capture state missing: "+lounge.diagnostic)
+        }
         #endif
 
         // A second actual route has a sufficient stop window even on slow CI
@@ -2065,6 +2115,16 @@ struct WorkspacePreviewFlags {
               sound.isPlaying==originalPlaying,sceneKey==originalScene,
               sound.volume==originalVolume,sound.blendFraction==originalBlend,
               store.session.completedFocusSessions==oldCount,store.arrivalSnapshot==nil else {return}
+        // Prove the compact running stop retired after the original real
+        // early departure into the following study. No extra wait or scene.
+        if loungeAccepted,let mounted=loungeCabin,let window=loungeWindow,let cover=loungeCover,
+           window.rootViewController?.presentedViewController===cover,
+           lounge.loungeAbsent,visual.normalTimelineOwner != nil,visual.musicOwner==loungeMusic,
+           cabin.matches(tone:mounted.tone,aperture:mounted.aperture,landscape:false,perspective:mounted.perspective) {
+            _=bridge.publish("stopover-lounge-complete")
+        } else if loungeAccepted {
+            bridge.diagnostic("stopover-lounge-rejected","actual following study did not restore original readout or same cabin: "+lounge.diagnostic)
+        }
         // First preserve every original shortened-stop capture and proof.
         // The next isolated real route exercises only the native adjustment
         // menu, with its own actual linked task, dual players and sleep cutoff.

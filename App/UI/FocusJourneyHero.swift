@@ -1406,6 +1406,7 @@ struct WindowlineFocusReadout: View {
     var onShortDeparture:((FocusOnwardDepartureIntent)->Void)?=nil
     var windowGlance=false
     var deskCabin=false
+    var stopoverLounge=false
     var departurePulse:FocusDeparturePulse?=nil
     var departureOwnerVisible=true
     var onOpenRemaining:(@MainActor (FocusSession)->Void)?=nil
@@ -2050,6 +2051,13 @@ struct WindowlineFocusReadout: View {
                 #endif
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
+                    if stopoverLounge,immersiveSurface,StopoverLoungeNativeSmoke.requested {
+                        NativeControlMountProbe(minimum:1) {id,view in
+                            StopoverLoungeNativeSmoke.shared.observe(.clock,id:id,view:view,session:session,seconds:seconds)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .background {
                     if !showsElapsed,FocusClockFrameSmoke.requested,!immersiveSurface,readoutVisible,
                        contextVisible,!quiet,phase == .active {
                         NativeControlMountProbe(minimum:1) {id,view in
@@ -2509,6 +2517,7 @@ struct WindowlineFocusActions:View {
             .accessibilityValue("第\(request.station)站，\(request.minutes)分钟")
             .accessibilityHint("仅改变当前旅途未开始的下一站计划时间；保留所有实际记录，不结束停靠、不启动计时")
             #if DEBUG && targetEnvironment(simulator)
+            .background {stopoverControlEvidence(.adjust)}
             .background {
                 if previewUpcomingStudyMount,ProcessInfo.processInfo.arguments.contains("--stopover-token") {
                     NativeControlMountProbe {id,view in
@@ -2568,6 +2577,7 @@ struct WindowlineFocusActions:View {
             .foregroundStyle(.black)
             .landscapeEvidence(.primary)
             #if DEBUG && targetEnvironment(simulator)
+            .background {stopoverControlEvidence(.primary)}
             .background {
                 if StopwatchNextNativeSmoke.requested,previewPauseCabinMount {
                     NativeScrollableControlProbe {id,view in
@@ -2623,6 +2633,9 @@ struct WindowlineFocusActions:View {
         }.buttonStyle(.glass)
             .accessibilityLabel(session.activeRoute != nil ? "结束当前旅途":"重置")
             .accessibilityHint(FocusResetIntent(session:session).requiresConfirmation ? "需要确认，取消可保留当前进度":"重置当前空闲计时")
+            #if DEBUG && targetEnvironment(simulator)
+            .background {stopoverControlEvidence(.reset)}
+            #endif
             .confirmationDialog(pendingReset?.title ?? "重置本段计时？",isPresented:Binding(
                 get:{pendingReset != nil},set:{if !$0 {pendingReset=nil}}),titleVisibility:.visible,presenting:pendingReset) { request in
                     Button(request.actionTitle,role:.destructive) {applyReset(request,confirmed:true)}
@@ -2644,6 +2657,9 @@ struct WindowlineFocusActions:View {
             }.buttonStyle(.glass)
                 .accessibilityLabel("提前结束停靠")
                 .accessibilityHint("需要确认，开始下一实际学习站；停靠时间不计学习。")
+                #if DEBUG && targetEnvironment(simulator)
+                .background {stopoverControlEvidence(.advance)}
+                #endif
                 .confirmationDialog("提前结束停靠？",isPresented:Binding(
                     get:{pendingEarlyStop?.permits(current:session,confirmed:true,at:.now) == true},
                     set:{if !$0 {pendingEarlyStop=nil}}),
@@ -2686,6 +2702,17 @@ struct WindowlineFocusActions:View {
                 #endif
         }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @ViewBuilder private func stopoverControlEvidence(_ part:StopoverLoungeNativeSmoke.Part)->some View {
+        if previewUpcomingStudyMount,StopoverLoungeNativeSmoke.requested,
+           session.activeRoute?.current?.isStop==true {
+            NativeControlMountProbe {id,view in
+                StopoverLoungeNativeSmoke.shared.observe(part,id:id,view:view,session:session)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+    #endif
 
     private func requestReset() {
         resetRejected=false

@@ -722,6 +722,38 @@ import Foundation
     }
 
     static func checkTrainJourney(at base:Date) {
+        do {
+            var trainStop=FocusSession()
+            let stopPlan=FocusRoutePlan(goal:"",studyMinutes:[1,2],stopMinutes:1)!
+            assertEqual(trainStop.startRoute(stopPlan,at:base),true,"lounge actual route starts")
+            func reserve(_ value:FocusSession,at time:Date,owner:Bool=true,train:Bool=true,
+                         width:Double=400,height:Double=700)->Double? {
+                FocusStopoverLoungePolicy.reservesWindow(session:value,at:time,train:train,owner:owner,width:width,height:height)
+            }
+            assertEqual(reserve(trainStop,at:base),nil,"running study retains old readout")
+            _=trainStop.reconcile(at:base.addingTimeInterval(60))
+            assertEqual(reserve(trainStop,at:base.addingTimeInterval(60)),nil,"waiting station is not running stop")
+            trainStop.start(at:base.addingTimeInterval(61))
+            let originalStop=trainStop
+            assertEqual(abs((reserve(trainStop,at:base.addingTimeInterval(62)) ?? 0)-196)<0.001,true,"real running stop reserves window")
+            assertEqual(reserve(trainStop,at:base.addingTimeInterval(62),owner:false),nil,"lost owner fallback")
+            assertEqual(reserve(trainStop,at:base.addingTimeInterval(62),train:false),nil,"no cabin fallback")
+            assertEqual(reserve(trainStop,at:base.addingTimeInterval(62),width:359),nil,"compact width fallback")
+            assertEqual(reserve(trainStop,at:base.addingTimeInterval(62),height:589),nil,"short height fallback")
+            assertEqual(reserve(trainStop,at:base.addingTimeInterval(62),width:900,height:600),nil,"landscape fallback")
+            assertEqual(reserve(trainStop,at:base.addingTimeInterval(62),width:.nan),nil,"invalid measurement fallback")
+            assertEqual(reserve(trainStop,at:base.addingTimeInterval(121)),nil,"actual due stop restores original")
+            var pausedStop=trainStop
+            pausedStop.pause(at:base.addingTimeInterval(62))
+            assertEqual(reserve(pausedStop,at:base.addingTimeInterval(63)),nil,"paused stop restores original")
+            assertEqual(trainStop,originalStop,"rest composition never changes the sole session")
+            var threeStationStop=FocusSession()
+            let threePlan=FocusRoutePlan(goal:"",studyMinutes:[1,2,3],stopMinutes:1)!
+            assertEqual(threeStationStop.startRoute(threePlan,at:base),true,"three stations remain original layout")
+            _=threeStationStop.reconcile(at:base.addingTimeInterval(60))
+            threeStationStop.start(at:base.addingTimeInterval(61))
+            assertEqual(reserve(threeStationStop,at:base.addingTimeInterval(62)),nil,"complex editable future route retains stable original controls")
+        }
         var glanceTimer=FocusSession()
         assertEqual(FocusWindowGlancePolicy.eligible(session:glanceTimer,at:base,train:true,quiet:false,
                     sceneKey:"rain",localVideo:false,onlineVideo:false,accessibility:false),false,"idle does not acquire hidden departure")
@@ -3239,6 +3271,16 @@ import Foundation
         assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:dimDeadline,now:midnight,enabled:true,foreground:false,fadeMinutes:10),nil,"inactive app has no dim rendering schedule")
         assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:dimDeadline,now:dimDeadline,enabled:true,foreground:true,fadeMinutes:10),nil,"expired dim rendering never reschedules")
         assertEqual(SleepWindDownPolicy.firstDimmingUpdate(deadline:nil,now:midnight,enabled:true,foreground:true,fadeMinutes:10),nil,"no sleep deadline has no dim schedule")
+        do {
+            let preview=SleepWindDownPolicy.finalPreview(base:0.2,final:0.8,enabled:true,fadeMinutes:10,idle:true,owner:true)
+            assertEqual(preview,SleepWindDownVisual(stage:.ready,dim:0.8),"actual end opacity, preview is never completed")
+            assertEqual(SleepWindDownPolicy.finalPreview(base:0.2,final:0.8,enabled:true,fadeMinutes:10,idle:false,owner:true),nil,"active night refuses preview")
+            assertEqual(SleepWindDownPolicy.finalPreview(base:0.2,final:0.8,enabled:true,fadeMinutes:10,idle:true,owner:false),nil,"lost owner refuses preview")
+            assertEqual(SleepWindDownPolicy.finalPreview(base:0.2,final:0.8,enabled:false,fadeMinutes:10,idle:true,owner:true),nil,"disabled automatic dim refuses preview")
+            assertEqual(SleepWindDownPolicy.finalPreview(base:0.6,final:0.5,enabled:true,fadeMinutes:10,idle:true,owner:true),nil,"no artificial brightening")
+            assertEqual(SleepWindDownPolicy.finalPreview(base:0.2,final:.nan,enabled:true,fadeMinutes:10,idle:true,owner:true),nil,"invalid input cannot preview")
+            assertEqual(SleepWindDownPolicy.finalPreview(base:0.2,final:0.9,enabled:true,fadeMinutes:10,idle:true,owner:true)?.dim,0.85,"same actual opacity cap")
+        }
         let dimReady=SleepWindDownPolicy.visual(base:0.2,final:0.8,enabled:true,fadeMinutes:10,remaining:nil,completed:false)
         assertEqual(dimReady,SleepWindDownVisual(stage:.ready,dim:0.2),"opening sleep space does not auto-darken")
         let dimEarly=SleepWindDownPolicy.visual(base:0.2,final:0.8,enabled:true,fadeMinutes:10,remaining:900,completed:false)

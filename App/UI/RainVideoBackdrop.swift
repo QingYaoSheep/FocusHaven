@@ -609,12 +609,14 @@ enum RainVideoStorage {
 /// child solely to scroll it into view. A real action still requires an
 /// entirely visible 44pt control in the current foreground native window.
 @MainActor struct NativeScrollableControlProbe:UIViewRepresentable {
+    var minimum:CGFloat=44
     let report:(UUID,UIView?)->Void
     final class Probe:UIView {
         let identity=UUID()
+        var minimum:CGFloat=44
         var report:((UUID,UIView?)->Void)?
         func observe() {
-            guard window != nil,bounds.width>=44,bounds.height>=44 else {
+            guard window != nil,bounds.width>=minimum,bounds.height>=minimum else {
                 report?(identity,nil);return
             }
             report?(identity,self)
@@ -623,11 +625,11 @@ enum RainVideoStorage {
         override func layoutSubviews() {super.layoutSubviews();observe()}
     }
     func makeUIView(context:Context)->Probe {
-        let view=Probe();view.report=report
+        let view=Probe();view.minimum=minimum;view.report=report
         view.isUserInteractionEnabled=false;view.backgroundColor = .clear
         return view
     }
-    func updateUIView(_ view:Probe,context:Context) {view.report=report;view.observe()}
+    func updateUIView(_ view:Probe,context:Context) {view.minimum=minimum;view.report=report;view.observe()}
     static func dismantleUIView(_ view:Probe,coordinator:()) {
         view.report?(view.identity,nil);view.report=nil
     }
@@ -1503,6 +1505,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
                 view:view,layer:view.playerLayer,player:player,aperture:trainApertureEvidence)
         }
         #if targetEnvironment(simulator)
+        if SleepFinalDimPreviewSmoke.requested,let player=context.coordinator.player {
+            SleepFinalDimPreviewSmoke.shared.video(name:url.lastPathComponent,view:view,layer:view.playerLayer,player:player)
+        }
         if SleepNightSleeperSmoke.requested,nightSleeperAperture != nil,let player=context.coordinator.player {
             SleepNightSleeperSmoke.shared.video(name:url.lastPathComponent,view:view,layer:view.playerLayer,player:player)
         }
@@ -1551,6 +1556,9 @@ struct RainVideoBackdrop: UIViewRepresentable {
         }
         #endif
         #if DEBUG && targetEnvironment(simulator)
+        if SleepFinalDimPreviewSmoke.requested {
+            SleepFinalDimPreviewSmoke.shared.removeVideo(layer:uiView.playerLayer)
+        }
         if SleepNightSleeperSmoke.requested,let old=coordinator.player {
             SleepNightSleeperSmoke.shared.beforeRetirement(layer:uiView.playerLayer,player:old)
         }

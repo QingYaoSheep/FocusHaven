@@ -204,6 +204,57 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.receipt("study-desk-complete",token="wrong-token")
         self.assert_rejected()
 
+    def test_final_dim_preview_requires_original_render_capture_and_restore(self):
+        self.phases=("final-dim-preview-start","final-dim-preview-original","final-dim-preview-ready",
+                     "final-dim-preview-captured","final-dim-preview-accepted","final-dim-preview-restored",
+                     "final-dim-preview-complete")
+        script=(ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call=script.index('$OUT/sleep-final-dim-preview.receipts')
+        for phase in self.phases:
+            self.assertIn(phase,script[call:script.index("; then",call)])
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("final-dim-preview-accepted",token="wrong-token")
+        self.assert_rejected()
+
+    def test_stopover_lounge_requires_original_capture_and_real_study_restore(self):
+        self.phases=("stopover-lounge-ready","captured","stopover-lounge-accepted","stopover-lounge-complete")
+        script=(ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call=script.index('$OUT/$family-stopover-lounge.receipts')
+        for phase in self.phases:
+            self.assertIn(phase,script[call:script.index("; then",call)])
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("stopover-lounge-ready",token="wrong-token")
+        self.assert_rejected()
+        self.assertIn('stopover_lounge_before=true',script)
+        self.assertIn('stopover_lounge_before=false\n    # A failed command',script)
+
+    def test_departure_window_requires_actual_current_board_and_restore(self):
+        self.phases=("departure-window-start","departure-window-previewed","departure-window-cancelled",
+                     "departure-window-ready","departure-window-captured","departure-window-accepted",
+                     "departure-window-complete")
+        script=(ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call=script.index('$OUT/$family-departure-window.receipts')
+        for phase in self.phases:
+            self.assertIn(phase,script[call:script.index("; then",call)])
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode,0)
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("departure-window-accepted",token="wrong-token")
+        self.assert_rejected()
+
     def test_stopwatch_next_requires_real_paused_review_and_separate_departure(self):
         self.phases=("stopwatch-next-start","stopwatch-next-paused","stopwatch-next-cancelled",
                      "stopwatch-next-preview-ready","stopwatch-next-preview-captured","stopwatch-next-accepted",
