@@ -1948,6 +1948,39 @@ import Foundation
         assertEqual(route.deadline,at.addingTimeInterval(180),"new first planned name carries its own actual duration")
         assertEqual(route.activeRoute?.plan.stationName(at:2),"总结","actual next study matches reordered plan")
         assertEqual(proof.recordEarlyStop(before:changed,after:route,at:at),true,"original real traversal retains current stop evidence")
+
+        // The native fixture follows a previous real study. Preserve its
+        // record, and test both the once-overlapping and corrected timelines.
+        var priorRoute=FocusSession()
+        priorRoute.changeMode(.countdown,at:base.addingTimeInterval(-20))
+        priorRoute.start(at:base.addingTimeInterval(-20))
+        priorRoute.pause(at:base)
+        let priorRecords=priorRoute.history ?? []
+        assertEqual(priorRecords.count,1,"actual preceding study was recorded")
+        var overlapping=priorRoute
+        let overlappingDeparture=base.addingTimeInterval(-10)
+        assertEqual(overlapping.startRoute(plan,at:overlappingDeparture),true,"model can be supplied an imported overlapping range")
+        var overlappingProof=FocusRouteTraversalProof(session:overlapping,at:overlappingDeparture)!
+        let overlappingBefore=overlapping,overlappingEnd=overlappingDeparture.addingTimeInterval(60)
+        assertEqual(overlapping.reconcile(at:overlappingEnd),true,"overlapping fixture reaches its own deadline")
+        let overlappingArrival=FocusArrivalSnapshot(before:overlappingBefore,after:overlapping,at:overlappingEnd,intention:nil,taskTitle:nil)!
+        assertEqual(overlappingProof.recordNatural(before:overlappingBefore,after:overlapping,arrival:overlappingArrival),false,"strict proof refuses overlapping prior actual record")
+
+        var contiguous=priorRoute
+        assertEqual(contiguous.startRoute(plan,at:base),true,"new departure exactly follows existing record")
+        var contiguousProof=FocusRouteTraversalProof(session:contiguous,at:base)!
+        let contiguousBefore=contiguous,contiguousEnd=base.addingTimeInterval(60)
+        assertEqual(contiguous.reconcile(at:contiguousEnd),true,"first independent minute naturally reaches deadline")
+        assertEqual(Array((contiguous.history ?? []).dropLast()),priorRecords,"all preceding records retained")
+        let contiguousArrival=FocusArrivalSnapshot(before:contiguousBefore,after:contiguous,at:contiguousEnd,intention:nil,taskTitle:nil)!
+        assertEqual(contiguousProof.recordNatural(before:contiguousBefore,after:contiguous,arrival:contiguousArrival),true,"nonoverlapping prior history retains full proof")
+        let contiguousWaiting=contiguous
+        contiguous.start(at:contiguousEnd)
+        assertEqual(contiguousProof.beginFollowing(before:contiguousWaiting,after:contiguous,at:contiguousEnd),true,"original proof survives entering the genuine stop")
+        let contiguousOriginal=contiguous,contiguousIntent=FocusUpcomingStationSwapIntent(session:contiguous,at:contiguousEnd)!
+        assertEqual(contiguous.swapUpcomingStations(ifUnchanged:contiguousIntent,at:contiguousEnd),true,"real subsequent ordering can be changed")
+        assertEqual(contiguousProof.acceptUpcomingStationSwap(before:contiguousOriginal,after:contiguous,request:contiguousIntent,at:contiguousEnd),true,"exact complete prior proof accepts swap with original recorded prefix intact")
+        assertEqual(contiguous.history,contiguousOriginal.history,"swap never alters preceding records")
     }
 
     static func checkUpcomingStudyAdjustment(at base:Date) throws {

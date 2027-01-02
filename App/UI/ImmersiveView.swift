@@ -576,6 +576,9 @@ struct ImmersiveView: View {
     // responsive row/panel and the current focus or audio session.
     @State private var quickTaskDraft:ImmersiveQuickTaskDraft?
     @State private var actionWindow=ImmersiveActionWindow()
+    // The native probe's publication invalidates the SwiftUI offer when a
+    // real cover becomes stable. It is not another authority on the lease:
+    // a previous publication can lag the currently attached UIKit owner.
     @State private var pausedRestStableOwner:ImmersiveActionWindow.CoverOwner?
     @State private var arrivalTaskOwnerRefresh=UUID()
     @AppStorage("workspace.mode") private var quickTaskWorkspaceKey=FocusWorkspaceMode.focus.rawValue
@@ -4216,9 +4219,18 @@ struct ImmersiveView: View {
         }
     }
 
+    @MainActor private func currentStableContinuityOwner()->ImmersiveActionWindow.CoverOwner? {
+        // Keep the genuine native-stability publication as an observation
+        // dependency, but authorize only the currently attached key-window
+        // cover and exact live lease. A stale publication cannot authorize
+        // an action, nor can it hide a subsequently proven current owner.
+        _=pausedRestStableOwner
+        return actionWindow.currentCoverOwner(requiresStable:true)
+    }
+
     @MainActor private var stopwatchNextAction:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)? {
         guard !quiet,FocusStopwatchNextJourneyIntent(session:store.session) != nil,
-              let owner=actionWindow.currentCoverOwner(requiresStable:true),pausedRestStableOwner==owner else {return nil}
+              let owner=currentStableContinuityOwner() else {return nil}
         let revision=store.nextStopRevision,task=store.selectedTask,intention=store.focusIntention
         return {request,displayedRevision in
             guard displayedRevision==revision,coverIsPresented,actionWindow.currentCoverOwner(requiresStable:true)==owner,
@@ -4307,7 +4319,7 @@ struct ImmersiveView: View {
     private var pausedStudyRestEntry:(@MainActor ()->Bool)? {
         guard visibleChrome,!quiet,!presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
               remainingRouteRequest==nil,arrivalTicketRequest==nil,!soundDetails,
-              let owner=actionWindow.currentCoverOwner(requiresStable:true),pausedRestStableOwner==owner,
+              let owner=currentStableContinuityOwner(),
               let request=availablePausedStudyRest?(),let onPreparePausedStudyRest,
               request.intent.session==store.session else {return nil}
         return {

@@ -2438,6 +2438,15 @@ struct WorkspacePreviewFlags {
 
     private func verifyUpcomingStudyAdjustment(bridge:PureControlsCaptureBridge) async ->Bool {
         let category="MultiRouteSmoke"
+        // All pre-ready stages share the original host's 155s window.
+        let readyClock=ContinuousClock()
+        let readyLimit=readyClock.now.advanced(by:.seconds(145))
+        @MainActor func untilReady(_ maximum:TimeInterval,_ condition:()->Bool) async->Bool {
+            let delta=readyClock.now.duration(to:readyLimit).components
+            let remaining=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard remaining>0 else {return false}
+            return await bridge.wait(seconds:min(maximum,remaining),condition:{readyClock.now<readyLimit && condition()})
+        }
         @MainActor func fail(_ reason:String)->Bool {bridge.fail(reason,category:category);return false}
         guard sound.prepareMixerPreview(scene:scene),
               let plan=FocusRoutePlan(goal:"分站复习",studyMinutes:[1,2,3],stopMinutes:4,
@@ -2446,24 +2455,38 @@ struct WorkspacePreviewFlags {
         }
         sound.volume=0.36;sound.blendFraction=0.35
         sound.startSleepTimer(minutes:30,scene:scene)
-        guard await bridge.wait(seconds:12,condition:{sound.previewSleepControlAudio() != nil}),
-              let audio=sound.previewSleepControlAudio(),sound.sleepTimer.isActive else {
-            return fail("next study actual dual players or independent sleep cutoff absent")
-        }
         let originalSleep=sound.sleepTimer,originalScene=sceneKey
+        // Reset saves the earlier active study. Backdating a new route
+        // would overlap that actual record and rightly invalidate proof.
         store.resetTimer()
         let task=StudyTask(title:"分站复习练习")
         store.addTask(task);store.selectTask(task.id)
-        guard store.startRoute(plan,at:Date.now.addingTimeInterval(-57)),
-              let firstCutoff=store.session.deadline,
-              await bridge.wait(seconds:18,condition:{
+        let prefix=store.session.history ?? []
+        let departedAt=Date.now
+        guard prefix.allSatisfy({$0.end<=departedAt}),
+              store.startRoute(plan,at:departedAt),store.session.startedAt==departedAt,
+              let firstCutoff=store.session.deadline,firstCutoff==departedAt.addingTimeInterval(60),
+              (store.session.history ?? [])==prefix else {
+            return fail("next study could not start its real nonoverlapping first study")
+        }
+        // Audio readiness and the real first minute progress together.
+        // Neither the original records nor the real clock is manipulated.
+        guard await untilReady(12,{sound.previewSleepControlAudio() != nil}),
+              let audio=sound.previewSleepControlAudio(),sound.sleepTimer==originalSleep,sound.sleepTimer.isActive,
+              sceneKey==originalScene else {
+            return fail("next study actual dual players or independent sleep cutoff absent")
+        }
+        guard await untilReady(65,{
                   store.session.finishedCountdown && store.session.activeRoute?.segmentIndex==0
               }),
-              store.session.history?.last?.end==firstCutoff,
-              store.session.history?.last?.taskID==task.id,
+              Date.now>=firstCutoff,let records=store.session.history,records.count==prefix.count+1,
+              Array(records.dropLast())==prefix,let firstRecord=records.last,
+              firstRecord.start==departedAt,firstRecord.end==firstCutoff,
+              firstRecord.taskID==task.id,firstRecord.mode == .countdown,
+              sound.sleepTimer==originalSleep,sound.previewSleepControlAudio()==audio,sceneKey==originalScene,
               store.performPrimaryControl(FocusPrimaryControlIntent(session:store.session)),
               store.session.isRunning,!store.session.isStudyPhase else {
-            return fail("next study original study did not naturally complete and enter real stop")
+            return fail("next study real first minute, original nonoverlapping records or explicit stop unavailable")
         }
         let before=store.session
         let previousHistory=before.history,originalCount=before.completedFocusSessions,originalTask=store.selectedTask
@@ -2473,7 +2496,7 @@ struct WorkspacePreviewFlags {
               displayed.station==2,displayed.minutes==2,displayed.choices.contains(7) else {
             return fail("real upcoming study intent unavailable before native mount")
         }
-        guard await bridge.wait(seconds:20,condition:{probe.mounted(displayed)}),
+        guard await untilReady(20,{probe.mounted(displayed)}),
               store.session==before,bridge.publish("route-adjust-next-mounted") else {
             return fail("actual upcoming study menu not mounted with original stop: "+probe.diagnostics(displayed)+" focusSame=\(store.session==before) immersive=\(immersive) workspace=\(workspaceKey) foreground=\(UIApplication.shared.applicationState == .active)")
         }
@@ -2481,7 +2504,7 @@ struct WorkspacePreviewFlags {
             return fail("actual mounted upcoming study action rejected: "+probe.diagnostics(displayed)+" focusSame=\(store.session==before) immersive=\(immersive) workspace=\(workspaceKey) foreground=\(UIApplication.shared.applicationState == .active)")
         }
         let edited=store.session
-        let stationSwapLimit=ContinuousClock().now.advanced(by:.seconds(15))
+        let stationSwapLimit=min(readyLimit,readyClock.now.advanced(by:.seconds(15)))
         guard let route=edited.activeRoute,route.plan.studyMinutes==[1,7,3],
               route.plan.stationNames==plan.stationNames,route.plan.goal==plan.goal,
               route.plan.stopMinutes==plan.stopMinutes,route.plan.totalMinutes==plan.totalMinutes+5,
@@ -2495,7 +2518,7 @@ struct WorkspacePreviewFlags {
               sound.previewSleepControlAudio()==audio,sceneKey==originalScene,
               !store.adjustUpcomingStudy(displayed,minutes:12),store.session==edited,
               let revised=FocusNextStudyAdjustmentIntent(session:edited),revised.minutes==7,
-              await bridge.wait(seconds:15,condition:{probe.mounted(revised)}),
+              await untilReady(15,{probe.mounted(revised)}),
               bridge.publish("route-adjust-next-verified") else {
             return fail("next study edit mutated original stop/history/task/audio or accepted a stale request")
         }
@@ -2518,7 +2541,8 @@ struct WorkspacePreviewFlags {
             return fail("explicit next study did not receive exactly the revised real deadline")
         }
         guard bridge.publish("route-adjust-next-departed") else {return false}
-        return await verifyActualRemainingRoute(bridge:bridge,originalSleep:originalSleep,originalAudio:audio)
+        return await verifyActualRemainingRoute(bridge:bridge,originalSleep:originalSleep,originalAudio:audio,
+                                                readyLimit:readyLimit)
     }
 
     @MainActor private func verifyUpcomingStationSwap(bridge:PureControlsCaptureBridge,original:FocusSession,
@@ -2577,6 +2601,10 @@ struct WorkspacePreviewFlags {
             if !restored {bridge.fail("actual station swap did not return the original real stop",category:"MultiRouteSmoke")}
             return restored
         }
+        // The current proof is a synchronous store property. If it is
+        // unavailable even after the genuine first minute, the same
+        // unchanged stop cannot acquire one by waiting for native layout.
+        guard store.upcomingStationSwapAvailable else {return await recover("actual traversal proof unavailable")}
         guard await remaining({same() && store.session==original && mount(.ask,intent:originalIntent,revision:initialRevision) != nil}),
               let ask=mount(.ask,intent:originalIntent,revision:initialRevision),
               bridge.publish("route-station-swap-mounted"),ask.1(),
@@ -2610,8 +2638,15 @@ struct WorkspacePreviewFlags {
     /// same real active study, shortened prior stop and revised future
     /// plan belong to the actual native readout button and real sheet.
     @MainActor private func verifyActualRemainingRoute(bridge:PureControlsCaptureBridge,originalSleep:SleepTimerState,
-                                                      originalAudio:AmbientSound.SleepControlAudioEvidence) async->Bool {
-        let category="MultiRouteSmoke"
+                                                      originalAudio:AmbientSound.SleepControlAudioEvidence,
+                                                      readyLimit:ContinuousClock.Instant) async->Bool {
+        let category="MultiRouteSmoke",readyClock=ContinuousClock()
+        @MainActor func untilReady(_ maximum:TimeInterval,_ condition:()->Bool) async->Bool {
+            let delta=readyClock.now.duration(to:readyLimit).components
+            let remaining=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard remaining>0 else {return false}
+            return await bridge.wait(seconds:min(maximum,remaining),condition:{readyClock.now<readyLimit && condition()})
+        }
         let native=WindowGlanceNativeSmoke.shared,cabin=CabinToneSmoke.shared
         let displayed=store.session,receipt=store.arrivalSnapshot,tasks=store.tasks,goal=store.focusIntention
         let keys=["scene.v1","appearance.trainJourney","appearance.trainSeatPerspective","appearance.rainLighting",
@@ -2639,7 +2674,7 @@ struct WorkspacePreviewFlags {
         guard ProcessInfo.processInfo.arguments.contains("--preview-route-ticket"),
               displayed.isRunning,displayed.activeRoute?.segmentIndex==2,
               displayed.activeRoute?.current?.minutes==7,let deadline=displayed.deadline,
-              await bridge.wait(seconds:35,condition:{
+              await untilReady(35,{
                   guard let root=realRoot(),let cover=root.presentedViewController else {return false}
                   return cover.presentedViewController==nil && cover.viewIfLoaded?.window != nil &&
                       evidence.canOpen(displayed) && native.normalTimelineOwner != nil && native.musicOwner != nil &&
@@ -2679,7 +2714,7 @@ struct WorkspacePreviewFlags {
                   !sheet.isBeingDismissed,sheet.transitionCoordinator==nil else {return nil}
             return sheet
         }
-        guard await bridge.wait(seconds:35,condition:{
+        guard await untilReady(35,{
             guard let summary=evidence.summaryRequest else {return false}
             return nativeSheet() != nil && matches(summary) && unchanged() && exteriorSame()
         }),let sheet=nativeSheet(),let summary=evidence.summaryRequest,
@@ -2690,7 +2725,7 @@ struct WorkspacePreviewFlags {
             guard let request=evidence.mountedSnapshot,request.id==summary.id else {return false}
             return nativeSheet()===sheet && matches(request) && unchanged() && exteriorSame()
         }
-        guard await bridge.wait(seconds:25,condition:{sheetReady()}),
+        guard await untilReady(25,{sheetReady()}),
               let request=evidence.mountedSnapshot,bridge.publish("route-ticket-ready") else {
             bridge.fail("actual remaining ticket rows or 44pt Close missing: "+detail(),category:category);return false
         }

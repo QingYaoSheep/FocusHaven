@@ -337,6 +337,32 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.receipt("departure-window-accepted",token="wrong-token")
         self.assert_rejected()
 
+    def test_paused_study_rest_requires_all_real_prepare_cancel_start_and_return(self):
+        self.phases = ("paused-rest-start", "paused-rest-prepared", "paused-rest-cancelled",
+                       "paused-rest-ready", "paused-rest-captured", "paused-rest-accepted",
+                       "paused-rest-started", "paused-rest-returned", "paused-rest-complete")
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        call = script.index('$OUT/$family-paused-study-rest.receipts')
+        gate = script[call:script.index("; then", call)]
+        for phase in self.phases:
+            self.assertIn(phase, gate)
+            self.receipt(phase)
+        self.assertEqual(self.aggregate().returncode, 0)
+        self.assertEqual(self.output.read_bytes(),
+                         b"".join((self.directory / phase).read_bytes() for phase in self.phases))
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            self.assert_rejected()
+            self.receipt(phase)
+            self.receipt(phase, token="wrong-token")
+            self.assert_rejected()
+            self.receipt(phase)
+        self.receipt("paused-rest-returned", pid="31416")
+        self.assert_rejected()
+        self.receipt("paused-rest-returned")
+        self.receipt("failure")
+        self.assert_rejected()
+
     def test_stopwatch_next_requires_real_paused_review_and_separate_departure(self):
         self.phases=("stopwatch-next-start","stopwatch-next-paused","stopwatch-next-cancelled",
                      "stopwatch-next-preview-ready","stopwatch-next-preview-captured","stopwatch-next-accepted",
@@ -839,6 +865,55 @@ RECEIPT="$1"
                     self.assertIn("failures=1", result.stdout)
         self.assertIn('if [[ "$category" == ImmersivePlanSmoke ]]; then lookback=5m; fi', script)
         self.assertIn('grep -F "FocusHaven[$pid:" "$logfile" | grep -F "$marker"', script)
+
+    def test_continuity_source_contract_preserves_live_owner_and_shared_native_budget(self):
+        # Static source regression only; iOS still has to prove actual
+        # stable native views, real clock, exact records and each receipt.
+        immersive = (ROOT / "App/UI/ImmersiveView.swift").read_text()
+        start = immersive.index("private func currentStableContinuityOwner()")
+        end = immersive.index("private var pausedAdjustmentAction", start)
+        stopwatch = immersive[start:end]
+        self.assertIn("_=pausedRestStableOwner", stopwatch)
+        self.assertIn("return actionWindow.currentCoverOwner(requiresStable:true)", stopwatch)
+        self.assertIn("let owner=currentStableContinuityOwner()", stopwatch)
+        self.assertIn("actionWindow.currentCoverOwner(requiresStable:true)==owner", stopwatch)
+        self.assertIn("displayedRevision==revision", stopwatch)
+        start = immersive.index("private var pausedStudyRestEntry:")
+        end = immersive.index("private func pausedStudyRestButton", start)
+        rest = immersive[start:end]
+        self.assertIn("let owner=currentStableContinuityOwner()", rest)
+        self.assertIn("actionWindow.currentCoverOwner(requiresStable:true)==owner", rest)
+        self.assertIn("availablePausedStudyRest?()==request", rest)
+        self.assertNotIn("pausedRestStableOwner==owner", stopwatch + rest)
+
+        driver = (ROOT / "App/UI/WorkspacePreviewDriver.swift").read_text()
+        start = driver.index("private func verifyUpcomingStudyAdjustment")
+        end = driver.index("private func verifyUpcomingStationSwap", start)
+        route = driver[start:end]
+        self.assertIn("readyClock.now.advanced(by:.seconds(145))", route)
+        self.assertIn("let departedAt=Date.now", route)
+        self.assertIn("store.startRoute(plan,at:departedAt)", route)
+        self.assertNotIn("addingTimeInterval(-57)", route)
+        self.assertIn("firstCutoff==departedAt.addingTimeInterval(60)", route)
+        self.assertIn("Array(records.dropLast())==prefix", route)
+        self.assertIn("firstRecord.start==departedAt,firstRecord.end==firstCutoff", route)
+        self.assertIn("min(readyLimit,readyClock.now.advanced(by:.seconds(15)))", route)
+        self.assertIn("readyLimit:readyLimit", route)
+        start = driver.index("private func verifyActualRemainingRoute")
+        end = driver.index('bridge.publish("route-ticket-ready")', start)
+        pre_ready = driver[start:end]
+        self.assertIn("readyClock.now.duration(to:readyLimit)", pre_ready)
+        self.assertIn("await untilReady(35,", pre_ready)
+        self.assertIn("await untilReady(25,", pre_ready)
+        self.assertNotIn("await bridge.wait(seconds:35", pre_ready)
+        self.assertNotIn("await bridge.wait(seconds:25", pre_ready)
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        self.assertIn('route-ticket-ready 155 "Actual revised remaining journey ticket"', script)
+        self.assertIn('rest_final_limit=$((SECONDS+55))', script)
+        self.assertIn('paused-rest-ready "$rest_left"', script)
+        self.assertIn('stopwatch-next-preview-ready "$stopwatch_left"', script)
+        dashboard = (ROOT / "App/UI/Dashboard.swift").read_text()
+        self.assertIn('let restFinalLimit=restFinalClock.now.advanced(by:.seconds(25))', dashboard)
 
     def test_actual_v2281_quality_source_contracts_remain_strict(self):
         sleep = (ROOT / "App/UI/SleepStudioView.swift").read_text()
