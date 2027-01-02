@@ -312,6 +312,38 @@ struct FocusCountdownExtensionIntent:Equatable {
     }
 }
 
+/// Adjust the same explicitly paused single countdown, never an active
+/// clock or an already arrived study. The elapsed study is retained and
+/// the next actual Resume alone establishes the new absolute deadline.
+struct FocusPausedCountdownAdjustmentIntent:Equatable {
+    let session:FocusSession
+    let choices:[Int]
+    let elapsedSeconds:Int
+    var originalMinutes:Int {session.countdownMinutes}
+    init?(session:FocusSession,at now:Date) {
+        guard now.timeIntervalSinceReferenceDate.isFinite,session.mode == .countdown,
+              session.phase == .focus,session.activeRoute==nil,!session.isRunning,
+              session.startedAt==nil,session.deadline==nil,!session.finishedCountdown,
+              (1...240).contains(session.countdownMinutes),
+              session.elapsed.isFinite,session.elapsed>0,session.elapsed<session.duration else {return nil}
+        let allowed=[-10,-5,5,10].filter { delta in
+            let total=session.countdownMinutes+delta
+            return (1...240).contains(total) && Double(total*60)-session.elapsed>=60
+        }
+        guard !allowed.isEmpty else {return nil}
+        self.session=session;choices=allowed
+        elapsedSeconds=Int(session.elapsed.rounded(.down))
+    }
+    func remainingSeconds(delta:Int)->Int? {
+        guard choices.contains(delta) else {return nil}
+        return Int((Double((originalMinutes+delta)*60)-session.elapsed).rounded(.up))
+    }
+    func permits(current:FocusSession,delta:Int,at now:Date)->Bool {
+        choices.contains(delta) && current==session &&
+            FocusPausedCountdownAdjustmentIntent(session:current,at:now)==self
+    }
+}
+
 /// Only the already displayed short/long Pomodoro rest can be skipped.
 /// The natural cutoff may advance it before a delayed button is handled.
 struct FocusRestSkipIntent: Equatable {
@@ -955,6 +987,20 @@ struct FocusSession: Codable, Equatable {
         next.countdownMinutes += minutes
         guard let actual=next.deadline,
               abs(actual.timeIntervalSince(request.deadline.addingTimeInterval(Double(minutes*60))))<0.000001 else {return false}
+        self=next
+        return true
+    }
+
+    /// Replace only the displayed paused total. No reset, no new history,
+    /// no task change, no implicit resume or completion.
+    @discardableResult mutating func adjustPausedCountdown(_ request:FocusPausedCountdownAdjustmentIntent,
+                                                              delta:Int,at now:Date)->Bool {
+        guard request.permits(current:self,delta:delta,at:now),
+              let remaining=request.remainingSeconds(delta:delta) else {return false}
+        var next=self
+        next.countdownMinutes += delta
+        guard !next.isRunning,next.startedAt==nil,next.deadline==nil,!next.finishedCountdown,
+              next.elapsed==elapsed,next.displaySeconds(at:now)==remaining else {return false}
         self=next
         return true
     }

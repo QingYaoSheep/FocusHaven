@@ -174,6 +174,52 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.receipt("failure")
         self.assert_rejected()
 
+    def test_paused_adjustment_requires_all_actual_phases_and_safe_return(self):
+        self.phases = ("paused-adjustment-start", "paused-adjustment-mounted",
+                       "paused-adjustment-cancelled", "paused-adjustment-changed",
+                       "paused-adjustment-restored", "paused-adjustment-complete",
+                       "paused-adjustment-safe")
+        for phase in self.phases:
+            self.receipt(phase)
+
+        def verify():
+            return subprocess.run(
+                ["bash", "-c", self.function + '\nverify_paused_adjustment_receipts "$@"',
+                 "receipt-test", str(self.directory), self.pid, self.token,
+                 str(self.output)],
+                text=True, capture_output=True, timeout=6, check=False
+            )
+
+        def rejected():
+            self.assertNotEqual(verify().returncode, 0)
+            self.assertFalse(self.output.exists())
+            self.assertFalse(self.output.with_suffix(".receipts.tmp").exists())
+
+        self.assertEqual(verify().returncode, 0)
+        self.assertEqual(self.output.read_bytes(),
+                         b"".join((self.directory / phase).read_bytes() for phase in self.phases))
+        for phase in self.phases:
+            (self.directory / phase).unlink()
+            rejected()
+            self.receipt(phase)
+            self.receipt(phase, token="wrong-token")
+            rejected()
+            self.receipt(phase)
+        self.receipt("paused-adjustment-rejected")
+        rejected()
+        (self.directory / "paused-adjustment-rejected").unlink()
+        self.receipt("failure")
+        rejected()
+        (self.directory / "failure").unlink()
+        self.assertEqual(verify().returncode, 0)
+        script = (ROOT / "Scripts" / "simulator-smoke.sh").read_text()
+        start = script.index("arrival_task_ready_limit=$((SECONDS+190))")
+        gate = script[start:script.index('bounded_host 45 xcrun simctl io "$device" screenshot "$arrival_task_shot"', start)]
+        self.assertIn('verify_paused_adjustment_receipts "$completion_task_folder"', gate)
+        self.assertIn('[[ "$paused_adjustment_safe" == true ]] && (( arrival_task_ready_left > 0 ))', gate)
+        self.assertIn('arrival-task-ready "$arrival_task_ready_left"', gate)
+        self.assertNotIn('arrival-task-ready 190', gate)
+
     def test_utility_plan_requires_open_mount_capture_and_postcapture_state(self):
         self.phases = ("utility-plan-opened", "utility-plan-mounted",
                        "utility-plan-captured", "utility-plan-complete")

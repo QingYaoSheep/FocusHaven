@@ -1335,10 +1335,29 @@ struct WorkspacePreviewFlags {
             failExtension("actual explicit subsequent pause, recorded prefix or stale action changed state");return
         }
         log.notice("actual mounted extension confirmation moved only the same active countdown by five minutes; stale and paused actions rejected with exact independent night and actual records")
-        // Independent natural one-minute terminal after every original
-        // completion, anonymous ticket, task boundary and extension gate.
-        guard await bridge.wait(seconds:120,condition:{bridge.received("arrival-task-start")}),
+        // Preserve the original extension's independently archived full
+        // receipt. The new paused review shares only the existing 120s
+        // handoff window; it cannot extend the old arrival wait.
+        let handoffClock=ContinuousClock()
+        let handoffLimit=handoffClock.now.advanced(by:.seconds(120))
+        @MainActor func handoffRemaining(_ condition:()->Bool) async->Bool {
+            let delta=handoffClock.now.duration(to:handoffLimit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{handoffClock.now<handoffLimit && condition()})
+        }
+        guard await handoffRemaining({bridge.received("paused-adjustment-start") || bridge.received("arrival-task-start")}),
               bridge.received("extension-complete"),store.session==paused,independent() else {return}
+        if bridge.received("paused-adjustment-start") {
+            let adjustmentLimit=min(handoffLimit,handoffClock.now.advanced(by:.seconds(20)))
+            guard await verifyPausedCountdownAdjustment(bridge:bridge,original:paused,window:window,cover:cover,
+                limit:adjustmentLimit,independent:independent) else {return}
+        }
+        // Independent real one-minute terminal after original completion,
+        // anonymous ticket, task boundary and extension. The exact paused
+        // session must be intact regardless of the new review's result.
+        guard await handoffRemaining({bridge.received("arrival-task-start")}),
+              store.session==paused,independent() else {return}
         let checkoff=FocusArrivalTaskNativeSmoke.shared
         let previousTasks=store.tasks,previousHistory=store.session.history,previousTotal=store.session.completedFocusSessions
         let target=makeTask("测试本次关联任务")
@@ -1472,6 +1491,112 @@ struct WorkspacePreviewFlags {
         }
         #endif
     }
+
+    #if targetEnvironment(simulator)
+    /// Verify the actual current native sheet and its real choice actions.
+    /// A missing new receipt is a failure, but a genuinely restored exact
+    /// original paused session lets the independent old arrival proceed.
+    @MainActor private func verifyPausedCountdownAdjustment(bridge:PureControlsCaptureBridge,
+        original:FocusSession,window:UIWindow,cover:UIViewController,limit:ContinuousClock.Instant,
+        independent:()->Bool) async->Bool {
+        let probe=FocusPausedCountdownNativeSmoke.shared,readout=FocusCountdownExtensionNativeSmoke.shared
+        let clock=ContinuousClock(),category="TaskBoundarySmoke",firstRevision=store.nextStopRevision
+        let originalTask=store.selectedTask,originalIntention=store.focusIntention
+        var latestReview:FocusPausedCountdownSheetRequest?
+        @MainActor func remaining(_ predicate:()->Bool) async->Bool {
+            let delta=clock.now.duration(to:limit).components
+            let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
+            guard seconds>0 else {return false}
+            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+        }
+        @MainActor func exact(_ session:FocusSession)->Bool {
+            store.session==session && store.arrivalSnapshot==nil && independent() &&
+                !session.isRunning && session.startedAt==nil && session.deadline==nil &&
+                !session.finishedCountdown && session.history==original.history &&
+                session.selectedTaskID==original.selectedTaskID && session.elapsed==original.elapsed &&
+                store.selectedTask==originalTask && store.focusIntention==originalIntention
+        }
+        @MainActor func closed(_ session:FocusSession)->Bool {
+            exact(session) && probe.closed && cover.presentedViewController==nil &&
+                cover.transitionCoordinator==nil && readout.clockMatches(session)
+        }
+        @MainActor func offer(_ session:FocusSession)->FocusPausedCountdownOffer? {
+            guard exact(session),let intent=FocusPausedCountdownAdjustmentIntent(session:session,at:.now) else {return nil}
+            return FocusPausedCountdownOffer(intent:intent,
+                context:FocusPausedCountdownContext(revision:store.nextStopRevision,task:originalTask,intention:originalIntention))
+        }
+        @MainActor func openReview(_ expected:FocusPausedCountdownOffer) async->FocusPausedCountdownSheetRequest? {
+            guard await remaining({closed(expected.intent.session) &&
+                      probe.entry(expected,window:window,cover:cover) != nil}),
+                  let open=probe.entry(expected,window:window,cover:cover),open(),
+                  await remaining({exact(expected.intent.session) &&
+                      probe.request(expected,window:window,cover:cover) != nil}),
+                  let request=probe.request(expected,window:window,cover:cover) else {return nil}
+            latestReview=request
+            return request
+        }
+        @MainActor func rejected(_ stage:String)->Bool {
+            let safe=closed(original)
+            let seconds=max(0,clock.now.duration(to:limit).components.seconds)
+            bridge.diagnostic("paused-adjustment-rejected","stage=\(stage) safe=\(safe) originalSame=\(store.session==original) remaining=\(seconds) "+probe.diagnostic)
+            if !safe {bridge.fail("actual paused adjustment did not leave the original native paused context",category:category);return false}
+            _=bridge.publish("paused-adjustment-rejected")
+            return bridge.publish("paused-adjustment-safe")
+        }
+        guard let initial=offer(original) else {return rejected("initial actual paused offer")}
+        let preferredDelta:Int? = initial.intent.choices.contains(-5) ? -5 :
+            (initial.intent.choices.contains(5) ? 5:nil)
+        guard let delta=preferredDelta else {return rejected("actual bounded delta unavailable")}
+        var adjusted=original
+        guard adjusted.adjustPausedCountdown(initial.intent,delta:delta,at:.now),
+              let reverseIntent=FocusPausedCountdownAdjustmentIntent(session:adjusted,at:.now),
+              reverseIntent.choices.contains(-delta) else {return rejected("actual reversible legal choices")}
+        let changed=adjusted
+        @MainActor func recover(_ stage:String) async->Bool {
+            // Never assign a synthetic snapshot. Only cancel a genuine
+            // still-mounted original review; restore the total using a
+            // fresh visible real reverse action and the old remaining bound.
+            if exact(original),!probe.closed,let request=latestReview,
+               await remaining({probe.action(request,delta:0,window:window,cover:cover) != nil}),
+               let cancel=probe.action(request,delta:0,window:window,cover:cover),cancel() {
+                _=await remaining({closed(original)})
+            } else if exact(changed),let reverse=offer(changed) {
+                let request:FocusPausedCountdownSheetRequest?
+                if let latestReview,latestReview.offer==reverse,
+                   probe.action(latestReview,delta:-delta,window:window,cover:cover) != nil {
+                    request=latestReview
+                } else {request=await openReview(reverse)}
+                if let request,let restore=probe.action(request,delta:-delta,window:window,cover:cover),restore() {
+                    _=await remaining({closed(original)})
+                }
+            }
+            return rejected(stage)
+        }
+        guard let first=await openReview(initial),
+              let stale=probe.action(first,delta:delta,window:window,cover:cover),
+              let cancel=probe.action(first,delta:0,window:window,cover:cover),
+              bridge.publish("paused-adjustment-mounted"),cancel(),
+              await remaining({closed(original)}),!stale(),closed(original),
+              bridge.publish("paused-adjustment-cancelled") else {return await recover("actual review/cancel or stale action")}
+        guard let second=await openReview(initial),second.id != first.id,
+              let confirm=probe.action(second,delta:delta,window:window,cover:cover),confirm(),
+              store.nextStopRevision != firstRevision,exact(changed),
+              await remaining({closed(changed)}),!confirm(),closed(changed),
+              bridge.publish("paused-adjustment-changed"),let reverse=offer(changed) else {
+            return await recover("actual new remaining or paused readout")
+        }
+        let changedRevision=store.nextStopRevision
+        guard let third=await openReview(reverse),third.id != second.id,third.id != first.id,
+              let restore=probe.action(third,delta:-delta,window:window,cover:cover),restore(),
+              store.nextStopRevision != firstRevision,store.nextStopRevision != changedRevision,
+              await remaining({closed(original)}),!restore(),!confirm(),!stale(),
+              !store.adjustPausedCountdown(initial.intent,delta:delta,expectedRevision:firstRevision,
+                  expectedTask:originalTask,expectedIntention:originalIntention),closed(original),
+              bridge.publish("paused-adjustment-restored"),bridge.publish("paused-adjustment-complete"),
+              bridge.publish("paused-adjustment-safe") else {return await recover("actual exact restore or ABA rejection")}
+        return true
+    }
+    #endif
 
     private func waitForStillCapture(_ stage:String) async -> Bool {
         let args=ProcessInfo.processInfo.arguments

@@ -571,6 +571,22 @@ import OSLog
         return true
     }
 
+    /// The actual paused session owns this edit; exact store revision
+    /// rejects callbacks even after an A→B→A total change.
+    @discardableResult func adjustPausedCountdown(_ request:FocusPausedCountdownAdjustmentIntent,
+        delta:Int,expectedRevision:UUID,expectedTask:StudyTask?,expectedIntention:String?,at now:Date = .now)->Bool {
+        guard now.timeIntervalSinceReferenceDate.isFinite,expectedRevision==nextStopRevision else {return false}
+        tick(now:now)
+        guard expectedRevision==nextStopRevision,arrivalSnapshot==nil,selectedTask==expectedTask,
+              session.selectedTaskID==expectedTask?.id,focusIntention==expectedIntention else {return false}
+        var next=session
+        guard next.adjustPausedCountdown(request,delta:delta,at:now) else {return false}
+        // A paused interval has no pending running deadline. Neither
+        // the sound store nor the timer notification scheduler is called.
+        session=next
+        return true
+    }
+
     /// Pure UI can still expose only a validated Pause/Resume, never an
     /// idle departure or an unconfirmed next route segment.
     @discardableResult func performPureControl(_ intent:FocusPureControlIntent,at now:Date = .now)->Bool {

@@ -2286,7 +2286,29 @@ struct Dashboard: View {
                             onExtendCountdown:extensionAction,onAdjustUpcomingStop:dashboardUpcomingStopAction,
                             upcomingSwapRevision:store.upcomingStationSwapAvailable ? store.nextStopRevision:nil,
                             onSwapUpcomingStations:dashboardUpcomingSwapAction,
-                            stopwatchNextRevision:store.nextStopRevision,onPrepareStopwatchNext:dashboardStopwatchNextAction)
+                            stopwatchNextRevision:store.nextStopRevision,onPrepareStopwatchNext:dashboardStopwatchNextAction,
+                            pausedAdjustmentContext:FocusPausedCountdownContext(revision:store.nextStopRevision,task:store.selectedTask,intention:store.focusIntention),
+                            onAdjustPausedCountdown:dashboardPausedAdjustmentAction)
+    }
+
+    private var dashboardPausedAdjustmentAction:(@MainActor (FocusPausedCountdownOffer,Int)->Bool)? {
+        // Keep the offer present while this control's own review is shown.
+        // The child checks its exact actual top entry/sheet before acting.
+        guard workspace == .focus,!quietWindow,!immersive,utility==nil,!destinationEditorOpen,
+              FocusPausedCountdownAdjustmentIntent(session:store.session,at:.now) != nil,
+              let root=arrivalRestPresenter else {return nil}
+        let owner=ObjectIdentifier(root)
+        let context=FocusPausedCountdownContext(revision:store.nextStopRevision,task:store.selectedTask,intention:store.focusIntention)
+        return {request,delta in
+            guard request.context==context,workspace == .focus,actualArrivalRestWorkspace(.focus),
+                  !quietWindow,!immersive,utility==nil,!destinationEditorOpen,continuationRequest==nil,
+                  remainingRouteRequest==nil,!hasPendingCoverNavigation,!UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+                  let actual=arrivalRestPresenter,ObjectIdentifier(actual)==owner,
+                  actual.presentedViewController != nil,
+                  UIApplication.shared.applicationState == .active else {return false}
+            return store.adjustPausedCountdown(request.intent,delta:delta,expectedRevision:context.revision,
+                expectedTask:context.task,expectedIntention:context.intention)
+        }
     }
 
     private var dashboardStopwatchNextAction:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)? {

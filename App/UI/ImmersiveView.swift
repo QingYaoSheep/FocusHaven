@@ -4231,6 +4231,25 @@ struct ImmersiveView: View {
         }
     }
 
+    @MainActor private var pausedAdjustmentAction:(@MainActor (FocusPausedCountdownOffer,Int)->Bool)? {
+        // The child owns the actual top native entry and later review. A
+        // stable underlying cover must survive its own sheet presentation.
+        guard !quiet,FocusPausedCountdownAdjustmentIntent(session:store.session,at:.now) != nil,
+              let owner=actionWindow.currentCoverOwner() else {return nil}
+        let context=FocusPausedCountdownContext(revision:store.nextStopRevision,task:store.selectedTask,intention:store.focusIntention)
+        return {request,delta in
+            guard request.context==context,coverIsPresented,actionWindow.currentCoverOwner()==owner,
+                  quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue,visibleChrome,!quiet,
+                  !presetLibrary,!showSceneGallery,continuationRequest==nil,quickTaskDraft==nil,
+                  remainingRouteRequest==nil,arrivalTicketRequest==nil,!soundDetails,
+                  actionWindow.window?.rootViewController?.presentedViewController?.presentedViewController != nil,
+                  !UserDefaults.standard.bool(forKey:"focus.quietWindow"),
+                  (FocusWorkspaceMode(rawValue:UserDefaults.standard.string(forKey:"workspace.mode") ?? "") ?? .focus) == .focus else {return false}
+            return store.adjustPausedCountdown(request.intent,delta:delta,expectedRevision:context.revision,
+                expectedTask:context.task,expectedIntention:context.intention)
+        }
+    }
+
     @MainActor private var upcomingStationSwapAction:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)? {
         guard !quiet,store.upcomingStationSwapAvailable,
               let owner=actionWindow.currentCoverOwner(requiresStable:true) else {return nil}
@@ -4280,7 +4299,9 @@ struct ImmersiveView: View {
             onAdjustUpcomingStop:upcomingStopAction,
             upcomingSwapRevision:store.upcomingStationSwapAvailable ? store.nextStopRevision:nil,
             onSwapUpcomingStations:upcomingStationSwapAction,
-            stopwatchNextRevision:store.nextStopRevision,onPrepareStopwatchNext:stopwatchNextAction)
+            stopwatchNextRevision:store.nextStopRevision,onPrepareStopwatchNext:stopwatchNextAction,
+            pausedAdjustmentContext:FocusPausedCountdownContext(revision:store.nextStopRevision,task:store.selectedTask,intention:store.focusIntention),
+                            onAdjustPausedCountdown:pausedAdjustmentAction)
     }
 
     private var pausedStudyRestEntry:(@MainActor ()->Bool)? {

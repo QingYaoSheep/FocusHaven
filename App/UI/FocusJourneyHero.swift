@@ -154,6 +154,17 @@ import OSLog
         return UIApplication.shared.applicationState == .active &&
             window.windowScene?.activationState == .foregroundActive
     }
+    /// A new review may open only from the actual currently top-mounted
+    /// control. The existing sheetActive check separately authorizes its
+    /// later explicit confirmation while that sheet is the real top owner.
+    func entryActive(_ expected:UUID)->Bool {
+        guard lease==expected,let view,let window=view.window,let root=window.rootViewController else {return false}
+        var top=root
+        while let child=top.presentedViewController {top=child}
+        guard let content=top.viewIfLoaded,content.window===window,view.isDescendant(of:content),
+              !top.isBeingPresented,!top.isBeingDismissed,top.transitionCoordinator==nil else {return false}
+        return true
+    }
     var lease:UUID? {
         guard let id,let view,let window=view.window,window.isKeyWindow,!window.isHidden,
               window.windowScene?.activationState == .foregroundActive,
@@ -327,6 +338,241 @@ private struct FocusCountdownExtensionControl:View {
                 if owner.lease==nil {pending=nil}
             }
             .alert("当前旅途已变化，未加时",isPresented:$rejected) {
+                Button("好",role:.cancel) {}
+            }
+    }
+}
+
+/// The same small timer adjustment slot, but only for a real paused
+/// single countdown. Each presentation is a one-time review of this
+/// exact session/revision, not a second timer, preset or departure.
+struct FocusPausedCountdownContext:Equatable {
+    let revision:UUID
+    let task:StudyTask?
+    let intention:String?
+}
+struct FocusPausedCountdownOffer:Equatable {
+    let intent:FocusPausedCountdownAdjustmentIntent
+    let context:FocusPausedCountdownContext
+    var summary:String {
+        "已专注 \(JourneyClockLabel.format(seconds:intent.elapsedSeconds)) · 当前计划 \(intent.originalMinutes) 分钟"
+    }
+    func choiceTitle(_ delta:Int)->String {
+        delta==0 ? "取消":(delta<0 ? "缩短 \(-delta) 分钟":"增加 \(delta) 分钟")
+    }
+    func choiceDetail(_ delta:Int)->String? {
+        guard let remaining=intent.remainingSeconds(delta:delta) else {return nil}
+        return "共 \(intent.originalMinutes+delta) 分钟 · 剩余 \(JourneyClockLabel.format(seconds:remaining))"
+    }
+}
+struct FocusPausedCountdownSheetRequest:Identifiable,Equatable {
+    let id=UUID()
+    let owner:UUID
+    let offer:FocusPausedCountdownOffer
+}
+#if DEBUG && targetEnvironment(simulator)
+/// Evidence comes only from the actual foreground entry, review Text and
+/// mounted real choice buttons. No model-only action stands in for a view.
+@MainActor final class FocusPausedCountdownNativeSmoke {
+    static let shared=FocusPausedCountdownNativeSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--completion-task-token")}
+    typealias Action=@MainActor ()->Bool
+    private struct Entry {
+        let offer:FocusPausedCountdownOffer
+        weak var view:UIView?
+        let action:Action
+    }
+    private struct Option {
+        let request:FocusPausedCountdownSheetRequest
+        let delta:Int
+        let title:String
+        let detail:String?
+        weak var view:UIView?
+        let action:Action
+    }
+    private struct Summary {
+        let request:FocusPausedCountdownSheetRequest
+        let text:String
+        weak var view:UIView?
+    }
+    private var entries:[UUID:Entry]=[:]
+    private var options:[UUID:Option]=[:]
+    private var summaries:[UUID:Summary]=[:]
+    func entry(id:UUID,view:UIView?,offer:FocusPausedCountdownOffer,action:@escaping Action) {
+        if let view {entries[id]=Entry(offer:offer,view:view,action:action)} else {entries[id]=nil}
+    }
+    func option(id:UUID,view:UIView?,request:FocusPausedCountdownSheetRequest,delta:Int,
+                title:String,detail:String?,action:@escaping Action) {
+        if let view {options[id]=Option(request:request,delta:delta,title:title,detail:detail,view:view,action:action)}
+        else {options[id]=nil}
+    }
+    func summary(id:UUID,view:UIView?,request:FocusPausedCountdownSheetRequest,text:String) {
+        if let view {summaries[id]=Summary(request:request,text:text,view:view)} else {summaries[id]=nil}
+    }
+    private func currentCover(_ window:UIWindow,_ cover:UIViewController)->Bool {
+        window.isKeyWindow && !window.isHidden &&
+            UIApplication.shared.applicationState == .active &&
+            window.windowScene?.activationState == .foregroundActive &&
+            window.rootViewController?.presentedViewController===cover &&
+            cover.viewIfLoaded?.window===window && !cover.isBeingPresented && !cover.isBeingDismissed
+    }
+    private func reviewRoot(window:UIWindow,cover:UIViewController)->UIView? {
+        guard currentCover(window,cover),let sheet=cover.presentedViewController,
+              sheet.presentedViewController==nil,!sheet.isBeingPresented,!sheet.isBeingDismissed,
+              sheet.transitionCoordinator==nil,let view=sheet.viewIfLoaded,view.window===window else {return nil}
+        return view
+    }
+    private func visibleSummary(_ view:UIView,window:UIWindow)->Bool {
+        guard view.window===window,view.bounds.width>=80,view.bounds.height>=12,
+              !view.isHidden,view.alpha>0.01 else {return false}
+        let rect=view.convert(view.bounds,to:window)
+        guard window.bounds.insetBy(dx:-1,dy:-1).contains(rect) else {return false}
+        var parent=view.superview
+        while let ancestor=parent {
+            guard !ancestor.isHidden,ancestor.alpha>0.01 else {return false}
+            if ancestor.clipsToBounds && !ancestor.convert(ancestor.bounds,to:window).insetBy(dx:-1,dy:-1).contains(rect) {return false}
+            parent=ancestor.superview
+        }
+        return true
+    }
+    func entry(_ offer:FocusPausedCountdownOffer,window:UIWindow,cover:UIViewController)->Action? {
+        guard currentCover(window,cover),cover.presentedViewController==nil,cover.transitionCoordinator==nil,
+              let root=cover.viewIfLoaded else {return nil}
+        let matches=entries.values.filter{$0.view?.window===window && $0.view?.isDescendant(of:root)==true}
+        guard matches.count==1,let entry=matches.first,entry.offer==offer,let view=entry.view,
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return entry.action
+    }
+    func request(_ offer:FocusPausedCountdownOffer,window:UIWindow,cover:UIViewController)->FocusPausedCountdownSheetRequest? {
+        guard let root=reviewRoot(window:window,cover:cover) else {return nil}
+        let nativeOptions=options.values.filter{$0.view?.window===window && $0.view?.isDescendant(of:root)==true}
+        let nativeSummaries=summaries.values.filter{$0.view?.window===window && $0.view?.isDescendant(of:root)==true}
+        guard nativeSummaries.count==1,let summary=nativeSummaries.first,let summaryView=summary.view,
+              summary.request.offer==offer,summary.text==offer.summary,visibleSummary(summaryView,window:window),
+              nativeOptions.count==offer.intent.choices.count+1,
+              Set(nativeOptions.map(\.delta))==Set(offer.intent.choices+[0]),
+              nativeOptions.allSatisfy({$0.request==summary.request &&
+                  $0.title==offer.choiceTitle($0.delta) && $0.detail==offer.choiceDetail($0.delta)}) else {return nil}
+        return summary.request
+    }
+    func action(_ request:FocusPausedCountdownSheetRequest,delta:Int,window:UIWindow,cover:UIViewController)->Action? {
+        guard let root=reviewRoot(window:window,cover:cover) else {return nil}
+        let matches=options.values.filter{$0.request==request && $0.delta==delta &&
+            $0.view?.window===window && $0.view?.isDescendant(of:root)==true}
+        guard matches.count==1,let option=matches.first,let view=option.view,
+              option.title==request.offer.choiceTitle(delta),option.detail==request.offer.choiceDetail(delta),
+              NativeSmokeScrollVisibility.reveal(view),NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return option.action
+    }
+    var closed:Bool {options.isEmpty && summaries.isEmpty}
+    var diagnostic:String {
+        "entries=\(entries.count) options=\(options.count) summaries=\(summaries.count) " +
+            entries.values.map{NativeSmokeScrollVisibility.describe($0.view)}.joined(separator:"; ")
+    }
+}
+#endif
+
+private struct FocusPausedCountdownAdjustmentControl:View {
+    let session:FocusSession
+    let offer:FocusPausedCountdownOffer
+    let onAdjust:@MainActor (FocusPausedCountdownOffer,Int)->Bool
+    var nativeEvidence=false
+    @State private var owner=FocusExtensionControlOwner()
+    @State private var pending:FocusPausedCountdownSheetRequest?
+    @State private var rejected=false
+    @discardableResult private func open()->Bool {
+        guard pending==nil,let lease=owner.lease,owner.entryActive(lease),
+              let first=offer.intent.choices.first,offer.intent.permits(current:session,delta:first,at:.now) else {return false}
+        rejected=false;pending=FocusPausedCountdownSheetRequest(owner:lease,offer:offer)
+        return true
+    }
+    @discardableResult private func choose(_ request:FocusPausedCountdownSheetRequest,delta:Int)->Bool {
+        guard pending==request else {return false}
+        if delta==0 {pending=nil;return true}
+        guard request.offer==offer,owner.lease==request.owner,owner.sheetActive(request.id),
+              request.offer.intent.choices.contains(delta) else {return false}
+        let accepted=onAdjust(request.offer,delta)
+        pending=nil;rejected = !accepted
+        return accepted
+    }
+    private func option(_ request:FocusPausedCountdownSheetRequest,delta:Int)->some View {
+        Button {_=choose(request,delta:delta)} label: {
+            VStack(spacing:3) {
+                Text(request.offer.choiceTitle(delta)).font(.subheadline.weight(.medium))
+                if let detail=request.offer.choiceDetail(delta) {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }.multilineTextAlignment(.center).frame(maxWidth:.infinity,minHeight:44)
+        }.buttonStyle(.glass)
+        #if DEBUG && targetEnvironment(simulator)
+        .background {
+            if nativeEvidence,FocusPausedCountdownNativeSmoke.requested {
+                NativeScrollableControlProbe {id,view in
+                    FocusPausedCountdownNativeSmoke.shared.option(id:id,view:view,request:request,delta:delta,
+                        title:request.offer.choiceTitle(delta),detail:request.offer.choiceDetail(delta)) {
+                        choose(request,delta:delta)
+                    }
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        #endif
+    }
+    private func review(_ request:FocusPausedCountdownSheetRequest)->some View {
+        ScrollView {
+            VStack(spacing:14) {
+                Text("调整暂停的这一程").font(.title2.weight(.semibold))
+                Text(request.offer.summary).font(.headline).multilineTextAlignment(.center).monospacedDigit()
+                    #if DEBUG && targetEnvironment(simulator)
+                    .background {
+                        if nativeEvidence,FocusPausedCountdownNativeSmoke.requested {
+                            NativeControlMountProbe(minimum:1) {id,view in
+                                FocusPausedCountdownNativeSmoke.shared.summary(id:id,view:view,
+                                    request:request,text:request.offer.summary)
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    #endif
+                Text("保留已专注时间、任务和声音；保持暂停，只有你继续才开始计时。再次出发沿用调整后的总时长。")
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                ForEach(request.offer.intent.choices,id:\.self) {delta in option(request,delta:delta)}
+                option(request,delta:0)
+            }.padding(24).frame(maxWidth:420)
+        }
+        .background {
+            NativeControlMountProbe(minimum:1) {id,view in
+                owner.observeSheet(id:id,request:request.id,view:view)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .presentationDetents([.medium,.large])
+    }
+    var body:some View {
+        Button {_=open()} label: {
+            VStack(spacing:2) {
+                Image(systemName:"clock.arrow.circlepath").font(.body)
+                Text("调整").font(.caption2.weight(.medium))
+            }.frame(width:44,height:44)
+        }.buttonStyle(.glass).accessibilityLabel("调整已暂停的当前一程")
+            .accessibilityHint("查看已专注与新的剩余时长，确认后仍保持暂停")
+            .background {
+                NativeControlMountProbe {id,view in
+                    owner.observe(id:id,view:view)
+                    #if DEBUG && targetEnvironment(simulator)
+                    if nativeEvidence,FocusPausedCountdownNativeSmoke.requested {
+                        FocusPausedCountdownNativeSmoke.shared.entry(id:id,view:view,offer:offer,action:open)
+                    }
+                    #endif
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .sheet(item:$pending) {request in review(request)}
+            .onChange(of:offer) {_,current in
+                if let pending,pending.offer != current {self.pending=nil}
+            }
+            .onDisappear {pending=nil;owner.clear()}
+            .onReceive(NotificationCenter.default.publisher(for:UIWindow.didResignKeyNotification)) {_ in
+                if owner.lease==nil {pending=nil}
+            }
+            .alert("当前旅途已变化，未调整",isPresented:$rejected) {
                 Button("好",role:.cancel) {}
             }
     }
@@ -1347,6 +1593,8 @@ struct WindowlineFocusHero: View {
     var onSwapUpcomingStations:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)?=nil
     var stopwatchNextRevision:UUID?=nil
     var onPrepareStopwatchNext:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)?=nil
+    var pausedAdjustmentContext:FocusPausedCountdownContext?=nil
+    var onAdjustPausedCountdown:(@MainActor (FocusPausedCountdownOffer,Int)->Bool)?=nil
 
     var body: some View {
         VStack(alignment:.center,spacing:short ? 7:(wide ? 25:18)) {
@@ -1377,7 +1625,9 @@ struct WindowlineFocusHero: View {
                                       upcomingSwapRevision:quiet ? nil:upcomingSwapRevision,
                                       onSwapUpcomingStations:quiet ? nil:onSwapUpcomingStations,
                                       stopwatchNextRevision:quiet ? nil:stopwatchNextRevision,
-                                      onPrepareStopwatchNext:quiet ? nil:onPrepareStopwatchNext)
+                                      onPrepareStopwatchNext:quiet ? nil:onPrepareStopwatchNext,
+                                      pausedAdjustmentContext:quiet ? nil:pausedAdjustmentContext,
+                                      onAdjustPausedCountdown:quiet ? nil:onAdjustPausedCountdown)
     }
 }
 
@@ -2243,6 +2493,8 @@ struct WindowlineFocusActions:View {
     var onSwapUpcomingStations:(@MainActor (FocusUpcomingStationSwapIntent,UUID)->Bool)?=nil
     var stopwatchNextRevision:UUID?=nil
     var onPrepareStopwatchNext:(@MainActor (FocusStopwatchNextJourneyIntent,UUID)->Bool)?=nil
+    var pausedAdjustmentContext:FocusPausedCountdownContext?=nil
+    var onAdjustPausedCountdown:(@MainActor (FocusPausedCountdownOffer,Int)->Bool)?=nil
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var pendingReset:FocusResetIntent?
     @State private var resetRejected=false
@@ -2657,6 +2909,11 @@ struct WindowlineFocusActions:View {
             } message: { request in Text(request.message) }
         if let onExtendCountdown,let intent=FocusCountdownExtensionIntent(session:session,at:.now) {
             FocusCountdownExtensionControl(session:session,intent:intent,onExtend:onExtendCountdown)
+        } else if let context=pausedAdjustmentContext,let onAdjustPausedCountdown,
+                  let intent=FocusPausedCountdownAdjustmentIntent(session:session,at:.now) {
+            FocusPausedCountdownAdjustmentControl(session:session,
+                offer:FocusPausedCountdownOffer(intent:intent,context:context),onAdjust:onAdjustPausedCountdown,
+                nativeEvidence:previewPauseCabinMount)
         }
         if let displayed=FocusRestSkipIntent(session:session) {
             Button {resetRejected=false;_ = onSkipRest(displayed)} label: {

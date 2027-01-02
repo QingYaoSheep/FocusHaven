@@ -4359,6 +4359,40 @@ import Foundation
         let multiExtensionPlan=FocusRoutePlan(goal:"合法多站",studyMinutes:[5,5],stopMinutes:1)!
         assertEqual(multiExtension.startRoute(multiExtensionPlan,at:base),true,"actual multi-station fixture")
         assertEqual(FocusCountdownExtensionIntent(session:multiExtension,at:base.addingTimeInterval(10)),nil,"multi-station plan unaffected")
+        var pausedAdjustRecipe=pausedExtension
+        let pausedAdjustBeforeCue=pausedAdjustRecipe
+        assertEqual(pausedAdjustRecipe.updateContinuationCue("回到原题",ifUnchanged:pausedAdjustBeforeCue),true,"paused actual cue fixture")
+        let pausedAdjustOriginal=pausedAdjustRecipe
+        let pausedAdjustTime=base.addingTimeInterval(31)
+        let pausedAdjustIntent=FocusPausedCountdownAdjustmentIntent(session:pausedAdjustRecipe,at:pausedAdjustTime)!
+        assertEqual(pausedAdjustIntent.choices,[-10,-5,5,10],"actual paused choices preserve a full remaining minute")
+        assertEqual(pausedAdjustIntent.elapsedSeconds,30,"already recorded actual seconds are not rounded to minutes")
+        assertEqual(pausedAdjustIntent.remainingSeconds(delta:-5),1170,"new remaining derives from original exact elapsed")
+        assertEqual(pausedAdjustIntent.remainingSeconds(delta:0),nil,"no silent no-op or arbitrary value")
+        assertEqual(pausedAdjustRecipe.adjustPausedCountdown(pausedAdjustIntent,delta:-5,at:pausedAdjustTime),true,"explicit paused shortening")
+        var pausedAdjustExpected=pausedAdjustOriginal;pausedAdjustExpected.countdownMinutes=20
+        assertEqual(pausedAdjustRecipe,pausedAdjustExpected,"only real total changes; history, attribution, cue, elapsed and all other fields exact")
+        assertEqual(pausedAdjustRecipe.deadline,nil,"confirmation must never resume")
+        assertEqual(pausedAdjustRecipe.adjustPausedCountdown(pausedAdjustIntent,delta:5,at:pausedAdjustTime),false,"stale exact paused request rejected")
+        let pausedAdjustFresh=FocusPausedCountdownAdjustmentIntent(session:pausedAdjustRecipe,at:pausedAdjustTime)!
+        assertEqual(pausedAdjustRecipe.adjustPausedCountdown(pausedAdjustFresh,delta:5,at:pausedAdjustTime),true,"fresh explicit restore")
+        assertEqual(pausedAdjustRecipe,pausedAdjustOriginal,"restore exact prior paused session")
+        var pausedAdjustResume=pausedAdjustExpected
+        pausedAdjustResume.start(at:base.addingTimeInterval(90))
+        assertEqual(pausedAdjustResume.deadline,base.addingTimeInterval(1260),"only the real Resume establishes new remaining deadline")
+        assertEqual(pausedAdjustResume.history,pausedAdjustOriginal.history,"resume cannot duplicate the committed prefix")
+        assertEqual(FocusPausedCountdownAdjustmentIntent(session:explicitExtension,at:pausedAdjustTime),nil,"running uses old extension only")
+        assertEqual(FocusPausedCountdownAdjustmentIntent(session:dueExtension,at:pausedAdjustTime),nil,"natural receipt must not reopen paused editing")
+        var pausedAdjustNear=pausedAdjustOriginal;pausedAdjustNear.countdownMinutes=5
+        assertEqual(FocusPausedCountdownAdjustmentIntent(session:pausedAdjustNear,at:pausedAdjustTime)?.choices,[5,10],"no shortening below already elapsed or minimum remainder")
+        var pausedAdjustCap=pausedAdjustOriginal;pausedAdjustCap.countdownMinutes=240
+        assertEqual(FocusPausedCountdownAdjustmentIntent(session:pausedAdjustCap,at:pausedAdjustTime)?.choices,[-10,-5],"bounded max 240 minutes")
+        var pausedAdjustRoute=multiExtension;pausedAdjustRoute.pause(at:base.addingTimeInterval(10))
+        assertEqual(FocusPausedCountdownAdjustmentIntent(session:pausedAdjustRoute,at:pausedAdjustTime),nil,"no active route mutation from single control")
+        var pausedAdjustOther=pausedAdjustOriginal;pausedAdjustOther.mode = .stopwatch
+        assertEqual(FocusPausedCountdownAdjustmentIntent(session:pausedAdjustOther,at:pausedAdjustTime),nil,"not a stopwatch")
+        pausedAdjustOther.mode = .pomodoro
+        assertEqual(FocusPausedCountdownAdjustmentIntent(session:pausedAdjustOther,at:pausedAdjustTime),nil,"not a Pomodoro")
         var perspectiveSession=FocusSession()
         perspectiveSession.changeMode(.countdown,at:base)
         perspectiveSession.configure(focus:25,rest:5,countdown:25,at:base)

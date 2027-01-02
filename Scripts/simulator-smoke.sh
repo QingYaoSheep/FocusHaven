@@ -315,6 +315,20 @@ capture_phase_receipts() {
   mv "$output.tmp" "$output" || return 1
   cat "$output"
 }
+# New paused review has no independent screenshot or timer. Its exact
+# seven-phase same-process receipt must include actual safe restoration.
+# A genuine rejected stage cannot be accepted even if files overlap.
+verify_paused_adjustment_receipts() {
+  local dir="$1" pid="$2" token="$3" output="$4"
+  rm -f "$output" "$output.tmp"
+  if [[ -e "$dir/paused-adjustment-rejected" ]]; then
+    echo "Native paused adjustment rejected (PID $pid)" >&2
+    return 1
+  fi
+  capture_phase_receipts "$dir" "$pid" "$token" "$output" \
+    paused-adjustment-start paused-adjustment-mounted paused-adjustment-cancelled \
+    paused-adjustment-changed paused-adjustment-restored paused-adjustment-complete paused-adjustment-safe
+}
 # One original iPad photo, real app receipt, and host acknowledgement
 # share the old 45-second marker budget; no extra wait or screenshot retry.
 run_original_pad_plan_proof() {
@@ -3713,8 +3727,27 @@ while IFS=$'\t' read -r family device state model; do
                 # The real old arrival video, anonymous ticket, task boundary,
                 # onward departure and extension are all archived first.
                 arrival_task_shot="$OUT/FocusHaven-iPhone-arrival-task.png"
-                if wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-start &&
-                   wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-ready 190 "Actual naturally arrived linked task" &&
+                # Charge the independent new review to the original 190s
+                # arrival-ready wall budget, and the app's original 120s
+                # handoff. Never restart either absolute wait.
+                arrival_task_ready_limit=$((SECONDS+190))
+                paused_adjustment_safe=false
+                if wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" paused-adjustment-start &&
+                   wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" paused-adjustment-safe 24 "Actual paused adjustment exact safe return"; then
+                  paused_adjustment_safe=true
+                fi
+                if [[ "$paused_adjustment_safe" == true ]] &&
+                   verify_paused_adjustment_receipts "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-paused-adjustment.receipts"; then
+                  echo "Actual paused adjustment preview, cancel, change, restore and stale rejection verified"
+                else
+                  failures=$((failures+1))
+                  capture_independent_diagnostic "$completion_task_folder" "$completion_pid" "$completion_task_token" "$OUT/batch-paused-adjustment-diagnostic.txt" paused-adjustment-rejected || true
+                fi
+                arrival_task_ready_left=$((arrival_task_ready_limit-SECONDS))
+                if [[ "$paused_adjustment_safe" == true ]] && (( arrival_task_ready_left > 0 )) &&
+                   wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-start &&
+                   arrival_task_ready_left=$((arrival_task_ready_limit-SECONDS)) && (( arrival_task_ready_left > 0 )) &&
+                   wind_wait_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-ready "$arrival_task_ready_left" "Actual naturally arrived linked task" &&
                    bounded_host 45 xcrun simctl io "$device" screenshot "$arrival_task_shot" &&
                    python3 Scripts/verify_simulator_shots.py "$arrival_task_shot" --single &&
                    wind_send_phase "$completion_task_folder" "$completion_pid" "$completion_task_token" arrival-task-captured &&
