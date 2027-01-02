@@ -405,6 +405,11 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         guard w>0,h>0 else {return}
         let rim=max(5,min(22,min(w,h)*0.033))
         let wallBottom=min(h,window.maxY+rim*1.45)
+        if studyDeskCabin != nil {
+            // A deep, molded passenger wall around the entire source-shaped
+            // pane. Only this full desk composition gains the new material.
+            deskCabinWall(ctx,size:size,window:window,rim:rim,wallBottom:wallBottom)
+        }
         let lower=CGRect(x:0,y:wallBottom,width:w,height:max(0,h-wallBottom))
         ctx.fill(Path(lower),with:.linearGradient(Gradient(colors:[
             pigment(0.32,0.31,0.29),pigment(0.21,0.24,0.26),pigment(0.075,0.095,0.13)]),
@@ -521,6 +526,57 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         }
     }
 
+    /// Indirect ceiling illumination on molded wall panels, with quiet
+    /// warm/cool depth on either side of the real, unaltered glass aperture.
+    /// All paint is outside the actual source rectangle, not a second scene.
+    private func deskCabinWall(_ context:GraphicsContext,size:CGSize,window:CGRect,rim:CGFloat,wallBottom:CGFloat) {
+        let wall=CGRect(x:0,y:max(0,window.minY-rim*1.57),width:size.width,
+                        height:max(0,wallBottom-max(0,window.minY-rim*1.57)))
+        guard wall.width>0,wall.height>0 else {return}
+        var ring=Path(wall);ring.addRect(window)
+        var ctx=context
+        ctx.clip(to:ring,style:FillStyle(eoFill:true))
+        ctx.fill(Path(wall),with:.linearGradient(Gradient(colors:[
+            pigment(0.42,0.40,0.36),pigment(0.31,0.32,0.30),
+            pigment(0.22,0.26,0.28),pigment(0.17,0.20,0.22)]),
+            startPoint:CGPoint(x:wall.minX,y:wall.minY),endPoint:CGPoint(x:wall.maxX,y:wall.maxY)))
+        let left=CGRect(x:0,y:wall.minY,width:max(0,window.minX),height:wall.height)
+        let right=CGRect(x:window.maxX,y:wall.minY,width:max(0,size.width-window.maxX),height:wall.height)
+        // Diffuse light from above the seat, not an emissive stripe or a
+        // claim about real exterior weather. Respect the selected cabin tone.
+        for panel in [left,right] where panel.width>0 {
+            ctx.fill(Path(panel),with:.radialGradient(Gradient(colors:[
+                pigment(0.69,0.58,0.44).opacity(0.32),
+                pigment(0.51,0.46,0.39).opacity(0.13),.clear]),
+                center:CGPoint(x:panel.midX,y:wall.minY+wall.height*0.22),
+                startRadius:0,endRadius:max(panel.width*1.25,wall.height*0.56)))
+        }
+        // Two gently shaped return faces make the opening read as a
+        // recessed shell rather than a photograph on a flat gray wall.
+        let leftReturn=Path {p in
+            p.move(to:CGPoint(x:window.minX-rim*2.15,y:wall.minY))
+            p.addQuadCurve(to:CGPoint(x:window.minX-rim*1.38,y:wall.maxY),
+                control:CGPoint(x:window.minX-rim*2.60,y:wall.midY))
+            p.addLine(to:CGPoint(x:window.minX,y:wall.maxY))
+            p.addLine(to:CGPoint(x:window.minX,y:wall.minY));p.closeSubpath()
+        }
+        let rightReturn=Path {p in
+            p.move(to:CGPoint(x:window.maxX,y:wall.minY))
+            p.addLine(to:CGPoint(x:window.maxX+rim*1.82,y:wall.minY))
+            p.addQuadCurve(to:CGPoint(x:window.maxX+rim*1.16,y:wall.maxY),
+                control:CGPoint(x:window.maxX+rim*2.25,y:wall.midY))
+            p.addLine(to:CGPoint(x:window.maxX,y:wall.maxY));p.closeSubpath()
+        }
+        ctx.fill(leftReturn,with:.linearGradient(Gradient(colors:[
+            .clear,pigment(0.12,0.17,0.18).opacity(0.70)]),
+            startPoint:CGPoint(x:window.minX-rim*2.2,y:wall.midY),
+            endPoint:CGPoint(x:window.minX,y:wall.midY)))
+        ctx.fill(rightReturn,with:.linearGradient(Gradient(colors:[
+            pigment(0.12,0.16,0.18).opacity(0.75),.clear]),
+            startPoint:CGPoint(x:window.maxX,y:wall.midY),
+            endPoint:CGPoint(x:window.maxX+rim*1.9,y:wall.midY)))
+    }
+
     /// Quiet original table and a closed, unlettered notebook, painted in
     /// the existing static interior Canvas. All paths are outside the
     /// original aperture and below its sill; never another image layer.
@@ -532,6 +588,10 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
         ctx.clip(to:Path(box))
         func p(_ x:CGFloat,_ y:CGFloat)->CGPoint {
             CGPoint(x:box.minX+x*box.width,y:box.minY+y*box.height)
+        }
+        if studyDeskCabin != nil {
+            completeDesk(ctx,box:box)
+            return
         }
         // A shallow trapezoid recedes toward the train wall. A darker lip
         // and short side shadow give it the depth of a real fold-down table.
@@ -570,6 +630,68 @@ private struct TrainCabinBackdrop<Exterior:View>:View {
             startPoint:p(0.50,0.24),endPoint:p(0.57,0.60)))
         ctx.stroke(book,with:.color(pigment(0.29,0.27,0.24).opacity(0.75)),lineWidth:0.7)
         ctx.stroke(line(p(0.45,0.25),p(0.39,0.60)),with:.color(pigment(0.24,0.29,0.29)),lineWidth:1.6)
+    }
+
+    /// A softly rounded fold-down desk with real visual thickness and a
+    /// small closed cloth notebook. The ordinary compact desk is unchanged.
+    /// Its context has already clipped out the complete source aperture.
+    private func completeDesk(_ ctx:GraphicsContext,box:CGRect) {
+        func p(_ x:CGFloat,_ y:CGFloat)->CGPoint {
+            CGPoint(x:box.minX+x*box.width,y:box.minY+y*box.height)
+        }
+        let top=Path {path in
+            path.move(to:p(0.22,0.08));path.addQuadCurve(to:p(0.78,0.08),control:p(0.50,0.04))
+            path.addQuadCurve(to:p(0.86,0.17),control:p(0.83,0.08))
+            path.addLine(to:p(0.96,0.64));path.addQuadCurve(to:p(0.89,0.77),control:p(0.98,0.76))
+            path.addQuadCurve(to:p(0.11,0.77),control:p(0.50,0.82))
+            path.addQuadCurve(to:p(0.04,0.64),control:p(0.02,0.76))
+            path.addLine(to:p(0.14,0.17));path.addQuadCurve(to:p(0.22,0.08),control:p(0.17,0.08))
+            path.closeSubpath()
+        }
+        let front=Path {path in
+            path.move(to:p(0.04,0.64));path.addQuadCurve(to:p(0.11,0.77),control:p(0.02,0.76))
+            path.addQuadCurve(to:p(0.89,0.77),control:p(0.50,0.82))
+            path.addQuadCurve(to:p(0.96,0.64),control:p(0.98,0.76))
+            path.addLine(to:p(0.95,0.80));path.addQuadCurve(to:p(0.87,0.90),control:p(0.97,0.88))
+            path.addQuadCurve(to:p(0.13,0.90),control:p(0.50,0.95))
+            path.addQuadCurve(to:p(0.05,0.80),control:p(0.03,0.88));path.closeSubpath()
+        }
+        ctx.fill(top.applying(CGAffineTransform(translationX:0,y:box.height*0.16)),
+                 with:.color(.black.opacity(0.38)))
+        ctx.fill(front,with:.linearGradient(Gradient(colors:[
+            pigment(0.27,0.23,0.20),pigment(0.13,0.15,0.16)]),
+            startPoint:p(0.50,0.68),endPoint:p(0.50,0.92)))
+        ctx.fill(top,with:.linearGradient(Gradient(colors:[
+            pigment(0.50,0.43,0.34),pigment(0.40,0.35,0.29),pigment(0.30,0.28,0.25)]),
+            startPoint:p(0.22,0.08),endPoint:p(0.84,0.82)))
+        ctx.stroke(top,with:.linearGradient(Gradient(colors:[
+            pigment(0.74,0.64,0.49).opacity(0.43),pigment(0.17,0.18,0.18).opacity(0.85)]),
+            startPoint:p(0.14,0.10),endPoint:p(0.96,0.78)),lineWidth:1.1)
+        let edge=Path {path in
+            path.move(to:p(0.11,0.77));path.addQuadCurve(to:p(0.89,0.77),control:p(0.50,0.82))
+        }
+        ctx.stroke(edge,with:.linearGradient(Gradient(colors:[
+            .clear,pigment(0.68,0.56,0.42).opacity(0.50),.clear]),
+            startPoint:p(0.11,0.77),endPoint:p(0.89,0.77)),lineWidth:1.4)
+
+        // Deliberate negative space on the left; no writing or task data.
+        let notebook=Path {path in
+            path.move(to:p(0.61,0.24));path.addQuadCurve(to:p(0.78,0.24),control:p(0.70,0.22))
+            path.addQuadCurve(to:p(0.80,0.28),control:p(0.795,0.24))
+            path.addLine(to:p(0.84,0.53));path.addQuadCurve(to:p(0.81,0.57),control:p(0.85,0.57))
+            path.addLine(to:p(0.60,0.58));path.addQuadCurve(to:p(0.58,0.54),control:p(0.58,0.58))
+            path.addLine(to:p(0.60,0.28));path.addQuadCurve(to:p(0.61,0.24),control:p(0.60,0.24))
+            path.closeSubpath()
+        }
+        ctx.fill(notebook.applying(CGAffineTransform(translationX:1,y:3)),with:.color(.black.opacity(0.38)))
+        ctx.fill(notebook.applying(CGAffineTransform(translationX:0,y:1.5)),
+                 with:.color(pigment(0.56,0.51,0.41)))
+        ctx.fill(notebook,with:.linearGradient(Gradient(colors:[
+            textile(0.34,0.40,0.38),textile(0.20,0.27,0.27)]),
+            startPoint:p(0.60,0.24),endPoint:p(0.84,0.58)))
+        ctx.stroke(notebook,with:.color(pigment(0.13,0.16,0.16).opacity(0.8)),lineWidth:0.7)
+        ctx.stroke(line(p(0.625,0.25),p(0.605,0.56)),
+                   with:.color(pigment(0.53,0.55,0.48).opacity(0.36)),lineWidth:1.0)
     }
 
     /// Faint near-glass water beads and short gravity streaks. The

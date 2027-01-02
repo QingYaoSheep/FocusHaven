@@ -1049,11 +1049,21 @@ struct FocusRoutineSheet:View {
                                                   limit:ContinuousClock.Instant) async {
         let clock=ContinuousClock(),native=RoutineDepartureWindowNativeSmoke.shared
         let artwork=GalleryArtworkSmoke.shared,gallery=SceneGalleryFirstLookSmoke.shared
-        @MainActor func within(_ predicate:()->Bool) async->Bool {
+        @MainActor func within(_ predicate:()->Bool,line: Int = #line) async->Bool {
             let d=clock.now.duration(to:limit).components
             let seconds=Double(d.seconds)+Double(d.attoseconds)/1e18
             guard seconds>0 else {return false}
-            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+            var firstPending:ContinuousClock.Instant?
+            var refreshed=false
+            return await bridge.wait(seconds:seconds,condition:{
+                guard clock.now<limit else {return false}
+                if predicate() {return true}
+                if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
+                    bridge.diagnostic("departure-window-pending","pending at source line \(line) board=\(routeTicketOwner.topLease != nil) request=\(departureWindowRequest != nil) silent=\(sound.previewSleepControlStopped()) visual=\(departureVisualKey) "+gallery.diagnostic)
+                    if firstPending==nil {firstPending=clock.now} else {refreshed=true}
+                }
+                return false
+            })
         }
         @MainActor func reject(_ stage:String) {
             bridge.diagnostic("departure-window-rejected","stage=\(stage) board=\(routeTicketOwner.topLease != nil) request=\(departureWindowRequest != nil) audioSilent=\(sound.previewSleepControlStopped()) \(gallery.diagnostic)")

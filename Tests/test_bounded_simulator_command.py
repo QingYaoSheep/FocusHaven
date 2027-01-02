@@ -485,6 +485,31 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.assertIn("!stopView.isDescendant(of:scroll)",sleep)
         self.assertIn("NativeSmokeScrollVisibility.visible(stopView)",sleep)
 
+    def test_independent_diagnostic_uses_current_identity_and_prefers_terminal_detail(self):
+        script=(ROOT/"Scripts/simulator-smoke.sh").read_text()
+        start=script.index("capture_independent_diagnostic() {")
+        end=script.index("\ncapture_rejected_phase_log()",start)
+        helper=script[start:end]
+        output=self.directory/"diagnostic.txt"
+        pending=self.directory/"diagnostic-desk-cabin-pending"
+        rejected=self.directory/"diagnostic-desk-cabin-rejected"
+        def run():
+            return subprocess.run(["bash","-c",helper+'\ncapture_independent_diagnostic "$@"',
+                "diagnostic-test",str(self.directory),self.pid,self.token,str(output),
+                "desk-cabin-rejected","desk-cabin-pending"],capture_output=True,text=True,timeout=4)
+        pending.write_text(f"{self.pid} {self.token} desk-cabin-pending\nactual waiting\n")
+        rejected.write_text(f"{self.pid} stale desk-cabin-rejected\nwrong token\n")
+        self.assertEqual(run().returncode,0)
+        self.assertEqual(output.read_bytes(),pending.read_bytes())
+        rejected.write_text(f"{self.pid} {self.token} desk-cabin-rejected\nactual rejection\n")
+        self.assertEqual(run().returncode,0)
+        self.assertEqual(output.read_bytes(),rejected.read_bytes())
+        rejected.unlink()
+        pending.write_text(f"0 {self.token} desk-cabin-pending\nwrong PID\n")
+        output.unlink()
+        self.assertNotEqual(run().returncode,0)
+        self.assertFalse(output.exists())
+
     def test_independent_bedroom_rejection_interrupts_only_its_own_wait(self):
         script=(ROOT/"Scripts/simulator-smoke.sh").read_text()
         start=script.index("wind_wait_phase() {")

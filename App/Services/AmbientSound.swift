@@ -872,6 +872,17 @@ extension AmbientSourcePresentation {
         return installSleepSchedule(cutoff:cutoff,at:now,scene:visual,existingPlaybackOnly:true)
     }
 
+    /// Review-only local favorite capture. A current built-in scene and
+    /// truly idle environment are required in either original workspace.
+    /// This never creates, restores or starts any audio or changes a timer.
+    func favoriteReplacementSnapshot(owner:FocusWorkspaceMode,visual:AmbientScene)->ArrivalRestAudioSnapshot? {
+        guard currentWorkspace==owner,currentVisual==visual,!hasPlaybackRequest,!isAwaitingResume,
+              requestedScene==nil,playingLayerScene==nil,
+              player==nil,layerPlayer==nil,retiringPlayer==nil,retiringLayer==nil,
+              sleepTimer.deadline==nil,sleepCompletedAt==nil else {return nil}
+        return arrivalRestAudioSnapshot(visual:visual)
+    }
+
     /// Only truly silent preparation. A retained request, pending system
     /// recovery, completed curtain, or any player (including retiring) vetoes it.
     func savedNightPreparationSnapshot(visual:AmbientScene)->ArrivalRestAudioSnapshot? {

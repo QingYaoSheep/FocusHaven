@@ -35,6 +35,51 @@ import Foundation
         }
         return p.normalized()
     }
+    struct FavoriteReplacementRequest:Equatable {
+        let old:ScenePreset
+        let replacement:ScenePreset
+        fileprivate let collection:[ScenePreset]
+        fileprivate let owner:FocusWorkspaceMode
+        fileprivate let visual:AmbientScene
+        fileprivate let preferences:[String?]
+        fileprivate let audio:AmbientSound.ArrivalRestAudioSnapshot
+    }
+
+    /// Capture the user's current actual built-in settings under the
+    /// reviewed favorite's original identity, without applying anything.
+    static func favoriteReplacementRequest(_ old:ScenePreset,owner:FocusWorkspaceMode,
+            visual:AmbientScene,presets:ScenePresetStore,sound:AmbientSound)->FavoriteReplacementRequest? {
+        let defaults=UserDefaults.standard
+        let quietKey=owner == .sleep ? "sleep.quietWindow":"focus.quietWindow"
+        let stillKey=owner == .sleep ? "sleep.stillScene":"focus.stillScene"
+        guard old.workspace==owner,presets.saved.contains(old),
+              !defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
+              !defaults.bool(forKey:quietKey),!defaults.bool(forKey:stillKey),
+              let audio=sound.favoriteReplacementSnapshot(owner:owner,visual:visual),
+              var replacement=capture(name:old.name,workspace:owner,scene:visual,sound:sound) else {return nil}
+        replacement.id=old.id
+        // A focus favorite's pre-existing sleep fields are not part of the
+        // reviewed focus ritual. Retain them, rather than importing unrelated
+        // current night settings which a later complete application can use.
+        if owner == .focus {
+            replacement.sleepMinutes=old.sleepMinutes
+            replacement.fadeSeconds=old.fadeSeconds
+            replacement.sleepAutoDim=old.sleepAutoDim
+            replacement.sleepFinalDim=old.sleepFinalDim
+            replacement.sleepDimLead=old.sleepDimLead
+        }
+        guard replacement != old else {return nil}
+        return FavoriteReplacementRequest(old:old,replacement:replacement,collection:presets.saved,
+            owner:owner,visual:visual,preferences:naturePreferences(),audio:audio)
+    }
+
+    @discardableResult static func replaceFavorite(_ request:FavoriteReplacementRequest,
+            presets:ScenePresetStore,sound:AmbientSound)->Bool {
+        guard favoriteReplacementRequest(request.old,owner:request.owner,visual:request.visual,
+                presets:presets,sound:sound)==request else {return false}
+        return presets.replaceReviewed(request.old,with:request.replacement,expected:request.collection)
+    }
+
     struct WindowRequest:Equatable {
         let preset:ScenePreset
         fileprivate let owner:FocusWorkspaceMode

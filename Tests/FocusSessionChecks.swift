@@ -3234,6 +3234,54 @@ import Foundation
         assertEqual(savedStore.save(safePreset),true,"save custom soundscape")
         let reloadedPresets=ScenePresetStore(defaults:testDefaults)
         assertEqual(reloadedPresets.saved,[safePreset],"persisted preset survives a new store")
+        do {
+            var updated=safePreset
+            updated.master=0.31
+            assertEqual(reloadedPresets.replaceReviewed(safePreset,with:updated,expected:[safePreset]),true,
+                        "reviewed favorite replaces same entry")
+            assertEqual(ScenePresetStore(defaults:testDefaults).saved,[updated],"reviewed favorite persists without duplicate")
+            assertEqual(reloadedPresets.replaceReviewed(safePreset,with:updated,expected:[safePreset]),false,
+                        "stale original favorite cannot replace")
+            var renamed=updated;renamed.name="different"
+            assertEqual(reloadedPresets.replaceReviewed(updated,with:renamed,expected:[updated]),false,
+                        "replacement cannot rename")
+            var moved=updated;moved.workspace = .focus
+            assertEqual(reloadedPresets.replaceReviewed(updated,with:moved,expected:[updated]),false,
+                        "replacement cannot switch workspace")
+            var otherID=updated;otherID.id=UUID()
+            assertEqual(reloadedPresets.replaceReviewed(updated,with:otherID,expected:[updated]),false,
+                        "replacement cannot change identity")
+            assertEqual(reloadedPresets.replaceReviewed(updated,with:safePreset,expected:[updated]),true,
+                        "explicit reverse keeps initial entry")
+            assertEqual(reloadedPresets.save(renamed),true,"new current record stored by original save")
+            assertEqual(reloadedPresets.replaceReviewed(safePreset,with:updated,expected:[safePreset]),false,
+                        "intervening collection mutation rejects stale review")
+            assertEqual(reloadedPresets.save(safePreset),true,"restore original fixture record")
+            let bytes=testDefaults.data(forKey:"ambient.presets.v1")
+            testDefaults.set(Data([1,2,3]),forKey:"ambient.presets.v1")
+            assertEqual(reloadedPresets.replaceReviewed(safePreset,with:updated,expected:[safePreset]),false,
+                        "damaged persisted favorites are not overwritten")
+            assertEqual(testDefaults.data(forKey:"ambient.presets.v1"),Data([1,2,3]),"damaged data unchanged")
+            testDefaults.set(bytes,forKey:"ambient.presets.v1")
+            var another=safePreset;another.id=UUID();another.name="another favorite"
+            assertEqual(reloadedPresets.save(another),true,"second original favorite")
+            let order=[another,safePreset]
+            assertEqual(reloadedPresets.saved,order,"actual original collection order")
+            assertEqual(reloadedPresets.replaceReviewed(safePreset,with:updated,expected:order),true,
+                        "review modifies only one favorite at its original position")
+            assertEqual(ScenePresetStore(defaults:testDefaults).saved,[another,updated],
+                        "other favorite and original position survive reload")
+            assertEqual(reloadedPresets.replaceReviewed(updated,with:safePreset,expected:[another,updated]),true,
+                        "explicit reviewed return preserves other favorite")
+            let staleStore=ScenePresetStore(defaults:testDefaults)
+            assertEqual(reloadedPresets.replaceReviewed(safePreset,with:updated,expected:order),true,
+                        "actual new store mutation")
+            assertEqual(staleStore.replaceReviewed(safePreset,with:updated,expected:order),false,
+                        "stale independent store cannot overwrite newer persisted record")
+            assertEqual(reloadedPresets.replaceReviewed(updated,with:safePreset,expected:[another,updated]),true,
+                        "restore exact fixture identity")
+            reloadedPresets.remove(id:another.id)
+        }
         reloadedPresets.remove(id:safePreset.id)
         assertEqual(ScenePresetStore(defaults:testDefaults).saved.isEmpty,true,"remove custom preset persists")
         var programFocus=FocusSession()

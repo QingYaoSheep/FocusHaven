@@ -627,6 +627,86 @@ struct WorkspacePreviewFlags {
     /// Exercise the same mounted selective native menu before the original
     /// soundscape library screenshot. Curated legacy nil dim options stay
     /// unchanged. The fixture restores the original presentation afterward.
+    private func verifyMountedFavoriteReplacement(_ preset:ScenePreset,focusBefore:FocusSession,
+                                                   limit:ContinuousClock.Instant) async->Bool {
+        let clock=ContinuousClock(),native=FavoriteReplacementNativeSmoke.shared
+        let log=Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+        guard let visual=AmbientScene(rawValue:preset.sceneKey),
+              let request=ScenePresetCoordinator.favoriteReplacementRequest(preset,owner:.sleep,
+                        visual:visual,presets:presets,sound:sound),
+              let audio=sound.favoriteReplacementSnapshot(owner:.sleep,visual:visual),
+              let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                  .first(where:{$0.activationState == .foregroundActive})?.windows.first(where:{$0.isKeyWindow}),
+              let owner=window.rootViewController?.presentedViewController else {return false}
+        let original=presets.saved,originalRevision=sound.sleepScheduleRevision,originalTimer=sound.sleepTimer
+        let originalPlayback=sound.playbackControlIntent
+        guard let index=original.firstIndex(of:preset) else {return false}
+        var expected=original;expected[index]=request.replacement
+        @MainActor func same()->Bool {
+            guard var current=ScenePresetCoordinator.capture(name:preset.name,workspace:.sleep,scene:visual,sound:sound) else {return false}
+            current.id=preset.id
+            return presetLibrary && window.isKeyWindow && window.rootViewController?.presentedViewController===owner &&
+                store.session==focusBefore && workspaceKey==FocusWorkspaceMode.sleep.rawValue &&
+                sound.sleepScheduleRevision==originalRevision && sound.sleepTimer==originalTimer &&
+                sound.playbackControlIntent==originalPlayback &&
+                sound.favoriteReplacementSnapshot(owner:.sleep,visual:visual)==audio &&
+                current==request.replacement
+        }
+        @MainActor func within(_ condition:()->Bool) async->Bool {
+            while !Task.isCancelled && clock.now<limit {
+                if condition() {return true}
+                do {try await Task.sleep(for:.milliseconds(100))} catch {return false}
+            }
+            return false
+        }
+        @MainActor func mount(_ part:FavoriteReplacementNativeSmoke.Part)->FavoriteReplacementNativeSmoke.Mount? {
+            native.visible(part,request:request,window:window,owner:owner)
+        }
+        @MainActor func stillOld()->Bool {
+            same() && presets.saved==original &&
+                ScenePresetCoordinator.favoriteReplacementRequest(preset,owner:.sleep,visual:visual,
+                    presets:presets,sound:sound)==request
+        }
+        guard await within({stillOld() && native.attached(.entry,request:request,window:window,owner:owner) != nil}),
+              let entry=native.attached(.entry,request:request,window:window,owner:owner),
+              let scroll=native.scroll(entry) else {return false}
+        let originalOffset=scroll.contentOffset
+        // Restoring this exact fixture record is cleanup. Never replace a
+        // changed collection or unrelated favorite.
+        defer {
+            if presets.saved==expected {
+                _=presets.replaceReviewed(request.replacement,with:preset,expected:expected)
+            }
+            scroll.setContentOffset(originalOffset,animated:false)
+        }
+        guard await within({stillOld() && mount(.entry) != nil}),
+              let ask=mount(.entry),ask.action(),
+              await within({stillOld() && mount(.original) != nil}),let oldShown=mount(.original),
+              await within({stillOld() && mount(.current) != nil}),let newShown=mount(.current),
+              oldShown.lease==newShown.lease,
+              await within({stillOld() && mount(.confirm) != nil}),let stale=mount(.confirm),
+              stale.lease==newShown.lease,
+              await within({stillOld() && mount(.keep) != nil}),let keep=mount(.keep),
+              keep.lease==stale.lease,keep.action(),
+              await within({stillOld() && native.reviewAbsent}),!stale.action(),
+              await within({stillOld() && mount(.entry) != nil}),let again=mount(.entry),again.action(),
+              await within({stillOld() && mount(.original) != nil}),let freshOld=mount(.original),
+              await within({stillOld() && mount(.current) != nil}),let freshNew=mount(.current),
+              freshOld.lease==freshNew.lease,freshNew.lease != stale.lease,
+              await within({stillOld() && mount(.confirm) != nil}),let confirm=mount(.confirm),
+              confirm.lease==freshNew.lease,!stale.action(),confirm.action(),
+              same(),presets.saved==expected,ScenePresetStore().saved==expected,
+              await within({same() && native.reviewAbsent}),!confirm.action(),
+              presets.saved==expected,same() else {
+            if clock.now<limit,stillOld(),let cancel=mount(.keep) {_=cancel.action()}
+            log.error("actual favorite update review, visible actions, persisted identity or unchanged state failed: \(native.diagnostic,privacy:.public)")
+            return false
+        }
+        guard presets.replaceReviewed(request.replacement,with:preset,expected:expected),
+              presets.saved==original,ScenePresetStore().saved==original,same() else {return false}
+        return true
+    }
+
     private func verifyMountedNightPreparation(_ preset:ScenePreset,focusBefore:FocusSession) async ->Bool {
         let defaults=UserDefaults.standard
         let log=Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
@@ -1734,11 +1814,21 @@ struct WorkspacePreviewFlags {
             originalAperture:TrainJourneyPolicy.Aperture,limit:ContinuousClock.Instant,unchanged:()->Bool) async {
         let clock=ContinuousClock(),native=StudyDeskPerspectiveNativeSmoke.shared,cabin=CabinToneSmoke.shared
         let ownerProof=WindowGlanceNativeSmoke.shared,defaults=UserDefaults.standard
-        @MainActor func within(_ predicate:()->Bool) async->Bool {
+        @MainActor func within(_ predicate:()->Bool,line: Int = #line) async->Bool {
             let delta=clock.now.duration(to:limit).components
             let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
             guard seconds>0 else {return false}
-            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+            var firstPending:ContinuousClock.Instant?
+            var refreshed=false
+            return await bridge.wait(seconds:seconds,condition:{
+                guard clock.now<limit else {return false}
+                if predicate() {return true}
+                if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
+                    bridge.diagnostic("desk-cabin-pending","pending at source line \(line) immersive=\(immersive) unchanged=\(unchanged()) mounted=\(String(describing:cabin.mounted)) "+native.diagnostic)
+                    if firstPending==nil {firstPending=clock.now} else {refreshed=true}
+                }
+                return false
+            })
         }
         @MainActor func reject(_ stage:String) {
             let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
@@ -1848,11 +1938,21 @@ struct WorkspacePreviewFlags {
     @MainActor private func verifyNightSleeperEntry(bridge:PureControlsCaptureBridge,focus:FocusSession,
                                                    limit:ContinuousClock.Instant) async {
         let clock=ContinuousClock(),native=SleepNightSleeperSmoke.shared
-        @MainActor func within(_ predicate:()->Bool) async->Bool {
+        @MainActor func within(_ predicate:()->Bool,line: Int = #line) async->Bool {
             let delta=clock.now.duration(to:limit).components
             let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
             guard seconds>0 else {return false}
-            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+            var firstPending:ContinuousClock.Instant?
+            var refreshed=false
+            return await bridge.wait(seconds:seconds,condition:{
+                guard clock.now<limit else {return false}
+                if predicate() {return true}
+                if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
+                    bridge.diagnostic("sleeper-entry-pending","pending at source line \(line) immersive=\(immersive) sameFocus=\(store.session==focus) sleep=\(sound.sleepTimer.isActive) "+native.diagnostic)
+                    if firstPending==nil {firstPending=clock.now} else {refreshed=true}
+                }
+                return false
+            })
         }
         @MainActor func reject(_ stage:String) {
             bridge.diagnostic("sleeper-rejected","entry "+stage+" "+native.diagnostic)
@@ -1889,11 +1989,21 @@ struct WorkspacePreviewFlags {
                                                            limit:ContinuousClock.Instant) async {
         let clock=ContinuousClock(),native=StopwatchNextNativeSmoke.shared
         let visual=WindowGlanceNativeSmoke.shared
-        @MainActor func within(_ predicate:()->Bool) async->Bool {
+        @MainActor func within(_ predicate:()->Bool,line: Int = #line) async->Bool {
             let delta=clock.now.duration(to:limit).components
             let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
             guard seconds>0 else {return false}
-            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+            var firstPending:ContinuousClock.Instant?
+            var refreshed=false
+            return await bridge.wait(seconds:seconds,condition:{
+                guard clock.now<limit else {return false}
+                if predicate() {return true}
+                if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
+                    bridge.diagnostic("stopwatch-next-pending","pending at source line \(line) immersive=\(immersive) mode=\(store.session.mode.rawValue) running=\(store.session.isRunning) "+native.diagnostic)
+                    if firstPending==nil {firstPending=clock.now} else {refreshed=true}
+                }
+                return false
+            })
         }
         @MainActor func reject(_ stage:String) {
             bridge.diagnostic("stopwatch-next-rejected","stage="+stage+" immersive=\(immersive) mode=\(store.session.mode.rawValue) running=\(store.session.isRunning) "+native.diagnostic)
@@ -3871,8 +3981,9 @@ struct WorkspacePreviewFlags {
                     _=presets.save(preset)
                     presetLibrary=true
                     #if targetEnvironment(simulator)
-                    let menu=NightPreparationMenuSmoke.shared
-                    for _ in 0..<100 {
+                    let menu=NightPreparationMenuSmoke.shared,clock=ContinuousClock()
+                    let remountLimit=clock.now.advanced(by:.seconds(10))
+                    while !Task.isCancelled && clock.now<remountLimit {
                         if menu.mounted(preset.id) {break}
                         do {try await Task.sleep(for:.milliseconds(100))} catch {return}
                     }
@@ -3881,6 +3992,20 @@ struct WorkspacePreviewFlags {
                         Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
                             .error("original silent soundscape library did not remount after actual night menu action")
                         return
+                    }
+                    let originalCollection=presets.saved
+                    let updated=await verifyMountedFavoriteReplacement(preset,focusBefore:before,limit:remountLimit)
+                    // The original screenshot still requires the genuinely
+                    // restored library. No extra time for the new operation.
+                    while !Task.isCancelled && clock.now<remountLimit && !menu.mounted(preset.id) {
+                        do {try await Task.sleep(for:.milliseconds(100))} catch {return}
+                    }
+                    guard menu.mounted(preset.id),presetLibrary,store.session==before,
+                          sound.previewSleepControlStopped(),presets.saved==originalCollection,
+                          FavoriteReplacementNativeSmoke.shared.reviewAbsent else {return}
+                    if updated {
+                        Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
+                            .notice("actual native favorite old and current review cancelled and confirmed exact persisted identity; original sound and timer and library restored")
                     }
                     Logger(subsystem:"com.focushaven.study",category:"SoundscapeSmoke")
                         .notice("actual original soundscape library remounted with silent preparation after night menu verification")

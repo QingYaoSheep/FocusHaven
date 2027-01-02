@@ -19,6 +19,14 @@ import OSLog
         return UIApplication.shared.applicationState == .active &&
             window.windowScene?.activationState == .foregroundActive
     }
+    /// The new review is only valid in the actual top native sheet; a
+    /// covered old owner cannot issue a retained replacement command.
+    var reviewActive:Bool {
+        guard active,let view,let window=view.window,var top=window.rootViewController else {return false}
+        while let next=top.presentedViewController {top=next}
+        guard !top.isBeingPresented,!top.isBeingDismissed,let root=top.viewIfLoaded else {return false}
+        return view.isDescendant(of:root)
+    }
 }
 
 #if DEBUG && targetEnvironment(simulator)
@@ -51,6 +59,59 @@ import OSLog
     }
     func choose(_ preset:UUID)->Bool {entry(preset)?.action() ?? false}
 }
+/// Only actually mounted review controls and current displayed snapshots.
+/// An offscreen candidate may be revealed by its existing real scroll view;
+/// it must become fully visible in the same presented native sheet.
+@MainActor final class FavoriteReplacementNativeSmoke {
+    static let shared=FavoriteReplacementNativeSmoke()
+    static var requested:Bool {ProcessInfo.processInfo.arguments.contains("--preview-soundscapes")}
+    enum Part:Equatable {case entry,original,current,keep,confirm}
+    struct Mount {
+        let part:Part
+        let request:ScenePresetCoordinator.FavoriteReplacementRequest
+        let lease:UUID
+        weak var view:UIView?
+        let action:@MainActor ()->Bool
+    }
+    private var entries:[UUID:Mount]=[:]
+    func observe(_ part:Part,id:UUID,view:UIView?,request:ScenePresetCoordinator.FavoriteReplacementRequest,
+                 lease:UUID,action:@escaping @MainActor ()->Bool) {
+        if let view {entries[id]=Mount(part:part,request:request,lease:lease,view:view,action:action)}
+        else {entries[id]=nil}
+    }
+    func attached(_ part:Part,request:ScenePresetCoordinator.FavoriteReplacementRequest,
+                  window:UIWindow,owner:UIViewController)->Mount? {
+        guard window.isKeyWindow,!window.isHidden,window.windowScene?.activationState == .foregroundActive,
+              window.rootViewController?.presentedViewController===owner,
+              !owner.isBeingDismissed,!owner.isBeingPresented,let root=owner.viewIfLoaded else {return nil}
+        let matches=entries.values.filter {item in
+            item.part==part && item.request==request && item.view?.window===window &&
+                item.view?.isDescendant(of:root)==true
+        }
+        return matches.count==1 ? matches.first:nil
+    }
+    func visible(_ part:Part,request:ScenePresetCoordinator.FavoriteReplacementRequest,
+                 window:UIWindow,owner:UIViewController)->Mount? {
+        guard let item=attached(part,request:request,window:window,owner:owner),
+              let view=item.view,NativeSmokeScrollVisibility.reveal(view),
+              NativeSmokeScrollVisibility.visible(view) else {return nil}
+        return item
+    }
+    var reviewAbsent:Bool {
+        entries.values.allSatisfy{$0.part == .entry || $0.view?.window==nil}
+    }
+    func scroll(_ item:Mount)->UIScrollView? {
+        var ancestor=item.view?.superview
+        while let view=ancestor {
+            if let scroll=view as? UIScrollView,scroll.isScrollEnabled {return scroll}
+            ancestor=view.superview
+        }
+        return nil
+    }
+    var diagnostic:String {
+        entries.values.map{"\($0.part):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
+    }
+}
 #endif
 
 /// Browse curated focus/sleep combinations and local favorites. Selecting a
@@ -72,6 +133,8 @@ struct ScenePresetSheet:View {
     @State private var deleteTarget:ScenePreset?
     @State private var nightOwner=NightPreparationSheetOwner()
     @State private var nightLease=UUID()
+    @State private var favoriteReview:ScenePresetCoordinator.FavoriteReplacementRequest?
+    @State private var favoriteReviewLease=UUID()
     private var elaborate:Bool {
         MotionPolicy.allowsElaborate(enabled:cinematic,reduceMotion:reduceMotion,economy:economy,
                                       lowPower:ProcessInfo.processInfo.isLowPowerModeEnabled)
@@ -132,8 +195,9 @@ struct ScenePresetSheet:View {
                 nightOwner.report(id:id,view:view)
             }.frame(width:1,height:1).allowsHitTesting(false).accessibilityHidden(true)
         }
-        .onDisappear {nightOwner.clear();nightLease=UUID()}
-        .onChange(of:scenePhase) {_,_ in nightLease=UUID()}
+        .onDisappear {nightOwner.clear();nightLease=UUID();clearFavoriteReview()}
+        .onChange(of:scenePhase) {_,_ in nightLease=UUID();clearFavoriteReview()}
+        .onChange(of:presets.saved) {_,_ in clearFavoriteReview()}
         .presentationDetents([.large])
         .alert("音景收藏",isPresented:Binding(get:{error != nil},set:{if !$0 {error=nil}})) {
             Button("好",role:.cancel) {error=nil}
@@ -156,6 +220,9 @@ struct ScenePresetSheet:View {
         let natureRequest=ScenePresetCoordinator.natureRequest(preset,owner:workspace,visual:scene,sound:sound)
         let nightRequest=ScenePresetCoordinator.nightPreparationRequest(preset,owner:workspace,visual:scene,sound:sound)
         let presentedNightLease=nightLease
+        let replacement=saved ? ScenePresetCoordinator.favoriteReplacementRequest(preset,owner:workspace,
+            visual:scene,presets:presets,sound:sound):nil
+        let replacementLease=favoriteReviewLease
         return VStack(alignment:.leading,spacing:11) {
             HStack(spacing:12) {
                 ZStack {
@@ -170,14 +237,31 @@ struct ScenePresetSheet:View {
                 }
                 Spacer(minLength:0)
                 if saved {
-                    Button(role:.destructive) {deleteTarget=preset} label: {Image(systemName:"trash").font(.caption).frame(width:36,height:38)}
-                        .buttonStyle(.plain).accessibilityLabel("移除\(preset.name)")
+                    Button {_=openFavoriteReview(replacement,lease:replacementLease)} label: {
+                        Text("更新")
+                            .font(.caption.weight(.semibold)).frame(minWidth:44,minHeight:44)
+                    }.buttonStyle(.plain).disabled(replacement==nil || favoriteReview != nil)
+                        .accessibilityLabel("用当前设置更新\(preset.name)")
+                        .accessibilityHint("先审核原组合与当前设置，只更新收藏，不开始播放")
+                        #if DEBUG && targetEnvironment(simulator)
+                        .background {
+                            favoriteProbe(.entry,request:replacement,lease:replacementLease) {
+                                openFavoriteReview(replacement,lease:replacementLease)
+                            }
+                        }
+                        #endif
+                    Button(role:.destructive) {clearFavoriteReview();deleteTarget=preset} label: {
+                        Image(systemName:"trash").font(.caption).frame(width:44,height:44)
+                    }.buttonStyle(.plain).accessibilityLabel("移除\(preset.name)")
                 }
+            }
+            if let review=favoriteReview,review.old.id==preset.id {
+                favoriteReviewPanel(review,lease:replacementLease)
             }
             let arrangement=dynamicType.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing:8)):AnyLayout(HStackLayout(spacing:8))
             arrangement {
-                Button {apply(preset,startSleep:false)} label: {
+                Button {clearFavoriteReview();apply(preset,startSleep:false)} label: {
                     Text("使用组合").font(.caption.weight(.semibold)).frame(maxWidth:.infinity,minHeight:34)
                 }.buttonStyle(.glass)
                 Menu {
@@ -233,12 +317,110 @@ struct ScenePresetSheet:View {
                     }.buttonStyle(.glassProminent).tint(visual.accent).foregroundStyle(.black)
                         .disabled(sound.sleepTimer.isActive)
                 }
-            }
+            }.disabled(favoriteReview != nil)
             if workspace == .sleep && sound.sleepTimer.isActive {
                 Text("已有助眠计时，使用组合不会重置截止时间。").font(.caption2).foregroundStyle(.secondary)
             }
         }.padding(13).modifier(Panel())
     }
+    private func clearFavoriteReview() {
+        favoriteReview=nil
+        favoriteReviewLease=UUID()
+    }
+    @discardableResult private func openFavoriteReview(_ requested:ScenePresetCoordinator.FavoriteReplacementRequest?,
+                                                        lease:UUID)->Bool {
+        guard lease==favoriteReviewLease,favoriteReview==nil,nightOwner.reviewActive,scenePhase == .active,
+              ownerWorkspaceIsCurrent,let requested,
+              ScenePresetCoordinator.favoriteReplacementRequest(requested.old,owner:workspace,
+                  visual:scene,presets:presets,sound:sound)==requested else {return false}
+        favoriteReviewLease=UUID()
+        favoriteReview=requested
+        return true
+    }
+    @discardableResult private func keepFavorite(_ request:ScenePresetCoordinator.FavoriteReplacementRequest,
+                                                lease:UUID)->Bool {
+        guard lease==favoriteReviewLease,favoriteReview==request,nightOwner.reviewActive else {return false}
+        clearFavoriteReview()
+        return true
+    }
+    @discardableResult private func replaceFavorite(_ request:ScenePresetCoordinator.FavoriteReplacementRequest,
+                                                   lease:UUID)->Bool {
+        guard lease==favoriteReviewLease,favoriteReview==request else {return false}
+        guard nightOwner.reviewActive,scenePhase == .active,ownerWorkspaceIsCurrent,
+              ScenePresetCoordinator.replaceFavorite(request,presets:presets,sound:sound) else {
+            clearFavoriteReview()
+            error="当前设置或收藏已变化，未更新收藏。请重新审核。"
+            return false
+        }
+        clearFavoriteReview()
+        return true
+    }
+    private func favoriteSummary(_ p:ScenePreset)->some View {
+        let visual=AmbientScene(rawValue:p.sceneKey) ?? .rain
+        let primary=AmbientScene(rawValue:p.independentKey ?? p.sceneKey) ?? visual
+        let secondary=p.layerKey.flatMap(AmbientScene.init(rawValue:))
+        let primaryMode=p.independentKey==nil ? "跟随窗景":"独立声音"
+        let recordings=primary.title+(secondary.map{ $0==primary ? " · 同源叠加不重复播放":" + "+$0.title } ?? "")
+        let mix="总音量 \(Int((p.master*100).rounded()))% · 叠加 \(Int((p.blend*100).rounded()))%"
+        return VStack(alignment:.leading,spacing:4) {
+            Text(visual.title+" · "+p.visualSelectionTitle+(p.hd ? " · 高清":" · 标准"))
+            Text(primaryMode+" · "+recordings+" · "+mix)
+            Text("背景暗度 \(Int((p.dim*100).rounded()))%")
+            if p.workspace == .sleep {
+                Text("准备 \(p.sleepMinutes) 分钟 · 渐弱 \(p.fadeSeconds) 秒")
+                if let auto=p.sleepAutoDim {
+                    if auto {
+                        let final=p.sleepFinalDim.map{"最终 \(Int(($0*100).rounded()))%"} ?? "最终暗度保留当前"
+                        let lead=p.sleepDimLead.map{"提前 \($0) 分钟"} ?? "渐暗提前量保留当前"
+                        Text("自动渐暗 · "+final+" · "+lead)
+                    } else {Text("不自动渐暗")}
+                } else {Text("渐暗保留使用时的设置")}
+            }
+        }.font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+    }
+    private func favoriteReviewPanel(_ request:ScenePresetCoordinator.FavoriteReplacementRequest,lease:UUID)->some View {
+        VStack(alignment:.leading,spacing:9) {
+            Text("审核收藏更新").font(.subheadline.weight(.semibold))
+            Text("原收藏").font(.caption.weight(.semibold))
+            favoriteSummary(request.old)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {favoriteProbe(.original,request:request,lease:lease,action:{false})}
+                #endif
+            Divider()
+            Text("当前准备 · 将替换原收藏").font(.caption.weight(.semibold)).foregroundStyle(scene.accent)
+            favoriteSummary(request.replacement)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {favoriteProbe(.current,request:request,lease:lease,action:{false})}
+                #endif
+            Text(request.old.workspace == .focus ? "原名称、位置与已存助眠安排保留；不改变当前窗景、声音或计时。":"原名称与位置保留；不改变当前窗景、声音或计时。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button {_=keepFavorite(request,lease:lease)} label: {
+                Text("保留原收藏").frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(.glass)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {favoriteProbe(.keep,request:request,lease:lease) {keepFavorite(request,lease:lease)}}
+                #endif
+            Button {_=replaceFavorite(request,lease:lease)} label: {
+                Text("确认更新收藏").fontWeight(.semibold).frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
+                #if DEBUG && targetEnvironment(simulator)
+                .background {favoriteProbe(.confirm,request:request,lease:lease) {replaceFavorite(request,lease:lease)}}
+                #endif
+        }.padding(12).background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:16))
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    @ViewBuilder private func favoriteProbe(_ part:FavoriteReplacementNativeSmoke.Part,
+            request:ScenePresetCoordinator.FavoriteReplacementRequest?,lease:UUID,
+            action:@escaping @MainActor ()->Bool)->some View {
+        if FavoriteReplacementNativeSmoke.requested,let request {
+            NativeScrollableControlProbe {id,view in
+                FavoriteReplacementNativeSmoke.shared.observe(part,id:id,view:view,request:request,lease:lease,action:action)
+            }.allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+    #endif
+
     private var ownerWorkspaceIsCurrent:Bool {
         let key=UserDefaults.standard.string(forKey:"workspace.mode") ?? FocusWorkspaceMode.focus.rawValue
         return (FocusWorkspaceMode(rawValue:key) ?? .focus)==workspace

@@ -237,6 +237,21 @@ wind_wait_phase() {
   echo "$label phase timeout: $phase (PID $pid)" >&2
   return 1
 }
+# Diagnostics are never accepted phase evidence. A pending snapshot is
+# useful if the host's existing deadline expires before the app can reject.
+capture_independent_diagnostic() {
+  local dir="$1" pid="$2" token="$3" output="$4"
+  shift 4
+  local phase source
+  for phase in "$@"; do
+    source="$dir/diagnostic-$phase"
+    if [[ -s "$source" ]] && [[ "$(head -n 1 "$source")" == "$pid $token $phase" ]]; then
+      cat "$source" > "$output"
+      return $?
+    fi
+  done
+  return 1
+}
 capture_rejected_phase_log() {
   local category="$1" pid="$2" output="$3"
   local raw="$output.raw"
@@ -599,10 +614,8 @@ run_wind_down_case() {
       dim_preview_passed=true
     else
       if [[ -s "$dim_preview_target" ]]; then mv "$dim_preview_target" "${dim_preview_target%.png}-unverified.png"; fi
-      if [[ -s "$dir/diagnostic-final-dim-rejected" ]] &&
-         [[ "$(head -n 1 "$dir/diagnostic-final-dim-rejected")" == "$wind_pid $wind_token final-dim-rejected" ]]; then
-        cat "$dir/diagnostic-final-dim-rejected" > "$OUT/final-dim-preview-diagnostic.txt" || true
-      fi
+      capture_independent_diagnostic "$dir" "$wind_pid" "$wind_token" "$OUT/final-dim-preview-diagnostic.txt" \
+        final-dim-rejected final-dim-pending || true
     fi
   fi
   xcrun simctl terminate "$device" "$BUNDLE" || true
@@ -1767,10 +1780,8 @@ batch_capture() {
       else
         failures=$((failures+1))
         if [[ -s "$departure_window_target" ]]; then mv "$departure_window_target" "${departure_window_target%.png}-unverified.png"; fi
-        local departure_window_detail="$departure_folder/diagnostic-departure-window-rejected"
-        if [[ -s "$departure_window_detail" ]] && [[ "$(head -n 1 "$departure_window_detail")" == "$pid $departure_token departure-window-rejected" ]]; then
-          cat "$departure_window_detail" > "$OUT/$family-departure-window-diagnostic.txt" || true
-        fi
+        capture_independent_diagnostic "$departure_folder" "$pid" "$departure_token" "$OUT/$family-departure-window-diagnostic.txt" \
+          departure-window-rejected departure-window-pending || true
       fi
     else
       failures=$((failures+1))
@@ -2268,10 +2279,8 @@ batch_capture() {
               else
                 failures=$((failures+1))
                 if [[ -s "$cabin_target" ]]; then mv "$cabin_target" "${cabin_target%.png}-unverified.png"; fi
-                if [[ -s "$cabin_folder/diagnostic-desk-cabin-rejected" ]] &&
-                   [[ "$(head -n 1 "$cabin_folder/diagnostic-desk-cabin-rejected")" == "$pid $cabin_tone_token desk-cabin-rejected" ]]; then
-                  cat "$cabin_folder/diagnostic-desk-cabin-rejected" > "$OUT/$family-desk-cabin-diagnostic.txt" || true
-                fi
+                capture_independent_diagnostic "$cabin_folder" "$pid" "$cabin_tone_token" "$OUT/$family-desk-cabin-diagnostic.txt" \
+                  desk-cabin-rejected desk-cabin-pending || true
               fi
             else
               failures=$((failures+1))
@@ -2568,10 +2577,8 @@ batch_capture() {
         else
           failures=$((failures+1))
           if [[ -s "$stopwatch_target" ]]; then mv "$stopwatch_target" "${stopwatch_target%.png}-unverified.png"; fi
-          if [[ -s "$ticket_folder/diagnostic-stopwatch-next-rejected" ]] &&
-             [[ "$(head -n 1 "$ticket_folder/diagnostic-stopwatch-next-rejected")" == "$pid $ticket_token stopwatch-next-rejected" ]]; then
-            cat "$ticket_folder/diagnostic-stopwatch-next-rejected" > "$OUT/$family-stopwatch-next-diagnostic.txt" || true
-          fi
+          capture_independent_diagnostic "$ticket_folder" "$pid" "$ticket_token" "$OUT/$family-stopwatch-next-diagnostic.txt" \
+            stopwatch-next-rejected stopwatch-next-pending || true
         fi
       fi
       if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
@@ -2611,10 +2618,8 @@ batch_capture() {
         else
           failures=$((failures+1))
           if [[ -s "$sleeper_target" ]]; then mv "$sleeper_target" "${sleeper_target%.png}-unverified.png"; fi
-          if [[ -s "$preparation_folder/diagnostic-sleeper-rejected" ]] &&
-             [[ "$(head -n 1 "$preparation_folder/diagnostic-sleeper-rejected")" == "$pid $preparation_token sleeper-rejected" ]]; then
-            cat "$preparation_folder/diagnostic-sleeper-rejected" > "$OUT/$family-night-sleeper-diagnostic.txt" || true
-          fi
+          capture_independent_diagnostic "$preparation_folder" "$pid" "$preparation_token" "$OUT/$family-night-sleeper-diagnostic.txt" \
+            sleeper-rejected sleeper-cover-pending sleeper-entry-pending || true
         fi
       fi
       if ! refresh_case_log "$category" "$pid" "$OUT/$family-$name.log" 20; then
@@ -3120,6 +3125,7 @@ batch_capture() {
           "actual saved night preparation changed only next settings and revoked stale draft; active and held cutoff rejected with real audio preserved" \
           "actual mounted selective night preparation applied duration and fade while preserving legacy dim and idle state" \
           "actual original soundscape library remounted with silent preparation after night menu verification" \
+          "actual native favorite old and current review cancelled and confirmed exact persisted identity; original sound and timer and library restored" \
           "preset applied without playback"; do
         if ! grep -F "FocusHaven[$pid:" "$OUT/$family-$name.log" | grep -F "$marker"; then failures=$((failures+1)); fi
       done

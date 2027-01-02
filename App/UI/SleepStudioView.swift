@@ -2651,7 +2651,7 @@ struct SleepImmersiveView:View {
                 if timedSittingConfirmation==offered {
                     VStack(alignment:.leading,spacing:5) {
                         Text("取消本次停声安排？环境音将继续播放，不会自动停止。")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                             #if DEBUG && targetEnvironment(simulator)
                             .background {
                                 if TimedSittingNativeSmoke.requested {
@@ -3077,11 +3077,21 @@ struct SleepImmersiveView:View {
         guard SleepNightSleeperSmoke.requested,let limit=native.limit,
               let bridge=PureControlsCaptureBridge(argument:"--sleep-preparation-token",directoryPrefix:"sleep-preparation-") else {return}
         let clock=ContinuousClock()
-        @MainActor func within(_ predicate:()->Bool) async->Bool {
+        @MainActor func within(_ predicate:()->Bool,line: Int = #line) async->Bool {
             let d=clock.now.duration(to:limit).components
             let seconds=Double(d.seconds)+Double(d.attoseconds)/1e18
             guard seconds>0 else {return false}
-            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+            var firstPending:ContinuousClock.Instant?
+            var refreshed=false
+            return await bridge.wait(seconds:seconds,condition:{
+                guard clock.now<limit else {return false}
+                if predicate() {return true}
+                if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
+                    bridge.diagnostic("sleeper-cover-pending","pending at source line \(line) requested=\(nightSleeperRequested) available=\(nightSleeperAvailable) active=\(sound.sleepTimer.isActive) "+native.diagnostic+" "+room.captureDiagnostic(landscape:false))
+                    if firstPending==nil {firstPending=clock.now} else {refreshed=true}
+                }
+                return false
+            })
         }
         @MainActor func reject(_ stage:String) {
             bridge.diagnostic("sleeper-rejected","cover "+stage+" requested=\(nightSleeperRequested) available=\(nightSleeperAvailable) "+native.diagnostic+" "+room.captureDiagnostic(landscape:false))
@@ -3507,11 +3517,21 @@ struct SleepImmersiveView:View {
                                                   limit:ContinuousClock.Instant) async {
         let clock=ContinuousClock(),native=SleepFinalDimPreviewSmoke.shared,visual=ClosedEyesVisualSmoke.shared
         let evidence=PureControlsCaptureBridge(argument:"--wind-down-token",directoryPrefix:"wind-down-")
-        @MainActor func within(_ predicate:()->Bool) async->Bool {
+        @MainActor func within(_ predicate:()->Bool,line: Int = #line) async->Bool {
             let delta=clock.now.duration(to:limit).components
             let seconds=Double(delta.seconds)+Double(delta.attoseconds)/1e18
             guard seconds>0 else {return false}
-            return await bridge.wait(seconds:seconds,condition:{clock.now<limit && predicate()})
+            var firstPending:ContinuousClock.Instant?
+            var refreshed=false
+            return await bridge.wait(seconds:seconds,condition:{
+                guard clock.now<limit else {return false}
+                if predicate() {return true}
+                if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
+                    evidence?.diagnostic("final-dim-pending","pending at source line \(line) preview=\(finalDimPreviewVisual != nil) details=\(nightDetails) stopped=\(sound.previewSleepControlStopped()) scene=\(scene.rawValue) clock=\(visual.single(.clock) != nil) periodic=\(!visual.absent(.periodic)) ")
+                    if firstPending==nil {firstPending=clock.now} else {refreshed=true}
+                }
+                return false
+            })
         }
         @MainActor func rejected(_ stage:String) {
             evidence?.diagnostic("final-dim-rejected","stage=\(stage) preview=\(finalDimPreviewVisual != nil) details=\(nightDetails) stopped=\(sound.previewSleepControlStopped())")

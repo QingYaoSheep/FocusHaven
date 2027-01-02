@@ -162,6 +162,8 @@ struct PreviewVisibleDockMount: ViewModifier {
         weak var view:UIView?
     }
     private var mounts:[UUID:Mount]=[:]
+    private var layoutContext="no actual ordinary stopover layout observation"
+    func observeLayout(_ value:String) {layoutContext=value}
     struct Ready:Equatable {
         let ids:[UUID]
         let clear:CGRect
@@ -210,7 +212,7 @@ struct PreviewVisibleDockMount: ViewModifier {
             clear:clear.1,ticket:ticket.1,dock:dock.1,clock:clock.1,music:music.1)
     }
     var diagnostic:String {
-        mounts.values.map{"\($0.part):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
+        layoutContext+"; "+mounts.values.map{"\($0.part):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
     }
 }
 @MainActor final class WindowGlanceNativeSmoke {
@@ -3932,6 +3934,13 @@ struct ImmersiveView: View {
                     }.frame(maxWidth:.infinity)
                 }.scrollIndicators(.hidden)
             }
+            #if DEBUG && targetEnvironment(simulator)
+            .onChange(of:stopoverLoungeLayoutDiagnostic(size:size,landscape:landscape),initial:true) {_,value in
+                if StopoverLoungeNativeSmoke.requested,!store.session.isStudyPhase,store.session.isRunning {
+                    StopoverLoungeNativeSmoke.shared.observeLayout(value)
+                }
+            }
+            #endif
         } else if dynamicType.isAccessibilitySize {
             ScrollView {
                 readout(size:size,tight:tight)
@@ -4006,6 +4015,21 @@ struct ImmersiveView: View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    /// Observe the actual existing layout offer and real current owner,
+    /// not a guessed device size or a new preferred composition. The real
+    /// mounted clear/ticket/dock/clock probes still decide native success.
+    private func stopoverLoungeLayoutDiagnostic(size:CGSize,landscape:Bool)->String {
+        guard StopoverLoungeNativeSmoke.requested else {return ""}
+        let offered=stopoverLoungeReserve(size:size,landscape:landscape)
+        let ordinary=coverIsPresented && visibleChrome
+        let foreground=actionWindow.foreground && scenePhase == .active
+        let key=actionWindow.window?.isKeyWindow==true && actionWindow.window?.isHidden==false
+        let modal=widePlanVisible || soundDetails || presetLibrary || showSceneGallery ||
+            continuationRequest != nil || quickTaskDraft != nil || remainingRouteRequest != nil ||
+            arrivalTicketRequest != nil || cabinReadout != nil
+        let route=store.session.activeRoute
+        return "actual stop layout size=\(size) reserve=\(String(describing:offered)) landscape=\(landscape) ordinary=\(ordinary) foreground=\(foreground) phase=\(scenePhase) key=\(key) modal=\(modal) workspace=\(quickTaskWorkspaceKey) quiet=\(quiet) still=\(still) scene=\(scene.rawValue) photo=\(photoScenes) hd=\(hdScenes) bundled=\(bundledVideo) external=\(useRainVideo || useBilibili) train=\(trainJourney) desk=\(TrainSeatPerspective(stored:seatPerspectiveKey) == .studyDesk) accessibility=\(dynamicType.isAccessibilitySize) studyCount=\(route?.plan.studyMinutes.count ?? 0) segment=\(route?.segmentIndex ?? -1)"
+    }
     @ViewBuilder private func stopoverLoungeProbe(_ part:StopoverLoungeNativeSmoke.Part)->some View {
         if StopoverLoungeNativeSmoke.requested {
             NativeControlMountProbe(minimum:1) {id,view in
