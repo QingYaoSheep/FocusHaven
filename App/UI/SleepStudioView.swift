@@ -1757,6 +1757,94 @@ struct SleepSessionControls:View {
                 #endif
         }
     }
+    /// Keep the real DEBUG background evidence on the same primary control,
+    /// but type-check each unchanged modifier as a distinct expression.
+    private func primaryControl(displayedStop:AmbientPlaybackControlIntent,
+                                presentation:SleepControlPresentation,wasActive:Bool,
+                                displayedPreparation:SleepDisplayedPreparation,lowLightStart:Bool)->some View {
+        let button=Button {
+            if wasActive {SleepControlActions.stopNow(sound,intent:displayedStop)}
+            else if let arrivalRest {onStartArrivalRest?(arrivalRest)}
+            else if let pausedStudyRest {_=onStartPausedStudyRest?(pausedStudyRest)}
+            else {_=SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)}
+        } label: {
+            FocusMomentLabel(title:presentation.primaryTitle,
+                symbol:wasActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
+                .font(.headline).frame(maxWidth:.infinity,minHeight:44).padding(.vertical,8)
+        }.buttonStyle(.glassProminent)
+            .tint(lowLightStart ? Color(red:0.16,green:0.21,blue:0.25):scene.accent)
+            .foregroundStyle(lowLightStart ? Color.white:Color.black)
+            .accessibilityHint(presentation.primaryHint)
+        #if DEBUG && targetEnvironment(simulator)
+        let fixedEvidence=button.background {
+            if nativeFixedPreparationEvidence,SleepFinalDimPreviewSmoke.requested {
+                NativeControlMountProbe {id,view in
+                    SleepFinalDimPreviewSmoke.shared.layout(.start,id:id,view:view,
+                        preparation:displayedPreparation,intent:displayedStop,lowLight:lowLightStart)
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        let sleeperEvidence=fixedEvidence.background {
+            if SleepNightSleeperSmoke.requested,nativeOrdinaryEvidence,arrivalRest==nil,pausedStudyRest==nil {
+                NativeControlMountProbe {id,view in
+                    SleepNightSleeperSmoke.shared.control(wasActive ? .stop:.start,id:id,view:view) {
+                        if wasActive {return SleepControlActions.stopNow(sound,intent:displayedStop)}
+                        return SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)
+                    }
+                }.id(wasActive).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        let bedroomEvidence=sleeperEvidence.background {
+            if wasActive,nativeOrdinaryEvidence,SnowBedroomDetailsNativeSmoke.requested {
+                NativeScrollableControlProbe {id,view in
+                    SnowBedroomDetailsNativeSmoke.shared.stop(id:id,view:view,intent:displayedStop,
+                        fixed:nativeBedroomDetailsEvidence)
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        let closedEyesEvidence=bedroomEvidence.background {
+            // The covered home may still render its own
+            // ordinary Stop in this same UIWindow. Only the
+            // actual immersive dock owns this native receipt.
+            if wasActive,nativeOrdinaryEvidence,SleepDirectClosedStartSmoke.requested {
+                NativeScrollableControlProbe {id,view in
+                    SleepDirectClosedStartSmoke.shared.control(id:id,view:view,part:.stop) {
+                        SleepControlActions.stopNow(sound,intent:displayedStop)
+                    }
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        let ordinaryEvidence=closedEyesEvidence.background {
+            if !wasActive,arrivalRest==nil,pausedStudyRest==nil,nativeOrdinaryEvidence,
+               ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
+                NativeControlMountProbe {id,view in
+                    OrdinarySleepReadoutSmoke.shared.start(id:id,view:view,displayed:displayedPreparation,
+                        action:{SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)})
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        let pausedRestEvidence=ordinaryEvidence.background {
+            if !wasActive,let pausedStudyRest,let onStartPausedStudyRest,PausedStudyRestNativeSmoke.requested {
+                NativeScrollableControlProbe {id,view in
+                    PausedStudyRestNativeSmoke.shared.observe(id:id,view:view,part:.start) {
+                        onStartPausedStudyRest(pausedStudyRest)
+                    }
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        let arrivalRestEvidence=pausedRestEvidence.background {
+            if !wasActive,let arrivalRest,let onStartArrivalRest,ArrivalRestNativeSmoke.requested {
+                NativeControlMountProbe {id,view in
+                    ArrivalRestNativeSmoke.shared.startControl(id:id,preparation:arrivalRest,
+                        mounted:view != nil,action:{onStartArrivalRest(arrivalRest)})
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        return arrivalRestEvidence
+        #else
+        return button
+        #endif
+    }
     var body:some View {
         // The visible action is fixed for this render. A stale Start cannot
         // change into Stop if a different window starts a schedule meanwhile.
@@ -1824,85 +1912,8 @@ struct SleepSessionControls:View {
                 let layout=dynamicType.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing:7)):AnyLayout(HStackLayout(spacing:7))
                 layout {
-                    Button {
-                        if wasActive {SleepControlActions.stopNow(sound,intent:displayedStop)}
-                        else if let arrivalRest {onStartArrivalRest?(arrivalRest)}
-                        else if let pausedStudyRest {_=onStartPausedStudyRest?(pausedStudyRest)}
-                        else {_=SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)}
-                    } label: {
-                        FocusMomentLabel(title:presentation.primaryTitle,
-                            symbol:wasActive ? "stop.fill":"moon.stars.fill",elaborate:elaborate)
-                            .font(.headline).frame(maxWidth:.infinity,minHeight:44).padding(.vertical,8)
-                    }.buttonStyle(.glassProminent)
-                        .tint(lowLightStart ? Color(red:0.16,green:0.21,blue:0.25):scene.accent)
-                        .foregroundStyle(lowLightStart ? Color.white:Color.black)
-                        .accessibilityHint(presentation.primaryHint)
-                        #if DEBUG && targetEnvironment(simulator)
-                        .background {
-                            if nativeFixedPreparationEvidence,SleepFinalDimPreviewSmoke.requested {
-                                NativeControlMountProbe {id,view in
-                                    SleepFinalDimPreviewSmoke.shared.layout(.start,id:id,view:view,
-                                        preparation:displayedPreparation,intent:displayedStop,lowLight:lowLightStart)
-                                }.allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        .background {
-                            if SleepNightSleeperSmoke.requested,nativeOrdinaryEvidence,arrivalRest==nil,pausedStudyRest==nil {
-                                NativeControlMountProbe {id,view in
-                                    SleepNightSleeperSmoke.shared.control(wasActive ? .stop:.start,id:id,view:view) {
-                                        if wasActive {return SleepControlActions.stopNow(sound,intent:displayedStop)}
-                                        return SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)
-                                    }
-                                }.id(wasActive).allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        .background {
-                            if wasActive,nativeOrdinaryEvidence,SnowBedroomDetailsNativeSmoke.requested {
-                                NativeScrollableControlProbe {id,view in
-                                    SnowBedroomDetailsNativeSmoke.shared.stop(id:id,view:view,intent:displayedStop,
-                                        fixed:nativeBedroomDetailsEvidence)
-                                }.allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        .background {
-                            // The covered home may still render its own
-                            // ordinary Stop in this same UIWindow. Only the
-                            // actual immersive dock owns this native receipt.
-                            if wasActive,nativeOrdinaryEvidence,SleepDirectClosedStartSmoke.requested {
-                                NativeScrollableControlProbe {id,view in
-                                    SleepDirectClosedStartSmoke.shared.control(id:id,view:view,part:.stop) {
-                                        SleepControlActions.stopNow(sound,intent:displayedStop)
-                                    }
-                                }.allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        .background {
-                            if !wasActive,arrivalRest==nil,pausedStudyRest==nil,nativeOrdinaryEvidence,
-                               ProcessInfo.processInfo.arguments.contains("--preview-snow-bedroom") {
-                                NativeControlMountProbe {id,view in
-                                    OrdinarySleepReadoutSmoke.shared.start(id:id,view:view,displayed:displayedPreparation,
-                                        action:{SleepControlActions.startPrepared(sound,displayed:displayedPreparation,scene:scene)})
-                                }.allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        .background {
-                            if !wasActive,let pausedStudyRest,let onStartPausedStudyRest,PausedStudyRestNativeSmoke.requested {
-                                NativeScrollableControlProbe {id,view in
-                                    PausedStudyRestNativeSmoke.shared.observe(id:id,view:view,part:.start) {
-                                        onStartPausedStudyRest(pausedStudyRest)
-                                    }
-                                }.allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        .background {
-                            if !wasActive,let arrivalRest,let onStartArrivalRest,ArrivalRestNativeSmoke.requested {
-                                NativeControlMountProbe {id,view in
-                                    ArrivalRestNativeSmoke.shared.startControl(id:id,preparation:arrivalRest,
-                                        mounted:view != nil,action:{onStartArrivalRest(arrivalRest)})
-                                }.allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                        }
-                        #endif
+                    primaryControl(displayedStop:displayedStop,presentation:presentation,wasActive:wasActive,
+                        displayedPreparation:displayedPreparation,lowLightStart:lowLightStart)
                     // Undated ambient audio must remain immediately stoppable,
                     // even after the user deliberately removes its cutoff.
                     if !wasActive && displayedStop.action != .start {

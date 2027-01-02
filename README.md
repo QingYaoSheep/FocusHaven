@@ -1,6 +1,12 @@
-# 静屿 · Focus Haven (v2.63.0 · 候选)
+# 静屿 · Focus Haven (v2.63.1 · 候选)
 
 面向高中生的 iOS 27 / iPadOS 27 原生沉浸式学习和休息空间。本工程持续迭代，名称与视觉方向均可后续调整。
+
+## v2.63.1（build112）真实DEBUG主操作类型推导窄修
+- **上一版 v2.63.0/build111 的真实构建与原生结果**：正式 main 1bc723d697d1b9d4cca24c1748df10656bbfff1b，run53288293133 Release165026650814，真实 Xcode27.1/SDK27.1、Swift Core（包含新增7项真实原图比例断言）及199截图固定用例（127.836秒）＋38宿主命令（11.375秒）＝237实际通过。官方artifact18462771362，实际核验并交付未签名IPA118836029字节 SHA256 2c9bdc90f6cfd6a98a7a6f2bf6362e0b57a16cdbf08ba1bfbd17494e8d9130b7，App与Widget2.63.0/111，真实Release成功，并非本次热修或签名设备验证。
+- 双端真实DEBUG编译均失败在同一源位置：iPad165030862777 11:23:43Z BUILD FAILED、iPhone165030862799 11:29:38Z BUILD FAILED，`App/UI/SleepStudioView.swift:1897:37: the compiler is unable to type-check this expression in reasonable time; try breaking up the expression into distinct sub-expressions`。实际为SleepSessionControls原主操作Button第七个DEBUG background（到站休息真实probe）所在的长连续视图修饰链；不猜测独占编译器内部原因。两端均未实际启动本版模拟器、0张规范PNG，无本版真实原生/录像验收。实际官方iPad artifact18461764502 ZIP283719字节 SHA256 37a6dd7c01939003f8ccf358d1591ce4f701b564492109155ef8bb309811a332，iPhone artifact18463251781 ZIP238363字节 SHA256 3c06ccf78d067fa3cc138a6ccbae977405c77c26bd6f177b3adf11cf7a86dace，两个ZIP均真实核SHA与CRC且仅smoke.log，绝不是规范原图。确定性同源码错误不盲重试；旧v2.60实际iPad单次重试12/12及iPhone102/132仍如前记账，不将旧图或Core成功冒称当前新原生通过。
+- **v2.63.1 仅真实DEBUG编译类型推导窄修**：将原同一实际primary Button抽为明确的 `primaryControl(displayedStop:presentation:wasActive:displayedPreparation:lowLightStart:)` opaque View helper，保原真实Button label/玻璃样式与tint、原44pt范围、VoiceOver、实际Start/Stop和原同一时刻绑定的准备／声音意图／scene；DEBUG由原7个真实background各自独立中间view表达式推导，顺序、条件、真实NativeControlMountProbe/NativeScrollableControlProbe身份及挂载／撤离、实际fixed preparation、sleeper、bedroom Stop、direct closed Stop、ordinary、paused rest、arrival rest原回调全部逐字保留。Release仍返回同原按钮；没有新增AnyView、替代控件、模拟图、音频、时钟、设置、模式或行为语义，也没有改动旧v2.61–2.63新功能、原严格0.75低光图门、真实布局/光学原画门或原真实截图/业务验收。仅源代码类型边界变化，尚无本次真实新Swift/Core、Xcode/DEBUG或原生成功证据。
+- 本轮实际本地199截图固定宿主用例（278.036秒）＋38宿主命令（8.654秒）＝237全部通过；50 Swift语法树、diff、shell及Xcode27捕获输出模拟门通过，不等同真正Swift/Xcode编译。App与Widget统一2.63.1/build112；原48 App Swift＋2 Widget Swift引用＋45资源、24授权素材门、132张iPhone＋12张iPad规范原图、原实际无声H.264录像、原同PID/token严格门、原iPhone58/68与iPad32/40分钟有限预算全部保持；零新增素材、权限、付费或第二时钟。真实新构建、双端原生及签名设备、真实物理听感与功耗仍待验证。
 
 ## v2.63.0（build111）最后夜色 · 完整雨林原画
 - **上一版 v2.60.0/build110 的真实证据**：正式 main 72dad2de0b9e15e17c578091dcd3e71280a73899，run53276516285、Release164989136436，真实 Xcode27.1/SDK27.1、Swift Core 及199截图固定用例（86.891秒）＋37宿主命令（8.062秒）＝236实际通过。官方 artifact18456074793，实际已核验并交付未签名IPA118824271字节 SHA256 fd2ba3346b14d715faf566c2717469617e70104b941b8cd79853f5c09e023422，App与Widget2.60.0/110。不是本次候选的真实新构建或签名设备证据。
