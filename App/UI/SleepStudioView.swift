@@ -58,13 +58,21 @@ private struct SleepNightSleeperOffer:Equatable {
 
 @MainActor private final class SleepDirectStartOwner:ObservableObject {
     @Published private(set) var token:UUID?
+    // The real owner token may be published before UIKit has completed
+    // its presentation. Keep a separate readiness publication, leaving
+    // the original identity untouched when the same cover settles.
+    @Published private(set) var stableToken:UUID?
     private weak var view:UIView?
     func attach(_ candidate:UIView) {
         guard candidate.window != nil else {return}
-        if view !== candidate || token==nil {view=candidate;token=UUID()}
+        if view !== candidate || token==nil {view=candidate;stableToken=nil;token=UUID()}
     }
     func detach(_ candidate:UIView) {
-        if view===candidate {view=nil;token=nil}
+        if view===candidate {view=nil;stableToken=nil;token=nil}
+    }
+    func reportStable(_ candidate:UIView) {
+        guard view===candidate,stableWindow() != nil,let token,stableToken != token else {return}
+        stableToken=token
     }
     func current(requiresStablePresentation:Bool=false)->(UUID,ObjectIdentifier)? {
         guard let token,let view,let window=view.window,window.isKeyWindow,!window.isHidden,
@@ -95,14 +103,41 @@ private struct SleepNightSleeperOffer:Equatable {
     let owner:SleepDirectStartOwner
     final class Probe:UIView {
         weak var owner:SleepDirectStartOwner?
+        private var awaitingTransition=false
+        func refreshStableOwner() {
+            guard window != nil,!awaitingTransition,let owner else {return}
+            if let token=owner.token,owner.stableToken==token {return}
+            awaitingTransition=true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else {return}
+                self.awaitingTransition=false
+                guard let window=self.window,let owner=self.owner else {return}
+                if owner.stableWindow()===window {
+                    owner.reportStable(self)
+                } else if let cover=window.rootViewController?.presentedViewController,
+                          let root=cover.viewIfLoaded,self.isDescendant(of:root),
+                          let coordinator=cover.transitionCoordinator {
+                    self.awaitingTransition=true
+                    if !coordinator.animate(alongsideTransition:nil,completion:{ [weak self] _ in
+                        DispatchQueue.main.async {
+                            guard let self else {return}
+                            self.awaitingTransition=false
+                            self.owner?.reportStable(self)
+                        }
+                    }) {self.awaitingTransition=false}
+                }
+            }
+        }
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            // One real mount update, outside the current SwiftUI update.
-            // The action still checks live UIKit synchronously.
+            // The actual mount and stable transition are separate events.
+            // Never mutate SwiftUI synchronously from a UIKit view update.
             Task { @MainActor [weak self] in
                 guard let self else {return}
-                if self.window != nil {self.owner?.attach(self)}
-                else {self.owner?.detach(self)}
+                if self.window != nil {
+                    self.owner?.attach(self)
+                    self.refreshStableOwner()
+                } else {self.owner?.detach(self)}
             }
         }
     }
@@ -110,7 +145,10 @@ private struct SleepNightSleeperOffer:Equatable {
         let view=Probe();view.owner=owner;view.isUserInteractionEnabled=false;view.backgroundColor = .clear
         return view
     }
-    func updateUIView(_ view:Probe,context:Context) {view.owner=owner}
+    func updateUIView(_ view:Probe,context:Context) {
+        view.owner=owner
+        if view.window != nil {view.refreshStableOwner()}
+    }
     static func dismantleUIView(_ view:Probe,coordinator:()) {
         let owner=view.owner
         Task { @MainActor [weak view] in
@@ -718,9 +756,9 @@ struct SleepSetupPanel:View {
     let elaborate:Bool
     var nativeBreathingEvidence=false
     var nativeBedroomDetailsEvidence=false
-    var finalDimPreviewActive=false
-    var finalDimPreviewAction:(@MainActor ()->Bool)?=nil
-    var onFinalDimPreviewDismiss:(()->Void)?=nil
+    var finalDimPreviewDisclosure:UUID?=nil
+    var finalDimPreviewAction:(@MainActor (UUID)->Bool)?=nil
+    var onFinalDimPreviewDismiss:((UUID)->Void)?=nil
     @AppStorage("appearance.sleepDim") private var sleepDim=0.24
     var body:some View {
         VStack(spacing:14) {
@@ -731,7 +769,7 @@ struct SleepSetupPanel:View {
                 Slider(value:$sleepDim,in:0...0.65).tint(scene.accent).accessibilityLabel("助眠背景暗度")
                 Image(systemName:"moon.fill").foregroundStyle(.secondary)
             }
-            SleepWindDownSettings(sound:sound,accent:scene.accent,finalDimPreviewActive:finalDimPreviewActive,
+            SleepWindDownSettings(sound:sound,accent:scene.accent,finalDimPreviewDisclosure:finalDimPreviewDisclosure,
                 finalDimPreviewAction:finalDimPreviewAction,onFinalDimPreviewDismiss:onFinalDimPreviewDismiss)
             AmbientOutputStatusLine(readout:sound.outputReadout)
             if let deadline=sound.sleepTimer.deadline {
@@ -2428,7 +2466,8 @@ struct SleepImmersiveView:View {
     }
     private var nightSleeperOffer:SleepNightSleeperOffer? {
         guard nightSleeperAvailable,directStartOwner.stableWindow() != nil,
-              let owner=directStartOwner.current(requiresStablePresentation:true) else {return nil}
+              let owner=directStartOwner.current(requiresStablePresentation:true),
+              directStartOwner.stableToken==owner.0 else {return nil}
         return SleepNightSleeperOffer(generation:nightSleeperGeneration,owner:owner.0,cover:owner.1,
             timer:sound.sleepTimer,revision:sound.sleepScheduleRevision,playback:sound.playbackControlIntent,
             displayed:nightSleeperRequested)
@@ -2475,6 +2514,7 @@ struct SleepImmersiveView:View {
     @Environment(\.isPresented) private var sleepCoverPresented
     @State private var nightDetails=false
     @State private var finalDimPreviewRequest:SleepFinalDimPreviewOffer?
+    @State private var finalDimPreviewDisclosure:UUID?
     @State private var finalDimPreviewGeneration=UUID()
     @AppStorage("sleep.autoDim") private var previewAutoDim=true
     @AppStorage("sleep.dimFinal") private var previewFinalDim=0.78
@@ -2512,22 +2552,32 @@ struct SleepImmersiveView:View {
             base:dim,final:previewFinalDim,lead:previewDimLead,visual:visual)
     }
     private var finalDimPreviewVisual:SleepWindDownVisual? {
-        guard let request=finalDimPreviewRequest,request==finalDimPreviewCandidate else {return nil}
+        guard finalDimPreviewDisclosure != nil,let request=finalDimPreviewRequest,
+              request==finalDimPreviewCandidate else {return nil}
         return request.visual
     }
-    private var finalDimPreviewAction:(@MainActor ()->Bool)? {
+    private var finalDimPreviewAction:(@MainActor (UUID)->Bool)? {
         guard let candidate=finalDimPreviewCandidate else {return nil}
         let generation=finalDimPreviewGeneration,displayed=finalDimPreviewVisual != nil
-        return {
+        return {disclosure in
             guard finalDimPreviewGeneration==generation,finalDimPreviewCandidate==candidate,
-                  (finalDimPreviewVisual != nil)==displayed else {return false}
+                  (finalDimPreviewVisual != nil)==displayed,
+                  (displayed ? finalDimPreviewDisclosure==disclosure : finalDimPreviewDisclosure==nil) else {return false}
             finalDimPreviewGeneration=UUID()
             finalDimPreviewRequest=displayed ? nil:candidate
+            finalDimPreviewDisclosure=displayed ? nil:disclosure
             return true
         }
     }
     private func revokeFinalDimPreview() {
-        finalDimPreviewRequest=nil;finalDimPreviewGeneration=UUID()
+        finalDimPreviewRequest=nil;finalDimPreviewDisclosure=nil;finalDimPreviewGeneration=UUID()
+    }
+    private func revokeFinalDimPreview(disclosure:UUID) {
+        // A measured, discarded ViewThatFits alternative may disappear
+        // while the actual settings disclosure still owns the preview.
+        // Only its actual originating disclosure may revoke on dismissal.
+        guard finalDimPreviewDisclosure==disclosure else {return}
+        revokeFinalDimPreview()
     }
     private var directClosedStartRequest:SleepDirectClosedStartRequest? {
         guard chrome,!quiet,!curtainVisible,!closedEyes,!lightsOut,!untimedRestRequested,!untimedRestActive,
@@ -3087,7 +3137,7 @@ struct SleepImmersiveView:View {
                 guard clock.now<limit else {return false}
                 if predicate() {return true}
                 if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
-                    bridge.diagnostic("sleeper-cover-pending","pending at source line \(line) requested=\(nightSleeperRequested) available=\(nightSleeperAvailable) active=\(sound.sleepTimer.isActive) "+native.diagnostic+" "+room.captureDiagnostic(landscape:false))
+                    bridge.diagnostic("sleeper-cover-pending","pending at source line \(line) requested=\(nightSleeperRequested) available=\(nightSleeperAvailable) offer=\(nightSleeperOffer != nil) stable=\(directStartOwner.stableWindow() != nil) published=\(directStartOwner.stableToken != nil) active=\(sound.sleepTimer.isActive) "+native.diagnostic+" "+room.captureDiagnostic(landscape:false))
                     if firstPending==nil {firstPending=clock.now} else {refreshed=true}
                 }
                 return false
@@ -3527,7 +3577,7 @@ struct SleepImmersiveView:View {
                 guard clock.now<limit else {return false}
                 if predicate() {return true}
                 if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
-                    evidence?.diagnostic("final-dim-pending","pending at source line \(line) preview=\(finalDimPreviewVisual != nil) details=\(nightDetails) stopped=\(sound.previewSleepControlStopped()) scene=\(scene.rawValue) clock=\(visual.single(.clock) != nil) periodic=\(!visual.absent(.periodic)) ")
+                    evidence?.diagnostic("final-dim-pending","pending at source line \(line) preview=\(finalDimPreviewVisual != nil) request=\(finalDimPreviewRequest != nil) disclosure=\(finalDimPreviewDisclosure != nil) candidate=\(finalDimPreviewCandidate != nil) details=\(nightDetails) stopped=\(sound.previewSleepControlStopped()) scene=\(scene.rawValue) clock=\(visual.single(.clock) != nil) periodic=\(!visual.absent(.periodic)) "+native.diagnostic)
                     if firstPending==nil {firstPending=clock.now} else {refreshed=true}
                 }
                 return false
@@ -5967,7 +6017,10 @@ struct SleepImmersiveView:View {
             #if DEBUG && targetEnvironment(simulator)
             .background {
                 if SleepNightSleeperSmoke.requested,let offer=nightSleeperOffer {
-                    NativeControlMountProbe {id,view in
+                    // Observe a raw attached native control for diagnostics;
+                    // SleepNightSleeperSmoke.mount still strictly requires
+                    // the full visible 44pt original control before acting.
+                    NativeScrollableControlProbe(minimum:1) {id,view in
                         SleepNightSleeperSmoke.shared.control(.menu,id:id,view:view,displayed:offer.displayed) {
                             toggleNightSleeper(offer)
                         }
@@ -6164,7 +6217,7 @@ struct SleepImmersiveView:View {
     @discardableResult private func chooseNightDetails(displayed:Bool)->Bool {
         guard chrome,!curtainVisible,!closedEyes,!lightsOut,!untimedRestActive,
               nightDetails==displayed,!presetLibrary,!mixerLibrary,masterVolumeRequest==nil else {return false}
-        if displayed {revokeTimedSittingConfirmation()}
+        if displayed {revokeTimedSittingConfirmation();revokeFinalDimPreview()}
         withAnimation(elaborate ? .spring(response:0.30,dampingFraction:0.94):nil) {nightDetails.toggle()}
         return true
     }
@@ -6236,8 +6289,10 @@ struct SleepImmersiveView:View {
         VStack(spacing:12) {
             SleepSetupPanel(sound:sound,scene:scene,compact:true,elaborate:elaborate,nativeBreathingEvidence:true,
                             nativeBedroomDetailsEvidence:nativeBedroomDetailsEvidence,
-                            finalDimPreviewActive:finalDimPreviewVisual != nil,
-                            finalDimPreviewAction:finalDimPreviewAction,onFinalDimPreviewDismiss:revokeFinalDimPreview)
+                            finalDimPreviewDisclosure:finalDimPreviewVisual == nil ? nil:finalDimPreviewDisclosure,
+                            finalDimPreviewAction:finalDimPreviewAction,onFinalDimPreviewDismiss:{id in
+                                revokeFinalDimPreview(disclosure:id)
+                            })
             HStack(spacing:8) {
                 AmbientSourceControl(sound:sound,scene:scene,onOpenMixer:{mixerLibrary=true})
                 Spacer(minLength:0)

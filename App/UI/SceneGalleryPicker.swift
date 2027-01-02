@@ -159,7 +159,10 @@ import ImageIO
     }
     var choiceAbsent:Bool {choices.isEmpty}
     var diagnostic:String {
-        "choices=\(choices.count) "+NativeSmokeScrollVisibility.describe(choices.values.first?.view)
+        let actions=mounts.flatMap {part,entries in
+            entries.values.map {"\(part):"+NativeSmokeScrollVisibility.describe($0.view)}
+        }.sorted().joined(separator:"; ")
+        return "choices=\(choices.count) "+NativeSmokeScrollVisibility.describe(choices.values.first?.view)+"; "+actions
     }
 }
 #endif

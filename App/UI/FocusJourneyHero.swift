@@ -2120,6 +2120,8 @@ struct WindowlineFocusReadout: View {
         let action:@MainActor ()->Bool
     }
     private var entries:[Part:[UUID:Entry]]=[:]
+    private var offerContext="no actual paused stopwatch offer observation"
+    func observeOffer(_ detail:String) {offerContext=detail}
     func observe(_ part:Part,id:UUID,view:UIView?,intent:FocusStopwatchNextJourneyIntent?=nil,
                  revision:UUID?=nil,preview:UUID?=nil,text:String?=nil,primary:FocusPrimaryControlIntent?=nil,
                  action:@escaping @MainActor ()->Bool) {
@@ -2166,9 +2168,10 @@ struct WindowlineFocusReadout: View {
         [.cancel,.confirm,.warning].allSatisfy {entries[$0]?.isEmpty != false}
     }
     var diagnostic:String {
-        [Part.ask,.cancel,.confirm,.warning,.primary].map{part in
+        let mounts=[Part.ask,.cancel,.confirm,.warning,.primary].map{part in
             "\(part):\(entries[part]?.count ?? 0) "+NativeSmokeScrollVisibility.describe(entries[part]?.values.first?.view)
         }.joined(separator:"; ")
+        return offerContext+"; "+mounts
     }
 }
 
@@ -2309,6 +2312,11 @@ struct WindowlineFocusActions:View {
             if pendingStopwatchNext?.offer != offer {pendingStopwatchNext=nil}
         }
         .onDisappear {pendingEarlyStop=nil;pendingStationSwap=nil;pendingStopwatchNext=nil}
+        #if DEBUG && targetEnvironment(simulator)
+        .onChange(of:stopwatchOfferDiagnostic,initial:true) {_,detail in
+            if !detail.isEmpty {StopwatchNextNativeSmoke.shared.observeOffer(detail)}
+        }
+        #endif
         #if DEBUG
         .onChange(of:resetPreviewDeadline,initial:true) { _, deadline in
             if let deadline,deadline == session.deadline,session.isRunning,!didPreviewResetProtection,
@@ -2416,10 +2424,16 @@ struct WindowlineFocusActions:View {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private var stopwatchOfferDiagnostic:String {
+        guard StopwatchNextNativeSmoke.requested,previewPauseCabinMount,session.mode == .stopwatch,!session.isRunning else {return ""}
+        return "actual paused offer=\(stopwatchNextOffer != nil) intent=\(FocusStopwatchNextJourneyIntent(session:session) != nil) action=\(onPrepareStopwatchNext != nil) revision=\(stopwatchNextRevision != nil) preview=\(pendingStopwatchNext != nil)"
+    }
     @ViewBuilder private func stopwatchNextProbe(_ part:StopwatchNextNativeSmoke.Part,offer:StopwatchNextOffer,
               preview:UUID?=nil,action:@escaping @MainActor ()->Bool)->some View {
         if StopwatchNextNativeSmoke.requested,previewPauseCabinMount {
-            NativeScrollableControlProbe {id,view in
+            // Attached raw diagnostics only; the existing actual viewport,
+            // owner, exact intent and full 44pt visibility still gate action.
+            NativeScrollableControlProbe(minimum:1) {id,view in
                 StopwatchNextNativeSmoke.shared.observe(part,id:id,view:view,intent:offer.intent,
                     revision:offer.revision,preview:preview,action:action)
             }.allowsHitTesting(false).accessibilityHidden(true)

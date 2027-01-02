@@ -86,6 +86,12 @@ extension EnvironmentValues {
         guard mounted==expected,!expected.pauseReflection,expected.aperture.portrait else {return false}
         return photoReady(aperture:expected.aperture,light:expected.tone.mood.rawValue)
     }
+    /// Actual diagnostic state; unlike captureBaseline this never changes
+    /// the original decoded source baseline or accepts a frame.
+    var returnedPortraitDiagnostic:String {
+        let ready=mounted.map {photoReady(aperture:$0.aperture,light:$0.tone.mood.rawValue)} ?? false
+        return "photoReady=\(ready) mountedPhoto=\(String(describing:photoMount)) photoAttached=\(photoID != nil) samePhotoBaseline=\(baselinePhotoID != nil && baselinePhotoID==photoID) videoView=\(currentView != nil) videoLayer=\(currentLayer != nil) videoPlayer=\(currentPlayer != nil)"
+    }
     func captureBaseline(tone:TrainCabinTone,landscape:Bool,perspective:TrainSeatPerspective = .rightSeat)->Bool {
         guard let mounted,mounted.tone==tone,mounted.perspective==perspective,!mounted.readingLamp,!mounted.rainGlass,
               !mounted.pauseReflection,mounted.aperture.portrait != landscape else {return false}

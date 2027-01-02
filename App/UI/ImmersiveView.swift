@@ -924,18 +924,18 @@ struct ImmersiveView: View {
                         studyDeskCabinContent(deskCabin)
                     } else if planVisible && (wide || landscape) {
                         HStack(spacing:12) {
-                            immersiveContent
+                            immersiveContent(planVisible:planVisible)
                             planPanel(compact:short)
                                 .frame(width:wide ? min(310,size.width*0.30):min(248,size.width*0.38))
                                 .frame(maxHeight:min(480,size.height*0.64))
                         }.frame(maxHeight:.infinity)
                     } else if planVisible {
                         VStack(spacing:8) {
-                            immersiveContent
+                            immersiveContent(planVisible:planVisible)
                             planPanel(compact:true).frame(height:min(242,max(142,size.height*0.30)))
                         }.frame(maxHeight:.infinity)
                     } else {
-                        immersiveContent
+                        immersiveContent(planVisible:planVisible)
                     }
                     NowPlayingBar(immersive:true,quiet:quiet || seatAwayActive,summaryOnly:!visibleChrome,
                                   privateSummary:seatAwayActive)
@@ -3726,14 +3726,14 @@ struct ImmersiveView: View {
         }
     }
 
-    private var immersiveContent:some View {
+    private func immersiveContent(planVisible:Bool)->some View {
         GeometryReader { geometry in
             let size=geometry.size
             let horizontal=size.width>size.height*1.15
             let tight=size.height<415
             Group {
                 if let reference=online {onlineLayout(reference,size:size,landscape:horizontal)}
-                else {nativeLayout(size:size,landscape:horizontal,tight:tight)}
+                else {nativeLayout(size:size,landscape:horizontal,tight:tight,planVisible:planVisible)}
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -3868,7 +3868,7 @@ struct ImmersiveView: View {
         sound.changeScene(item)
     }
 
-    @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool,tight:Bool)->some View {
+    @ViewBuilder private func nativeLayout(size:CGSize,landscape:Bool,tight:Bool,planVisible:Bool)->some View {
         if seatAwayActive {
             seatAwayTicket.frame(maxWidth:min(320,size.width*0.76))
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -3920,7 +3920,7 @@ struct ImmersiveView: View {
             }
         } else if showChrome {
             ViewThatFits(in:.vertical) {
-                if let reserve=stopoverLoungeReserve(size:size,landscape:landscape) {
+                if let reserve=stopoverLoungeReserve(size:size,landscape:landscape,planVisible:planVisible) {
                     stopoverLounge(size:size,reserve:reserve)
                 }
                 VStack(spacing:tight ? 8:16) {
@@ -3935,7 +3935,7 @@ struct ImmersiveView: View {
                 }.scrollIndicators(.hidden)
             }
             #if DEBUG && targetEnvironment(simulator)
-            .onChange(of:stopoverLoungeLayoutDiagnostic(size:size,landscape:landscape),initial:true) {_,value in
+            .onChange(of:stopoverLoungeLayoutDiagnostic(size:size,landscape:landscape,planVisible:planVisible),initial:true) {_,value in
                 if StopoverLoungeNativeSmoke.requested,!store.session.isStudyPhase,store.session.isRunning {
                     StopoverLoungeNativeSmoke.shared.observeLayout(value)
                 }
@@ -3979,13 +3979,16 @@ struct ImmersiveView: View {
         }
     }
 
-    private func stopoverLoungeReserve(size:CGSize,landscape:Bool)->CGFloat? {
+    private func stopoverLoungeReserve(size:CGSize,landscape:Bool,planVisible:Bool)->CGFloat? {
         let owner=coverIsPresented && visibleChrome && actionWindow.foreground && scenePhase == .active &&
             quickTaskWorkspaceKey==FocusWorkspaceMode.focus.rawValue &&
             actionWindow.window?.isKeyWindow==true && actionWindow.window?.isHidden==false &&
-            !widePlanVisible && !soundDetails && !presetLibrary && !showSceneGallery &&
+            !planVisible && !soundDetails && !presetLibrary && !showSceneGallery &&
             continuationRequest==nil && quickTaskDraft==nil && remainingRouteRequest==nil &&
             arrivalTicketRequest==nil && cabinReadout==nil
+        // The saved wide-only preference is not an open plan on an
+        // ordinary portrait layout. The parent passes the actual same
+        // visibility decision used to place the real plan panel.
         guard !landscape,!dynamicType.isAccessibilitySize,!quiet,!still,
               scene == .rain,photoScenes,hdScenes,bundledVideo,!useRainVideo,!useBilibili,
               TrainSeatPerspective(stored:seatPerspectiveKey) != .studyDesk else {return nil}
@@ -4018,17 +4021,18 @@ struct ImmersiveView: View {
     /// Observe the actual existing layout offer and real current owner,
     /// not a guessed device size or a new preferred composition. The real
     /// mounted clear/ticket/dock/clock probes still decide native success.
-    private func stopoverLoungeLayoutDiagnostic(size:CGSize,landscape:Bool)->String {
+    private func stopoverLoungeLayoutDiagnostic(size:CGSize,landscape:Bool,planVisible:Bool)->String {
         guard StopoverLoungeNativeSmoke.requested else {return ""}
-        let offered=stopoverLoungeReserve(size:size,landscape:landscape)
+        let offered=stopoverLoungeReserve(size:size,landscape:landscape,planVisible:planVisible)
         let ordinary=coverIsPresented && visibleChrome
         let foreground=actionWindow.foreground && scenePhase == .active
         let key=actionWindow.window?.isKeyWindow==true && actionWindow.window?.isHidden==false
-        let modal=widePlanVisible || soundDetails || presetLibrary || showSceneGallery ||
+        let modal=planVisible || soundDetails || presetLibrary || showSceneGallery ||
             continuationRequest != nil || quickTaskDraft != nil || remainingRouteRequest != nil ||
             arrivalTicketRequest != nil || cabinReadout != nil
+        let modalDetail="planActual=\(planVisible) widePreference=\(widePlanVisible) details=\(soundDetails) preset=\(presetLibrary) gallery=\(showSceneGallery) continuation=\(continuationRequest != nil) quickTask=\(quickTaskDraft != nil) remainingRoute=\(remainingRouteRequest != nil) arrival=\(arrivalTicketRequest != nil) readout=\(cabinReadout != nil)"
         let route=store.session.activeRoute
-        return "actual stop layout size=\(size) reserve=\(String(describing:offered)) landscape=\(landscape) ordinary=\(ordinary) foreground=\(foreground) phase=\(scenePhase) key=\(key) modal=\(modal) workspace=\(quickTaskWorkspaceKey) quiet=\(quiet) still=\(still) scene=\(scene.rawValue) photo=\(photoScenes) hd=\(hdScenes) bundled=\(bundledVideo) external=\(useRainVideo || useBilibili) train=\(trainJourney) desk=\(TrainSeatPerspective(stored:seatPerspectiveKey) == .studyDesk) accessibility=\(dynamicType.isAccessibilitySize) studyCount=\(route?.plan.studyMinutes.count ?? 0) segment=\(route?.segmentIndex ?? -1)"
+        return "actual stop layout size=\(size) reserve=\(String(describing:offered)) landscape=\(landscape) ordinary=\(ordinary) foreground=\(foreground) phase=\(scenePhase) key=\(key) modal=\(modal) \(modalDetail) workspace=\(quickTaskWorkspaceKey) quiet=\(quiet) still=\(still) scene=\(scene.rawValue) photo=\(photoScenes) hd=\(hdScenes) bundled=\(bundledVideo) external=\(useRainVideo || useBilibili) train=\(trainJourney) desk=\(TrainSeatPerspective(stored:seatPerspectiveKey) == .studyDesk) accessibility=\(dynamicType.isAccessibilitySize) studyCount=\(route?.plan.studyMinutes.count ?? 0) segment=\(route?.segmentIndex ?? -1)"
     }
     @ViewBuilder private func stopoverLoungeProbe(_ part:StopoverLoungeNativeSmoke.Part)->some View {
         if StopoverLoungeNativeSmoke.requested {

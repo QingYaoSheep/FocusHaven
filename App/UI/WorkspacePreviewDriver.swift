@@ -1824,7 +1824,13 @@ struct WorkspacePreviewFlags {
                 guard clock.now<limit else {return false}
                 if predicate() {return true}
                 if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
-                    bridge.diagnostic("desk-cabin-pending","pending at source line \(line) immersive=\(immersive) unchanged=\(unchanged()) mounted=\(String(describing:cabin.mounted)) "+native.diagnostic)
+                    let key=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene})
+                        .flatMap({$0.windows}).first(where:{$0.isKeyWindow})
+                    let root=key?.rootViewController
+                    let dashboardMusic:Bool
+                    if let key,let root {dashboardMusic=native.action(.music,window:key,root:root) != nil}
+                    else {dashboardMusic=false}
+                    bridge.diagnostic("desk-cabin-pending","pending at source line \(line) immersive=\(immersive) unchanged=\(unchanged()) presented=\(root?.presentedViewController != nil) dashboardMusic=\(dashboardMusic) noImmersiveTimeline=\(ownerProof.noTimeline) mounted=\(String(describing:cabin.mounted)) "+cabin.returnedPortraitDiagnostic+" "+native.diagnostic)
                     if firstPending==nil {firstPending=clock.now} else {refreshed=true}
                 }
                 return false

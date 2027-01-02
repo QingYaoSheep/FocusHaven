@@ -137,6 +137,12 @@ private struct RoutineDepartureWindowRequest:Identifiable {
     let audio:AmbientSound.ArrivalRestAudioSnapshot
 }
 
+private struct RoutinePendingDeparture {
+    let intent:FocusDepartureIntent
+    let scene:AmbientScene
+    let sceneRevision:UUID
+}
+
 private struct RoutineRouteTicketRequest:Identifiable {
     let id=UUID()
     let intent:FocusRouteTicketIntent
@@ -201,7 +207,16 @@ struct FocusRoutineSheet:View {
     @State private var routeTicketOwner=RoutineRouteTicketOwner()
     @State private var departureWindowOwner=RoutineRouteTicketOwner()
     @State private var departureWindowRequest:RoutineDepartureWindowRequest?
+    // The presenting view's scene value may remain its original snapshot
+    // while this same board stays open. Only the user's accepted window
+    // selection changes the board-local displayed scene.
+    @State private var selectedDepartureScene:AmbientScene?
+    @State private var departureSceneRevision=UUID()
     @AppStorage("scene.v1") private var departureVisualKey=AmbientScene.rain.rawValue
+    private var departureScene:AmbientScene {selectedDepartureScene ?? scene}
+    private var actualDepartureScene:AmbientScene {
+        AmbientScene(rawValue:UserDefaults.standard.string(forKey:"scene.v1") ?? "") ?? .rain
+    }
     @AppStorage("workspace.mode") private var routeTicketWorkspace=FocusWorkspaceMode.focus.rawValue
     private var selectedTicket: FocusTicket? { store.focusTickets.first { $0.id == ticketID } }
     private var departureMinutes:Int {routeDraft?.totalMinutes ?? selectedTicket?.minutes ?? singlePlan?.minutes ?? selected.minutes}
@@ -211,7 +226,7 @@ struct FocusRoutineSheet:View {
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var journeyOptions=false
     @State private var departureOptions=false
-    @State private var pendingDeparture:FocusDepartureIntent?
+    @State private var pendingDeparture:RoutinePendingDeparture?
     @State private var departureRejected=false
     @Namespace private var selection
     #if DEBUG && targetEnvironment(simulator)
@@ -280,11 +295,11 @@ struct FocusRoutineSheet:View {
                         } label: {
                             Label("多站与我的旅途",systemImage:"ticket")
                                 .font(.subheadline.weight(.semibold)).frame(minHeight:44)
-                        }.tint(scene.accent)
+                        }.tint(departureScene.accent)
                         DisclosureGroup(isExpanded:$departureOptions) {
                             VStack(spacing:10) {
-                                Toggle("开始后进入沉浸全屏",isOn:$enterImmersive).tint(scene.accent)
-                                Toggle("同时播放当前环境音",isOn:$withSound).tint(scene.accent)
+                                Toggle("开始后进入沉浸全屏",isOn:$enterImmersive).tint(departureScene.accent)
+                                Toggle("同时播放当前环境音",isOn:$withSound).tint(departureScene.accent)
                                 departureWindowChoice
                             }.padding(.top,8)
                         } label: {
@@ -293,7 +308,7 @@ struct FocusRoutineSheet:View {
                                 Text((enterImmersive ? "沉浸全屏":"保留当前界面")+" · "+(withSound ? "同时播放环境音":"不主动播放环境音"))
                                     .font(.caption2).foregroundStyle(.secondary)
                             }.frame(minHeight:44)
-                        }.tint(scene.accent)
+                        }.tint(departureScene.accent)
                         if inlineAction {departureAction(displayedDeparture)}
                     }.padding(16).frame(maxWidth:680)
                         .frame(maxWidth:.infinity)
@@ -346,8 +361,8 @@ struct FocusRoutineSheet:View {
             #endif
             .confirmationDialog("替换当前专注旅途？",
                 isPresented:Binding(get:{pendingDeparture != nil},set:{if !$0 {pendingDeparture=nil}}),
-                titleVisibility:.visible,presenting:pendingDeparture) { intent in
-                    Button("重新开始专注",role:.destructive) {start(intent,confirmed:true)}
+                titleVisibility:.visible,presenting:pendingDeparture) { pending in
+                    Button("重新开始专注",role:.destructive) {start(pending.intent,displayedScene:pending.scene,sceneRevision:pending.sceneRevision,confirmed:true)}
                     Button("保持当前计时",role:.cancel) {pendingDeparture=nil}
                 } message: { _ in Text("已记录的专注时长会保留，但当前暂停的计时或尚未走完的路线将重置。") }
             .onChange(of:scenePhase) {_,value in
@@ -390,7 +405,7 @@ struct FocusRoutineSheet:View {
             .sheet(item:$routeTicketRequest) {request in
                 if request.intent.matches(current:store.session,arrival:store.arrivalSnapshot,
                     draft:departureDraft,tickets:store.focusRouteTickets) {
-                    FocusRouteTicketSheet(request:request,accent:scene.accent,
+                    FocusRouteTicketSheet(request:request,accent:departureScene.accent,
                         onPrimary:{title in applyRouteTicket(request,title:title)},
                         onCancel:{cancelRouteTicket(request.id)},
                         onRemove:{removeRouteTicket(request)})
@@ -422,7 +437,7 @@ struct FocusRoutineSheet:View {
                 routeNameSmokeDismissed=true
                 #endif
             }) {request in
-                let routeEditor=FocusRouteEditor(plan:request.plan,goal:request.goal,accent:scene.accent) {route in
+                let routeEditor=FocusRouteEditor(plan:request.plan,goal:request.goal,accent:departureScene.accent) {route in
                     guard routeEditorRequest?.id==request.id else {return}
                     clearBudgetRoute()
                     routeDraft = route
@@ -439,7 +454,7 @@ struct FocusRoutineSheet:View {
                 #endif
             }
             .sheet(item: $editor) { request in
-                FocusTicketEditor(ticket: request.ticket, accent: scene.accent) { ticket in
+                FocusTicketEditor(ticket: request.ticket, accent: departureScene.accent) { ticket in
                     guard store.saveTicket(ticket) else { return false }
                     selectTicket(ticket)
                     return true
@@ -559,7 +574,7 @@ struct FocusRoutineSheet:View {
                     }
                     .font(.caption.weight(.medium))
                     .frame(minHeight:44).contentShape(Rectangle())
-                    .foregroundStyle(scene.accent)
+                    .foregroundStyle(departureScene.accent)
                 }
                 .accessibilityLabel("本次学习时间归属")
                 .accessibilityValue(attributionTitle)
@@ -586,20 +601,22 @@ struct FocusRoutineSheet:View {
     private var departureWindowAudio:AmbientSound.ArrivalRestAudioSnapshot? {
         let defaults=UserDefaults.standard
         guard scenePhase == .active,routeTicketWorkspace==FocusWorkspaceMode.focus.rawValue,
-              departureVisualKey==scene.rawValue,!store.session.isRunning,!sound.hasPlaybackRequest,
+              (defaults.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue)==departureScene.rawValue,
+              !store.session.isRunning,!sound.hasPlaybackRequest,
               sound.playbackControlIntent.action == .start,sound.sleepTimer.deadline==nil,
               !defaults.bool(forKey:"focus.quietWindow"),!defaults.bool(forKey:"focus.stillScene"),
               (defaults.object(forKey:"appearance.photoScenes") as? Bool ?? true),
               !defaults.bool(forKey:"rain.useVideo"),!defaults.bool(forKey:"rain.useBilibili"),
               routeTicketRequest==nil,routeEditorRequest==nil,singleDurationRequest==nil,
               editor==nil,pendingDeparture==nil,budgetRequest==nil else {return nil}
-        return sound.arrivalRestAudioSnapshot(visual:scene)
+        return sound.arrivalRestAudioSnapshot(visual:departureScene)
     }
-    @discardableResult private func requestDepartureWindow()->Bool {
-        guard departureWindowRequest==nil,departureOptions,
+    @discardableResult private func requestDepartureWindow(displayedScene:AmbientScene,sceneRevision:UUID)->Bool {
+        guard departureWindowRequest==nil,departureOptions,sceneRevision==departureSceneRevision,
+              displayedScene==departureScene,actualDepartureScene==displayedScene,
               let board=routeTicketOwner.topLease,let draft=departureDraft,let audio=departureWindowAudio else {return false}
         departureWindowRequest=RoutineDepartureWindowRequest(board:board,draft:draft,session:store.session,
-            arrival:store.arrivalSnapshot,scene:scene,audio:audio)
+            arrival:store.arrivalSnapshot,scene:displayedScene,audio:audio)
         return true
     }
     private func closeDepartureWindow(_ request:RoutineDepartureWindowRequest) {
@@ -609,24 +626,31 @@ struct FocusRoutineSheet:View {
     @discardableResult private func useDepartureWindow(_ request:RoutineDepartureWindowRequest,scene wanted:AmbientScene)->Bool {
         guard departureWindowRequest?.id==request.id,routeTicketOwner.topLease==request.board,
               departureWindowOwner.topLease != nil,departureDraft==request.draft,store.session==request.session,
-              store.arrivalSnapshot==request.arrival,scene==request.scene,departureWindowAudio==request.audio else {return false}
+              store.arrivalSnapshot==request.arrival,departureScene==request.scene,
+              actualDepartureScene==request.scene,departureWindowAudio==request.audio else {return false}
         closeDepartureWindow(request)
         // Existing shared visual selection and idle changeScene behavior.
         // No departure/start command is part of the gallery.
         if wanted != request.scene {
             departureVisualKey=wanted.rawValue
+            // The actual shared preference must agree before the same
+            // board advertises a new window.
+            guard actualDepartureScene==wanted else {return false}
+            selectedDepartureScene=wanted
+            departureSceneRevision=UUID()
             sound.changeScene(wanted)
         }
         return true
     }
     @ViewBuilder private var departureWindowChoice:some View {
         if departureWindowAudio != nil,departureDraft != nil {
-            Button {_=requestDepartureWindow()} label: {
+            let displayedScene=departureScene,sceneRevision=departureSceneRevision
+            Button {_=requestDepartureWindow(displayedScene:displayedScene,sceneRevision:sceneRevision)} label: {
                 let layout=dynamicType.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment:.leading,spacing:6))
                     : AnyLayout(HStackLayout(spacing:10))
                 layout {
-                    SceneThumbnailTile(scene:scene,selected:true,compact:true,motion:false,departureEntryEvidence:true)
+                    SceneThumbnailTile(scene:displayedScene,selected:true,compact:true,motion:false,departureEntryEvidence:true)
                         .frame(width:126)
                     VStack(alignment:.leading,spacing:3) {
                         Text("出发窗景").font(.subheadline.weight(.medium))
@@ -636,15 +660,15 @@ struct FocusRoutineSheet:View {
                     Image(systemName:"chevron.right").font(.caption)
                 }.frame(maxWidth:.infinity,minHeight:52,alignment:.leading)
             }.buttonStyle(.plain)
-                .accessibilityLabel("出发窗景，当前"+scene.title)
+                .accessibilityLabel("出发窗景，当前"+displayedScene.title)
                 .accessibilityHint("先查看内置摄影原画幅，明确选择才更换窗景，保留已准备的旅途")
                 .id("departure-window-entry")
                 #if DEBUG && targetEnvironment(simulator)
                 .background {
                     if ProcessInfo.processInfo.arguments.contains("--departure-board-token") {
                         NativeScrollableControlProbe {id,view in
-                            RoutineDepartureWindowNativeSmoke.shared.observe(id:id,view:view,scene:scene) {
-                                requestDepartureWindow()
+                            RoutineDepartureWindowNativeSmoke.shared.observe(id:id,view:view,scene:displayedScene) {
+                                requestDepartureWindow(displayedScene:displayedScene,sceneRevision:sceneRevision)
                             }
                         }.allowsHitTesting(false).accessibilityHidden(true)
                     }
@@ -699,7 +723,7 @@ struct FocusRoutineSheet:View {
             : AnyLayout(HStackLayout(alignment:.firstTextBaseline,spacing:8))
         return VStack(alignment:.leading,spacing:8) {
             layout {
-                Image(systemName:symbol).foregroundStyle(scene.accent)
+                Image(systemName:symbol).foregroundStyle(departureScene.accent)
                 if ticketID == nil || selectedTicket != nil {
                     HStack(alignment:.firstTextBaseline,spacing:4) {
                         Text("\(departureMinutes)").font(.system(.largeTitle,design:.rounded).weight(.light))
@@ -717,7 +741,7 @@ struct FocusRoutineSheet:View {
                 Button {requestSingleDuration()} label: {
                     Label("自定义单段",systemImage:"slider.horizontal.3")
                         .font(.caption.weight(.medium)).frame(minHeight:44)
-                        .foregroundStyle(scene.accent)
+                        .foregroundStyle(departureScene.accent)
                 }.buttonStyle(.plain)
                     .accessibilityHint("只安排本次时长，不保存票卡或开始计时")
                     #if DEBUG && targetEnvironment(simulator)
@@ -737,7 +761,8 @@ struct FocusRoutineSheet:View {
     }
 
     private func departureAction(_ displayed:FocusDepartureIntent?)->some View {
-        VStack(spacing:6) {
+        let displayedScene=departureScene,sceneRevision=departureSceneRevision
+        return VStack(spacing:6) {
             if store.session.isRunning {
                 Text("已有专注正在进行。先暂停当前计时才能开始新方案。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -750,11 +775,11 @@ struct FocusRoutineSheet:View {
             }
             Button {
                 guard let displayed else {return}
-                requestDeparture(displayed)
+                requestDeparture(displayed,displayedScene:displayedScene,sceneRevision:sceneRevision)
             } label: {
                 Label(displayed == nil ? "重新选择旅途":"出发 · \(departureMinutes) 分钟",systemImage:"tram.fill")
                     .font(.headline).frame(maxWidth:.infinity,minHeight:44).padding(.vertical,5)
-            }.buttonStyle(.glassProminent).tint(scene.accent).foregroundStyle(.black)
+            }.buttonStyle(.glassProminent).tint(departureScene.accent).foregroundStyle(.black)
                 .disabled(store.session.isRunning || displayed == nil || budgetRequest != nil)
                 #if DEBUG && targetEnvironment(simulator)
                 .modifier(DepartureBoardEvidence(part:.action))
@@ -1059,7 +1084,7 @@ struct FocusRoutineSheet:View {
                 guard clock.now<limit else {return false}
                 if predicate() {return true}
                 if firstPending==nil || (!refreshed && firstPending.map{clock.now >= $0.advanced(by:.seconds(3))}==true) {
-                    bridge.diagnostic("departure-window-pending","pending at source line \(line) board=\(routeTicketOwner.topLease != nil) request=\(departureWindowRequest != nil) silent=\(sound.previewSleepControlStopped()) visual=\(departureVisualKey) "+gallery.diagnostic)
+                    bridge.diagnostic("departure-window-pending","pending at source line \(line) board=\(routeTicketOwner.topLease != nil) request=\(departureWindowRequest != nil) silent=\(sound.previewSleepControlStopped()) displayed=\(departureScene.rawValue) stored=\(actualDepartureScene.rawValue) "+gallery.diagnostic)
                     if firstPending==nil {firstPending=clock.now} else {refreshed=true}
                 }
                 return false
@@ -1069,7 +1094,8 @@ struct FocusRoutineSheet:View {
             bridge.diagnostic("departure-window-rejected","stage=\(stage) board=\(routeTicketOwner.topLease != nil) request=\(departureWindowRequest != nil) audioSilent=\(sound.previewSleepControlStopped()) \(gallery.diagnostic)")
         }
         guard await within({bridge.received("departure-window-start")}),
-              let draft=departureDraft,let original=AmbientScene(rawValue:departureVisualKey),
+              let draft=departureDraft,
+              let original=AmbientScene(rawValue:UserDefaults.standard.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue),
               let audio=departureWindowAudio,let boardLease=routeTicketOwner.topLease,
               let window=board.viewIfLoaded?.window,board.presentedViewController==nil,
               sound.previewSleepControlStopped() else {reject("original actual preparation unavailable");return}
@@ -1084,7 +1110,7 @@ struct FocusRoutineSheet:View {
                 departureDraft==draft && store.session==focus && store.arrivalSnapshot==arrival &&
                 store.tasks==tasks && store.focusTickets==tickets && store.focusRouteTickets==routes &&
                 store.lastRoutePlan==last && store.focusIntention==intention &&
-                departureVisualKey==visual.rawValue &&
+                departureScene==visual &&
                 (UserDefaults.standard.string(forKey:"scene.v1") ?? AmbientScene.rain.rawValue)==visual.rawValue &&
                 sound.sleepTimer==sleep && sound.sleepScheduleRevision==revision &&
                 sound.playbackControlIntent==playback && sound.previewSleepControlStopped() &&
@@ -1383,7 +1409,7 @@ struct FocusRoutineSheet:View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "tram.fill")
-                    .font(.title2).foregroundStyle(scene.accent)
+                    .font(.title2).foregroundStyle(departureScene.accent)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(routeDraft == nil ? "规划多站旅途" : "已选择多站旅途")
                         .font(.headline)
@@ -1402,10 +1428,10 @@ struct FocusRoutineSheet:View {
                 }
                 Spacer(minLength: 4)
                 Image(systemName: routeDraft == nil ? "chevron.right" : "checkmark.circle.fill")
-                    .foregroundStyle(scene.accent)
+                    .foregroundStyle(departureScene.accent)
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 20))
-                .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(routeDraft != nil ? scene.accent : .white.opacity(0.10), lineWidth: routeDraft != nil ? 1.5 : 0.75) }
+                .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(routeDraft != nil ? departureScene.accent : .white.opacity(0.10), lineWidth: routeDraft != nil ? 1.5 : 0.75) }
         }.buttonStyle(.plain)
             .accessibilityAddTraits(routeDraft != nil ? .isSelected : [])
     }
@@ -1499,7 +1525,7 @@ struct FocusRoutineSheet:View {
                     #endif
                     Button {_=adoptBudgetRoute(request)} label: {
                         Label("采用这份安排",systemImage:"checkmark").frame(minWidth:44,minHeight:44)
-                    }.buttonStyle(.glassProminent).tint(scene.accent)
+                    }.buttonStyle(.glassProminent).tint(departureScene.accent)
                     #if DEBUG && targetEnvironment(simulator)
                     .background {
                         if RoutineBudgetRouteNativeSmoke.requested {
@@ -1518,7 +1544,7 @@ struct FocusRoutineSheet:View {
             Button {_=restoreBudgetRoute(request)} label: {
                 Label("恢复原 \(request.intent.plan.totalMinutes) 分钟单段",systemImage:"arrow.uturn.backward")
                     .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
-            }.buttonStyle(.glass).tint(scene.accent)
+            }.buttonStyle(.glass).tint(departureScene.accent)
             #if DEBUG && targetEnvironment(simulator)
             .background {
                 if RoutineBudgetRouteNativeSmoke.requested {
@@ -1535,7 +1561,7 @@ struct FocusRoutineSheet:View {
             Button {_=reviewBudgetRoute(intent,generation:generation)} label: {
                 Label("把这 \(intent.plan.totalMinutes) 分钟分成 \(intent.plan.studyMinutes.count) 站",systemImage:"tram.fill")
                     .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
-            }.buttonStyle(.glass).tint(scene.accent)
+            }.buttonStyle(.glass).tint(departureScene.accent)
                 .accessibilityHint("先查看每站与停靠安排，不自动出发")
             #if DEBUG && targetEnvironment(simulator)
             .background {
@@ -1606,7 +1632,7 @@ struct FocusRoutineSheet:View {
                 Button {_=openRouteTicket(.save(plan))} label: {
                     Label(duplicate ? "这份多站路线已收藏":"收藏这份多站路线",systemImage:"bookmark")
                         .font(.caption.weight(.medium)).frame(minWidth:44,minHeight:44)
-                }.buttonStyle(.glass).tint(scene.accent)
+                }.buttonStyle(.glass).tint(departureScene.accent)
                     .disabled(duplicate || store.focusRouteTickets.count>=FocusRouteTicket.maximumCount ||
                               !store.routeTicketStorageAvailable || store.session.isRunning)
                     .accessibilityHint("只保存路线设定，不保存任务关联或开始专注")
@@ -1652,13 +1678,13 @@ struct FocusRoutineSheet:View {
         return Button {_=openRouteTicket(.reuse(ticket))} label: {
             VStack(alignment:.leading,spacing:5) {
                 Label(ticket.title,systemImage:"tram.fill").font(.subheadline.weight(.medium))
-                    .lineLimit(1).foregroundStyle(scene.accent)
+                    .lineLimit(1).foregroundStyle(departureScene.accent)
                 HStack(alignment:.firstTextBaseline,spacing:4) {
                     Text("\(plan.totalMinutes)").font(.system(size:28,weight:.light,design:.rounded)).monospacedDigit()
                     Text("分钟计划").font(.caption).foregroundStyle(.secondary)
                 }
                 Text(names).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                Text("预览各站").font(.caption.weight(.medium)).foregroundStyle(scene.accent)
+                Text("预览各站").font(.caption.weight(.medium)).foregroundStyle(departureScene.accent)
             }.frame(width:174,alignment:.leading).frame(minHeight:96,alignment:.leading).padding(12)
                 .background(.white.opacity(0.055),in:RoundedRectangle(cornerRadius:20))
                 .overlay {RoundedRectangle(cornerRadius:20).strokeBorder(.white.opacity(0.10),lineWidth:0.75)}
@@ -1686,7 +1712,7 @@ struct FocusRoutineSheet:View {
                 } label: {
                     Label("新建票卡", systemImage: "plus").font(.subheadline.weight(.medium))
                 }
-                .buttonStyle(.glass).tint(scene.accent)
+                .buttonStyle(.glass).tint(departureScene.accent)
                 .disabled(store.focusTickets.count >= FocusTicket.maximumCount)
             }
             if store.focusTickets.isEmpty {
@@ -1724,7 +1750,7 @@ struct FocusRoutineSheet:View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Image(systemName: active ? "checkmark.circle.fill" : "ticket")
-                    .foregroundStyle(scene.accent)
+                    .foregroundStyle(departureScene.accent)
                 Text(ticket.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 4)
                 Menu {
@@ -1751,7 +1777,7 @@ struct FocusRoutineSheet:View {
         }.padding(12)
             .frame(width: 180, alignment: .leading)
             .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 20))
-            .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(active ? scene.accent : .white.opacity(0.10), lineWidth: active ? 1.5 : 0.75) }
+            .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(active ? departureScene.accent : .white.opacity(0.10), lineWidth: active ? 1.5 : 0.75) }
     }
     private func selectProgram(_ program:FocusProgram) {
         withAnimation(elaborate ? .spring(response:0.35,dampingFraction:0.88):nil) {
@@ -1818,21 +1844,21 @@ struct FocusRoutineSheet:View {
         let active=routeDraft == nil && ticketID == nil && singlePlan==nil && selected==program
         return Button {selectProgram(program)} label: {
             HStack(spacing:8) {
-                Image(systemName:program.symbol).font(.subheadline.weight(.medium)).foregroundStyle(scene.accent)
+                Image(systemName:program.symbol).font(.subheadline.weight(.medium)).foregroundStyle(departureScene.accent)
                 VStack(alignment:.leading,spacing:3) {
                     Text("\(program.minutes) 分钟").font(.system(.title3,design:.rounded).weight(.medium)).monospacedDigit()
                     Text(program.title).font(.caption.weight(.medium))
                 }
                 Spacer(minLength:0)
-                if active {Image(systemName:"checkmark.circle.fill").font(.caption).foregroundStyle(scene.accent)}
+                if active {Image(systemName:"checkmark.circle.fill").font(.caption).foregroundStyle(departureScene.accent)}
             }.frame(maxWidth:.infinity,minHeight:48,alignment:.leading).padding(10)
                 .background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:15))
                 .overlay {
                     if active {
                         if elaborate {
-                            RoundedRectangle(cornerRadius:15).strokeBorder(scene.accent.opacity(0.85),lineWidth:1.5)
+                            RoundedRectangle(cornerRadius:15).strokeBorder(departureScene.accent.opacity(0.85),lineWidth:1.5)
                                 .matchedGeometryEffect(id:"routine-frame",in:selection)
-                        } else {RoundedRectangle(cornerRadius:15).strokeBorder(scene.accent,lineWidth:1.5)}
+                        } else {RoundedRectangle(cornerRadius:15).strokeBorder(departureScene.accent,lineWidth:1.5)}
                     } else {RoundedRectangle(cornerRadius:15).strokeBorder(.white.opacity(0.10),lineWidth:1)}
                 }.contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -1840,31 +1866,33 @@ struct FocusRoutineSheet:View {
             .accessibilityHint(program.mode == .pomodoro ? "专注后有\(program.shortRest)分钟休息；"+program.subtitle:program.subtitle)
             .accessibilityAddTraits(active ? .isSelected:[])
     }
-    private func requestDeparture(_ intent:FocusDepartureIntent) {
+    private func requestDeparture(_ intent:FocusDepartureIntent,displayedScene:AmbientScene,sceneRevision:UUID) {
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,departureWindowRequest==nil,(AmbientScene(rawValue:departureVisualKey) ?? .rain)==scene,
+        guard scenePhase == .active,departureWindowRequest==nil,
+              sceneRevision==departureSceneRevision,departureScene==displayedScene,actualDepartureScene==displayedScene,
               routeTicketRequest==nil,budgetRequest==nil,timePreparationCurrent(intent,at:now),
               intent.permits(current:store.session,tickets:store.focusTickets,currentDraft:departureDraft,
                              confirmed:true,at:now,tasks:store.tasks) else {
             departureRejected=true;return
         }
         departureRejected=false
-        if intent.requiresConfirmation(at:now) {pendingDeparture=intent}
-        else {start(intent,confirmed:false)}
+        if intent.requiresConfirmation(at:now) {pendingDeparture=RoutinePendingDeparture(intent:intent,scene:displayedScene,sceneRevision:sceneRevision)}
+        else {start(intent,displayedScene:displayedScene,sceneRevision:sceneRevision,confirmed:false)}
     }
-    private func start(_ intent:FocusDepartureIntent,confirmed:Bool) {
+    private func start(_ intent:FocusDepartureIntent,displayedScene:AmbientScene,sceneRevision:UUID,confirmed:Bool) {
         pendingDeparture=nil
         let now=Date.now
         store.tick(now:now)
-        guard scenePhase == .active,departureWindowRequest==nil,(AmbientScene(rawValue:departureVisualKey) ?? .rain)==scene,
+        guard scenePhase == .active,departureWindowRequest==nil,
+              sceneRevision==departureSceneRevision,departureScene==displayedScene,actualDepartureScene==displayedScene,
               routeTicketRequest==nil,budgetRequest==nil,timePreparationCurrent(intent,at:now),
               store.depart(intent,currentDraft:departureDraft,confirmed:confirmed,at:now) else {
             departureRejected=true;return
         }
         // Only a successfully validated, explicitly requested new departure
         // can use its original sound/fullscreen choices.
-        if intent.draft.withSound {sound.startPlaybackIfIdle(scene:scene)}
+        if intent.draft.withSound {sound.startPlaybackIfIdle(scene:displayedScene)}
         onStarted(intent.draft.enterImmersive)
         dismiss()
     }

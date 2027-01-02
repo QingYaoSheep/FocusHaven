@@ -485,6 +485,35 @@ class NativeReceiptHostTests(unittest.TestCase):
         self.assertIn("!stopView.isDescendant(of:scroll)",sleep)
         self.assertIn("NativeSmokeScrollVisibility.visible(stopView)",sleep)
 
+    def test_native_case_container_cache_only_current_installed_identity(self):
+        script=(ROOT/"Scripts/simulator-smoke.sh").read_text()
+        start=script.index("resolve_verified_case_container() {")
+        end=script.index("\nbatch_capture() {",start)
+        helper=script[start:end]
+        cached=self.directory/"actual data"
+        (cached/"tmp").mkdir(parents=True)
+        fallback=self.directory/"resolved"
+        fallback.mkdir()
+        stub='bounded_host() { [[ "$*" == "$budget xcrun simctl get_app_container device bundle data" ]] || return 3; printf "%s\\n" "$fallback"; }'
+        def run(device,bundle,path,budget):
+            return subprocess.run(["bash","-c",helper+'\n'+stub+'\n'
+                'device=device; BUNDLE=bundle; fallback="$1"; verified_case_container_cache_device="$2"; '
+                'verified_case_container_cache_bundle="$3"; verified_case_container_cache_path="$4"; budget="$5"; resolve_verified_case_container "$budget"',
+                "container-test",str(fallback),device,bundle,str(path),str(budget)],
+                capture_output=True,text=True,timeout=4)
+        for device,bundle,path,expected in [
+                ("device","bundle",cached,cached),
+                ("another","bundle",cached,fallback),
+                ("device","another",cached,fallback),
+                ("device","bundle",self.directory/"missing",fallback),
+                ("device","bundle","",fallback),
+                ("","",cached,fallback)]:
+            for budget in (15,45):
+                with self.subTest(device=device,bundle=bundle,path=path,budget=budget):
+                    result=run(device,bundle,path,budget)
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertEqual(result.stdout.strip(),str(expected))
+
     def test_independent_diagnostic_uses_current_identity_and_prefers_terminal_detail(self):
         script=(ROOT/"Scripts/simulator-smoke.sh").read_text()
         start=script.index("capture_independent_diagnostic() {")

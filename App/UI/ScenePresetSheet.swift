@@ -255,7 +255,9 @@ struct ScenePresetSheet:View {
                     }.buttonStyle(.plain).accessibilityLabel("移除\(preset.name)")
                 }
             }
-            if let review=favoriteReview,review.old.id==preset.id {
+            // Curated and saved cards can share an ID in an existing
+            // collection. Only the actual saved record owns its review.
+            if saved,let review=favoriteReview,review.old.id==preset.id {
                 favoriteReviewPanel(review,lease:replacementLease)
             }
             let arrangement=dynamicType.isAccessibilitySize

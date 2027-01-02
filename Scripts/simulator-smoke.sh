@@ -965,7 +965,7 @@ run_completed_route_case() {
     bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
     return 1
   fi
-  if ! container="$(bounded_host 45 xcrun simctl get_app_container "$device" "$BUNDLE" data)"; then
+  if ! container="$(resolve_verified_case_container 45)" || [[ ! -d "$container/tmp" ]]; then
     bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
     return 1
   fi
@@ -1174,9 +1174,35 @@ run_day_trace_case() {
     fi
     bounded_host 25 xcrun simctl io "$device" screenshot "$OUT/iPhone-day-trace-diagnostic-unverified.png" || true
     capture_rejected_phase_log DayTraceSmoke "$trace_pid" "$OUT/iPhone-day-trace-diagnostic.log"
+  else
+    # Actual trace frame and all ten same-launch receipts passed in the
+    # installed app immediately before the completed route case.
+    if [[ -d "$trace_container/tmp" ]]; then
+      verified_case_container_cache_device="$device"
+      verified_case_container_cache_bundle="$BUNDLE"
+      verified_case_container_cache_path="$trace_container"
+    fi
   fi
   bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true
   [[ "$passed" == true ]]
+}
+
+# A preceding authenticated trace or original focus case may cache its
+# installed app's data directory. Each following case's fresh token/PID
+# must publish every actual receipt; this directory is not app evidence.
+resolve_verified_case_container() {
+  local budget="$1"
+  if [[ "${verified_case_container_cache_device:-}" == "$device" &&
+        "${verified_case_container_cache_bundle:-}" == "$BUNDLE" &&
+        -n "${verified_case_container_cache_path:-}" &&
+        -d "$verified_case_container_cache_path/tmp" ]]; then
+    printf '%s\n' "$verified_case_container_cache_path"
+    return
+  fi
+  if ! bounded_host "$budget" xcrun simctl get_app_container "$device" "$BUNDLE" data; then
+    echo "Native case host data container resolution failed" >&2
+    return 1
+  fi
 }
 
 batch_capture() {
@@ -1290,8 +1316,8 @@ batch_capture() {
     # No log query is substituted for the actual native plan and unchanged state.
     local utility_end=$((SECONDS+97)) utility_ready_end=$((SECONDS+50))
     local utility_container utility_folder utility_left
-    if utility_container="$(bounded_host 15 xcrun simctl get_app_container "$device" "$BUNDLE" data)" &&
-       [[ -d "$utility_container" ]]; then
+    if utility_container="$(resolve_verified_case_container 15)" &&
+       [[ -d "$utility_container/tmp" ]]; then
       utility_folder="$utility_container/tmp/utility-plan-$utility_plan_token"
       utility_left=$((utility_ready_end-SECONDS))
       if (( utility_left>0 )) &&
@@ -1637,6 +1663,13 @@ batch_capture() {
       pure_folder="$pure_container/tmp/pure-controls-$pure_controls_token"
       if ! wind_wait_phase "$pure_folder" "$pid" "$pure_controls_token" focus-original-ready 60 "Original focus dock"; then
         failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return
+      fi
+      # Independently authenticated real native readiness from this same
+      # installed device. The next utility case uses its own fresh token.
+      if [[ -d "$pure_container/tmp" ]]; then
+        verified_case_container_cache_device="$device"
+        verified_case_container_cache_bundle="$BUNDLE"
+        verified_case_container_cache_path="$pure_container"
       fi
     else failures=$((failures+1)); bounded_host 15 xcrun simctl terminate "$device" "$BUNDLE" || true; return; fi
   fi
@@ -3253,6 +3286,8 @@ while IFS=$'\t' read -r family device state model; do
     failures=$((failures+1)); continue
   fi
   xcrun simctl status_bar "$device" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
+  # A new installation/device invalidates any earlier resolved directory.
+  verified_case_container_cache_device="" verified_case_container_cache_bundle="" verified_case_container_cache_path=""
   if ! xcrun simctl install "$device" "$APP"; then
     failures=$((failures+1)); continue
   fi

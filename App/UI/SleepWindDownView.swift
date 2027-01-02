@@ -61,6 +61,11 @@ import AVFoundation
         films[ObjectIdentifier(layer)]=Film(name:name,view:view,layer:layer,player:player)
     }
     func removeVideo(layer:AVPlayerLayer) {films[ObjectIdentifier(layer)]=nil}
+    var diagnostic:String {
+        let controlsDetail=controls.values.map{"\($0.part) displayed=\($0.displayed):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
+        let shadeDetail=shades.values.map{"preview=\($0.preview):"+NativeSmokeScrollVisibility.describe($0.view)}.sorted().joined(separator:"; ")
+        return "controls=\(controls.count) "+controlsDetail+" shades=\(shades.count) "+shadeDetail+" photos=\(photos.count) films=\(films.count)"
+    }
     private func owned(_ view:UIView?,window:UIWindow,cover:UIViewController)->Bool {
         guard let view,let root=cover.viewIfLoaded else {return false}
         return view.window===window && view.isDescendant(of:root) && window.isKeyWindow &&
@@ -414,9 +419,11 @@ private struct SnowBedroomSillShade:View {
 struct SleepWindDownSettings:View {
     let sound:AmbientSound
     let accent:Color
-    var finalDimPreviewActive=false
-    var finalDimPreviewAction:(@MainActor ()->Bool)?=nil
-    var onFinalDimPreviewDismiss:(()->Void)?=nil
+    var finalDimPreviewDisclosure:UUID?=nil
+    var finalDimPreviewAction:(@MainActor (UUID)->Bool)?=nil
+    var onFinalDimPreviewDismiss:((UUID)->Void)?=nil
+    @State private var disclosureID=UUID()
+    private var finalDimPreviewActive:Bool {finalDimPreviewDisclosure==disclosureID}
     @AppStorage("appearance.sleepDim") private var base=0.24
     @AppStorage("sleep.autoDim") private var autoDim=true
     @AppStorage("sleep.dimFinal") private var final=0.78
@@ -458,8 +465,10 @@ struct SleepWindDownSettings:View {
                         Slider(value:$final,in:0.5...0.85).tint(accent).accessibilityLabel("助眠最终背景暗度")
                         Text("\(Int(final*100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
-                    if let action=finalDimPreviewAction {
-                        Button {_=action()} label: {
+                    if let action=finalDimPreviewAction,
+                       finalDimPreviewDisclosure==nil || finalDimPreviewActive {
+                        let apply: @MainActor ()->Bool = {action(disclosureID)}
+                        Button {_=apply()} label: {
                             Label(finalDimPreviewActive ? "恢复原背景亮度":"预览最终暗度",
                                   systemImage:finalDimPreviewActive ? "arrow.uturn.backward":"moon.haze.fill")
                                 .font(.caption.weight(.medium)).frame(maxWidth:.infinity,minHeight:44)
@@ -469,7 +478,7 @@ struct SleepWindDownSettings:View {
                                 if SleepFinalDimPreviewSmoke.requested {
                                     NativeScrollableControlProbe {id,view in
                                         SleepFinalDimPreviewSmoke.shared.control(.preview,id:id,view:view,
-                                            displayed:finalDimPreviewActive,action:action)
+                                            displayed:finalDimPreviewActive,action:apply)
                                     }.allowsHitTesting(false).accessibilityHidden(true)
                                 }
                             }
@@ -492,8 +501,8 @@ struct SleepWindDownSettings:View {
             Label("渐暗与结束方式",systemImage:"moon.haze.fill")
                 .font(.subheadline.weight(.medium))
         }.tint(accent)
-        .onChange(of:expanded) {_,visible in if !visible {onFinalDimPreviewDismiss?()}}
-        .onDisappear {onFinalDimPreviewDismiss?()}
+        .onChange(of:expanded) {_,visible in if !visible {onFinalDimPreviewDismiss?(disclosureID)}}
+        .onDisappear {onFinalDimPreviewDismiss?(disclosureID)}
         #if DEBUG
         .onAppear {
             if ProcessInfo.processInfo.arguments.contains("--preview-night-timeline") {expanded=true}
